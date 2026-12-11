@@ -3489,66 +3489,89 @@ mod tests {
 
     #[test]
     fn finds_the_rectangle_of_a_clip_whose_corners_lie_within_the_room_of_its_sides() {
-        let room = CLIP_ROOM.units();
-        let rectangle = |corners: &[(i64, i64)], close| {
-            figure(corners, close).rectangle().map(|(start, end)| {
+        const ROOM: i64 = CLIP_ROOM.units();
+        /// A case's name, the corners of its figure in half-EMUs, whether the figure closes,
+        /// and the rectangle that it gives.
+        type Case = (
+            &'static str,
+            &'static [(i64, i64)],
+            bool,
+            Option<((i64, i64), (i64, i64))>,
+        );
+        let upright = Some(((100, 200), (900, 600)));
+        let cases: [Case; 9] = [
+            // Level side first or upright side first, closed, open or ending on its start.
+            (
+                "level first",
+                &[(100, 200), (900, 200), (900, 600), (100, 600)],
+                true,
+                upright,
+            ),
+            (
+                "upright first and open",
+                &[(100, 600), (100, 200), (900, 200), (900, 600)],
+                false,
+                upright,
+            ),
+            (
+                "ending on its start",
+                &[(100, 200), (900, 200), (900, 600), (100, 600), (100, 200)],
+                true,
+                upright,
+            ),
+            // A corner within the room of its sides leaves a rectangle, the box around the
+            // corners; one corner further off makes the clip a figure that the room does not
+            // cover.
+            (
+                "leaning within the room",
+                &[(100, 600), (900, 600), (900, 200), (100 + ROOM, 200)],
+                true,
+                upright,
+            ),
+            (
+                "leaning past the room",
+                &[(100, 600), (900, 600), (900, 200), (100 + ROOM + 1, 200)],
+                true,
+                None,
+            ),
+            (
+                "turned square",
+                &[(500, 0), (900, 400), (500, 800), (100, 400)],
+                true,
+                None,
+            ),
+            (
+                "triangle",
+                &[(100, 200), (900, 200), (900, 600)],
+                true,
+                None,
+            ),
+            (
+                "a side no longer than the room",
+                &[(100, 200), (100 + ROOM, 200), (100 + ROOM, 600), (100, 600)],
+                true,
+                None,
+            ),
+            (
+                "two figures",
+                &[(100, 200), (900, 200), (900, 600), (100, 600), (100, 200)],
+                true,
+                None,
+            ),
+        ];
+        for (name, corners, close, expected) in cases {
+            let mut clip = figure(corners, close);
+            if name == "two figures" {
+                clip.commands.extend(figure(corners, close).commands);
+            }
+            let found = clip.rectangle().map(|(start, end)| {
                 (
                     (start.x.units(), start.y.units()),
                     (end.x.units(), end.y.units()),
                 )
-            })
-        };
-        let upright = Some(((100, 200), (900, 600)));
-        // Level side first or upright side first, closed, open or ending on its start.
-        assert_eq!(
-            rectangle(&[(100, 200), (900, 200), (900, 600), (100, 600)], true),
-            upright
-        );
-        assert_eq!(
-            rectangle(&[(100, 600), (100, 200), (900, 200), (900, 600)], false),
-            upright
-        );
-        assert_eq!(
-            rectangle(
-                &[(100, 200), (900, 200), (900, 600), (100, 600), (100, 200)],
-                true
-            ),
-            upright
-        );
-        // A corner within the room of its sides leaves a rectangle, the box around the corners;
-        // one corner further off makes the clip a figure that the room does not cover.
-        assert_eq!(
-            rectangle(
-                &[(100, 600), (900, 600), (900, 200), (100 + room, 200)],
-                true
-            ),
-            upright
-        );
-        assert_eq!(
-            rectangle(
-                &[(100, 600), (900, 600), (900, 200), (100 + room + 1, 200)],
-                true
-            ),
-            None
-        );
-        // A turned square, a triangle, a figure with a side shorter than the room and two
-        // figures are no rectangles.
-        assert_eq!(
-            rectangle(&[(500, 0), (900, 400), (500, 800), (100, 400)], true),
-            None
-        );
-        assert_eq!(rectangle(&[(100, 200), (900, 200), (900, 600)], true), None);
-        assert_eq!(
-            rectangle(
-                &[(100, 200), (100 + room, 200), (100 + room, 600), (100, 600)],
-                true
-            ),
-            None
-        );
-        let mut two = figure(&[(100, 200), (900, 200), (900, 600), (100, 600)], true);
-        two.commands
-            .extend(figure(&[(100, 200), (900, 200), (900, 600), (100, 600)], true).commands);
-        assert_eq!(two.rectangle(), None);
+            });
+            assert_eq!(found, expected, "{name}");
+        }
     }
 
     #[test]
