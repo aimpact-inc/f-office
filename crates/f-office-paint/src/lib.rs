@@ -415,6 +415,60 @@ impl GroupClip {
         }))
     }
 
+    /// The rectangle of the clip, as its top left and bottom right corners, when its outline is
+    /// one figure of four corners, closed or not, whose sides are level and upright in turn:
+    /// each side ends within [`CLIP_ROOM`] of the level or upright line through its start, and
+    /// is longer than that room. The rectangle is the box around the four corners, which a side
+    /// that leans within the room passes by less than the room. `None` for any other outline.
+    /// The raster cuts the items of a group by the rectangle of its clip, and a reader of a PDF
+    /// asks the same of the clip that it reads, so that both make one choice.
+    #[must_use]
+    pub fn rectangle(&self) -> Option<(Point, Point)> {
+        let near = |a: Length, b: Length| (a.units() - b.units()).abs() <= CLIP_ROOM.units();
+        let mut corners: Vec<Point> = Vec::with_capacity(5);
+        let mut closed = false;
+        for command in &self.commands {
+            match *command {
+                PathCommand::MoveTo(point) if corners.is_empty() => corners.push(point),
+                PathCommand::LineTo(point) if !corners.is_empty() && !closed => {
+                    corners.push(point);
+                }
+                PathCommand::Close if !corners.is_empty() && !closed => closed = true,
+                _ => return None,
+            }
+        }
+        if corners.len() == 5
+            && corners
+                .first()
+                .zip(corners.last())
+                .is_some_and(|(first, last)| near(first.x, last.x) && near(first.y, last.y))
+        {
+            corners.pop();
+        }
+        let [p0, p1, p2, p3] = <[Point; 4]>::try_from(corners).ok()?;
+        let level = |from: Point, to: Point| near(from.y, to.y) && !near(from.x, to.x);
+        let upright = |from: Point, to: Point| near(from.x, to.x) && !near(from.y, to.y);
+        let level_first = level(p0, p1) && upright(p1, p2) && level(p2, p3) && upright(p3, p0);
+        let upright_first = upright(p0, p1) && level(p1, p2) && upright(p2, p3) && level(p3, p0);
+        if !(level_first || upright_first) {
+            return None;
+        }
+        let xs = [p0.x, p1.x, p2.x, p3.x];
+        let ys = [p0.y, p1.y, p2.y, p3.y];
+        let low = |values: [Length; 4]| values.into_iter().min().unwrap_or(Length::ZERO);
+        let high = |values: [Length; 4]| values.into_iter().max().unwrap_or(Length::ZERO);
+        Some((
+            Point {
+                x: low(xs),
+                y: low(ys),
+            },
+            Point {
+                x: high(xs),
+                y: high(ys),
+            },
+        ))
+    }
+
     /// Whether the clip can enclose area: whether the box around its points has both a width
     /// and a height. A clip without area shows nothing.
     #[must_use]
@@ -947,6 +1001,14 @@ impl PathCommand {
         points.into_iter().flatten()
     }
 }
+
+/// The rounding that the edges of a clip may carry: 25 half-EMUs, about 0.001 pt. An item that
+/// reaches past the overlap of rectangle clips by no more than this shows whole, since cutting
+/// it would change only how its curves are flattened, and a corner of a clip's outline that
+/// lies no further off the line of its rectangle's side leaves the clip that rectangle
+/// ([`GroupClip::rectangle`]). A reader of a PDF, whose numbers carry rounding, makes the same
+/// choices with it.
+pub const CLIP_ROOM: Length = Length::from_units(25);
 
 /// The extent, 1/256 pt rounded up to whole half-EMUs, at or below which a fill paints nothing
 /// in the outputs. A reader of a PDF paints a fill that thin as a line of its own width, at
@@ -3393,10 +3455,101 @@ mod tests {
     use f_office_units::Length;
 
     use super::{
-        DEFAULT_LINEAR_LIMIT, DisplayList, Glyph, GlyphRun, Image, ImageFormat, JpegQuality,
-        LinearLimit, Offset, OffsetProduct, Opacity, Orientation, Page, PaletteClass,
-        PaletteDensity, PictureDensity, Resampler, Rgb, Writer, WriterOffset,
+        CLIP_ROOM, DEFAULT_LINEAR_LIMIT, DisplayList, FillRule, Glyph, GlyphRun, GroupClip, Image,
+        ImageFormat, JpegQuality, LinearLimit, Offset, OffsetProduct, Opacity, Orientation, Page,
+        PaletteClass, PaletteDensity, PathCommand, PictureDensity, Point, Resampler, Rgb, Writer,
+        WriterOffset,
     };
+
+    /// A clip of one figure through the corners in half-EMUs, closed when `close` holds.
+    fn figure(corners: &[(i64, i64)], close: bool) -> GroupClip {
+        let point = |(x, y): (i64, i64)| Point {
+            x: Length::from_units(x),
+            y: Length::from_units(y),
+        };
+        let mut commands: Vec<PathCommand> = corners
+            .iter()
+            .enumerate()
+            .map(|(index, &corner)| {
+                if index == 0 {
+                    PathCommand::MoveTo(point(corner))
+                } else {
+                    PathCommand::LineTo(point(corner))
+                }
+            })
+            .collect();
+        if close {
+            commands.push(PathCommand::Close);
+        }
+        GroupClip {
+            commands,
+            fill_rule: FillRule::EvenOdd,
+        }
+    }
+
+    #[test]
+    fn finds_the_rectangle_of_a_clip_whose_corners_lie_within_the_room_of_its_sides() {
+        let room = CLIP_ROOM.units();
+        let rectangle = |corners: &[(i64, i64)], close| {
+            figure(corners, close).rectangle().map(|(start, end)| {
+                (
+                    (start.x.units(), start.y.units()),
+                    (end.x.units(), end.y.units()),
+                )
+            })
+        };
+        let upright = Some(((100, 200), (900, 600)));
+        // Level side first or upright side first, closed, open or ending on its start.
+        assert_eq!(
+            rectangle(&[(100, 200), (900, 200), (900, 600), (100, 600)], true),
+            upright
+        );
+        assert_eq!(
+            rectangle(&[(100, 600), (100, 200), (900, 200), (900, 600)], false),
+            upright
+        );
+        assert_eq!(
+            rectangle(
+                &[(100, 200), (900, 200), (900, 600), (100, 600), (100, 200)],
+                true
+            ),
+            upright
+        );
+        // A corner within the room of its sides leaves a rectangle, the box around the corners;
+        // one corner further off makes the clip a figure that the room does not cover.
+        assert_eq!(
+            rectangle(
+                &[(100, 600), (900, 600), (900, 200), (100 + room, 200)],
+                true
+            ),
+            upright
+        );
+        assert_eq!(
+            rectangle(
+                &[(100, 600), (900, 600), (900, 200), (100 + room + 1, 200)],
+                true
+            ),
+            None
+        );
+        // A turned square, a triangle, a figure with a side shorter than the room and two
+        // figures are no rectangles.
+        assert_eq!(
+            rectangle(&[(500, 0), (900, 400), (500, 800), (100, 400)], true),
+            None
+        );
+        assert_eq!(rectangle(&[(100, 200), (900, 200), (900, 600)], true), None);
+        assert_eq!(
+            rectangle(
+                &[(100, 200), (100 + room, 200), (100 + room, 600), (100, 600)],
+                true
+            ),
+            None
+        );
+        let mut two = figure(&[(100, 200), (900, 200), (900, 600), (100, 600)], true);
+        two.commands
+            .extend(figure(&[(100, 200), (900, 200), (900, 600), (100, 600)], true).commands);
+        assert_eq!(two.rectangle(), None);
+    }
 
     #[test]
     fn takes_the_linear_interpolation_up_to_a_count_or_up_to_a_side() {

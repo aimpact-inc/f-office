@@ -1673,3 +1673,48 @@ fn draws_a_rect_whole_when_a_rectangle_clip_holds_it_within_clip_room() {
     let clipped_past = render_page(&page(20, 20, vec![past_room]), &fonts, 144).unwrap();
     assert_ne!(clipped_past.data(), whole.data());
 }
+
+#[test]
+fn draws_an_item_whole_inside_a_clip_whose_corner_leans_within_clip_room() {
+    let fonts = FontDb::new();
+    // The box's left side and the clip's bottom left corner lie a quarter of a pixel into a
+    // pixel at 144 dpi, so that a mask along the clip's side would change that column.
+    let left = 4 * Length::UNITS_PER_POINT + 3_000;
+    let rect = Item::Rect(Rect {
+        x: Length::from_units(left),
+        y: pt(4),
+        width: pt(8),
+        height: pt(10),
+        color: Rgb::BLACK,
+    });
+    let point = |x: i64, y: i64| Point {
+        x: Length::from_units(x),
+        y: Length::from_units(y),
+    };
+    // A clip from its bottom left corner round to its top left corner, which leans right.
+    let leaning = |lean: i64| {
+        let (top, bottom, right) = (
+            2 * Length::UNITS_PER_POINT,
+            18 * Length::UNITS_PER_POINT,
+            16 * Length::UNITS_PER_POINT,
+        );
+        Item::Group(f_office_paint::Group::of_page(
+            vec![rect.clone()],
+            f_office_paint::GroupClip {
+                commands: vec![
+                    PathCommand::MoveTo(point(left, bottom)),
+                    PathCommand::LineTo(point(right, bottom)),
+                    PathCommand::LineTo(point(right, top)),
+                    PathCommand::LineTo(point(left + lean, top)),
+                    PathCommand::Close,
+                ],
+                fill_rule: FillRule::EvenOdd,
+            },
+        ))
+    };
+    let whole = render_page(&page(20, 20, vec![rect.clone()]), &fonts, 144).unwrap();
+    for lean in [0, 4, 19, 25] {
+        let clipped = render_page(&page(20, 20, vec![leaning(lean)]), &fonts, 144).unwrap();
+        assert_eq!(clipped.data(), whole.data(), "lean of {lean} half-EMUs");
+    }
+}

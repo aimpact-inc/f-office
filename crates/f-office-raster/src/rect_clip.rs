@@ -21,50 +21,10 @@ use vello_cpu::Level;
 use vello_cpu::kurbo::{Affine, BezPath, PathEl, Point, Rect};
 use vello_cpu::peniko::Fill;
 
-/// Two coordinates in pixels closer than this are the same line of a rectangle.
-const SAME_PIXELS: f64 = 1e-9;
-
 /// The box in pixels that [`cut_to_rect`] gives the rasterizer's flattener: the largest that it
 /// takes. The flattener leaves out a curve whose points all lie above the box's top, right of
 /// its right side or below its bottom.
 const FLATTENED: RectU16 = RectU16::new(0, 0, u16::MAX, u16::MAX);
-
-/// The rectangle of a path that is one rectangle with horizontal and vertical sides, or `None`
-/// for any other path: four corners, each side horizontal or vertical in turn, closed or not.
-pub(crate) fn axis_rect(path: &BezPath) -> Option<Rect> {
-    let mut corners: Vec<Point> = Vec::with_capacity(5);
-    let mut closed = false;
-    for element in path.elements() {
-        match *element {
-            PathEl::MoveTo(p) if corners.is_empty() => corners.push(p),
-            PathEl::LineTo(p) if !corners.is_empty() && !closed => corners.push(p),
-            PathEl::ClosePath if !corners.is_empty() && !closed => closed = true,
-            _ => return None,
-        }
-    }
-    if corners.len() == 5
-        && corners
-            .first()
-            .zip(corners.last())
-            .is_some_and(|(a, b)| same(*a, *b))
-    {
-        corners.pop();
-    }
-    let [p0, p1, p2, p3] = <[Point; 4]>::try_from(corners).ok()?;
-    let level = |from: Point, to: Point| {
-        (from.y - to.y).abs() < SAME_PIXELS && (from.x - to.x).abs() >= SAME_PIXELS
-    };
-    let upright = |from: Point, to: Point| {
-        (from.x - to.x).abs() < SAME_PIXELS && (from.y - to.y).abs() >= SAME_PIXELS
-    };
-    let level_first = level(p0, p1) && upright(p1, p2) && level(p2, p3) && upright(p3, p0);
-    let upright_first = upright(p0, p1) && level(p1, p2) && upright(p2, p3) && level(p3, p0);
-    (level_first || upright_first).then(|| Rect::from_points(p0, p2))
-}
-
-fn same(a: Point, b: Point) -> bool {
-    (a.x - b.x).abs() < SAME_PIXELS && (a.y - b.y).abs() < SAME_PIXELS
-}
 
 /// The part of a path inside `rect` that `fill` fills: the lines that the rasterizer's
 /// flattener makes of the path at the SIMD `level` of the context, joined into closed polygons,
@@ -574,7 +534,7 @@ mod tests {
         self, BezPath, Join, PathEl, Point, Rect, Shape as _, Stroke, StrokeOpts,
     };
 
-    use super::{axis_rect, cut_to_rect};
+    use super::cut_to_rect;
     use vello_cpu::peniko::Fill;
 
     fn polygon(points: &[(f64, f64)]) -> BezPath {
@@ -588,26 +548,6 @@ mod tests {
         }
         path.close_path();
         path
-    }
-
-    #[test]
-    fn finds_a_rectangle_with_horizontal_and_vertical_sides_and_no_other_path() {
-        let square = polygon(&[(1.0, 2.0), (5.0, 2.0), (5.0, 7.0), (1.0, 7.0)]);
-        assert_eq!(axis_rect(&square), Some(Rect::new(1.0, 2.0, 5.0, 7.0)));
-        let back = polygon(&[(1.0, 2.0), (1.0, 7.0), (5.0, 7.0), (5.0, 2.0), (1.0, 2.0)]);
-        assert_eq!(axis_rect(&back), Some(Rect::new(1.0, 2.0, 5.0, 7.0)));
-        let turned = polygon(&[(3.0, 0.0), (6.0, 3.0), (3.0, 6.0), (0.0, 3.0)]);
-        assert_eq!(axis_rect(&turned), None);
-        let triangle = polygon(&[(0.0, 0.0), (4.0, 0.0), (0.0, 4.0)]);
-        assert_eq!(axis_rect(&triangle), None);
-        let mut two = square.clone();
-        two.extend(
-            polygon(&[(8.0, 8.0), (9.0, 8.0), (9.0, 9.0), (8.0, 9.0)])
-                .elements()
-                .iter()
-                .copied(),
-        );
-        assert_eq!(axis_rect(&two), None);
     }
 
     #[test]

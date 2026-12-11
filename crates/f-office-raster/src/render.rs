@@ -28,11 +28,6 @@ const UNITS_PER_INCH: u64 = Length::UNITS_PER_INCH.unsigned_abs();
 /// PDF's default miter limit.
 const MITER_LIMIT: f64 = 10.0;
 
-/// How far an item may reach past the overlap of rectangle clips and still be drawn whole: 25
-/// half-EMUs, about 0.001 pt. Cutting such an item would change only how its curves are
-/// flattened, and a reader of a PDF, whose numbers carry rounding, can make the same choice.
-const CLIP_ROOM: Length = Length::from_units(25);
-
 /// The longest side of a page in pixels.
 ///
 /// `vello_cpu` takes sides up to `u16::MAX`, but version 0.3.0 panics on a side of 65,472
@@ -560,7 +555,7 @@ impl<'a> Painter<'a> {
             self.draw_turned_image(item, bounds, turned_about(turn, bounds.center()));
             return;
         }
-        let room = self.pixels(CLIP_ROOM);
+        let room = self.pixels(paint::CLIP_ROOM);
         let area = item.clip.map_or(bounds, |clip| {
             let rect = self.pixel_rect(clip.x, clip.y, clip.width, clip.height);
             if holds(rect, bounds, room) {
@@ -591,7 +586,7 @@ impl<'a> Painter<'a> {
     /// its clip and the rectangle clips that hold it: the turned rectangle is filled with the
     /// image under the same turn, with the overlap of the clips as a mask.
     fn draw_turned_image(&mut self, item: &ImageItem, bounds: kurbo::Rect, turn: Affine) {
-        let room = self.pixels(CLIP_ROOM);
+        let room = self.pixels(paint::CLIP_ROOM);
         let shape = turn.transform_rect_bbox(bounds);
         let own = item
             .clip
@@ -718,7 +713,7 @@ impl<'a> Painter<'a> {
         let path = match self.rect_clip() {
             Some(rect) => {
                 let bounds = path.bounding_box();
-                if holds(rect, bounds, self.pixels(CLIP_ROOM)) {
+                if holds(rect, bounds, self.pixels(paint::CLIP_ROOM)) {
                     path
                 } else {
                     rect_clip::cut_to_rect(
@@ -752,7 +747,7 @@ impl<'a> Painter<'a> {
         let path = match self.rect_clip() {
             Some(rect) => {
                 let bounds = path.bounding_box();
-                if holds(rect, bounds, self.pixels(CLIP_ROOM)) {
+                if holds(rect, bounds, self.pixels(paint::CLIP_ROOM)) {
                     path
                 } else {
                     rect_clip::cut_to_rect(
@@ -828,7 +823,7 @@ impl<'a> Painter<'a> {
         let path = match self.rect_clip() {
             Some(rect) => {
                 let bounds = path.bounding_box();
-                if holds(rect, bounds, self.pixels(CLIP_ROOM)) {
+                if holds(rect, bounds, self.pixels(paint::CLIP_ROOM)) {
                     path
                 } else {
                     rect_clip::cut_to_rect(
@@ -867,7 +862,7 @@ impl<'a> Painter<'a> {
             return;
         }
         let area = self.pixel_rect(rect.x, rect.y, rect.width, rect.height);
-        let room = self.pixels(CLIP_ROOM);
+        let room = self.pixels(paint::CLIP_ROOM);
         let area = self.rect_clip().map_or(area, |clip| {
             if holds(clip, area, room) {
                 area
@@ -902,7 +897,7 @@ impl<'a> Painter<'a> {
             .ok_or(RasterError::UnknownFont(run.font))?;
         let scale = self.pixels(run.size) / f64::from(metrics.units_per_em);
         let level = self.canvas.context.render_settings().level;
-        let room = self.pixels(CLIP_ROOM);
+        let room = self.pixels(paint::CLIP_ROOM);
         let mut held = run.filled;
         if run.filled {
             self.canvas.context.set_fill_rule(Fill::NonZero);
@@ -1136,14 +1131,15 @@ impl PageSink for Painter<'_> {
         Ok(())
     }
 
-    /// A clip that is an axis-aligned rectangle in pixels cuts the items that it holds; any
-    /// other clip is a mask.
+    /// A clip that is a rectangle ([`paint::GroupClip::rectangle`]) cuts the items that it
+    /// holds; any other clip is a mask.
     fn clip_start(&mut self, clip: &paint::GroupClip) -> Result<(), RasterError> {
-        let path = page_path(&clip.commands, |length| self.pixels(length));
-        if let Some(rect) = rect_clip::axis_rect(&path) {
+        if let Some((start, end)) = clip.rectangle() {
+            let rect = self.pixel_rect(start.x, start.y, end.x - start.x, end.y - start.y);
             self.clips.push(AppliedClip::Rect(rect));
             return Ok(());
         }
+        let path = page_path(&clip.commands, |length| self.pixels(length));
         // The canvas puts the clip on the context without the transform that a glyph run
         // leaves at its last glyph's; the path is in pixels already.
         self.canvas.context.set_fill_rule(fill_rule(clip.fill_rule));
