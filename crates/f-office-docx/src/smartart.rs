@@ -196,26 +196,15 @@ fn shape(reader: &mut PartReader, sp: NodeId, context: &Context, parts: &mut Par
         .unwrap_or(shape_box);
     // The text takes the font that the style refers to, and the text color of the shape's
     // style label, or else the color that the style refers to.
-    let font_ref = style.and_then(|s| doc.child(s, A, "fontRef"));
     let label_color = doc
         .attribute(sp, None, "modelId")
         .and_then(|id| context.text_colors.get(id))
         .copied();
-    let base = Base {
-        font: match font_ref.and_then(|f| doc.attribute(f, None, "idx")) {
-            Some("major") => FontRef::MajorLatin,
-            _ => FontRef::MinorLatin,
-        },
-        color: label_color.or_else(|| font_ref.and_then(|f| color_of(reader, f, theme))),
-        scale: autofit_scale(reader, text),
-    };
+    let base =
+        Base::of_style(reader, (style, text), theme, DRAWING_FONT_SIZE).with_color(label_color);
     let body = doc.child(text, A, "bodyPr");
     let anchor = TextAnchor::of(body.and_then(|b| doc.attribute(b, None, "anchor")));
-    let blocks = doc
-        .child_elements(text)
-        .filter(|p| doc.is(*p, A, "p"))
-        .map(|p| Block::Paragraph(paragraph(reader, p, &base, theme)))
-        .collect();
+    let blocks = text_blocks(reader, text, &base, theme);
     parts.push((
         text_box.left,
         text_box.top,
@@ -232,11 +221,82 @@ fn shape(reader: &mut PartReader, sp: NodeId, context: &Context, parts: &mut Par
 }
 
 /// What the text of a shape takes from its style and its body.
-struct Base {
+pub(crate) struct Base {
     font: FontRef,
     color: Option<Color>,
     /// The share of the font size that autofit leaves, in 100,000ths.
     scale: i64,
+    /// The body's list style (`a:lstStyle`), whose levels give the runs of their paragraphs
+    /// what the runs leave out.
+    list_style: Option<NodeId>,
+    /// The size of a run that neither it nor its level gives one, in points.
+    size: i64,
+}
+
+impl Base {
+    /// What the text body `text` of a shape whose style is `style` takes: the font that the
+    /// style refers to (`a:fontRef`), the minor font without one, and the color that it refers
+    /// to; the autofit scale and the list style of the body; and `size`, in points, for a run
+    /// that neither it nor its level sizes.
+    pub(crate) fn of_style(
+        reader: &mut PartReader,
+        (style, text): (Option<NodeId>, NodeId),
+        theme: &ShapeTheme,
+        size: i64,
+    ) -> Self {
+        let doc = reader.doc;
+        let font_ref = style.and_then(|s| doc.child(s, A, "fontRef"));
+        Self {
+            font: match font_ref.and_then(|f| doc.attribute(f, None, "idx")) {
+                Some("major") => FontRef::MajorLatin,
+                _ => FontRef::MinorLatin,
+            },
+            color: font_ref.and_then(|f| color_of(reader, f, theme)),
+            scale: autofit_scale(reader, text),
+            list_style: doc.child(text, A, "lstStyle"),
+            size,
+        }
+    }
+
+    /// The base with the text color `color` in place of the style's, when it is given.
+    fn with_color(self, color: Option<Color>) -> Self {
+        Self {
+            color: color.or(self.color),
+            ..self
+        }
+    }
+
+    /// The default run properties (`a:defRPr`) of the level of the list style that the
+    /// paragraph properties `ppr` name (`lvl`, the first level without it).
+    fn level_run(&self, doc: &Document, ppr: Option<NodeId>) -> Option<NodeId> {
+        let level = ppr
+            .and_then(|n| doc.attribute(n, None, "lvl"))
+            .and_then(|lvl| lvl.parse::<u8>().ok())
+            .filter(|lvl| *lvl < LIST_LEVELS)
+            .unwrap_or(0);
+        let name = format!("lvl{}pPr", level + 1);
+        self.list_style
+            .and_then(|list| doc.child(list, A, &name))
+            .and_then(|level| doc.child(level, A, "defRPr"))
+    }
+}
+
+/// The levels of a DrawingML list style (`a:lvl1pPr` to `a:lvl9pPr`).
+const LIST_LEVELS: u8 = 9;
+
+/// The paragraphs (`a:p`) of the DrawingML text body `text`, each as a paragraph that sets
+/// everything it needs, with what `base` gives where its runs give nothing.
+pub(crate) fn text_blocks(
+    reader: &mut PartReader,
+    text: NodeId,
+    base: &Base,
+    theme: &ShapeTheme,
+) -> Vec<Block> {
+    let doc = reader.doc;
+    doc.child_elements(text)
+        .filter(|p| doc.is(*p, A, "p"))
+        .map(|p| Block::Paragraph(paragraph(reader, p, base, theme)))
+        .collect()
 }
 
 /// The share of the font size that `a:normAutofit fontScale` leaves, in 100,000ths: all of it
@@ -284,16 +344,17 @@ fn paragraph(reader: &mut PartReader, p: NodeId, base: &Base, theme: &ShapeTheme
     let alignment = ppr
         .and_then(|n| reader.enumeration_in(n, (None, "algn"), TEXT_ALIGN))
         .unwrap_or(Alignment::Start);
+    let level = base.level_run(doc, ppr);
     let mut runs: Vec<Run> = Vec::new();
     for child in doc.child_elements(p) {
         if doc.is(child, A, "r") || doc.is(child, A, "fld") {
-            let props = run_props(reader, doc.child(child, A, "rPr"), base, theme);
+            let props = run_props(reader, (doc.child(child, A, "rPr"), level), base, theme);
             let text = doc
                 .child(child, A, "t")
                 .map_or_default(|t| doc.text_content(t));
             runs.push(Run::new(props, vec![Content::Text(text)]));
         } else if doc.is(child, A, "br") {
-            let props = run_props(reader, doc.child(child, A, "rPr"), base, theme);
+            let props = run_props(reader, (doc.child(child, A, "rPr"), level), base, theme);
             runs.push(Run::new(props, vec![Content::LineBreak]));
         }
     }
@@ -316,7 +377,7 @@ fn paragraph(reader: &mut PartReader, p: NodeId, base: &Base, theme: &ShapeTheme
         );
         runs.insert(0, label);
     }
-    let mark = run_props(reader, doc.child(p, A, "endParaRPr"), base, theme);
+    let mark = run_props(reader, (doc.child(p, A, "endParaRPr"), level), base, theme);
     // Spacing given as a share of a line counts in lines of the paragraph's size, the size at
     // which its first run draws.
     let size = runs.first().map_or(&mark, |r| &r.props).drawn_half_points();
@@ -379,38 +440,51 @@ fn paragraph(reader: &mut PartReader, p: NodeId, base: &Base, theme: &ShapeTheme
     }
 }
 
-/// The run properties of a DrawingML run (`a:rPr`), with the size, font and color that the
-/// shape gives where the run gives none, and the smallest kerned size of its `kern`.
+/// The run properties of a DrawingML run (`a:rPr`), with what the default run properties of
+/// its paragraph's level in the list style (`level`) give where the run gives nothing, and the
+/// size, font and color of the shape where neither gives them; and the smallest kerned size of
+/// its `kern`.
 fn run_props(
     reader: &mut PartReader,
-    rpr: Option<NodeId>,
+    (rpr, level): (Option<NodeId>, Option<NodeId>),
     base: &Base,
     theme: &ShapeTheme,
 ) -> RunProps {
     let doc = reader.doc;
-    let attribute = |name: &str| rpr.and_then(|n| doc.attribute(n, None, name));
-    // `sz` counts in hundredths of a point, 18 pt by default. Its reader keeps it within 32
-    // bits, and the autofit scale's within the 32 bits of `xsd:int`, so their product fits in
-    // an `i64`. The size in half points then follows the rule of `w:sz`: above the largest
+    // The first of the run's and the level's properties that holds the attribute or the child.
+    let with_attribute = |name: &str| {
+        [rpr, level]
+            .into_iter()
+            .flatten()
+            .find(|n| doc.attribute(*n, None, name).is_some())
+    };
+    let with_child = |name: &str| {
+        [rpr, level]
+            .into_iter()
+            .flatten()
+            .find_map(|n| doc.child(n, A, name))
+    };
+    let attribute = |name: &str| with_attribute(name).and_then(|n| doc.attribute(n, None, name));
+    // `sz` counts in hundredths of a point, `base.size` by default. Its reader keeps it within
+    // 32 bits, and the autofit scale's within the 32 bits of `xsd:int`, so their product fits
+    // in an `i64`. The size in half points then follows the rule of `w:sz`: above the largest
     // size it reads as the limit, with a warning, and a size of 0 or below stays.
-    let hundredths = rpr
+    let hundredths = with_attribute("sz")
         .and_then(|n| reader.or_missing_in(n, (None, "sz"), f_office_drawingml::integer))
-        .unwrap_or(DRAWING_FONT_SIZE * PERCENT);
+        .unwrap_or(base.size * PERCENT);
     let size = reader.bounded_font_size(
         hundredths * base.scale / DRAWING_WHOLE / (PERCENT / HALF_POINTS_PER_POINT),
     );
     // A run without a `kern` that reads keeps the `w:kern` that the layout gives it from the
     // styles part.
-    let kern = rpr
+    let kern = with_attribute("kern")
         .and_then(|n| reader.kerned_size(n))
         .map(KernedSize::half_points);
     let on = |name: &str| attribute(name).is_some_and(f_office_drawingml::boolean);
-    let font = rpr
-        .and_then(|n| doc.child(n, A, "latin"))
+    let font = with_child("latin")
         .and_then(|l| doc.attribute(l, None, "typeface"))
         .map_or(base.font.clone(), FontRef::of_typeface);
-    let color = rpr
-        .and_then(|n| doc.child(n, A, "solidFill"))
+    let color = with_child("solidFill")
         .and_then(|fill| color_of(reader, fill, theme))
         .or(base.color);
     RunProps {

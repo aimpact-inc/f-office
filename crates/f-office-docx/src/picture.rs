@@ -988,17 +988,22 @@ fn stretched(
 pub fn attach_images(blocks: &mut [Block], mut find: impl FnMut(&str) -> Option<Image>) {
     visit_drawings(blocks, &mut |drawing| match drawing {
         DrawingMut::Object { picture, room } => {
-            picture.image = find(&picture.embed);
-            picture.svg_image = picture.svg_embed.as_deref().and_then(&mut find);
+            attach_image(picture, &mut find);
             natural::scale_to_image(picture, room);
         }
         DrawingMut::Floating(floating) => {
             if let Some(picture) = floating.picture.as_mut() {
-                picture.image = find(&picture.embed);
-                picture.svg_image = picture.svg_embed.as_deref().and_then(&mut find);
+                attach_image(picture, &mut find);
             }
         }
     });
+}
+
+/// Gives `picture` the image that its relationship ID names, and the SVG image that its SVG
+/// relationship ID names, from `find`.
+pub(crate) fn attach_image(picture: &mut Picture, find: &mut impl FnMut(&str) -> Option<Image>) {
+    picture.image = find(&picture.embed);
+    picture.svg_image = picture.svg_embed.as_deref().and_then(&mut *find);
 }
 
 /// Reads `<asvg:svgBlip r:embed="..."/>` from `a:blip/a:extLst/a:ext`, when present.

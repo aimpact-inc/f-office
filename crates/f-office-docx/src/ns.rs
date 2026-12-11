@@ -65,6 +65,10 @@ pub const C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
 /// (`c:ext`).
 pub const C15: &str = "http://schemas.microsoft.com/office/drawing/2012/chart";
 
+/// The shapes over a chart (`cdr:relSizeAnchor` and `cdr:absSizeAnchor` of the drawing part
+/// that a chart part names in `c:userShapes`).
+pub const CDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/chartDrawing";
+
 /// The charts of Office 2016 and later (`cx:chart`), such as a waterfall chart, which F-Office
 /// does not read.
 pub const CX: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
@@ -106,10 +110,7 @@ pub const W_STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
 pub const STRICT_ALIASES: &[(&str, &str)] = &[
     ("http://purl.oclc.org/ooxml/drawingml/diagram", DGM),
     ("http://purl.oclc.org/ooxml/drawingml/chart", C),
-    (
-        "http://purl.oclc.org/ooxml/drawingml/chartDrawing",
-        "http://schemas.openxmlformats.org/drawingml/2006/chartDrawing",
-    ),
+    ("http://purl.oclc.org/ooxml/drawingml/chartDrawing", CDR),
     (
         "http://purl.oclc.org/ooxml/drawingml/lockedCanvas",
         "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas",

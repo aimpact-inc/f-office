@@ -29,6 +29,7 @@ use crate::params::{
 use crate::props::FontRef;
 use crate::reader::settings::PlotRules;
 use crate::reader::{PartReader, picture_fill_warning};
+use crate::smartart::Parts;
 use crate::warnings::{ChartReason, DrawingMlFeature, DrawingMlWarning};
 
 /// Multi-level category labels from `<c:multiLvlStrRef>` when a chart has 2 or more levels.
@@ -131,6 +132,9 @@ pub struct Chart {
     pub id: String,
     /// The clustered column chart of the part.
     pub columns: Option<Box<Columns>>,
+    /// The shapes over the chart (`c:userShapes`), each with its offset from the top left
+    /// corner of the chart's frame, in the order that they are drawn after the chart.
+    pub shapes: Parts,
 }
 
 /// A clustered column chart (`c:barChart` with `c:barDir val="col"`) with both axes shown, or
@@ -3500,13 +3504,15 @@ pub fn reference(doc: &Document, graphic_data: NodeId) -> Option<Chart> {
     Some(Chart {
         id: doc.attribute(chart, Some(R), "id")?.to_owned(),
         columns: None,
+        shapes: Vec::new(),
     })
 }
 
-/// Gives each chart of the blocks, also inside tables, text boxes and groups, its part, from
-/// `find`, which reads the chart part that a relationship ID names. A chart that F-Office does
-/// not draw keeps no columns.
-pub fn attach_charts(blocks: &mut [Block], find: &mut dyn FnMut(&str) -> Option<Part>) {
+/// Gives each chart of the blocks, also inside tables, text boxes and groups, its part and the
+/// shapes over it, from `find`, which reads the chart part that a relationship ID names for a
+/// frame of a width and a height. A chart that F-Office does not draw keeps no columns, and
+/// keeps the shapes over it.
+pub fn attach_charts(blocks: &mut [Block], find: &mut dyn FnMut(&str, (Length, Length)) -> Found) {
     visit_drawings(blocks, &mut |drawing| {
         if let DrawingMut::Floating(floating) = drawing {
             attach(floating, find);
@@ -3514,16 +3520,29 @@ pub fn attach_charts(blocks: &mut [Block], find: &mut dyn FnMut(&str) -> Option<
     });
 }
 
-fn attach(floating: &mut Floating, find: &mut dyn FnMut(&str) -> Option<Part>) {
+fn attach(floating: &mut Floating, find: &mut dyn FnMut(&str, (Length, Length)) -> Found) {
+    let frame = (floating.width, floating.height);
     let Some(chart) = floating.chart.as_mut() else {
         return;
     };
-    let Some(columns) = find(&chart.id) else {
+    let found = find(&chart.id, frame);
+    chart.shapes = found.shapes;
+    let Some(columns) = found.part else {
         return;
     };
     // The chart area's fill and line frame the chart.
     floating.look = Some(columns_area(columns.area.clone()));
     chart.columns = Some(Box::new(columns.columns));
+}
+
+/// What a chart part gives the chart of a drawing: the chart when F-Office draws its kind, and
+/// the shapes over the chart.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// The chart, or `None` when F-Office does not draw its kind or the part does not read.
+    pub part: Option<Part>,
+    /// The shapes over the chart, each with its offset from the top left corner of the frame.
+    pub shapes: Parts,
 }
 
 /// A chart part's clustered column chart with the fill and line of its chart area.
@@ -8804,6 +8823,7 @@ mod date_axis;
 mod error_bars;
 mod label_format;
 mod pie;
+pub(crate) mod user_shapes;
 
 pub(crate) use columns_3d::{BarShape, ColumnView, WallLook};
 pub use error_bars::{ErrorBarType, ErrorBarValue, ErrorBars};

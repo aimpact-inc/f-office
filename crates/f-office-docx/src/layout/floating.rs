@@ -1368,8 +1368,26 @@ impl Layout<'_> {
         })
     }
 
-    /// [`Self::draw_sized`] for a drawing that is a part of a drawing group when `in_group`.
+    /// [`Self::draw_sized`] for a drawing that is a part of a drawing group when `in_group`. The
+    /// shapes over a chart lie over the whole chart, at their offsets from the frame's corner,
+    /// in their order, and the box of a text over a chart that does not wrap is as wide as its
+    /// line.
     fn draw_placed(
+        &mut self,
+        (drawing, size): (&Floating, Size),
+        (x, y): (Length, Length),
+        in_group: bool,
+    ) -> Vec<Item> {
+        let mut items = self.draw_own((drawing, size), (x, y), in_group);
+        for &(left, top, ref shape) in drawing.chart.iter().flat_map(|chart| &chart.shapes) {
+            let size = self.fitted(shape, Size::of(shape));
+            items.extend(self.draw_placed((shape, size), (x + left, y + top), true));
+        }
+        items
+    }
+
+    /// The items of [`Self::draw_placed`] without the shapes over a chart.
+    fn draw_own(
         &mut self,
         (drawing, size): (&Floating, Size),
         (x, y): (Length, Length),
@@ -1489,10 +1507,18 @@ impl Layout<'_> {
         let page_height = self.page.unwrap_or(s).height;
         let band = |line: &PlacedLine| (line.top, line.top + line.height);
         let text_bottom = ty + height - bottom;
+        // A box that keeps its text inside it leaves out each line that reaches past its top or
+        // its bottom.
+        let outside = |(top, bottom): (Length, Length)| {
+            drawing.lines_inside && (top < ty || bottom > ty + height)
+        };
         let hidden: Vec<(Length, Length)> = lines
             .iter()
             .map(band)
-            .filter(|&(top, _)| !self.device.draws_box_line((top, text_bottom), page_height))
+            .filter(|&(top, bottom)| {
+                !self.device.draws_box_line((top, text_bottom), page_height)
+                    || outside((top, bottom))
+            })
             .collect();
         let on_hidden = |at: Length| {
             hidden

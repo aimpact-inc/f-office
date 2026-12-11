@@ -88,6 +88,7 @@ use f_office_fonts::{
 };
 use f_office_opc::{Package, Relationship};
 use f_office_paint::{DisplayList, Image, ImageFormat, InkConversion};
+use f_office_units::Length;
 use f_office_xml::Document;
 
 pub use crate::editable_layout::{DirtyPage, EditableLayoutEngine, IncrementalEditUpdate};
@@ -1675,7 +1676,7 @@ fn attach_parts(
         }
     }
     {
-        let mut find = charts(package, part, reading);
+        let mut find = charts(package, part, (&theme.shapes, image_loader), reading);
         for blocks in stories.iter_mut() {
             chart::attach_charts(blocks, &mut find);
         }
@@ -1813,20 +1814,25 @@ fn diagrams<'a>(
     }
 }
 
-/// Reads the chart part that a relationship ID names, when F-Office draws its chart for a
-/// target, as the reading's settings say.
+/// Reads the chart part that a relationship ID names for a frame of a width and a height: the
+/// chart when F-Office draws its kind for a target, as the reading's settings say, and the
+/// shapes over the chart, with their pictures.
 fn charts<'a>(
     package: &'a Package,
     part: (&'a str, &'a [Relationship]),
+    (theme, image_loader): (
+        &'a f_office_drawingml::theme::ShapeTheme,
+        &'a Arc<PackageImageLoader>,
+    ),
     reading: &'a mut Reading<'_>,
-) -> impl FnMut(&str) -> Option<chart::Part> + 'a {
+) -> impl FnMut(&str, (Length, Length)) -> chart::Found + 'a {
     let rules = reading.settings.plot_rules();
-    move |id| match related_xml(package, part, id, reading.warnings) {
+    move |id, frame| match related_xml(package, part, id, reading.warnings) {
         Ok((name, doc, root)) => {
             let chart = parts::read_with(&doc, (&name, root), reading, |reader, space| {
                 chart::read(reader, space, rules)
             });
-            chart
+            let part = chart
                 .inspect_err(|&reason| {
                     reading.warnings.push(warnings::skipped(
                         Drawing::Chart,
@@ -1834,15 +1840,71 @@ fn charts<'a>(
                         Reason::Chart(reason),
                     ));
                 })
-                .ok()
+                .ok();
+            let shapes =
+                chart::user_shapes::drawing_id(&doc, root).map_or_else(Vec::new, |drawing| {
+                    chart_shapes(
+                        package,
+                        image_loader,
+                        (&name, drawing),
+                        (frame, theme),
+                        reading,
+                    )
+                });
+            chart::Found { part, shapes }
         }
         Err((name, reason)) => {
             reading
                 .warnings
                 .push(warnings::skipped(Drawing::Chart, &name, reason));
-            None
+            chart::Found::default()
         }
     }
+}
+
+/// The shapes over the chart of the chart part `chart`, from the drawing part that its
+/// relationship ID `drawing` names, in a frame of `frame`, with the pictures that the drawing
+/// part's relationships name. A drawing part that does not read gives none, with a warning.
+fn chart_shapes(
+    package: &Package,
+    image_loader: &Arc<PackageImageLoader>,
+    (chart, drawing): (&str, &str),
+    (frame, theme): ((Length, Length), &f_office_drawingml::theme::ShapeTheme),
+    reading: &mut Reading<'_>,
+) -> smartart::Parts {
+    let Ok(relationships) = parts::relationships(package, chart, reading.warnings) else {
+        return Vec::new();
+    };
+    let (name, doc, root) =
+        match related_xml(package, (chart, relationships), drawing, reading.warnings) {
+            Ok(found) => found,
+            Err((name, reason)) => {
+                reading
+                    .warnings
+                    .push(warnings::skipped(Drawing::Shape, &name, reason));
+                return Vec::new();
+            }
+        };
+    let mut shapes = parts::read_with(&doc, (&name, root), reading, |reader, root| {
+        chart::user_shapes::read(reader, root, frame, theme)
+    });
+    let Ok(relationships) = parts::relationships(package, &name, reading.warnings) else {
+        return shapes;
+    };
+    let inks = reading.settings.ink_conversion();
+    let mut find = images(
+        package,
+        image_loader,
+        (&name, relationships),
+        inks,
+        reading.warnings,
+    );
+    for (_, _, shape) in &mut shapes {
+        if let Some(picture) = shape.picture.as_mut() {
+            picture::attach_image(picture, &mut find);
+        }
+    }
+    shapes
 }
 
 /// The XML part that a relationship ID of a part names, with its name and its root element;

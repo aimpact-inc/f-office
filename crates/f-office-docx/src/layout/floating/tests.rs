@@ -867,6 +867,7 @@ fn chart_without_series() -> Chart {
                 overlay: false,
             }),
         ))),
+        shapes: Vec::new(),
     }
 }
 

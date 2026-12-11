@@ -3761,12 +3761,20 @@ pub const WRAP_POLYGON_WHOLE: i64 = 21_600;
 
 /// The font size of a DrawingML run of a SmartArt drawing when `sz` gives none. ECMA-376 takes
 /// it from `a:defRPr`, and [MS-OI29500] says that Office uses 1800 hundredths of a point when
-/// nothing gives it (Part 1, 21.1.2.3.9, e). F-Office reads no `a:lstStyle` of a SmartArt
-/// drawing, so a run without `sz` takes this size.
+/// nothing gives it (Part 1, 21.1.2.3.9, e). A run without `sz` takes the size of its
+/// paragraph's level in the body's list style (`a:lstStyle`), and this size without one.
 ///
 /// - unit: pt
 /// - status: specified
 pub const DRAWING_FONT_SIZE: i64 = 18;
+
+/// The font size of a DrawingML run of a shape over a chart (`c:userShapes`) when neither its
+/// `sz` nor its paragraph's level in the body's list style gives one. Word draws such a run at
+/// 11 pt, whatever size the document's defaults and the chart's own text give.
+///
+/// - unit: pt
+/// - status: measured
+pub const CHART_SHAPE_FONT_SIZE: i64 = 11;
 
 /// The line of a DrawingML paragraph whose spacing is a share of a line: 1.2 times the font
 /// size. No specification gives the factor: ECMA-376 makes `a:spcPct` a share of the largest

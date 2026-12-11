@@ -1157,6 +1157,7 @@ fn gives_a_chart_in_a_text_box_its_part() {
         chart: Some(super::Chart {
             id: "rId8".to_owned(),
             columns: None,
+            shapes: Vec::new(),
         }),
         ..Floating::default()
     };
@@ -1167,7 +1168,10 @@ fn gives_a_chart_in_a_text_box_its_part() {
         ..Floating::default()
     };
     let mut blocks = vec![paragraph(Content::Floating(Box::new(text_box)))];
-    super::attach_charts(&mut blocks, &mut |id| (id == "rId8").then(|| found.clone()));
+    super::attach_charts(&mut blocks, &mut |id, _| super::Found {
+        part: (id == "rId8").then(|| found.clone()),
+        shapes: Vec::new(),
+    });
     let Block::Paragraph(outer) = &blocks[0] else {
         panic!("no paragraph");
     };

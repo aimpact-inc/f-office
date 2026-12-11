@@ -222,6 +222,13 @@ const TEXT_WRAPPING: &Values<BodyWrap> = &Values::new(&[
     own("none", BodyWrap::Unbroken),
 ]);
 
+/// Whether the text body whose properties are `body` (`a:bodyPr`) ends its lines only at its own
+/// breaks (`wrap="none"`).
+pub(crate) fn unbroken(reader: &mut PartReader, body: Option<NodeId>) -> bool {
+    body.and_then(|body| reader.enumeration_in(body, (None, "wrap"), TEXT_WRAPPING))
+        == Some(BodyWrap::Unbroken)
+}
+
 /// `ST_AlignH` of a floating drawing's alignment across (`wp:align` in `wp:positionH`):
 /// `inside` is drawn at the left and `outside` at the right, on every page.
 const ALIGN_H: &Values<Align> = &Values::new(&[
@@ -271,6 +278,10 @@ pub struct Floating {
     /// Whether the shape is as wide as its text's widest line, whatever width it gives: its
     /// text body does not wrap (`wrap="none"`).
     pub fits_width: bool,
+    /// Whether the box draws only the lines of its text that lie wholly inside it, from its top
+    /// to its bottom: the text of a shape over a chart whose body clips its text
+    /// (`vertOverflow="clip"`).
+    pub lines_inside: bool,
     /// How the text of its text box turns on the page.
     pub text_turn: TextTurn,
     /// The width as a share of an area of the page (`wp14:sizeRelH`), in thousandths of a
@@ -411,6 +422,7 @@ impl Floating {
             preset_rect: None,
             fits_text: false,
             fits_width: false,
+            lines_inside: false,
             text_turn: TextTurn::Upright,
             relative_width: None,
             relative_height: None,
@@ -1222,9 +1234,7 @@ fn read_shape_with_isometry(
     floating.insets = body_insets(reader, body, crate::params::TEXT_BOX_INSETS);
     floating.inset_edge = InsetEdge::Inside;
     floating.preset_rect = props.and_then(|props| text_rect(doc, props));
-    floating.fits_width = body
-        .and_then(|body| reader.enumeration_in(body, (None, "wrap"), TEXT_WRAPPING))
-        == Some(BodyWrap::Unbroken);
+    floating.fits_width = unbroken(reader, body);
     // The text lies at the top, in the middle or at the bottom of the box.
     floating.anchor = TextAnchor::of(body.and_then(|n| doc.attribute(n, None, "anchor")));
     floating.room = Room::TextBox;
