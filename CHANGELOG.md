@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- **The first glyph of an equation after text on Word for Windows (`f-office-docx`)**: The first glyph of an inline equation that follows text on its line now goes to the device dot nearest to its exact place, and the glyphs after it count from it, as Word for Windows draws them. Before, it stepped from the text before it and often lay one dot off.
+
 ## [0.9.0] - 2026-12-12
 
 ### Added
