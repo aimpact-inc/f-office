@@ -569,7 +569,13 @@ impl Layout<'_> {
         let mut columns = Vec::new();
         for category in 0..i64::try_from(chart.categories).ok()? {
             for (index, series) in (0_i64..).zip(chart.bar_series()) {
-                fronts.push_column(&mut columns, series, (category, index), &spans, theme)?;
+                fronts.push_column(
+                    &mut columns,
+                    series,
+                    (category, index),
+                    &spans,
+                    (theme, &self.context.quirks),
+                )?;
             }
         }
         Some(columns)
@@ -647,7 +653,7 @@ impl ColumnFronts<'_> {
         series: &Series,
         (category, index): (i64, i64),
         spans: &BarSpans,
-        theme: &ShapeTheme,
+        looks: (&ShapeTheme, &crate::quirks::Quirks),
     ) -> Option<()> {
         let at = usize::try_from(category).ok()?;
         let Some(value) = series.values.get(at).copied().flatten() else {
@@ -656,12 +662,14 @@ impl ColumnFronts<'_> {
         if value.digits < 0 {
             return None;
         }
-        let Some(paint) = bar_paint(&series.fill, category, theme) else {
+        let Some(paint) = bar_paint(&series.fill, category, looks) else {
             return Some(());
         };
         let super::BarPaint::Color(fill) = paint else {
             return None;
         };
+        // The picture of a 3-D chart mixes a translucent paint with white itself.
+        let fill = fill.over_white();
         let (from, to) = spans.endpoints((index, category), (ZERO, value))?;
         if from >= self.axis.high && value.digits > 0 {
             return Some(());

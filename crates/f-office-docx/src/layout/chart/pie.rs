@@ -5,7 +5,7 @@
 //! legend stand as a column chart's; the legend names the points. A 3-D pie is one picture of
 //! its plot area ([`PiePicture`]).
 
-use f_office_drawingml::color::{DrawColor, SchemeColors, on_white};
+use f_office_drawingml::color::{DrawColor, SchemeColors};
 use f_office_drawingml::custom::circle_arc;
 use f_office_drawingml::gradient::LinearGradient;
 use f_office_effects::{
@@ -37,7 +37,7 @@ use crate::chart::{
 };
 use crate::configuration::NumberSeparators;
 use crate::layout::Layout;
-use crate::layout::decisions::{self, SliceStroke};
+use crate::layout::decisions::{self, SliceStroke, SolidPaint};
 use crate::layout::shadow::ChartShadow;
 use crate::params::{
     CHART_LEADER_BEND, CHART_LEADER_COLOR, CHART_LEADER_LEAST_GAPS, CHART_LEADER_SIDE_GAP,
@@ -55,7 +55,7 @@ type SliceLooks<'a> = (&'a [SliceFill], &'a [Option<SliceOutline>]);
 /// Resolved paint for one pie slice before emitting vector paths or a 3-D effect scene.
 #[derive(Clone, Copy)]
 pub(super) enum SlicePaint<'a> {
-    Solid(Rgb),
+    Solid(SolidPaint),
     Gradient(&'a LinearGradient),
 }
 
@@ -317,30 +317,34 @@ impl Layout<'_> {
         (title.is_some() && legend.is_some(), items)
     }
 
-    /// Resolves `fills` into solid colors on white or linear gradient references, or `None` when
-    /// any solid color does not resolve.
+    /// Resolves `fills` into solid paints ([`decisions::translucent_paint`]) or linear gradient
+    /// references, or `None` when any solid color does not resolve.
     fn slice_paints<'a>(&self, fills: &'a [SliceFill]) -> Option<Vec<SlicePaint<'a>>> {
         let theme = &self.shaper.theme().shapes;
         fills
             .iter()
             .map(|fill| match fill {
                 SliceFill::Color(color) => {
-                    let (rgb, alpha) = color.resolve(&theme.colors)?;
-                    Some(SlicePaint::Solid(on_white(rgb, alpha)))
+                    let color = color.resolve(&theme.colors)?;
+                    Some(SlicePaint::Solid(decisions::translucent_paint(
+                        &self.context.quirks,
+                        color,
+                    )))
                 }
                 SliceFill::Gradient(gradient) => Some(SlicePaint::Gradient(gradient)),
             })
             .collect()
     }
 
-    /// The colors of the fills `fills` on white, or `None` when one does not resolve.
-    fn slice_colors(&self, fills: &[DrawColor]) -> Option<Vec<Rgb>> {
+    /// The paints of the fills `fills` ([`decisions::translucent_paint`]), or `None` when one
+    /// does not resolve.
+    fn slice_colors(&self, fills: &[DrawColor]) -> Option<Vec<SolidPaint>> {
         let theme = &self.shaper.theme().shapes;
         fills
             .iter()
             .map(|fill| {
-                let (rgb, alpha) = fill.resolve(&theme.colors)?;
-                Some(on_white(rgb, alpha))
+                let color = fill.resolve(&theme.colors)?;
+                Some(decisions::translucent_paint(&self.context.quirks, color))
             })
             .collect()
     }
@@ -463,7 +467,7 @@ impl Layout<'_> {
                 (place, width),
                 (lines, &spans, insets),
             ));
-            label.push(&mut items, place, &self.shaper.theme().shapes)?;
+            label.push(&mut items, place, self.label_looks())?;
         }
         Some(items)
     }
@@ -503,13 +507,16 @@ impl Layout<'_> {
     /// properties, or [`CHART_LEADER_WIDTH`] in [`CHART_LEADER_COLOR`] when they write none,
     /// with flat ends and round bends, in their preset dash; none for a line without a fill.
     fn leader_items(&self, lines: &LeaderLines, points: &[Point]) -> Option<Vec<Item>> {
-        let (color, width) = match &lines.look {
-            None => (CHART_LEADER_COLOR, CHART_LEADER_WIDTH),
+        let (paint, width) = match &lines.look {
+            None => (SolidPaint::opaque(CHART_LEADER_COLOR), CHART_LEADER_WIDTH),
             Some(look) => {
                 let Some((rgb, alpha, width)) = look.line(&self.shaper.theme().shapes) else {
                     return Some(Vec::new());
                 };
-                (on_white(rgb, alpha), width)
+                (
+                    decisions::translucent_paint(&self.context.quirks, (rgb, alpha)),
+                    width,
+                )
             }
         };
         let half = width.div_toward_zero(2);
@@ -530,7 +537,7 @@ impl Layout<'_> {
                 )?
             }
         };
-        Some(vec![path(commands, color)])
+        Some(vec![paint.layered_item(path(commands, paint.color))])
     }
 }
 
@@ -1244,7 +1251,7 @@ pub(super) fn pie_slices(
         commands.extend(curves);
         commands.push(PathCommand::Close);
         let fill_item = match paint {
-            SlicePaint::Solid(color) => path(commands, color),
+            SlicePaint::Solid(paint) => paint.layered_item(path(commands, paint.color)),
             SlicePaint::Gradient(gradient) => {
                 let bounds = slice_bounds(apex, radius, (start, swing))?;
                 Item::Gradient(gradient.fill_path(commands, FillRule::NonZero, bounds, scheme)?)
@@ -1253,12 +1260,12 @@ pub(super) fn pie_slices(
         let mut items = vec![fill_item];
         // Each slice's outline follows its fill, before the next slice.
         // quirk: ChartSliceOutline::RoundJoins (src/quirks.rs)
-        if let Some(&SliceStroke::Round { color, width }) = strokes.get(index) {
+        if let Some(&SliceStroke::Round { paint, width }) = strokes.get(index) {
             let half = width.div_toward_zero(2);
-            items.push(path(
+            items.push(paint.layered_item(path(
                 round_slice_outline((apex, radius), (start, swing), half)?,
-                color,
-            ));
+                paint.color,
+            )));
         }
         slices.push((index, items));
     }
@@ -1301,27 +1308,21 @@ fn round_slice_outline(
 }
 
 /// The annular slices of one ring of a doughnut around `center` between `inner` and `outer`
-/// radii, whose starts and swings are `angles`, in `colors`, each with the index of its point;
+/// radii, whose starts and swings are `angles`, in `paints`, each with the index of its point;
 /// a slice of no swing has none. When `inner` is zero, each slice is drawn as a solid wedge
 /// from `center`.
 fn doughnut_slices(
     (center, inner, outer): (Point, Length, Length),
     angles: &[(i64, i64)],
-    colors: &[Rgb],
+    paints: &[SolidPaint],
 ) -> Option<Vec<(usize, Vec<Item>)>> {
     let mut slices = Vec::with_capacity(angles.len());
-    for (index, (&(start, swing), &color)) in angles.iter().zip(colors).enumerate() {
+    for (index, (&(start, swing), &paint)) in angles.iter().zip(paints).enumerate() {
         if swing == 0 {
             continue;
         }
-        slices.push((
-            index,
-            vec![annular_wedge(
-                (center, inner, outer),
-                (start, swing),
-                color,
-            )?],
-        ));
+        let wedge = annular_wedge((center, inner, outer), (start, swing), paint.color)?;
+        slices.push((index, vec![paint.layered_item(wedge)]));
     }
     Some(slices)
 }
@@ -1431,15 +1432,22 @@ impl PiePicture {
             .zip(explosions)
             .filter(|((((_, swing), _), _), _)| *swing != 0)
             .map(|(((&(start, swing), &paint), &stroke), &explosion)| {
+                // The picture of a 3-D pie mixes a translucent paint with white itself.
                 let outline = match stroke {
-                    SliceStroke::Round { color, width } => Some((
-                        PixelLength::ratio(width.units(), Length::UNITS_PER_POINT)?,
-                        [color.r, color.g, color.b],
-                    )),
+                    SliceStroke::Round { paint, width } => {
+                        let color = paint.over_white();
+                        Some((
+                            PixelLength::ratio(width.units(), Length::UNITS_PER_POINT)?,
+                            [color.r, color.g, color.b],
+                        ))
+                    }
                     SliceStroke::None | SliceStroke::LeftOut => None,
                 };
                 let (color, gradient) = match paint {
-                    SlicePaint::Solid(c) => ([c.r, c.g, c.b], None),
+                    SlicePaint::Solid(paint) => {
+                        let c = paint.over_white();
+                        ([c.r, c.g, c.b], None)
+                    }
                     SlicePaint::Gradient(g) => {
                         let (fallback, grad) = pie_3d_gradient(g, (start, swing), scheme)?;
                         (fallback, Some(grad))

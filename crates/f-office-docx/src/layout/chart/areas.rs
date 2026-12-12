@@ -10,9 +10,15 @@ use f_office_units::{Edges, Length};
 use super::bars::stacked_line_values;
 use super::labels::{LabelPoint, category_name_at, centered_label_place, resolve_point_label};
 use super::legend::KeyFill;
-use super::{BarDirection, BarPaint, ValueAxis, bar_paint, on_white, pattern_item};
+use super::{BarDirection, BarPaint, ValueAxis, bar_paint, pattern_item};
 use crate::chart::{BarStacking, Columns, Decimal, SeriesFill, SeriesLabels};
 use crate::layout::Layout;
+use crate::layout::decisions;
+use crate::quirks::Quirks;
+
+/// The theme that a chart's colors resolve against and the quirks that say how the target
+/// paints a translucent one ([`decisions::translucent_paint`]).
+type Looks<'a> = (&'a ShapeTheme, &'a Quirks);
 
 /// Horizontal position of category `index` of `count` across `plot`: at tick edges
 /// (`index * span / (count - 1)`) when `mid_cat` is true, or at category band centers
@@ -85,18 +91,19 @@ fn paint_area_fill(
     vertices: &[Point],
     commands: &[PathCommand],
     fill: &SeriesFill,
-    theme: &ShapeTheme,
+    looks: Looks<'_>,
     items: &mut Vec<Item>,
 ) {
-    let Some(paint) = bar_paint(fill, 0, theme) else {
+    let (theme, _) = looks;
+    let Some(paint) = bar_paint(fill, 0, looks) else {
         return;
     };
     match paint {
-        BarPaint::Color(color) => items.push(Item::Path(PathItem {
+        BarPaint::Color(paint) => items.push(paint.layered_item(Item::Path(PathItem {
             commands: commands.to_vec(),
-            color,
+            color: paint.color,
             fill_rule: FillRule::NonZero,
-        })),
+        }))),
         BarPaint::Gradient(gradient) => {
             if let Some(bounds) = vertices_bounds(vertices)
                 && let Some(mut grad) = gradient.item(
@@ -128,23 +135,25 @@ fn paint_area_fill(
 fn paint_area_outline(
     vertices: &[Point],
     outline: Option<&ShapeLook>,
-    theme: &ShapeTheme,
+    looks: Looks<'_>,
     items: &mut Vec<Item>,
 ) {
+    let (theme, quirks) = looks;
     let Some((rgb, opacity, width)) = outline.and_then(|look| look.line(theme)) else {
         return;
     };
+    let paint = decisions::translucent_paint(quirks, (rgb, opacity));
     let half = width.div_toward_zero(2);
     if half <= Length::ZERO {
         return;
     }
     let stroke_cmds = stroke::round_outline(vertices, half);
     if !stroke_cmds.is_empty() {
-        items.push(Item::Path(PathItem {
+        items.push(paint.layered_item(Item::Path(PathItem {
             commands: stroke_cmds,
-            color: on_white(rgb, opacity),
+            color: paint.color,
             fill_rule: FillRule::NonZero,
-        }));
+        })));
     }
 }
 
@@ -153,15 +162,15 @@ fn paint_area_polygon(
     vertices: &[Point],
     fill: &SeriesFill,
     outline: Option<&ShapeLook>,
-    theme: &ShapeTheme,
+    looks: Looks<'_>,
     items: &mut Vec<Item>,
 ) {
     let commands = polygon_commands(vertices);
     if commands.is_empty() {
         return;
     }
-    paint_area_fill(vertices, &commands, fill, theme, items);
-    paint_area_outline(vertices, outline, theme, items);
+    paint_area_fill(vertices, &commands, fill, looks, items);
+    paint_area_outline(vertices, outline, looks, items);
 }
 
 impl Layout<'_> {
@@ -235,10 +244,24 @@ impl Layout<'_> {
                     let y = self.place(axis, y_span, val)?;
                     run.push(Point { x, y });
                 } else {
-                    flush_standard_run(&mut run, crossing, &series.fill, outline, theme, items);
+                    flush_standard_run(
+                        &mut run,
+                        crossing,
+                        &series.fill,
+                        outline,
+                        (theme, &self.context.quirks),
+                        items,
+                    );
                 }
             }
-            flush_standard_run(&mut run, crossing, &series.fill, outline, theme, items);
+            flush_standard_run(
+                &mut run,
+                crossing,
+                &series.fill,
+                outline,
+                (theme, &self.context.quirks),
+                items,
+            );
         }
         Some(())
     }
@@ -277,10 +300,22 @@ impl Layout<'_> {
                 ) {
                     run.push((x, y_top, y_bot));
                 } else {
-                    flush_stacked_run(&mut run, &series.fill, outline, theme, items);
+                    flush_stacked_run(
+                        &mut run,
+                        &series.fill,
+                        outline,
+                        (theme, &self.context.quirks),
+                        items,
+                    );
                 }
             }
-            flush_stacked_run(&mut run, &series.fill, outline, theme, items);
+            flush_stacked_run(
+                &mut run,
+                &series.fill,
+                outline,
+                (theme, &self.context.quirks),
+                items,
+            );
             prev_ys = top_ys;
         }
         Some(())
@@ -425,7 +460,7 @@ fn flush_standard_run(
     crossing: Length,
     fill: &SeriesFill,
     outline: Option<&ShapeLook>,
-    theme: &ShapeTheme,
+    looks: Looks<'_>,
     items: &mut Vec<Item>,
 ) {
     if let (Some(first), Some(last)) = (run.first(), run.last())
@@ -441,7 +476,7 @@ fn flush_standard_run(
             x: last.x,
             y: crossing,
         });
-        paint_area_polygon(&vertices, fill, outline, theme, items);
+        paint_area_polygon(&vertices, fill, outline, looks, items);
     }
     run.clear();
 }
@@ -451,7 +486,7 @@ fn flush_stacked_run(
     run: &mut Vec<(Length, Length, Length)>,
     fill: &SeriesFill,
     outline: Option<&ShapeLook>,
-    theme: &ShapeTheme,
+    looks: Looks<'_>,
     items: &mut Vec<Item>,
 ) {
     if run.len() >= 2 {
@@ -462,7 +497,7 @@ fn flush_stacked_run(
         for &(x, _, y_bot) in run.iter().rev() {
             vertices.push(Point { x, y: y_bot });
         }
-        paint_area_polygon(&vertices, fill, outline, theme, items);
+        paint_area_polygon(&vertices, fill, outline, looks, items);
     }
     run.clear();
 }

@@ -1424,6 +1424,11 @@ value = "Tiled"
 [quirks.ChartShadows]
 value = "Picture"
 
+# A color with an opacity below a whole lies over what is under it at that opacity, as one
+# layer of its fill, its line's strokes or its glyphs, and does not hide it.
+[quirks.TranslucentPaint]
+value = "Layered"
+
 # A picture's outer shadow of its size is the shadow of its frame, its box and its line,
 # drawn as a shape's shadow.
 [quirks.PictureShadows]

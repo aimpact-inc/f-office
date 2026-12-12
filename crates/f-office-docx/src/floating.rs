@@ -385,8 +385,10 @@ pub struct TextPath {
     pub string: String,
     /// The family of the face.
     pub face: f_office_fonts::FamilyName,
-    /// The fill of the letters, its color already mixed with white by its opacity.
+    /// The color of the letters' fill.
     pub color: f_office_paint::Rgb,
+    /// The opacity of the letters' fill, in Word's steps of it.
+    pub opacity: f_office_paint::Opacity,
     /// How far the line is turned clockwise about the center of the box, in DrawingML's unit,
     /// 60,000ths of a degree.
     pub rotation: i64,

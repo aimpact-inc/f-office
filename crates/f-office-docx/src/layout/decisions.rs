@@ -5,7 +5,7 @@
 use f_office_drawingml::color::on_white;
 use f_office_drawingml::shape::CompoundLine;
 use f_office_drawingml::theme::ShapeTheme;
-use f_office_paint::Rgb;
+use f_office_paint::{Group, GroupPlaces, Item, Opacity, Rgb};
 use f_office_units::{Edges, Length, div_round};
 
 use std::borrow::Cow;
@@ -83,9 +83,9 @@ use crate::quirks::{
     ParagraphPartFrames, PatternFills, PictureLinePlace, PictureShadows, Quirks, RaisedRunSpacing,
     RemovedTextObjects, RowBelowHeaders, RowEndBorders, RowLineRoom, ShapeShadows, SoftBreakLine,
     SpacedColumns, SpacedTableBreaks, SplitMergeAlign, SplitPartBelowHeaders, SplitRowFills,
-    StretchedSpaceShare, StyleRegionBorders, TallObjectAscent, TallObjectBaseline, TurnedLineRoom,
-    TurnedPicture, UnderlinedObjectRoom, VmlObjectSize, VmlPictureRoom, WmfForm, WrapEdgeDot,
-    ZeroRevision,
+    StretchedSpaceShare, StyleRegionBorders, TallObjectAscent, TallObjectBaseline,
+    TranslucentPaint, TurnedLineRoom, TurnedPicture, UnderlinedObjectRoom, VmlObjectSize,
+    VmlPictureRoom, WmfForm, WrapEdgeDot, ZeroRevision,
 };
 use crate::reader::settings::PlotRules;
 use crate::styles::{Justification, Settings, SoftBreakLines};
@@ -818,6 +818,78 @@ pub(in crate::layout) const fn chart_shadows(quirks: &Quirks) -> bool {
         ChartShadows::Unknown => false,
         // quirk: ChartShadows::Picture (src/quirks.rs)
         ChartShadows::Picture => true,
+    }
+}
+
+/// A solid paint as the target draws it: the color that its items take, and the opacity at
+/// which they lie over what is under them ([`translucent_paint`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::layout) struct SolidPaint {
+    /// The color of the paint's items.
+    pub(in crate::layout) color: Rgb,
+    /// The opacity at which the paint's items lie over what is under them, as one layer: a
+    /// whole where they hide it.
+    pub(in crate::layout) opacity: Opacity,
+}
+
+impl SolidPaint {
+    /// An opaque paint of `color`.
+    pub(in crate::layout) const fn opaque(color: Rgb) -> Self {
+        Self {
+            color,
+            opacity: Opacity::FULL,
+        }
+    }
+
+    /// The color that the paint shows over white, for a drawing that mixes its colors itself,
+    /// such as the picture of a 3-D chart.
+    pub(in crate::layout) fn over_white(self) -> Rgb {
+        on_white(self.color, self.opacity)
+    }
+
+    /// `items`, which take this paint's color, laid over what is under them at its opacity:
+    /// as they are at a whole, and below it as one group of the page's items, without a clip,
+    /// at the opacity. A group of opacity none shows nothing.
+    pub(in crate::layout) fn layered(self, items: Vec<Item>) -> Vec<Item> {
+        if self.opacity >= Opacity::FULL || items.is_empty() {
+            return items;
+        }
+        vec![Item::Group(Group {
+            items,
+            clip: None,
+            places: GroupPlaces::Page,
+            opacity: self.opacity,
+        })]
+    }
+
+    /// One item that takes this paint's color, laid over what is under it ([`Self::layered`]).
+    pub(in crate::layout) fn layered_item(self, item: Item) -> Item {
+        if self.opacity >= Opacity::FULL {
+            return item;
+        }
+        Item::Group(Group {
+            items: vec![item],
+            clip: None,
+            places: GroupPlaces::Page,
+            opacity: self.opacity,
+        })
+    }
+}
+
+/// How the target paints the solid color `rgb` at the opacity `alpha`, such as a shape's fill
+/// with an `a:alpha`: under `TranslucentPaint::Layered` in its own color, laid over what is under
+/// it at its opacity; under `OnWhite` in its mix with white at that opacity, opaque.
+pub(in crate::layout) fn translucent_paint(
+    quirks: &Quirks,
+    (rgb, alpha): (Rgb, Opacity),
+) -> SolidPaint {
+    match quirks.translucent_paint {
+        TranslucentPaint::OnWhite => SolidPaint::opaque(on_white(rgb, alpha)),
+        // quirk: TranslucentPaint::Layered (src/quirks.rs)
+        TranslucentPaint::Layered => SolidPaint {
+            color: rgb,
+            opacity: alpha,
+        },
     }
 }
 
@@ -2258,9 +2330,9 @@ pub(in crate::layout) fn chart_axis_room<T>(
 
 /// How a target strokes the outline `outline` of a pie's slice, whose line resolves against
 /// `theme`: under `ChartSliceOutline::RoundJoins`, a single line of one solid color, with no
-/// dash, a width above 0 and a round join or none, is stroked in its color, mixed with white by
-/// its opacity, at its width with round joins; every other outline is left out, and so is every
-/// outline under `Unknown`. A slice without an outline has no stroke.
+/// dash, a width above 0 and a round join or none, is stroked in its paint
+/// ([`translucent_paint`]) at its width with round joins; every other outline is left out, and so
+/// is every outline under `Unknown`. A slice without an outline has no stroke.
 pub(in crate::layout) fn slice_stroke(
     quirks: &Quirks,
     outline: Option<&SliceOutline>,
@@ -2284,7 +2356,7 @@ pub(in crate::layout) fn slice_stroke(
                         && width > Length::ZERO =>
                 {
                     SliceStroke::Round {
-                        color: on_white(rgb, alpha),
+                        paint: translucent_paint(quirks, (rgb, alpha)),
                         width,
                     }
                 }
@@ -2299,10 +2371,10 @@ pub(in crate::layout) fn slice_stroke(
 pub(in crate::layout) enum SliceStroke {
     /// The slice has no outline.
     None,
-    /// Stroked along the slice's edge in `color`, `width` wide, with round joins.
+    /// Stroked along the slice's edge in `paint`, `width` wide, with round joins.
     Round {
-        /// The line's color.
-        color: Rgb,
+        /// The line's paint.
+        paint: SolidPaint,
         /// The line's width.
         width: Length,
     },

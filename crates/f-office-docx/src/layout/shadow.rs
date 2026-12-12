@@ -17,8 +17,8 @@ use f_office_effects::{
     Share, SoftEdge, SoftEdgeBorder, SurfaceReflection,
 };
 use f_office_paint::{
-    FillRule, Image, ImageColor, ImageFormat, ImageItem, InkConversion, Item, Opacity, PathCommand,
-    PathItem, Point, Rect, Rgb, Turn, stroke,
+    FillRule, GroupPlaces, Image, ImageColor, ImageFormat, ImageItem, InkConversion, Item, Opacity,
+    PathCommand, PathItem, Point, Rect, Rgb, Turn, stroke,
 };
 use f_office_units::scale::DRAWING_WHOLE;
 use f_office_units::{Edges, Length, div_round, div_round_i128};
@@ -48,7 +48,7 @@ pub(super) fn items(
     ShadowColor { rgb, opacity }: ShadowColor,
     items: &[Item],
 ) -> Option<Vec<Item>> {
-    let outlines: Vec<Filled> = items.iter().filter_map(filled).collect();
+    let outlines: Vec<Filled> = outlined(items).into_iter().filter_map(filled).collect();
     if outlines.is_empty() {
         return None;
     }
@@ -129,7 +129,7 @@ pub(super) struct ChartCast {
 /// items cast nothing, the picture's box lies outside the clip, or a place leaves the range of
 /// a length or of a picture.
 pub(super) fn chart_items(cast: &ChartCast, items: &[Item]) -> Option<ChartShadow> {
-    let outlines: Vec<Filled> = items.iter().filter_map(filled).collect();
+    let outlines: Vec<Filled> = outlined(items).into_iter().filter_map(filled).collect();
     let bounds = outlines
         .iter()
         .filter_map(|(commands, _)| bounds_of(commands, Curves::Turns))
@@ -284,7 +284,7 @@ pub(super) fn glow_items(radius: Length, color: ShadowColor, items: &[Item]) -> 
     if radius <= Length::ZERO || color.opacity.share() <= 0 {
         return None;
     }
-    let outlines: Vec<Filled> = items.iter().filter_map(filled).collect();
+    let outlines: Vec<Filled> = outlined(items).into_iter().filter_map(filled).collect();
     if outlines.is_empty() {
         return None;
     }
@@ -320,7 +320,7 @@ pub(super) fn inner_shadow_item(
     if opacity.share() <= 0 {
         return None;
     }
-    let filled_outlines: Vec<Filled> = items.iter().filter_map(filled).collect();
+    let filled_outlines: Vec<Filled> = outlined(items).into_iter().filter_map(filled).collect();
     if filled_outlines.is_empty() {
         return None;
     }
@@ -519,7 +519,7 @@ pub(super) fn items_with_glow(
     if glow_radius <= Length::ZERO {
         return self::items(blur, offset, color, items);
     }
-    let outlines: Vec<Filled> = items.iter().filter_map(filled).collect();
+    let outlines: Vec<Filled> = outlined(items).into_iter().filter_map(filled).collect();
     if outlines.is_empty() {
         return None;
     }
@@ -1427,6 +1427,22 @@ fn place_mask(mask: MaskPlacement, place: &impl Fn(Point) -> Option<Place>) -> O
             crop_max(mask.crop.bottom)?,
         ],
     })
+}
+
+/// The items of `items` whose outlines a shadow, a glow or an inner shadow casts, with the items
+/// of each layer of a translucent paint (a group of the page's items without a clip) in the
+/// layer's place: such a paint casts the outlines of its items as an opaque one does.
+fn outlined(items: &[Item]) -> Vec<&Item> {
+    let mut found = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Item::Group(group) if group.clip.is_none() && group.places == GroupPlaces::Page => {
+                found.extend(outlined(&group.items));
+            }
+            item => found.push(item),
+        }
+    }
+    found
 }
 
 /// The filled outline of a shape's item: a path's, a gradient's, a tiling's or a rectangle's;

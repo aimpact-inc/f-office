@@ -2,20 +2,20 @@
 //! chart, and of the charts that F-Office draws from its rules: line charts, scatter charts and
 //! charts of horizontal bars.
 
-use f_office_drawingml::color::{DrawColor, on_white};
+use f_office_drawingml::color::DrawColor;
 use f_office_drawingml::effect::OuterShadow;
 use f_office_drawingml::gradient::LinearGradient;
 use f_office_drawingml::pattern::PatternFill;
 use f_office_drawingml::shape::ShapeLook;
 use f_office_drawingml::theme::ShapeTheme;
 use f_office_paint::{
-    FillRule, Group, GroupClip, Item, PathCommand, PathItem, Point, Rect, Rgb, stroke,
+    FillRule, Group, GroupClip, Item, Opacity, PathCommand, PathItem, Point, Rect, Rgb, stroke,
 };
 use f_office_units::scale::{PERCENT, TENTHS, THOUSANDTHS};
 use f_office_units::{Edges, Length};
 use std::borrow::Cow;
 
-use super::decisions::{self, ChartUnits};
+use super::decisions::{self, ChartUnits, SolidPaint};
 use super::{Layout, shadow};
 use crate::chart::{
     AxisForms, BarPointFill, BarStacking, CategoryCrossing, ChartGroup, Columns, Decimal,
@@ -39,6 +39,7 @@ use crate::params::{
     MAX_CHART_MINOR_GRIDLINES,
 };
 use crate::props::RunProps;
+use crate::quirks::Quirks;
 
 /// The automatic scale of a value axis that starts at zero: its major unit and the number of
 /// units up to its top.
@@ -578,17 +579,21 @@ impl BarDirection {
 /// pattern tiled on the global 6.0 pt page grid.
 #[derive(Clone, Copy)]
 enum BarPaint<'a> {
-    /// The color of a series in a color, mixed with white by its opacity.
-    Color(Rgb),
+    /// The paint of a series in a color ([`decisions::translucent_paint`]).
+    Color(SolidPaint),
     /// The gradient of a series of a gradient fill.
     Gradient(&'a LinearGradient),
     /// A preset 8x8 pattern fill (`<a:pattFill>`).
     Pattern(&'a PatternFill),
 }
 
-/// Resolves `fill` for `category` into a [`BarPaint`] against `theme`, or `None` when a solid
-/// fill has no color.
-fn bar_paint<'a>(fill: &'a SeriesFill, category: i64, theme: &ShapeTheme) -> Option<BarPaint<'a>> {
+/// Resolves `fill` for `category` into a [`BarPaint`] against `theme`, a solid color as the
+/// target paints it (`quirks`), or `None` when a solid fill has no color.
+fn bar_paint<'a>(
+    fill: &'a SeriesFill,
+    category: i64,
+    (theme, quirks): (&ShapeTheme, &Quirks),
+) -> Option<BarPaint<'a>> {
     let color = match fill {
         SeriesFill::Color(color) => color,
         SeriesFill::Gradient(gradient) => return Some(BarPaint::Gradient(gradient)),
@@ -603,8 +608,8 @@ fn bar_paint<'a>(fill: &'a SeriesFill, category: i64, theme: &ShapeTheme) -> Opt
             }
         }
     };
-    let (rgb, alpha) = color.resolve(&theme.colors)?;
-    Some(BarPaint::Color(on_white(rgb, alpha)))
+    let color = color.resolve(&theme.colors)?;
+    Some(BarPaint::Color(decisions::translucent_paint(quirks, color)))
 }
 
 /// Paints one bar rectangle, gradient, or pattern group from its `run` and `values` edges.
@@ -615,7 +620,9 @@ fn bar_paint_item(
     (paint, theme): (BarPaint<'_>, &ShapeTheme),
 ) -> Option<Item> {
     match paint {
-        BarPaint::Color(color) => Some(Item::Rect(direction.rect(run, values, color))),
+        BarPaint::Color(paint) => {
+            Some(paint.layered_item(Item::Rect(direction.rect(run, values, paint.color))))
+        }
         BarPaint::Gradient(gradient) => gradient
             .item(direction.corners(run, values), &theme.colors)
             .map(Item::Gradient),
@@ -628,28 +635,31 @@ fn bar_paint_item(
 }
 
 /// Appends four non-overlapping axis-aligned rectangles stroking `rect`'s perimeter centered on
-/// its edges at `width` in `color`.
+/// its edges at `width` in `paint`, laid over what is under them as one stroke
+/// ([`SolidPaint::layered`]).
 pub(super) fn push_rect_outline(
     rect: Edges<Length>,
-    color: Rgb,
+    paint: SolidPaint,
     width: Length,
     items: &mut Vec<Item>,
 ) {
     if width <= Length::ZERO || rect.right <= rect.left || rect.bottom <= rect.top {
         return;
     }
+    let color = paint.color;
     let half = width.div_toward_zero(2);
     let other_half = width - half;
     let outer_left = rect.left - half;
     let outer_width = (rect.right + other_half) - outer_left;
-    items.push(Item::Rect(Rect {
+    let mut sides = Vec::with_capacity(4);
+    sides.push(Item::Rect(Rect {
         x: outer_left,
         y: rect.top - half,
         width: outer_width,
         height: width,
         color,
     }));
-    items.push(Item::Rect(Rect {
+    sides.push(Item::Rect(Rect {
         x: outer_left,
         y: rect.bottom - half,
         width: outer_width,
@@ -659,14 +669,14 @@ pub(super) fn push_rect_outline(
     let inner_top = rect.top + other_half;
     let inner_height = (rect.bottom - half) - inner_top;
     if inner_height > Length::ZERO {
-        items.push(Item::Rect(Rect {
+        sides.push(Item::Rect(Rect {
             x: outer_left,
             y: inner_top,
             width,
             height: inner_height,
             color,
         }));
-        items.push(Item::Rect(Rect {
+        sides.push(Item::Rect(Rect {
             x: rect.right - half,
             y: inner_top,
             width,
@@ -674,13 +684,15 @@ pub(super) fn push_rect_outline(
             color,
         }));
     }
+    items.extend(paint.layered(sides));
 }
 
-/// Appends the solid fill of `look` across `rect` when `look` carries a resolvable fill.
+/// Appends the solid fill of `look` across `rect` when `look` carries a resolvable fill, as the
+/// target paints it (`quirks`, [`decisions::translucent_paint`]).
 pub(super) fn push_box_fill(
     look: &ShapeLook,
     rect: Edges<Length>,
-    theme: &ShapeTheme,
+    (theme, quirks): (&ShapeTheme, &Quirks),
     items: &mut Vec<Item>,
 ) {
     if rect.right <= rect.left || rect.bottom <= rect.top {
@@ -697,21 +709,24 @@ pub(super) fn push_box_fill(
         items.extend(
             rect_commands(&filled).and_then(|commands| pattern_item(commands, pattern, theme)),
         );
-    } else if let Some((rgb, opacity)) = look.fill(theme) {
-        filled.color = on_white(rgb, opacity);
-        items.push(Item::Rect(filled));
+    } else if let Some(color) = look.fill(theme) {
+        let paint = decisions::translucent_paint(quirks, color);
+        filled.color = paint.color;
+        items.push(paint.layered_item(Item::Rect(filled)));
     }
 }
 
-/// Appends the centered perimeter stroke of `look` around `rect` when `look` carries a line.
+/// Appends the centered perimeter stroke of `look` around `rect` when `look` carries a line, as
+/// the target paints it (`quirks`, [`decisions::translucent_paint`]).
 pub(super) fn push_box_border(
     look: &ShapeLook,
     rect: Edges<Length>,
-    theme: &ShapeTheme,
+    (theme, quirks): (&ShapeTheme, &Quirks),
     items: &mut Vec<Item>,
 ) {
     if let Some((rgb, opacity, width)) = look.line(theme) {
-        push_rect_outline(rect, on_white(rgb, opacity), width, items);
+        let paint = decisions::translucent_paint(quirks, (rgb, opacity));
+        push_rect_outline(rect, paint, width, items);
     }
 }
 
@@ -1180,14 +1195,14 @@ fn line_width(width: StyleWidth, theme: &ShapeTheme, styles: i64) -> Option<Leng
 }
 
 /// The items of each contiguous run of two or more non-blank points of a series line in `look`,
-/// `width` wide, in `color` and inside `clip` when there is one. An isolated point between blanks
+/// `width` wide, in `paint` and inside `clip` when there is one. An isolated point between blanks
 /// draws no line stroke. `None` when a run's outlines have none ([`line_commands`]).
 fn line_runs_items(
     look: &LineLook,
     points: &[Option<(Point, Point)>],
     empty_date_slots: Option<&[bool]>,
     width: Option<Length>,
-    (color, clip): (Rgb, Option<&GroupClip>),
+    (paint, clip): (SolidPaint, Option<&GroupClip>),
 ) -> Option<Vec<Item>> {
     let filtered: Vec<Option<(Point, Point)>>;
     let slice = if let Some(empty) = empty_date_slots {
@@ -1208,26 +1223,26 @@ fn line_runs_items(
             .filter_map(|point| point.map(|(drawn, _)| drawn))
             .collect();
         if drawn.len() >= 2 {
-            items.extend(line_item(look, drawn, width, (color, clip))?);
+            items.extend(line_item(look, drawn, width, (paint, clip))?);
         }
     }
     Some(items)
 }
 
-/// The items of the series line of `look` through `points`, `width` wide, in `color` and
+/// The items of the series line of `look` through `points`, `width` wide, in `paint` and
 /// inside `clip` when there is one: none for a series without a line, and `None` when its
 /// outlines have none ([`line_commands`]).
 fn line_item(
     look: &LineLook,
     points: Vec<Point>,
     width: Option<Length>,
-    (color, clip): (Rgb, Option<&GroupClip>),
+    (paint, clip): (SolidPaint, Option<&GroupClip>),
 ) -> Option<Vec<Item>> {
     let Some(width) = width else {
         return Some(Vec::new());
     };
     let points = smooth::form_points(look.form, points);
-    let line = path(line_commands(&points, width, look.dash)?, color);
+    let line = paint.layered_item(path(line_commands(&points, width, look.dash)?, paint.color));
     Some(vec![match clip {
         Some(clip) => Item::Group(Group::of_page(vec![line], clip.clone())),
         None => line,
@@ -1339,7 +1354,7 @@ fn marker_span(
 /// Interior paint of a chart marker: solid RGB or a linear gradient resolved against `theme`.
 #[derive(Clone, Copy)]
 enum MarkerPaint<'a> {
-    Solid(Rgb),
+    Solid(SolidPaint),
     Gradient(
         &'a LinearGradient,
         &'a f_office_drawingml::color::SchemeColors,
@@ -1350,7 +1365,7 @@ impl MarkerPaint<'_> {
     /// Emits the filled interior item for `commands` inside `bounds`.
     fn fill_item(self, commands: Vec<PathCommand>, bounds: (Point, Point)) -> Option<Item> {
         match self {
-            Self::Solid(color) => Some(path(commands, color)),
+            Self::Solid(paint) => Some(paint.layered_item(path(commands, paint.color))),
             Self::Gradient(gradient, colors) => gradient
                 .fill_path(commands, FillRule::NonZero, bounds, colors)
                 .map(Item::Gradient),
@@ -1360,20 +1375,21 @@ impl MarkerPaint<'_> {
 
 /// The items of `marker` at a series point whose exact place is `point`: its fill, then its
 /// outline with flat ends and round joins when it has one, each in its own color or the
-/// series' (`series`, as the file gives it and as drawn), on the dots of `device` as
-/// [`marker_span`] places each part. The x and the star are strokes of the outline without a
-/// fill, over a filled and outlined square box when the marker has a fill of its own.
+/// series' (`series`, as the file gives it and as drawn), each as the target paints it
+/// (`quirks`, [`decisions::translucent_paint`]), on the dots of `device` as [`marker_span`]
+/// places each part. The x and the star are strokes of the outline without a fill, over a
+/// filled and outlined square box when the marker has a fill of its own.
 fn marker_items(
     marker: &Marker,
     point: Point,
-    series: (&DrawColor, Rgb),
-    theme: &ShapeTheme,
+    series: (&DrawColor, SolidPaint),
+    (theme, quirks): (&ShapeTheme, &Quirks),
     device: &Device,
 ) -> Vec<Item> {
     let resolved = |color: &Option<DrawColor>| match color {
         Some(color) => color
             .resolve(&theme.colors)
-            .map(|(rgb, alpha)| on_white(rgb, alpha)),
+            .map(|color| decisions::translucent_paint(quirks, color)),
         None => Some(series.1),
     };
     let outline = match &marker.outline {
@@ -1430,12 +1446,12 @@ fn marker_items(
             } else {
                 Vec::new()
             };
-            if let Some((color, _)) = outline {
+            if let Some((paint, _)) = outline {
                 let (a, b) = span(MarkerPart::Lines);
-                items.push(path(
+                items.push(paint.layered_item(path(
                     cross_marker_commands((a, b), marker.symbol == MarkerSymbol::Star, w),
-                    color,
-                ));
+                    paint.color,
+                )));
             }
             items
         }
@@ -1484,13 +1500,13 @@ fn cross_marker_commands((a, b): (Point, Point), star: bool, w: Length) -> Vec<P
 }
 
 /// The items of a circle marker around `center` with the radius `r`: a disc filled with `paint`,
-/// then, when `edge` gives its color and half width, a ring that wide on each side of its edge
-/// in that color, or one wider disc when a solid fill matches the outline color.
+/// then, when `edge` gives its paint and half width, a ring that wide on each side of its edge
+/// in that paint, or one wider disc when an opaque solid fill matches the outline's paint.
 fn circle_items(
     center: Point,
     r: Length,
     paint: MarkerPaint<'_>,
-    edge: Option<(Rgb, Length)>,
+    edge: Option<(SolidPaint, Length)>,
 ) -> Vec<Item> {
     let bounds = (
         Point {
@@ -1502,14 +1518,15 @@ fn circle_items(
             y: center.y + r,
         },
     );
-    let Some((color, w)) = edge else {
+    let Some((edge_paint, w)) = edge else {
         return paint
             .fill_item(stroke::disc(center, r).to_vec(), bounds)
             .into_iter()
             .collect();
     };
-    if matches!(paint, MarkerPaint::Solid(fill) if fill == color) {
-        return vec![path(stroke::disc(center, r + w).to_vec(), color)];
+    if matches!(paint, MarkerPaint::Solid(fill) if fill == edge_paint && fill.opacity >= Opacity::FULL)
+    {
+        return vec![path(stroke::disc(center, r + w).to_vec(), edge_paint.color)];
     }
     let mut ring = stroke::disc(center, r + w).to_vec();
     ring.extend(stroke::disc(center, r - w));
@@ -1517,22 +1534,22 @@ fn circle_items(
         .fill_item(stroke::disc(center, r).to_vec(), bounds)
         .into_iter()
         .collect();
-    items.push(Item::Path(PathItem {
+    items.push(edge_paint.layered_item(Item::Path(PathItem {
         commands: ring,
-        color,
+        color: edge_paint.color,
         fill_rule: FillRule::EvenOdd,
-    }));
+    })));
     items
 }
 
-/// The shape of `corners` filled with `paint` over `bounds`, then, when `edge` gives its color
+/// The shape of `corners` filled with `paint` over `bounds`, then, when `edge` gives its paint
 /// and half width, its outline that wide on each side of its edge, with round joins, in that
-/// color.
+/// paint.
 fn outlined(
     corners: &[Point],
     bounds: (Point, Point),
     paint: MarkerPaint<'_>,
-    edge: Option<(Rgb, Length)>,
+    edge: Option<(SolidPaint, Length)>,
 ) -> Vec<Item> {
     let mut shape: Vec<PathCommand> = corners
         .iter()
@@ -1547,8 +1564,10 @@ fn outlined(
         .collect();
     shape.push(PathCommand::Close);
     let mut items: Vec<Item> = paint.fill_item(shape, bounds).into_iter().collect();
-    if let Some((color, half)) = edge {
-        items.push(path(stroke::round_outline(corners, half), color));
+    if let Some((edge_paint, half)) = edge {
+        items.push(
+            edge_paint.layered_item(path(stroke::round_outline(corners, half), edge_paint.color)),
+        );
     }
     items
 }
@@ -3030,7 +3049,7 @@ impl Layout<'_> {
             let Some(value) = *value else {
                 continue;
             };
-            let paint = bar_paint(&one.fill, category, theme);
+            let paint = bar_paint(&one.fill, category, (theme, &self.context.quirks));
             if paint.is_none() && outline.is_none() {
                 continue;
             }
@@ -3056,7 +3075,8 @@ impl Layout<'_> {
                     right: rect.x + rect.width,
                     bottom: rect.y + rect.height,
                 };
-                push_rect_outline(edges, on_white(rgb, opacity), width, &mut series_outlines);
+                let paint = decisions::translucent_paint(&self.context.quirks, (rgb, opacity));
+                push_rect_outline(edges, paint, width, &mut series_outlines);
             }
         }
         let drew_outline = !series_outlines.is_empty();
@@ -3144,7 +3164,7 @@ impl Layout<'_> {
             ) else {
                 continue;
             };
-            let color = on_white(rgb, alpha);
+            let paint = decisions::translucent_paint(&self.context.quirks, (rgb, alpha));
             items.extend(line_runs_items(
                 look,
                 &points,
@@ -3153,7 +3173,7 @@ impl Layout<'_> {
                     .get(offset + index)
                     .map(Vec::as_slice),
                 width.flatten(),
-                (color, clip.as_ref()),
+                (paint, clip.as_ref()),
             )?);
             if let Some(marker) = &look.marker {
                 for (_, place) in points.into_iter().flatten() {
@@ -3168,8 +3188,8 @@ impl Layout<'_> {
                     items.extend(marker_items(
                         marker,
                         place,
-                        (fill, color),
-                        theme,
+                        (fill, paint),
+                        (theme, &self.context.quirks),
                         &self.device,
                     ));
                 }
@@ -3327,7 +3347,12 @@ impl Layout<'_> {
     pub(super) fn plot_area_fill(&self, chart: &Columns, plot: Edges<Length>) -> Vec<Item> {
         let mut items = Vec::new();
         if let Some(look) = &chart.plot_area_look {
-            push_box_fill(look, plot, &self.shaper.theme().shapes, &mut items);
+            push_box_fill(
+                look,
+                plot,
+                (&self.shaper.theme().shapes, &self.context.quirks),
+                &mut items,
+            );
         }
         items
     }
@@ -3337,7 +3362,12 @@ impl Layout<'_> {
     pub(super) fn plot_area_border(&self, chart: &Columns, plot: Edges<Length>) -> Vec<Item> {
         let mut items = Vec::new();
         if let Some(look) = &chart.plot_area_look {
-            push_box_border(look, plot, &self.shaper.theme().shapes, &mut items);
+            push_box_border(
+                look,
+                plot,
+                (&self.shaper.theme().shapes, &self.context.quirks),
+                &mut items,
+            );
         }
         items
     }
@@ -3630,13 +3660,14 @@ impl Layout<'_> {
         let Some((rgb, alpha, width)) = look.line(theme) else {
             return Vec::new();
         };
-        vec![Item::Rect(Rect {
+        let paint = decisions::translucent_paint(&self.context.quirks, (rgb, alpha));
+        vec![paint.layered_item(Item::Rect(Rect {
             x: x - width.div_toward_zero(2),
             y: top,
             width,
             height: bottom - top,
-            color: on_white(rgb, alpha),
-        })]
+            color: paint.color,
+        }))]
     }
 
     /// A line of a chart from `left` to `right` across, centered on `y`, in the color and the
@@ -3651,13 +3682,14 @@ impl Layout<'_> {
         let Some((rgb, alpha, width)) = look.line(theme) else {
             return Vec::new();
         };
-        vec![Item::Rect(Rect {
+        let paint = decisions::translucent_paint(&self.context.quirks, (rgb, alpha));
+        vec![paint.layered_item(Item::Rect(Rect {
             x: left,
             y: y - width.div_toward_zero(2),
             width: right - left,
             height: width,
-            color: on_white(rgb, alpha),
-        })]
+            color: paint.color,
+        }))]
     }
 
     /// The width of a chart's text in the run properties `props`, the sum of its advances: for

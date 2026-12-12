@@ -1,11 +1,11 @@
 //! The layout's target decisions on the variants of their quirks.
 
 use super::{
-    ChartUnits, GridTies, SliceStroke, TableRules, area_share, chart_unit_label, chart_units,
-    end_space_fit, grid_single_parts, inline_picture_cut, kept_end_spaces, lowered_picture_ascent,
-    own_size_share, play_emf, play_wmf, property_date, screen_form_share, share_size,
-    shrinks_marks_of_every_line, single_underline, slice_stroke, top_band_rows, vinculum_rounding,
-    vml_metafile_shift,
+    ChartUnits, GridTies, SliceStroke, SolidPaint, TableRules, area_share, chart_unit_label,
+    chart_units, end_space_fit, grid_single_parts, inline_picture_cut, kept_end_spaces,
+    lowered_picture_ascent, own_size_share, play_emf, play_wmf, property_date, screen_form_share,
+    share_size, shrinks_marks_of_every_line, single_underline, slice_stroke, top_band_rows,
+    translucent_paint, vinculum_rounding, vml_metafile_shift,
 };
 use crate::chart::{
     BarStacking, ChartGroup, Columns, Decimal, DisplayUnits, LineJoin, Series, SeriesFill,
@@ -20,11 +20,11 @@ use crate::quirks::{
     AreaShare, CellTopBand, ChartDisplayUnits, ChartSliceOutline, ChartUnitLabel,
     EastAsianUnderline, EmfFrameSpan, GridSingleLine, GridStepsTop, InlinePictureClip,
     LoweredPictureAscent, MarkShrinkBefore15, MathBarDots, PercentCellRounding, PropertyDateZone,
-    RightToLeftEndSpace, ShareSize, VmlPictureRoom, WmfForm,
+    RightToLeftEndSpace, ShareSize, TranslucentPaint, VmlPictureRoom, WmfForm,
 };
 use f_office_drawingml::shape::{CompoundLine, Geometry, ShapeLook};
 use f_office_drawingml::theme::ShapeTheme;
-use f_office_paint::Rgb;
+use f_office_paint::{Group, GroupPlaces, Item, Opacity, Rgb};
 use f_office_units::Length;
 
 /// A red outline of one point's width with the join `join`, dashed or not.
@@ -49,7 +49,7 @@ fn strokes_a_solid_slice_outline_with_a_round_join_or_none_where_the_target_does
         .quirks();
     let theme = ShapeTheme::default();
     let stroked = SliceStroke::Round {
-        color: Rgb { r: 255, g: 0, b: 0 },
+        paint: SolidPaint::opaque(Rgb { r: 255, g: 0, b: 0 }),
         width: Length::from_units(Length::UNITS_PER_POINT),
     };
     for join in [LineJoin::Unwritten, LineJoin::Round] {
@@ -773,4 +773,75 @@ fn rounds_a_math_bar_by_its_variant_and_a_border_box_line_to_the_nearest_dot() {
             );
         }
     }
+}
+
+/// Red, and red at half its opacity mixed with white.
+const RED: Rgb = Rgb { r: 255, g: 0, b: 0 };
+const PINK: Rgb = Rgb {
+    r: 255,
+    g: 128,
+    b: 128,
+};
+
+#[test]
+fn paints_a_translucent_color_mixed_with_white_or_as_itself_at_its_opacity() {
+    let half = Opacity::clamped(50_000);
+    for target in crate::Target::all() {
+        let profile = Profile::of(target).unwrap();
+        let on_white = profile.with_variant(TranslucentPaint::OnWhite).quirks();
+        let layered = profile.with_variant(TranslucentPaint::Layered).quirks();
+        // Mixed with white, the color draws opaque.
+        assert_eq!(
+            translucent_paint(&on_white, (RED, half)),
+            SolidPaint::opaque(PINK)
+        );
+        // Layered, the color stays with its opacity, and shows the mix over white.
+        let laid = translucent_paint(&layered, (RED, half));
+        assert_eq!(
+            (laid.color, laid.opacity, laid.over_white()),
+            (RED, half, PINK)
+        );
+        // An opaque color is the same under either variant.
+        for quirks in [&on_white, &layered] {
+            assert_eq!(
+                translucent_paint(quirks, (RED, Opacity::FULL)),
+                SolidPaint::opaque(RED)
+            );
+        }
+    }
+}
+
+#[test]
+fn lays_a_translucent_paint_s_items_in_one_layer_of_its_opacity_and_an_opaque_one_s_as_they_are() {
+    let half = Opacity::clamped(50_000);
+    let square = Item::Rect(f_office_paint::Rect {
+        x: Length::ZERO,
+        y: Length::ZERO,
+        width: Length::from_units(Length::UNITS_PER_POINT),
+        height: Length::from_units(Length::UNITS_PER_POINT),
+        color: RED,
+    });
+    let laid = SolidPaint {
+        color: RED,
+        opacity: half,
+    };
+    // One group of the page's items, clipped by nothing, at the paint's opacity.
+    let layer = |items: Vec<Item>| {
+        Item::Group(Group {
+            items,
+            clip: None,
+            places: GroupPlaces::Page,
+            opacity: half,
+        })
+    };
+    let two = vec![square.clone(), square.clone()];
+    assert_eq!(laid.layered(two.clone()), vec![layer(two.clone())]);
+    assert_eq!(
+        laid.layered_item(square.clone()),
+        layer(vec![square.clone()])
+    );
+    assert_eq!(laid.layered(Vec::new()), Vec::<Item>::new());
+    let opaque = SolidPaint::opaque(RED);
+    assert_eq!(opaque.layered(two.clone()), two);
+    assert_eq!(opaque.layered_item(square.clone()), square);
 }

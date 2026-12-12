@@ -1447,11 +1447,10 @@ fn reads_the_line_of_text_of_a_watermark_with_its_fill_and_rotation() {
     assert!(shape.text_path.is_none() && shape.look.is_some());
     let floating = with(VmlTextPath::InkAligned);
     let path = floating.text_path.unwrap();
-    // Silver at half its opacity on white: 128 of 255 steps.
-    let gray = Rgb {
-        r: 223,
-        g: 223,
-        b: 223,
+    let silver = Rgb {
+        r: 192,
+        g: 192,
+        b: 192,
     };
     assert_eq!(
         (
@@ -1460,8 +1459,15 @@ fn reads_the_line_of_text_of_a_watermark_with_its_fill_and_rotation() {
             path.color,
             path.rotation
         ),
-        ("DRAFT", "Calibri", gray, 315 * QUARTER_TURN / 90)
+        ("DRAFT", "Calibri", silver, 315 * QUARTER_TURN / 90)
     );
+    // Silver at half its opacity, 128 of 255 steps, on white.
+    let gray = Rgb {
+        r: 223,
+        g: 223,
+        b: 223,
+    };
+    assert_eq!(on_white(path.color, path.opacity), gray);
     // The line takes the place of the shape, and its box keeps its size, unturned.
     assert_eq!(
         (

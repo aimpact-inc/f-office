@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 
-use f_office_drawingml::color::on_white;
 use f_office_drawingml::custom::OutOfRange;
 use f_office_drawingml::shape::{CompoundLine, ShapeLook};
 use f_office_drawingml::{Feature as DrawingMlFeature, Warning as DrawingMlWarning};
@@ -22,6 +21,7 @@ use crate::params::NARROWEST_WRAP;
 use crate::props::Align;
 use crate::quirks::Quirks;
 
+use super::decisions::SolidPaint;
 use super::output::BodyArea;
 use super::table::{DOWN, TurnedImages, UP, turn_item};
 use super::{Layout, PlacedLine, TurnedGlyphs, decisions, text_path};
@@ -1816,7 +1816,9 @@ impl Layout<'_> {
 
     /// The fill and the line of a drawing's shape, in a box of `size` at `x` and `y`. A white
     /// fill or line is drawn as any other color, so that it covers what lies under it, and a
-    /// color that lets the page show through is mixed with white. A shape whose custom path gives a place out of range is left out with
+    /// color with an opacity takes the target's paint of it ([`decisions::translucent_paint`]):
+    /// each of its solid items lies over what is under it at that opacity, or is mixed with
+    /// white. A shape whose custom path gives a place out of range is left out with
     /// a warning. A shape that takes a style of the theme, or a part of one, that F-Office does
     /// not draw warns of it here, where the theme is known. The shape's own outer shadow goes
     /// before it where the target draws shadows ([`decisions::shape_shadow`]); where it does
@@ -1831,10 +1833,10 @@ impl Layout<'_> {
             return Vec::new();
         };
         let theme = &self.shaper.theme().shapes;
-        let fill = look.fill(theme).map(|(rgb, alpha)| on_white(rgb, alpha));
-        let line = look
-            .line(theme)
-            .map(|(rgb, alpha, width)| (on_white(rgb, alpha), width));
+        let (fill_paint, line_drawn) = shape_paints(look, theme, &self.context.quirks);
+        let line_paint = line_drawn.map(|(paint, _)| paint);
+        let fill = fill_paint.map(|paint| paint.color);
+        let line = line_drawn.map(|(paint, width)| (paint.color, width));
         let compound = line
             .is_some()
             .then_some(DrawingMlFeature::CompoundOutline)
@@ -1884,14 +1886,17 @@ impl Layout<'_> {
         let fill = fill
             .or_else(|| effect_gradient.as_ref().map(|_| f_office_paint::Rgb::BLACK))
             .or_else(|| pictures[0].as_ref().map(|_| f_office_paint::Rgb::BLACK));
-        let mut items = look
+        let (mut items, fill_items) = look
             .drawn_with_theme(theme, frame, fill, line, parts)
             .map_or_else(
                 |OutOfRange| {
                     self.skip_out_of_range(crate::Drawing::Shape, drawing);
-                    Vec::new()
+                    (Vec::new(), 0)
                 },
-                |drawn| super::pattern_fills::patterned(drawn, pictures),
+                |drawn| {
+                    let fill_items = usize::from(drawn.fill.is_some());
+                    (super::pattern_fills::patterned(drawn, pictures), fill_items)
+                },
             );
         let has_fill = fill.is_some() || matches!(items.first(), Some(Item::Gradient(_)));
         let mut drawn = Vec::new();
@@ -1899,7 +1904,10 @@ impl Layout<'_> {
         self.cast_shape_shadow(drawing, look, (&items, &mut drawn), glow_radius);
         self.cast_shape_glow(drawing, look, (&items, &mut drawn));
         if let Some(reflection) = look.reflection() {
-            drawn.extend(self.shape_reflection(*reflection, &items, &drawing.part));
+            // The reflection is a picture of its own, which takes the colors that the shape
+            // shows over white.
+            let shown = shown_over_white(&items, fill_items, (fill_paint, line_paint));
+            drawn.extend(self.shape_reflection(*reflection, &shown, &drawing.part));
         }
         let inner_target = if has_fill {
             items.get(..1).unwrap_or(&[])
@@ -1913,6 +1921,7 @@ impl Layout<'_> {
         {
             *first = picture;
         }
+        let items = layered_solids(items, fill_items, (fill_paint, line_paint));
         if has_fill && let Some(inner) = inner_shadow {
             let mut rest = items.into_iter();
             drawn.extend(rest.next());
@@ -2078,13 +2087,18 @@ impl Layout<'_> {
                 return Vec::new();
             }
         };
+        // The letters' fill is a translucent paint of its own ([`decisions::translucent_paint`]).
+        let paint = decisions::translucent_paint(&self.context.quirks, (path.color, path.opacity));
         let items = Edges::placed(x, y, size.width, size.height).and_then(|frame| {
-            text_path::letter_items(&letters, em, frame, (path.rotation, path.color))
+            text_path::letter_items(&letters, em, frame, (path.rotation, paint.color))
         });
-        items.unwrap_or_else(|| {
-            self.skip_out_of_range(crate::Drawing::Shape, drawing);
-            Vec::new()
-        })
+        items.map_or_else(
+            || {
+                self.skip_out_of_range(crate::Drawing::Shape, drawing);
+                Vec::new()
+            },
+            |items| paint.layered(items),
+        )
     }
 
     /// Keeps the warning that the layout leaves out `kind`, the whole of `drawing` or a part of
@@ -2877,11 +2891,88 @@ fn sized(
     (size, inset)
 }
 
+/// The paints of the fill and of the line of a shape's `look` in `theme`, as the target paints a
+/// translucent color ([`decisions::translucent_paint`]), the line's with its width.
+fn shape_paints(
+    look: &ShapeLook,
+    theme: &f_office_drawingml::theme::ShapeTheme,
+    quirks: &Quirks,
+) -> (Option<SolidPaint>, Option<(SolidPaint, Length)>) {
+    let fill = look
+        .fill(theme)
+        .map(|color| decisions::translucent_paint(quirks, color));
+    let line = look
+        .line(theme)
+        .map(|(rgb, alpha, width)| (decisions::translucent_paint(quirks, (rgb, alpha)), width));
+    (fill, line)
+}
+
+/// The paint of a shape's item at `index`, of which the first `fill_items` fill its area and
+/// the rest draw its line.
+fn shape_paint(
+    index: usize,
+    fill_items: usize,
+    (fill, line): (Option<SolidPaint>, Option<SolidPaint>),
+) -> Option<SolidPaint> {
+    if index < fill_items { fill } else { line }
+}
+
+/// A shape's `items`, whose first `fill_items` fill its area and the rest draw its line, each
+/// solid one (a path or a rectangle in its paint's color) laid over what is under it at the
+/// opacity of its paint ([`SolidPaint::layered_item`]). Gradients, patterns and pictures keep
+/// their own opacity.
+fn layered_solids(
+    items: Vec<Item>,
+    fill_items: usize,
+    paints: (Option<SolidPaint>, Option<SolidPaint>),
+) -> Vec<Item> {
+    items
+        .into_iter()
+        .enumerate()
+        .map(
+            |(index, item)| match (shape_paint(index, fill_items, paints), &item) {
+                (Some(paint), Item::Path(_) | Item::Rect(_)) => paint.layered_item(item),
+                _ => item,
+            },
+        )
+        .collect()
+}
+
+/// A shape's `items`, as [`layered_solids`] reads them, each solid one in the color that its
+/// paint shows over white ([`SolidPaint::over_white`]), for a picture that mixes its colors
+/// itself, such as the shape's reflection.
+fn shown_over_white(
+    items: &[Item],
+    fill_items: usize,
+    paints: (Option<SolidPaint>, Option<SolidPaint>),
+) -> Vec<Item> {
+    let mut shown = items.to_vec();
+    for (index, item) in shown.iter_mut().enumerate() {
+        let Some(paint) = shape_paint(index, fill_items, paints) else {
+            continue;
+        };
+        match item {
+            Item::Path(path) => path.color = paint.over_white(),
+            Item::Rect(rect) => rect.color = paint.over_white(),
+            Item::Glyphs(_)
+            | Item::Gradient(_)
+            | Item::Tiling(_)
+            | Item::Image(_)
+            | Item::Group(_) => {}
+        }
+    }
+    shown
+}
+
 /// Whether `item` is cut by a text box's clip rectangle: glyph runs, filled rectangles, the
-/// groups of a line's dashes, which are filled rectangles, and table-cell clip groups.
+/// groups of a line's dashes, which are filled rectangles, table-cell clip groups, and layers of
+/// a translucent paint ([`SolidPaint::layered`]) that hold only such items.
 fn is_box_clipped(item: &Item) -> bool {
     match item {
         Item::Glyphs(_) | Item::Rect(_) => true,
+        Item::Group(group) if group.clip.is_none() && group.places == GroupPlaces::Page => {
+            group.items.iter().all(is_box_clipped)
+        }
         Item::Group(group) => {
             matches!(group.places, GroupPlaces::Cell | GroupPlaces::Dashes { .. })
         }

@@ -1,7 +1,6 @@
 //! Drawing a line: its glyph runs, where the PDF writer draws each glyph, and its inline
 //! pictures, drawings and leaders.
 
-use f_office_drawingml::color::on_white;
 use f_office_paint::{
     FillRule, Glyph as PaintGlyph, GlyphRun, Item, Join, Outline, PathItem, Point, Turn,
 };
@@ -1745,11 +1744,15 @@ impl Layout<'_> {
                         places,
                     );
                     if !commands.is_empty() {
-                        self.items.push(Item::Path(PathItem {
+                        let paint = decisions::translucent_paint(
+                            &self.context.quirks,
+                            (face.color, opacity),
+                        );
+                        self.items.push(paint.layered_item(Item::Path(PathItem {
                             commands,
-                            color: on_white(face.color, opacity),
+                            color: paint.color,
                             fill_rule: FillRule::NonZero,
-                        }));
+                        })));
                     }
                 }
                 (false, face.outline.is_some())

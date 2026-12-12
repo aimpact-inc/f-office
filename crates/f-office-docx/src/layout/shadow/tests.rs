@@ -127,6 +127,22 @@ fn draws_a_sharp_shadow_below_opaque_as_a_picture_and_an_opaque_one_as_paths() {
 }
 
 #[test]
+fn casts_the_shadow_of_a_translucent_paint_s_items_as_of_opaque_ones() {
+    let layer = vec![Item::Group(f_office_paint::Group {
+        items: shape(),
+        clip: None,
+        places: GroupPlaces::Page,
+        opacity: f_office_paint::Opacity::clamped(50_000),
+    })];
+    let opaque = items(Length::ZERO, offset(), black(100_000), &shape());
+    assert!(opaque.is_some());
+    assert_eq!(
+        items(Length::ZERO, offset(), black(100_000), &layer),
+        opaque
+    );
+}
+
+#[test]
 fn casts_nothing_from_a_shape_without_filled_items() {
     assert_eq!(items(hundredths(400), offset(), black(100_000), &[]), None);
 }

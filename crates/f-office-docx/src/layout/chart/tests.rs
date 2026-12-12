@@ -6232,7 +6232,7 @@ fn outline_areas(commands: &[PathCommand]) -> Vec<i128> {
 
 #[test]
 fn strokes_each_slice_after_its_fill_with_parts_that_all_turn_one_way() {
-    use crate::layout::decisions::SliceStroke;
+    use crate::layout::decisions::{SliceStroke, SolidPaint};
     let center = Point {
         x: points(200),
         y: points(300),
@@ -6240,7 +6240,7 @@ fn strokes_each_slice_after_its_fill_with_parts_that_all_turn_one_way() {
     let red = Rgb { r: 255, g: 0, b: 0 };
     let blue = Rgb { r: 0, g: 0, b: 255 };
     let stroke = SliceStroke::Round {
-        color: blue,
+        paint: SolidPaint::opaque(blue),
         width: points(2),
     };
     let angles = [(0, 90 * 60_000), (90 * 60_000, 270 * 60_000)];
@@ -6249,8 +6249,8 @@ fn strokes_each_slice_after_its_fill_with_parts_that_all_turn_one_way() {
         &angles,
         (
             &[
-                super::pie::SlicePaint::Solid(red),
-                super::pie::SlicePaint::Solid(red),
+                super::pie::SlicePaint::Solid(SolidPaint::opaque(red)),
+                super::pie::SlicePaint::Solid(SolidPaint::opaque(red)),
             ],
             &[stroke, SliceStroke::None],
         ),
@@ -9322,7 +9322,9 @@ fn plain_pie_picture(
     let paints: Vec<_> = colors
         .iter()
         .copied()
-        .map(super::pie::SlicePaint::Solid)
+        .map(|color| {
+            super::pie::SlicePaint::Solid(crate::layout::decisions::SolidPaint::opaque(color))
+        })
         .collect();
     let strokes = vec![crate::layout::decisions::SliceStroke::None; colors.len()];
     super::pie::PiePicture::of(

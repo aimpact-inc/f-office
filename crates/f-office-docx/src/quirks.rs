@@ -6601,6 +6601,30 @@ pub enum ChartShadows {
 }
 quirk!(ChartShadows: Unknown, Picture);
 
+/// The **translucent paint**: how a solid color with an opacity below a whole (an `a:alpha` of
+/// a DrawingML color, the `opacity` of a VML fill) paints, in a shape's fill and line, a
+/// picture's fill and line, a chart's fills, lines and markers, the fill of a text's letters
+/// and the letters of a VML text path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TranslucentPaint {
+    /// F-Office's earlier reading: the color mixed with white at its opacity, drawn opaque, as
+    /// it shows over a white page; it hides what lies under it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    OnWhite,
+    /// The color laid over what lies under it at its opacity, as one layer of the paint that
+    /// takes it: a fill, the strokes of a line, the glyphs of a text. Word's PDF writes the
+    /// color as it is and the opacity in whole 255ths (`ca` for a fill, `CA` for a stroke), and
+    /// a page shows the paint under it through it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Layered,
+}
+quirk!(TranslucentPaint: OnWhite, Layered);
+
 /// The **outer shadows of pictures**: whether a picture's own outer shadow (`a:outerShdw` of
 /// `pic:spPr`) of the picture's size and not skewed is drawn, and how.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -9550,6 +9574,8 @@ pub struct Quirks {
     pub(crate) pattern_fills: PatternFills,
     /// See [`ChartShadows`].
     pub(crate) chart_shadows: ChartShadows,
+    /// See [`TranslucentPaint`].
+    pub(crate) translucent_paint: TranslucentPaint,
     /// See [`PictureShadows`].
     pub(crate) picture_shadows: PictureShadows,
     /// See [`PictureAspect`].
@@ -10009,6 +10035,7 @@ pub const NAMES: &[&str] = &[
     ShapeShadows::NAME,
     PatternFills::NAME,
     ChartShadows::NAME,
+    TranslucentPaint::NAME,
     PictureShadows::NAME,
     PictureAspect::NAME,
     TextShadows::NAME,
@@ -10433,6 +10460,7 @@ impl Quirks {
             shape_shadows: one(variant)?,
             pattern_fills: one(variant)?,
             chart_shadows: one(variant)?,
+            translucent_paint: one(variant)?,
             picture_shadows: one(variant)?,
             picture_aspect: one(variant)?,
             text_shadows: one(variant)?,
@@ -10825,6 +10853,7 @@ impl Quirks {
             chosen(self.shape_shadows),
             chosen(self.pattern_fills),
             chosen(self.chart_shadows),
+            chosen(self.translucent_paint),
             chosen(self.picture_shadows),
             chosen(self.picture_aspect),
             chosen(self.text_shadows),

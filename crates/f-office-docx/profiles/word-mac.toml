@@ -1297,6 +1297,10 @@ value = "LeftOut"
 [quirks.ChartShadows]
 value = "Unknown"
 
+# A color with an opacity below a whole is mixed with white and drawn opaque.
+[quirks.TranslucentPaint]
+value = "OnWhite"
+
 # A picture's outer shadow is not drawn.
 [quirks.PictureShadows]
 value = "Unknown"

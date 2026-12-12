@@ -5,7 +5,6 @@ mod group;
 
 use std::rc::Rc;
 
-use f_office_drawingml::color::on_white;
 use f_office_drawingml::custom::{CustomGeometry, LiteralPath, LiteralStep};
 use f_office_drawingml::effect::{ShadowColor, ShadowOffset};
 use f_office_drawingml::shape::{Geometry, ShapeLook, quarter_turns};
@@ -751,7 +750,8 @@ fn text_path(reader: &mut PartReader, shape: NodeId, style: &Style) -> Option<Te
     Some(TextPath {
         string: string.to_owned(),
         face: FamilyName::new(face),
-        color: on_white(color, opacity),
+        color,
+        opacity,
         rotation,
     })
 }

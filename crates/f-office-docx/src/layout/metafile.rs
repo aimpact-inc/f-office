@@ -132,9 +132,16 @@ impl Layout<'_> {
             return Vec::new();
         };
         let theme = &self.shaper.theme().shapes;
-        let fill = look.fill(theme).map(|(rgb, alpha)| on_white(rgb, alpha));
-        look.items_with_theme(theme, frame, fill, None, &[1])
-            .unwrap_or_default()
+        let paint = look
+            .fill(theme)
+            .map(|color| decisions::translucent_paint(&self.context.quirks, color));
+        let items = look
+            .items_with_theme(theme, frame, paint.map(|paint| paint.color), None, &[1])
+            .unwrap_or_default();
+        match paint {
+            Some(paint) => paint.layered(items),
+            None => items,
+        }
     }
 
     /// The effect-picture item of a raster picture with `a:softEdge`, baking any picture border
@@ -340,24 +347,28 @@ impl Layout<'_> {
 
     /// The line around a picture where the target draws it, turned with the picture
     /// ([`Picture::turned_line`]). Like a shape's line, a white line is drawn as any other
-    /// color, and a color that lets the page show through is mixed with white.
+    /// color, and a color with an opacity takes the target's paint of it
+    /// ([`decisions::translucent_paint`]).
     fn picture_line(&self, picture: &Picture, x: Length, top: Length) -> Option<Item> {
         decisions::picture_line(&self.context.quirks, || {
             let (rgb, alpha, width) = picture
                 .line
                 .as_ref()?
                 .resolve(&self.shaper.theme().shapes)?;
-            let color = on_white(rgb, alpha);
+            let paint = decisions::translucent_paint(&self.context.quirks, (rgb, alpha));
+            let color = paint.color;
             if picture.geometry == Geometry::Rect {
                 let ring = outside_ring(picture.covered(x, top)?, width, color);
-                return picture.turned_line(x, top, ring);
+                return picture
+                    .turned_line(x, top, ring)
+                    .map(|ring| paint.layered_item(ring));
             }
             let mut ring =
                 picture_outside_ring(&picture.geometry, picture.shown(x, top)?, width, color)?;
             if let Item::Path(path) = &mut ring {
                 picture.turn_commands(x, top, &mut path.commands)?;
             }
-            Some(ring)
+            Some(paint.layered_item(ring))
         })
     }
 

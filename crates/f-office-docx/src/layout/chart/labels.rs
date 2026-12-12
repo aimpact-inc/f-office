@@ -32,6 +32,7 @@ use crate::params::{
     CHART_LINE_DATA_LABEL_MARKER_MIN,
 };
 use crate::props::{FontRef, RunProps, ThemeBidiScript};
+use crate::quirks::Quirks;
 use crate::styles::Theme;
 
 impl Layout<'_> {
@@ -203,7 +204,13 @@ impl Layout<'_> {
             (label.width(), label.line_count, label.turn),
             (labels.insets, label.lines),
         )?;
-        label.push(items, place, &self.shaper.theme().shapes)
+        label.push(items, place, self.label_looks())
+    }
+
+    /// The theme's shapes and the target's quirks, with which a data label paints its box and
+    /// its legend key.
+    pub(super) fn label_looks(&self) -> (&ShapeTheme, &Quirks) {
+        (&self.shaper.theme().shapes, &self.context.quirks)
     }
 
     /// The data label `labels` of the point `point`, shaped into its lines in a chart frame
@@ -881,19 +888,20 @@ impl ShapedLabel<'_> {
             .collect()
     }
 
-    /// Appends the key and the lines of the label, painted against `theme`, placed at `place`.
+    /// Appends the key and the lines of the label, painted against `theme` as the target paints
+    /// a color (`quirks`), placed at `place`.
     pub(super) fn push(
         self,
         items: &mut Vec<Item>,
         place: (Length, Length),
-        theme: &ShapeTheme,
+        looks: (&ShapeTheme, &Quirks),
     ) -> Option<()> {
         push_label_lines(
             items,
             self.shaped,
             place,
             (self.max_width, self.lines, self.turn),
-            (self.color, self.key, theme),
+            (self.color, self.key, looks),
         )
     }
 }
@@ -908,7 +916,7 @@ fn push_label_lines(
     shaped: Vec<LabelLine>,
     place: (Length, Length),
     (max_width, lines, turn): (Length, LabelLines, DataLabelTurn),
-    (color, key, theme): (Rgb, LabelKey<'_>, &ShapeTheme),
+    (color, key, looks): (Rgb, LabelKey<'_>, (&ShapeTheme, &Quirks)),
 ) -> Option<()> {
     if turn != DataLabelTurn::None {
         return push_turned_label_lines(
@@ -919,7 +927,7 @@ fn push_label_lines(
             (color, key),
         );
     }
-    key.push(items, place, (lines, theme))?;
+    key.push(items, place, (lines, looks))?;
     let text_x = place.0 + key.width();
     for (line_idx, slot) in (0_i64..).zip(shaped) {
         let Some((text, own)) = slot else {
@@ -1363,14 +1371,14 @@ impl<'a> LabelKey<'a> {
         self.lead + self.side + self.gap
     }
 
-    /// Appends the key, painted against `theme`, of a label whose line starts at `left` and
-    /// whose first baseline lies at `baseline`, in a face of the lines `lines`; a key without a
-    /// paint appends nothing.
+    /// Appends the key, painted against the theme of `looks` as the target paints a color, of a
+    /// label whose line starts at `left` and whose first baseline lies at `baseline`, in a face of
+    /// the lines `lines`; a key without a paint appends nothing.
     fn push(
         self,
         items: &mut Vec<Item>,
         (left, baseline): (Length, Length),
-        (lines, theme): (LabelLines, &ShapeTheme),
+        (lines, looks): (LabelLines, (&ShapeTheme, &Quirks)),
     ) -> Option<()> {
         if matches!(self.fill, KeyFill::None) {
             return Some(());
@@ -1381,7 +1389,7 @@ impl<'a> LabelKey<'a> {
             self.fill,
             (left + self.lead, top),
             (self.side, self.side),
-            theme,
+            looks,
         )?);
         Some(())
     }

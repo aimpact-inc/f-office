@@ -11,7 +11,7 @@
 //! lines when the box is narrower than its widest entry, and leaves the plot area where it is
 //! without the layout.
 
-use f_office_drawingml::color::{DrawColor, on_white};
+use f_office_drawingml::color::DrawColor;
 use f_office_drawingml::gradient::LinearGradient;
 use f_office_drawingml::pattern::PatternFill;
 use f_office_drawingml::shape::ShapeLook;
@@ -31,7 +31,7 @@ use crate::chart::{
     BarPointFill, BarStacking, ChartGroup, Columns, LegendBox, LegendEntryStyle, LegendPlace,
     LineLook, Marker, SeriesFill, SliceFill,
 };
-use crate::layout::Layout;
+use crate::layout::{Layout, decisions};
 use crate::params::{
     CHART_LEGEND_AREA_TITLE, CHART_LEGEND_BOX_COLUMN_KEY, CHART_LEGEND_BOX_ENTRY,
     CHART_LEGEND_BOX_GRID_MARGIN, CHART_LEGEND_BOX_GRID_ROOM, CHART_LEGEND_BOX_ROW_KEY,
@@ -43,6 +43,7 @@ use crate::params::{
     CHART_LINE_KEY_MARKER_SHARE, CHART_LINE_KEY_STROKE, CHART_LINES_LEGEND_ROOM,
     CHART_LINES_SIDE_LEGEND, CHART_STYLE_LINE_STYLES,
 };
+use crate::quirks::Quirks;
 
 /// The kind of the keys of a chart's legend, which decides the area of each entry's key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,9 +233,9 @@ impl Layout<'_> {
     pub(super) fn legend_box_items(&self, chart: &Columns, rect: Edges<Length>) -> Vec<Item> {
         let mut items = Vec::new();
         if let Some(look) = &chart.legend_box_look {
-            let theme = &self.shaper.theme().shapes;
-            push_box_fill(look, rect, theme, &mut items);
-            push_box_border(look, rect, theme, &mut items);
+            let looks = (&self.shaper.theme().shapes, &self.context.quirks);
+            push_box_fill(look, rect, looks, &mut items);
+            push_box_border(look, rect, looks, &mut items);
         }
         items
     }
@@ -489,7 +490,12 @@ impl Layout<'_> {
             );
         }
         if !matches!(fill, KeyFill::None) {
-            items.push(filled_key_item(fill, (left, top), (side, side), theme)?);
+            items.push(filled_key_item(
+                fill,
+                (left, top),
+                (side, side),
+                (theme, &self.context.quirks),
+            )?);
         }
         if let Some(outline) = legend_series_outline(chart, index) {
             let rect = Edges {
@@ -498,7 +504,7 @@ impl Layout<'_> {
                 right: left + side,
                 bottom: top + side,
             };
-            push_box_border(outline, rect, theme, items);
+            push_box_border(outline, rect, (theme, &self.context.quirks), items);
         }
         Some(())
     }
@@ -534,7 +540,12 @@ impl Layout<'_> {
                 );
                 let x = center - width.div_toward_zero(2);
                 if !matches!(fill, KeyFill::None) {
-                    items.push(filled_key_item(fill, (x, top), (width, side), theme)?);
+                    items.push(filled_key_item(
+                        fill,
+                        (x, top),
+                        (width, side),
+                        (theme, &self.context.quirks),
+                    )?);
                 }
                 if let Some(outline) = legend_series_outline(chart, index) {
                     let rect = Edges {
@@ -543,7 +554,7 @@ impl Layout<'_> {
                         right: x + width,
                         bottom: top + side,
                     };
-                    push_box_border(outline, rect, theme, items);
+                    push_box_border(outline, rect, (theme, &self.context.quirks), items);
                 }
                 Some(())
             }
@@ -582,10 +593,10 @@ impl Layout<'_> {
         center: Point,
     ) -> Option<Vec<Item>> {
         let theme = &self.shaper.theme().shapes;
-        let Some((rgb, alpha)) = fill.resolve(&theme.colors) else {
+        let Some(color) = fill.resolve(&theme.colors) else {
             return Some(Vec::new());
         };
-        let color = on_white(rgb, alpha);
+        let paint = decisions::translucent_paint(&self.context.quirks, color);
         let width = match look
             .width
             .map(|width| line_width(width, theme, CHART_STYLE_LINE_STYLES))
@@ -610,7 +621,9 @@ impl Layout<'_> {
                     y: center.y,
                 },
             ];
-            items.push(path(line_commands(&ends, width, look.dash)?, color));
+            items.push(
+                paint.layered_item(path(line_commands(&ends, width, look.dash)?, paint.color)),
+            );
         }
         let size_cap = key_marker_cap(size)?;
         if let Some(marker) = &look.marker
@@ -623,8 +636,8 @@ impl Layout<'_> {
             items.extend(marker_items(
                 &key_marker,
                 center,
-                (fill, color),
-                theme,
+                (fill, paint),
+                (theme, &self.context.quirks),
                 &self.device,
             ));
         }
@@ -746,18 +759,18 @@ pub(super) fn filled_key_item(
     fill: KeyFill<'_>,
     (x, y): (Length, Length),
     (width, height): (Length, Length),
-    theme: &ShapeTheme,
+    (theme, quirks): (&ShapeTheme, &Quirks),
 ) -> Option<Item> {
     match fill {
         KeyFill::Color(fill) => {
-            let (rgb, alpha) = fill.resolve(&theme.colors)?;
-            Some(Item::Rect(Rect {
+            let paint = decisions::translucent_paint(quirks, fill.resolve(&theme.colors)?);
+            Some(paint.layered_item(Item::Rect(Rect {
                 x,
                 y,
                 width,
                 height,
-                color: on_white(rgb, alpha),
-            }))
+                color: paint.color,
+            })))
         }
         KeyFill::Gradient(gradient) => {
             let corners = (
