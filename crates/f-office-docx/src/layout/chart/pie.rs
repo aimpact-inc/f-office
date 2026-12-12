@@ -31,9 +31,9 @@ use super::{
     DrawnParts, LabelLines, UnitParts, decimal_top_power, layout_edges, path, scale_decimal_to,
 };
 use crate::chart::{
-    Columns, DataLabelPosition, DataLabelTurn, Decimal, LabelFormat, LeaderLines, LegendPlace,
-    PercentMode, PieExplosion, PieLabelPlace, PieView, PlotPlace, PointLabelLayout, Series,
-    SeriesFill, SeriesLabels, SeriesShadows, SliceFill, SliceOutline, Title,
+    Columns, DataLabelPosition, DataLabelText, DataLabelTurn, Decimal, LabelFormat, LeaderLines,
+    LegendPlace, PercentMode, PieExplosion, PieLabelPlace, PieView, PlotPlace, PointLabelLayout,
+    Series, SeriesFill, SeriesLabels, SeriesShadows, SliceFill, SliceOutline, Title,
 };
 use crate::configuration::NumberSeparators;
 use crate::layout::Layout;
@@ -378,11 +378,7 @@ impl Layout<'_> {
             SeriesLabels::Other => return None,
         };
         let series_place = pie_place_of(series_labels.position).unwrap_or(default_place);
-        let integer_percents = slice_percents(&series.values, None);
-        let series_fmt_percents = match &series_labels.parts.percent {
-            PercentMode::Format(fmt) => slice_percents(&series.values, Some(fmt)),
-            _ => None,
-        };
+        let percents = SlicePercents::of(series, series_labels);
         let mut items = Vec::with_capacity(series.values.len());
         for (idx, ((value, &(start, swing)), &pull)) in series
             .values
@@ -397,16 +393,12 @@ impl Layout<'_> {
             let Some((labels, rich_lines, layout)) = resolve_point_label(series_labels, idx) else {
                 continue;
             };
-            let cached = PrecomputedPercents {
-                integer: integer_percents.as_deref(),
-                series_fmt: series_fmt_percents.as_deref(),
-            };
-            let percent = slice_percent_at(
-                (&labels.parts.percent, &series_labels.parts.percent),
-                (&series.values, idx),
-                &cached,
-            )
-            .ok()?;
+            let percent = percents
+                .at(
+                    (&labels.parts.percent, &series_labels.parts.percent),
+                    (&series.values, idx),
+                )
+                .ok()?;
             let insets = labels.insets;
             let point = LabelPoint {
                 series_name: series.name.as_deref(),
@@ -942,30 +934,50 @@ const fn pie_place_of(position: DataLabelPosition) -> Option<PieLabelPlace> {
     }
 }
 
-/// Precomputed percentage tables for one pie/doughnut series.
-struct PrecomputedPercents<'a> {
-    integer: Option<&'a [Option<String>]>,
-    series_fmt: Option<&'a [Option<String>]>,
+/// The percents of the slices of one pie or doughnut series that its labels write: the whole
+/// percents, and the percents in the percent format of the series' labels.
+pub(super) struct SlicePercents {
+    integer: Option<Vec<Option<String>>>,
+    series_fmt: Option<Vec<Option<String>>>,
 }
 
-/// Returns the formatted percentage string for slice `idx` under `mode`, reusing precomputed
-/// series tables where possible.
-fn slice_percent_at(
-    (mode, series_mode): (&PercentMode, &PercentMode),
-    (values, idx): (&[Option<Decimal>], usize),
-    cached: &PrecomputedPercents<'_>,
-) -> Result<Option<String>, ()> {
-    match mode {
-        PercentMode::Hidden => Ok(None),
-        PercentMode::Integer => Ok(cached.integer.ok_or(())?.get(idx).ok_or(())?.clone()),
-        PercentMode::Format(fmt) => {
-            if mode == series_mode
-                && let Some(list) = cached.series_fmt
-            {
-                return Ok(list.get(idx).ok_or(())?.clone());
+impl SlicePercents {
+    /// The percents of the slices of `series`, whose labels are `series_labels`.
+    pub(super) fn of(series: &Series, series_labels: &DataLabelText) -> Self {
+        Self {
+            integer: slice_percents(&series.values, None),
+            series_fmt: match &series_labels.parts.percent {
+                PercentMode::Format(fmt) => slice_percents(&series.values, Some(fmt)),
+                _ => None,
+            },
+        }
+    }
+
+    /// The percent of slice `idx` of `values` under the percent mode `mode` of its label, whose
+    /// series' labels have the percent mode `series_mode`.
+    pub(super) fn at(
+        &self,
+        (mode, series_mode): (&PercentMode, &PercentMode),
+        (values, idx): (&[Option<Decimal>], usize),
+    ) -> Result<Option<String>, ()> {
+        match mode {
+            PercentMode::Hidden => Ok(None),
+            PercentMode::Integer => Ok(self
+                .integer
+                .as_deref()
+                .ok_or(())?
+                .get(idx)
+                .ok_or(())?
+                .clone()),
+            PercentMode::Format(fmt) => {
+                if mode == series_mode
+                    && let Some(list) = self.series_fmt.as_deref()
+                {
+                    return Ok(list.get(idx).ok_or(())?.clone());
+                }
+                let list = slice_percents(values, Some(fmt)).ok_or(())?;
+                Ok(list.get(idx).ok_or(())?.clone())
             }
-            let list = slice_percents(values, Some(fmt)).ok_or(())?;
-            Ok(list.get(idx).ok_or(())?.clone())
         }
     }
 }

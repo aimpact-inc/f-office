@@ -10,6 +10,7 @@ use f_office_paint::{Item, Rgb};
 use f_office_units::{Edges, Length};
 
 use super::LabelLines;
+use super::labels::written_plain_text;
 use super::legend::{KeyFill, Keys};
 use super::wrap::{WrapOutcome, WrapRules, wrap_text};
 use crate::chart::{
@@ -463,6 +464,33 @@ fn category_header_text(chart: &Columns, cat: usize) -> String {
         name.clone()
     } else {
         (cat + 1).to_string()
+    }
+}
+
+/// The look of the text of the data table `table` of `chart` with the texts that the layout
+/// measures in it, for [`super::chart_text_looks`]: its category headers, its series' names and
+/// its values in the chart's number format.
+pub(super) fn data_table_looks(
+    chart: &Columns,
+    table: &DataTable,
+    visit: &mut dyn FnMut(&RunProps, Option<&str>),
+) {
+    let props = data_table_props(table);
+    visit(&props, None);
+    for cat in 0..chart.categories {
+        visit(&props, Some(&category_header_text(chart, cat)));
+    }
+    let digits = LabelFormat::all_digits();
+    let format = chart.value_format.as_ref().unwrap_or(&digits);
+    for series in &chart.series {
+        if let Some(name) = &series.name {
+            visit(&props, Some(name));
+        }
+        for &value in series.values.iter().flatten() {
+            if let Some((text, _)) = written_plain_text(format, value) {
+                visit(&props, Some(&text));
+            }
+        }
     }
 }
 

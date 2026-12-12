@@ -13,8 +13,8 @@ use crate::body::{Block, Content, Paragraph};
 use crate::font_choice::FontChoice;
 use crate::layout::markup::{BalloonKinds, balloon_text_props};
 use crate::layout::{
-    BodyCursor, Context, EarlierPass, Layout, LayoutState, Pass, label_space_props,
-    list_label_props, mark_run_props, metafile_props, metafile_texts,
+    BodyCursor, Context, EarlierPass, Layout, LayoutState, Pass, chart_text_looks,
+    label_space_props, list_label_props, mark_run_props, metafile_props, metafile_texts,
 };
 use crate::numbering::{Numbering, Suffix};
 use crate::pass_loop::{PassDecision, PassLoop};
@@ -402,6 +402,13 @@ fn scan_drawing(
     scan_blocks(&drawing.blocks, scan, None, numbering, out);
     if let Some(picture) = &drawing.picture {
         scan_picture(picture, scan, out);
+    }
+    if let Some(chart) = (drawing.chart.as_ref()).and_then(|chart| chart.columns.as_deref()) {
+        let shaper = &scan.shaper;
+        chart_text_looks(chart, shaper.theme(), &mut |props, text| match text {
+            Some(text) => shaper.collect_run_needs(props, text, &mut out.text),
+            None => shaper.collect_line_needs(props, &mut out.text),
+        });
     }
     let fonts = scan.shaper.fonts();
     let lacking = (drawing.text_path.as_ref()).filter(|path| {

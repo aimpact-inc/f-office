@@ -18,10 +18,10 @@ use std::borrow::Cow;
 use super::decisions::{self, ChartUnits, SolidPaint};
 use super::{Layout, shadow};
 use crate::chart::{
-    AxisForms, BarPointFill, BarStacking, CategoryCrossing, ChartGroup, Columns, Decimal,
-    LabelFormat, LabelPiece, LayoutBox, LayoutCorner, LegendPlace, LineDash, LineExtras, LineLook,
-    Marker, MarkerSymbol, PlotLayout, PlotPlace, PlotRule, SecondaryValueAxis, SeriesFill,
-    SeriesLabels, SetScale, StyleWidth, ValueLabels, WrittenLabel,
+    AxisForms, AxisTitles, BarPointFill, BarStacking, CategoryCrossing, ChartGroup, Columns,
+    Decimal, LabelFormat, LabelPiece, LayoutBox, LayoutCorner, LegendPlace, LineDash, LineExtras,
+    LineLook, Marker, MarkerSymbol, PlotLayout, PlotPlace, PlotRule, SecondaryValueAxis,
+    SeriesFill, SeriesLabels, SetScale, StyleWidth, ValueLabels, WrittenLabel,
 };
 use crate::grid::{Device, Rounding};
 use crate::params::{
@@ -40,6 +40,7 @@ use crate::params::{
 };
 use crate::props::RunProps;
 use crate::quirks::Quirks;
+use crate::styles::Theme;
 
 /// The automatic scale of a value axis that starts at zero: its major unit and the number of
 /// units up to its top.
@@ -3940,6 +3941,175 @@ fn category_props(chart: &Columns, size: i64) -> RunProps {
     RunProps {
         font_cs: chart.category_complex_font.clone().map(Box::new),
         ..styled_props(chart.category_font(), size, chart.axis_styles.category)
+    }
+}
+
+/// The looks of the text of `chart` with the texts that the layout measures in each, for the
+/// scan of the fonts that a document needs: `visit` takes each look with a line of text that
+/// the layout measures in it, a line in the look of each of its pieces ([`labels::text_pieces`]
+/// with `theme`), or with `None` for a look of which the layout takes the lines. The texts are
+/// the chart's own, its titles, its category, series and legend names and the literal parts of
+/// its labels, and its values in the number formats of its labels; the layout writes the
+/// numbers of its axes in the same formats, so in the same characters.
+pub(crate) fn chart_text_looks(
+    chart: &Columns,
+    theme: &Theme,
+    visit: &mut dyn FnMut(&RunProps, Option<&str>),
+) {
+    let mut each = |props: &RunProps, text: Option<&str>| match text {
+        Some(text) => piece_looks(theme, (props, text), visit),
+        None => visit(props, None),
+    };
+    title_looks(chart, &mut each);
+    let values: Vec<Decimal> = (chart.series.iter())
+        .flat_map(|series| series.values.iter().flatten().copied())
+        .collect();
+    value_axis_looks(chart, &values, &mut each);
+    category_looks(chart, &values, &mut each);
+    legend_looks(chart, &mut each);
+    if let Some(table) = chart.data_table.as_deref() {
+        data_table::data_table_looks(chart, table, &mut each);
+    }
+    labels::data_label_looks(chart, &mut each);
+}
+
+/// Gives `visit` each line of `text` in the look of each of its pieces in `props`
+/// ([`labels::text_pieces`]), for [`chart_text_looks`].
+fn piece_looks(
+    theme: &Theme,
+    (props, text): (&RunProps, &str),
+    visit: &mut dyn FnMut(&RunProps, Option<&str>),
+) {
+    for line in text.split('\n').map(|line| line.trim_end_matches('\r')) {
+        let pieces = labels::text_pieces(theme, props, line);
+        for piece in pieces.iter().filter(|piece| !piece.text.is_empty()) {
+            visit(&piece.props, Some(&piece.text));
+        }
+    }
+}
+
+/// The looks of the chart's title and of its axes' titles with their texts, for
+/// [`chart_text_looks`]: the title's text ([`title::title_text_looks`]), and the lines by which
+/// a title that is no overlay takes its room, of its own font in a pie or a doughnut and of the
+/// chart's font in regular above another chart's legend and plot area.
+fn title_looks(chart: &Columns, each: &mut dyn FnMut(&RunProps, Option<&str>)) {
+    if let Some(title) = &chart.title {
+        if !title.overlay {
+            let line = if matches!(
+                chart.group,
+                ChartGroup::Pie { .. } | ChartGroup::Doughnut { .. }
+            ) {
+                RunProps {
+                    font_ascii: Some(title.font.clone()),
+                    font_hansi: Some(title.font.clone()),
+                    exact_size: Some(title.size_length()),
+                    ..RunProps::default()
+                }
+            } else {
+                styled_props(&chart.font, 0, crate::chart::AxisTextStyle::default())
+            };
+            each(&line, None);
+        }
+        if let Some(text) = &title.text {
+            let size = (title.size, title.exact_size);
+            title::title_text_looks(text, &title.font, size, each);
+        }
+    }
+    if let AxisTitles::Drawn { value, category } = &chart.axis_titles {
+        for axis_title in [value, category].into_iter().flatten() {
+            title::axis_title_looks(axis_title, each);
+        }
+    }
+}
+
+/// The looks of the labels, titles and units of the value axes with their texts, for
+/// [`chart_text_looks`]: the values `values` in the number format of each axis, and the line of
+/// the chart's text's font, by which a deleted value axis takes its room.
+fn value_axis_looks(
+    chart: &Columns,
+    values: &[Decimal],
+    each: &mut dyn FnMut(&RunProps, Option<&str>),
+) {
+    if let Some(sec) = chart.secondary_axis.as_deref() {
+        let props = styled_props(&sec.font, sec.label_size, sec.style);
+        written_looks((&props, &sec.format), values, each);
+        let sec_title = sec.title.as_ref().map(|title| &title.title);
+        for title in [sec_title, sec.unit_label.as_deref()].into_iter().flatten() {
+            title::axis_title_looks(title, each);
+        }
+    }
+    if let Some(unit) = chart.unit_label.as_deref() {
+        title::axis_title_looks(unit, each);
+    }
+    let value_props = chart_props(chart, chart.value_label_size);
+    match &chart.value_format {
+        Some(format) => written_looks((&value_props, format), values, each),
+        None => each(&value_props, None),
+    }
+    if chart.axis_forms.value_labels == ValueLabels::Deleted {
+        let plain = crate::chart::AxisTextStyle::default();
+        each(
+            &styled_props(&chart.text_font, chart.text_size, plain),
+            None,
+        );
+    }
+}
+
+/// The looks of the legend's names with their texts, for [`chart_text_looks`]: the legend's
+/// line and each entry's name in its own look; a category without a name lists its key alone,
+/// which the layout measures as a zero.
+fn legend_looks(chart: &Columns, each: &mut dyn FnMut(&RunProps, Option<&str>)) {
+    if chart.legend.is_none() {
+        return;
+    }
+    each(&legend_props(chart), None);
+    for entry in legend::legend_entries(chart) {
+        let name = entry.name.filter(|name| !name.is_empty());
+        each(
+            &legend_entry_props(chart, entry.style),
+            Some(name.unwrap_or("0")),
+        );
+    }
+}
+
+/// The look of the category axis' (or scatter x-axis') labels with their texts, for
+/// [`chart_text_looks`]: the category names, or their numbers, the names of every level of a
+/// multi-level axis, and the x values `values` in all their digits.
+fn category_looks(
+    chart: &Columns,
+    values: &[Decimal],
+    each: &mut dyn FnMut(&RunProps, Option<&str>),
+) {
+    let props = category_props(chart, chart.label_size);
+    written_looks((&props, &LabelFormat::all_digits()), values, each);
+    each(&props, Some("0"));
+    match &chart.category_names {
+        Some(names) => names
+            .iter()
+            .for_each(|name| each(&props, Some(name.as_str()))),
+        None => (1..=chart.categories).for_each(|number| each(&props, Some(&number.to_string()))),
+    }
+    let levels = chart
+        .category_levels
+        .iter()
+        .flat_map(|levels| &levels.levels);
+    for name in levels.flatten().flatten() {
+        each(&props, Some(name.as_str()));
+    }
+}
+
+/// The look `props` with the values `values` written in the number format `format`, for
+/// [`chart_text_looks`].
+fn written_looks(
+    (props, format): (&RunProps, &LabelFormat),
+    values: &[Decimal],
+    each: &mut dyn FnMut(&RunProps, Option<&str>),
+) {
+    each(props, None);
+    for &value in values {
+        if let Some((text, _)) = labels::written_plain_text(format, value) {
+            each(props, Some(&text));
+        }
     }
 }
 

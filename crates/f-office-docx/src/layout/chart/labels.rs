@@ -6,6 +6,8 @@
 //! category width below the plot area. The glyphs of a label step by their advances at the
 //! label size in the markup and are drawn at the size on the device.
 
+use std::borrow::Cow;
+
 use f_office_drawingml::color::{DrawColor, on_white};
 use f_office_drawingml::theme::ShapeTheme;
 use f_office_fonts::FontId;
@@ -16,6 +18,7 @@ use super::bars::{BarSpans, stacked_line_values};
 use super::categories;
 use super::legend::{KeyFill, filled_key_item};
 use super::order::{self, LetterScript};
+use super::pie::SlicePercents;
 use super::wrap::{WrapOutcome, WrapRules, wrap_text};
 use super::{
     Across, BarDirection, Clusters, LabelLines, ONE, ValueAxis, category_props, chart_props,
@@ -545,11 +548,9 @@ impl Layout<'_> {
     }
 
     /// A chart text in the look `props`, as [`Self::measured_text`] measures it. A text that
-    /// holds an Arabic or Hebrew letter stands in the chart text order ([`order::pieces`]): each
-    /// piece is measured alone, a piece from right to left with its brackets mirrored and its
-    /// glyphs in the reverse of its text's order, and a piece of complex script text in the
-    /// complex script face of its script ([`Self::complex_props`]). `None` when the text has
-    /// no glyphs.
+    /// holds an Arabic or Hebrew letter is measured in its pieces ([`text_pieces`]), each alone,
+    /// a piece from right to left with its glyphs in the reverse of its text's order. `None`
+    /// when the text has no glyphs.
     pub(super) fn chart_text(&mut self, props: &RunProps, text: &str) -> Option<ChartText> {
         if !order::holds_right_to_left(text) {
             return self.measured_text(props, text).map(|shaped| ChartText {
@@ -558,24 +559,8 @@ impl Layout<'_> {
             });
         }
         let mut out: Option<ChartText> = None;
-        for piece in order::pieces(text, props.lang.as_deref()) {
-            let Some(part) = text.get(piece.range.clone()) else {
-                continue;
-            };
-            let part: String = if piece.reversed {
-                part.chars().map(crate::text::mirror).collect()
-            } else {
-                part.to_owned()
-            };
-            let own;
-            let piece_props = match piece.complex {
-                Some(script) => {
-                    own = self.complex_props(props, script);
-                    &own
-                }
-                None => props,
-            };
-            let Some(mut shaped) = self.measured_text(piece_props, &part) else {
+        for piece in text_pieces(self.shaper.theme(), props, text) {
+            let Some(mut shaped) = self.measured_text(&piece.props, &piece.text) else {
                 continue;
             };
             if piece.reversed {
@@ -587,26 +572,6 @@ impl Layout<'_> {
             });
         }
         out
-    }
-
-    /// The look `props` of chart text for its complex script text of `script`: every
-    /// character in the complex script face ([`complex_face`]), at the run's size, bold and
-    /// italic.
-    fn complex_props(&self, props: &RunProps, script: LetterScript) -> RunProps {
-        let face = complex_face(
-            self.shaper.theme(),
-            props.font_cs.as_deref(),
-            props.lang.as_deref(),
-            script,
-        );
-        RunProps {
-            font_cs: Some(Box::new(FontRef::Name(face))),
-            complex: Some(true),
-            size_cs: props.size,
-            bold_cs: props.bold,
-            italic_cs: props.italic,
-            ..props.clone()
-        }
     }
 
     /// A chart text in the look `props` in the order of `text`: its glyphs step by their
@@ -677,6 +642,127 @@ fn line_label_clearance(look: &LineLook, theme: &f_office_drawingml::theme::Shap
         .unwrap_or(Length::ZERO)
         .max(CHART_LINE_DATA_LABEL_MARKER_MIN);
     diameter.div_toward_zero(2) + CHART_DATA_LABEL_GAP
+}
+
+/// A piece of a chart text in the look in which the layout measures it ([`text_pieces`]).
+pub(super) struct TextPiece<'p> {
+    /// The look of the piece.
+    pub(super) props: Cow<'p, RunProps>,
+    /// The text of the piece, with its brackets mirrored when it reads from right to left.
+    pub(super) text: String,
+    /// Whether the piece reads from right to left, so that its glyphs stand in the reverse of
+    /// its text's order.
+    reversed: bool,
+}
+
+/// The pieces in which the layout measures the chart text `text` in the look `props`, with
+/// `theme`: the whole text when it holds no Arabic or Hebrew letter, else the pieces of the
+/// chart text order ([`order::pieces`]), a piece from right to left with its brackets mirrored,
+/// and a piece of complex script text in the complex script face of its script
+/// ([`complex_props`]).
+pub(super) fn text_pieces<'p>(
+    theme: &Theme,
+    props: &'p RunProps,
+    text: &str,
+) -> Vec<TextPiece<'p>> {
+    if !order::holds_right_to_left(text) {
+        return vec![TextPiece {
+            props: Cow::Borrowed(props),
+            text: text.to_owned(),
+            reversed: false,
+        }];
+    }
+    order::pieces(text, props.lang.as_deref())
+        .into_iter()
+        .filter_map(|piece| {
+            let part = text.get(piece.range.clone())?;
+            Some(TextPiece {
+                props: match piece.complex {
+                    Some(script) => Cow::Owned(complex_props(theme, props, script)),
+                    None => Cow::Borrowed(props),
+                },
+                text: if piece.reversed {
+                    part.chars().map(crate::text::mirror).collect()
+                } else {
+                    part.to_owned()
+                },
+                reversed: piece.reversed,
+            })
+        })
+        .collect()
+}
+
+/// The look `props` of chart text for its complex script text of `script`: every character in
+/// the complex script face of `theme` ([`complex_face`]), at the run's size, bold and italic.
+fn complex_props(theme: &Theme, props: &RunProps, script: LetterScript) -> RunProps {
+    let face = complex_face(
+        theme,
+        props.font_cs.as_deref(),
+        props.lang.as_deref(),
+        script,
+    );
+    RunProps {
+        font_cs: Some(Box::new(FontRef::Name(face))),
+        complex: Some(true),
+        size_cs: props.size,
+        bold_cs: props.bold,
+        italic_cs: props.italic,
+        ..props.clone()
+    }
+}
+
+/// The looks of the data labels of the series of `chart` with the texts that the layout
+/// measures in them, for [`super::chart_text_looks`]: the label that each point of a series
+/// shows ([`resolve_point_label`]) in its look ([`data_label_props`]) with its texts
+/// ([`point_label_texts`]), its percent as a pie's labels write it ([`SlicePercents`]).
+pub(super) fn data_label_looks(chart: &Columns, visit: &mut dyn FnMut(&RunProps, Option<&str>)) {
+    for series in &chart.series {
+        let SeriesLabels::Values(series_labels) = &series.labels else {
+            continue;
+        };
+        let percents = SlicePercents::of(series, series_labels);
+        for (idx, value) in series.values.iter().enumerate() {
+            let Some(value) = *value else {
+                continue;
+            };
+            let Some((labels, rich_lines, _)) = resolve_point_label(series_labels, idx) else {
+                continue;
+            };
+            let modes = (&labels.parts.percent, &series_labels.parts.percent);
+            let point = LabelPoint {
+                series_name: series.name.as_deref(),
+                category_name: category_name_at(chart, idx),
+                category_index: idx,
+                value,
+                percent: percents.at(modes, (&series.values, idx)).ok().flatten(),
+                rich_lines,
+            };
+            let props = data_label_props(labels);
+            visit(&props, None);
+            for text in point_label_texts(labels, &point) {
+                visit(&props, Some(&text));
+            }
+        }
+    }
+}
+
+/// The texts of the data label of `point` in the labels `labels` before the layout breaks
+/// them into lines: each paragraph of its custom rich text ([`expand_rich_paragraph`]), else
+/// its value alone in its number format, or its parts joined ([`format_label_parts`]).
+pub(super) fn point_label_texts(labels: &DataLabelText, point: &LabelPoint<'_>) -> Vec<String> {
+    if let Some(rich) = point.rich_lines {
+        return rich
+            .iter()
+            .filter_map(|para| expand_rich_paragraph(para, labels, point))
+            .map(|(text, _)| text)
+            .collect();
+    }
+    let written = if labels.parts.is_value_only() {
+        written_plain_text(labels.format_for(point.category_index), point.value)
+    } else {
+        format_label_parts(labels, point)
+    };
+    written.map(|(text, _)| text).into_iter().collect()
 }
 
 /// Context of one data point used to build multi-part or custom rich-text data label lines.

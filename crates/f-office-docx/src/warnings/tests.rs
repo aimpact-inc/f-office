@@ -1725,6 +1725,91 @@ fn the_scan_names_the_face_of_the_text_of_a_metafile_picture() {
 }
 
 #[test]
+fn the_scan_names_the_faces_of_the_text_of_a_chart() {
+    // A chart of columns whose title runs in bold Lost Sans, and whose category labels stand in
+    // italic Gone Serif and value labels and legend in regular Gone Serif. No paragraph names
+    // either font.
+    let text = |style: &str| {
+        format!(
+            r#"<c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="900" {style}><a:latin typeface="Gone Serif"/></a:defRPr></a:pPr></a:p></c:txPr>"#
+        )
+    };
+    let title = r#"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1400" b="1"><a:latin typeface="Lost Sans"/></a:defRPr></a:pPr><a:r><a:rPr sz="1400" b="1"><a:latin typeface="Lost Sans"/></a:rPr><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>"#;
+    let series = r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:spPr><a:solidFill><a:srgbClr val="4472C4"/></a:solidFill></c:spPr><c:cat><c:strRef><c:strCache><c:ptCount val="2"/><c:pt idx="0"><c:v>East</c:v></c:pt><c:pt idx="1"><c:v>West</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:ptCount val="2"/><c:pt idx="0"><c:v>4.3</c:v></c:pt><c:pt idx="1"><c:v>2.5</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser>"#;
+    let part = format!(
+        r#"<c:chartSpace xmlns:c="{C}" xmlns:a="{A}"><c:chart>{title}<c:autoTitleDeleted val="0"/><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{series}<c:gapWidth val="219"/></c:barChart><c:catAx><c:delete val="0"/>{category}</c:catAx><c:valAx><c:delete val="0"/>{value}</c:valAx></c:plotArea><c:legend><c:legendPos val="b"/>{value}</c:legend></c:chart></c:chartSpace>"#,
+        category = text(r#"i="1""#),
+        value = text(""),
+    );
+    let body = format!(
+        r#"<w:p><w:r><w:drawing xmlns:wp="{WP}" xmlns:a="{A}" xmlns:c="{C}"><wp:inline><wp:extent cx="2743200" cy="1828800"/><a:graphic><a:graphicData><c:chart r:id="c1"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+    );
+    let bytes = testing::docx(&body)
+        .relationship(DOCUMENT, "c1", "chart", "charts/chart1.xml")
+        .part("word/charts/chart1.xml", part)
+        .zip()
+        .unwrap();
+    let package = Package::open(&bytes, &f_office_opc::Limits::default()).unwrap();
+    let mut titles = 0;
+    for target in crate::Target::all() {
+        let (asked, scanned) = asked_and_scanned(&package, target);
+        let faces = |family: &str| {
+            (scanned.iter())
+                .find(|(named, _)| named == family)
+                .map(|(_, faces)| faces.clone())
+        };
+        let missed: Vec<&String> = asked
+            .iter()
+            .filter(|family| faces(family).is_none())
+            .collect();
+        assert_eq!(missed, Vec::<&String>::new(), "{target:?} {scanned:?}");
+        assert!(asked.contains(&"Gone Serif".to_owned()), "{target:?}");
+        let serif = Some(vec![FaceStyle::Regular, FaceStyle::Italic]);
+        assert_eq!(faces("Gone Serif"), serif, "{target:?} {scanned:?}");
+        // A target that draws the title's text measures it in bold Lost Sans.
+        if asked.contains(&"Lost Sans".to_owned()) {
+            titles += 1;
+            assert_eq!(
+                faces("Lost Sans"),
+                Some(vec![FaceStyle::Bold]),
+                "{target:?}"
+            );
+        }
+    }
+    assert!(titles > 0);
+}
+
+/// The fonts that the layout of `package` on `target` looks for and the caller lacks, by its
+/// warnings, with a caller that has Times New Roman alone, and the fonts that the scan of font
+/// needs names, each with its faces.
+fn asked_and_scanned(
+    package: &Package,
+    target: crate::Target,
+) -> (Vec<String>, Vec<(String, Vec<FaceStyle>)>) {
+    let options = Options {
+        configuration: crate::Configuration::of(target),
+        ..Options::base()
+    };
+    let fonts = Named(&["Times New Roman"]);
+    let laid_out = crate::layout(package, (&fonts, &crate::ArtPictures::new()), &options)
+        .unwrap()
+        .warnings;
+    let asked = (laid_out.into_iter())
+        .filter_map(|(warning, _)| match warning {
+            Warning::FontSubstituted { asked, .. } => Some(asked.to_string()),
+            _ => None,
+        })
+        .collect();
+    let needs = crate::PreparedDocx::open(package.clone(), &options)
+        .unwrap()
+        .font_needs();
+    let scanned = (needs.into_iter())
+        .filter_map(|(family, _, faces)| Some((family?, faces)))
+        .collect();
+    (asked, scanned)
+}
+
+#[test]
 fn draws_a_watermark_without_a_warning_of_its_geometry_or_rotation() {
     let watermark = |face: &str| {
         pict(&format!(

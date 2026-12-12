@@ -868,14 +868,8 @@ impl Layout<'_> {
             let size = crate::chart::title_size_length(tallest.size, tallest.exact_size);
             return Some((line_height, descent, size));
         }
-        let props = RunProps {
-            font_ascii: Some(default_font.clone()),
-            font_hansi: Some(default_font.clone()),
-            size: Some(para.default_size),
-            exact_size: para.default_exact_size,
-            ..RunProps::default()
-        };
-        let (line_height, descent) = self.face_line_metrics(&props)?;
+        let (line_height, descent) =
+            self.face_line_metrics(&empty_paragraph_props(para, default_font))?;
         let default_len =
             crate::chart::title_size_length(para.default_size, para.default_exact_size);
         Some((line_height, descent, default_len))
@@ -1119,6 +1113,51 @@ fn paint_downward_axis_title(
         box_x -= line.height;
     }
     Some(items)
+}
+
+/// The run properties of a styled title paragraph `para` without runs: the title's default
+/// font `default_font` at the paragraph's default size.
+fn empty_paragraph_props(para: &TitleParagraph, default_font: &crate::props::FontRef) -> RunProps {
+    RunProps {
+        font_ascii: Some(default_font.clone()),
+        font_hansi: Some(default_font.clone()),
+        size: Some(para.default_size),
+        exact_size: para.default_exact_size,
+        ..RunProps::default()
+    }
+}
+
+/// The looks of the title text `text` with the texts that the layout measures in each, for
+/// [`super::chart_text_looks`]: the runs of its styled paragraphs in their own looks, with the
+/// look of an empty paragraph in the title's default font `default_font`, or its lines in the
+/// title's look at `size` half-points (or `exact_size`).
+pub(super) fn title_text_looks(
+    text: &TitleText,
+    default_font: &crate::props::FontRef,
+    (size, exact_size): (i64, Option<Length>),
+    visit: &mut dyn FnMut(&RunProps, Option<&str>),
+) {
+    let Some(paragraphs) = text.styled_lines.as_deref() else {
+        let props = title_props(size, exact_size, text);
+        visit(&props, None);
+        for line in &text.lines {
+            visit(&props, Some(line));
+        }
+        return;
+    };
+    for para in paragraphs {
+        visit(&empty_paragraph_props(para, default_font), None);
+        for run in &para.runs {
+            let props = styled_run_props(run);
+            visit(&props, None);
+            visit(&props, Some(&run.text));
+        }
+    }
+}
+
+/// The looks of the axis title `title` with its texts ([`title_text_looks`]).
+pub(super) fn axis_title_looks(title: &AxisTitle, visit: &mut dyn FnMut(&RunProps, Option<&str>)) {
+    title_text_looks(&title.text, &title.text.font, (title.size, None), visit);
 }
 
 /// Converts a [`TitleRun`] into [`RunProps`] for shaping.

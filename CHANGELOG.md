@@ -16,6 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- **The fonts of a chart's text in a document's font needs (`f-office`, `f-office-docx`, `f-office-wasm`, `@f-office/core`)**: `PreparedDocument::font_needs`, `PreparedDocument::font_needs_with` and the viewer's `Session.stagedFontNeeds` now read the text of charts: their titles and axis titles, their axes' labels and units, their legends, data tables and data labels, each in the faces in which the layout measures it. A caller that fetches the faces of the needs before the open no longer lays a document with a chart out a second time for a face of the chart's text.
 - **`Session.addFont` (`f-office-wasm`, `@f-office/core`)**: Adding a font to a session with an open document no longer lays the document out again; `relayout` does it once for the faces of several files. A file that the session already has adds no face, and the call returns 0.
 
 ### Fixed
