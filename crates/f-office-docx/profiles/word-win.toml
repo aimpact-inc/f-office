@@ -799,11 +799,12 @@ value = "EndsAtEdge"
 [quirks.RightToLeftSteps]
 value = "Nearest"
 
-# The device draws a glyph of right-to-left text that the font's layout tables place off its
-# step at its placement in whole dots, counted at the device's em: a mark's without its own
-# advance rounded toward zero, less that advance rounded, another glyph's to the nearest dot.
+# The device draws a mark of right-to-left text that the font's layout tables place off its step
+# at its placement without its own advance, counted at the device's em and rounded toward zero,
+# less that advance rounded; another glyph lies at its advance less its placement from the right
+# end of its step, as one span in whole dots.
 [quirks.RightToLeftPlacements]
-value = "Rounded"
+value = "OwnSpan"
 
 # The device draws a glyph that the font's layout tables place up or down at its placement in
 # whole dots at the device's em, rounded toward zero, and the writer writes each glyph of a text

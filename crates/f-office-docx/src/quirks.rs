@@ -5005,8 +5005,17 @@ pub enum RightToLeftPlacements {
     /// - class: undocumented
     /// - status: derived
     Rounded,
+    /// A glyph that takes room in its line lies at its exact distance from the right end of its
+    /// step, its advance less its placement to the right, as one span in whole dots, the span
+    /// that its step's own width counts, and its placement is not rounded apart: a letter that
+    /// a pair kerning makes narrower and moves right by as much keeps the span of its own
+    /// advance from the right end of its step. A mark lies as under `Rounded`.
+    ///
+    /// - class: undocumented
+    /// - status: fitted
+    OwnSpan,
 }
-quirk!(RightToLeftPlacements: Exact, Rounded);
+quirk!(RightToLeftPlacements: Exact, Rounded, OwnSpan);
 
 /// Where the device draws a glyph that the font's layout tables place up or down from the
 /// baseline, such as a mark over or under its letter, and how the PDF writer writes the text

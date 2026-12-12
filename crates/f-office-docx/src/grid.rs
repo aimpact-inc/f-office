@@ -375,8 +375,10 @@ impl Device {
     /// its move with the advance that its font gives it taken out, rounded toward zero, less
     /// that advance rounded to the nearest dot: the shaper takes a mark's own advance into its
     /// move when it gives the mark no advance in the line. Another glyph lies its move rounded
-    /// to the nearest dot. Otherwise the glyph lies its exact move. It lies its move up as
-    /// [`Self::vertical_placement`] says.
+    /// to the nearest dot. Under `RightToLeftPlacements::OwnSpan` a mark lies so, and another
+    /// glyph of right-to-left text lies no move here: its span from the right end of its step
+    /// takes the move ([`Self::right_to_left_span_move`]). Otherwise the glyph lies its exact
+    /// move. It lies its move up as [`Self::vertical_placement`] says.
     #[must_use]
     pub(crate) fn placement(
         self,
@@ -386,7 +388,15 @@ impl Device {
         let up = self.vertical_placement(up, glyph.size);
         // quirk: RightToLeftPlacements (src/quirks.rs)
         match self.quirks.right_to_left_placements {
-            crate::quirks::RightToLeftPlacements::Rounded if glyph.right_to_left => {
+            crate::quirks::RightToLeftPlacements::OwnSpan
+                if glyph.right_to_left && glyph.advance != Length::ZERO =>
+            {
+                (Length::ZERO, up)
+            }
+            crate::quirks::RightToLeftPlacements::Rounded
+            | crate::quirks::RightToLeftPlacements::OwnSpan
+                if glyph.right_to_left =>
+            {
                 let at_em = |length: Length| scaled(length, (self.em(glyph.size), glyph.size));
                 let dots = if glyph.advance == Length::ZERO {
                     self.count(at_em(right + glyph.own), Rounding::TowardZero)
@@ -397,7 +407,23 @@ impl Device {
                 (self.dots(dots), up)
             }
             crate::quirks::RightToLeftPlacements::Exact
-            | crate::quirks::RightToLeftPlacements::Rounded => (right, up),
+            | crate::quirks::RightToLeftPlacements::Rounded
+            | crate::quirks::RightToLeftPlacements::OwnSpan => (right, up),
+        }
+    }
+
+    /// The part of the move `right` that the font's layout tables give a glyph of right-to-left
+    /// text with room in its line that its span from the right end of its step takes, so that
+    /// the glyph lies at its advance less that part from there: all of it under
+    /// `RightToLeftPlacements::OwnSpan`, where [`Self::placement`] lies no move of such a
+    /// glyph, and none otherwise.
+    #[must_use]
+    pub(crate) const fn right_to_left_span_move(self, right: Length) -> Length {
+        // quirk: RightToLeftPlacements (src/quirks.rs)
+        match self.quirks.right_to_left_placements {
+            crate::quirks::RightToLeftPlacements::OwnSpan => right,
+            crate::quirks::RightToLeftPlacements::Exact
+            | crate::quirks::RightToLeftPlacements::Rounded => Length::ZERO,
         }
     }
 
@@ -3823,6 +3849,48 @@ mod tests {
             assert_eq!(at(&rounded, false, letter), (right, up));
             assert_eq!(at(&rounded, false, Length::ZERO), (right, up));
             assert_eq!(at(&exact, true, Length::ZERO), (right, up));
+        }
+    }
+
+    /// Under `RightToLeftPlacements::OwnSpan` a glyph of right-to-left text with room in its
+    /// line lies no move off its step, and its span from the right end of its step takes the
+    /// move; a mark lies as under `Rounded`, and a glyph of left-to-right text its exact move.
+    /// Under `Rounded` the span takes no move.
+    #[test]
+    fn spans_the_move_of_a_right_to_left_letter_from_the_end_of_its_step() {
+        let (rounded, _) = placement_devices();
+        let own_span = crate::profile::Profile::base()
+            .with_variant(crate::quirks::RightToLeftPlacements::OwnSpan)
+            .device();
+        let up = Length::from_units(1_001);
+        let letter = own_span.dots(40);
+        let size = own_span.dots(125);
+        for hundredths in [-2246, -944, -960, 70, 350] {
+            let right = hundredths_of(&own_span, hundredths);
+            let glyph = |right_to_left, advance| PlacedGlyph {
+                right_to_left,
+                advance,
+                own: if advance == Length::ZERO {
+                    Length::ZERO
+                } else {
+                    letter
+                },
+                size,
+            };
+            assert_eq!(
+                own_span.placement((right, up), glyph(true, letter)),
+                (Length::ZERO, up)
+            );
+            assert_eq!(
+                own_span.placement((right, up), glyph(true, Length::ZERO)),
+                rounded.placement((right, up), glyph(true, Length::ZERO))
+            );
+            assert_eq!(
+                own_span.placement((right, up), glyph(false, letter)),
+                (right, up)
+            );
+            assert_eq!(own_span.right_to_left_span_move(right), right);
+            assert_eq!(rounded.right_to_left_span_move(right), Length::ZERO);
         }
     }
 

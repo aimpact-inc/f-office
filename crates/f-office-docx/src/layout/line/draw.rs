@@ -840,6 +840,7 @@ impl Layout<'_> {
                 device: self.device_step(&glyph, self.size_of(&glyph)),
                 legacy_dash: level % 2 == 1 && self.legacy_rtl_dash(glyph.ch),
                 is_space: is_word_space(glyph.ch),
+                right: glyph.offset.0,
             };
             match stretches.last_mut() {
                 Some(last) if open => last.glyphs.push(glyph),
@@ -2935,6 +2936,8 @@ struct StretchGlyph {
     /// Whether the glyph is a space (`U+0020` or `U+00A0`), so the next non-space glyph in reading
     /// order starts a word.
     is_space: bool,
+    /// How far the font's layout tables move it to the right of its step.
+    right: Length,
 }
 
 /// How the device steps one glyph ([`Layout::device_step`]): its size, its measured device
@@ -3584,11 +3587,18 @@ impl EdgeGlyphs {
         let is_rtl = glyph.level % 2 == 1;
         // A right-to-left glyph's own mirrored span excludes its trailing character spacing, and
         // under `RightToLeftJustifiedLine::EndsAtEdge` a stretched space spans its own step
-        // without its justified share.
+        // without its justified share. A glyph with room in its line can take the move to the
+        // right that the font's layout tables give it into its span.
         let spanned = if is_rtl {
+            let moved = if glyph.advance == Length::ZERO {
+                Length::ZERO
+            } else {
+                device.right_to_left_span_move(glyph.right)
+            };
             glyph.advance
                 - glyph.spacing
                 - glyph.grid_pitch
+                - moved
                 - if own_steps {
                     glyph.stretch
                 } else {
@@ -4904,6 +4914,7 @@ mod tests {
             device,
             legacy_dash: false,
             is_space: false,
+            right: Length::ZERO,
         }
     }
 
@@ -4977,6 +4988,7 @@ mod tests {
             device: step,
             legacy_dash: false,
             is_space: false,
+            right: Length::ZERO,
         };
         let stretch = Stretch {
             glyphs: vec![
@@ -5550,6 +5562,7 @@ mod tests {
                         device: step,
                         legacy_dash: false,
                         is_space: false,
+                        right: Length::ZERO,
                     })
                     .collect(),
                 next,
