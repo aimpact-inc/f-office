@@ -125,6 +125,7 @@ impl Shaper<'_> {
         drawn.math.room = MathRoom::Ink {
             leading: lengths.room_above,
         };
+        drawn.math.shift_rest = Length::ZERO;
         self.draw_variant(glyph, (f, drawn), variant);
         Some(RootSign {
             low: rise + at(i64::from(bottom)),

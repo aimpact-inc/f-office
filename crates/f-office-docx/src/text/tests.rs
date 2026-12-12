@@ -29,7 +29,9 @@ fn math_size_and_rise(
     script: MathScript,
     dot: crate::grid::Dot,
 ) -> (Length, Length, bool) {
-    super::math_size_and_rise(props, script, dot, &|_, _| None, &|_, _| None)
+    let (size, rise, in_fraction, _) =
+        super::math_size_and_rise(props, script, dot, &|_, _| None, &|_, _| None);
+    (size, rise, in_fraction)
 }
 
 /// A black face of the first font with the metrics `metrics`, of the size `size` also for its

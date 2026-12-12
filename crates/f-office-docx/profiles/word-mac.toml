@@ -366,6 +366,10 @@ value = "Framed"
 [quirks.DisplayFractionRoom]
 value = "FontLines"
 
+# A run of an equation with the room of its ink takes that ink at its drawn baseline.
+[quirks.InkRoomShift]
+value = "Drawn"
+
 # A delimiter that grows around a tall content draws its base glyph on the content's baseline.
 [quirks.GrownDelimiters]
 value = "BaseGlyph"

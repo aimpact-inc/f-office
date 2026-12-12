@@ -1689,10 +1689,17 @@ impl<'a> Shaper<'a> {
     /// a part of a fraction moves away from its bar: a face that takes its line raised or
     /// lowered with its text moves its line as well.
     pub fn moved(&mut self, face: FaceIndex, by: Length) -> FaceIndex {
+        self.moved_exactly(face, (by, Length::ZERO))
+    }
+
+    /// The face `face` moved as [`Self::moved`] moves it by `by`, with its shift rest grown by
+    /// `rest`: a part whose exact place moves by more or less than its drawn place.
+    pub fn moved_exactly(&mut self, face: FaceIndex, (by, rest): (Length, Length)) -> FaceIndex {
         let Some(mut moved) = self.faces().get(face).copied() else {
             return face;
         };
         moved.rise += by;
+        moved.math.shift_rest += rest;
         if moved.math.in_fraction {
             moved.raised += by;
         }
@@ -2068,7 +2075,7 @@ impl<'a> Shaper<'a> {
             },
         );
         // A part of a fraction takes its line at its own size, raised or lowered with its text.
-        let (size, rise, in_fraction) = if let Some(script) = props.math_script {
+        let (size, rise, in_fraction, shift_rest) = if let Some(script) = props.math_script {
             let limit = |step, base| self.limit_shift(math_font, math_em, step, base);
             let axis = |ch, size| self.axis_shift(math_font, math_em, ch, size);
             math_size_and_rise(props, script, dot, &limit, &axis)
@@ -2077,7 +2084,7 @@ impl<'a> Shaper<'a> {
                 .settings
                 .script_scale(|| ScriptScale::of_face(&chosen.metrics, props.vertical));
             let (size, rise) = size_and_rise(props, how, scale);
-            (size, rise, false)
+            (size, rise, false, Length::ZERO)
         };
         let (line_size, raised) = if in_fraction {
             (size, rise)
@@ -2110,7 +2117,10 @@ impl<'a> Shaper<'a> {
             background_source: face::BackgroundSource::Shading,
             rise,
             raised,
-            math: self.math_face(props, in_fraction, math_font, math_em),
+            math: face::MathFace {
+                shift_rest,
+                ..self.math_face(props, in_fraction, math_font, math_em)
+            },
             outline: None,
             text_fill: DrawnTextFill::Solid,
             effect: props.effect.unwrap_or(false),
@@ -4293,6 +4303,7 @@ impl<'a> Shaper<'a> {
                 .and_then(|script| script.style().script_level()),
             room: self.math_room(props, in_fraction, font, em),
             phantom: props.phantom.unwrap_or(false),
+            shift_rest: Length::ZERO,
         }
     }
 
@@ -4403,6 +4414,7 @@ impl<'a> Shaper<'a> {
         grown.rise = self.settings.dot.snap(f.rise + by);
         grown.raised = grown.rise;
         grown.math.room = MathRoom::Ink { leading };
+        grown.math.shift_rest = Length::ZERO;
         self.draw_variant(glyph, (f, grown), id);
         sub_formula
     }
@@ -4596,6 +4608,7 @@ impl<'a> Shaper<'a> {
         };
         let mut grown = f;
         grown.rise = self.settings.dot.snap(target_mid - middle);
+        grown.math.shift_rest = Length::ZERO;
         if skewed || id != glyph.id {
             grown.raised = grown.rise;
             grown.math.room = MathRoom::Ink { leading };

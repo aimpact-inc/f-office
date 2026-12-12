@@ -16,13 +16,20 @@ use crate::text::{FaceIndex, Shaper};
 /// baseline: its middle lies at the math axis and it is the fraction rule thickness thick, and
 /// each edge lies on the nearest dot.
 pub(in crate::layout) fn bar_edges(device: &Device, size: Length) -> (Length, Length) {
+    let (top, bottom) = exact_bar_edges(size);
+    (device.snap(top), device.snap(bottom))
+}
+
+/// The top and the bottom edge of the bar of a fraction of this size, above the fraction's own
+/// baseline, before the rounding to dots.
+fn exact_bar_edges(size: Length) -> (Length, Length) {
     let at = |(units, em): (i64, i64)| (size * units).div_round(em);
     let (axis, thickness) = (
         at(params::MATH_AXIS_HEIGHT),
         at(params::MATH_FRACTION_RULE_THICKNESS),
     );
     let half = thickness.div_toward_zero(2);
-    (device.snap(axis + half), device.snap(axis - half))
+    (axis + half, axis - half)
 }
 
 /// A fraction whose parts are measured: the index of its bar among a paragraph's pieces, the
@@ -40,7 +47,9 @@ pub(in crate::layout) struct Stacked {
 /// The numerator keeps the gap with the bottom of its ink, and the denominator with the top of
 /// its box: its ink with the white space that a radical or a bar over its base holds above its
 /// own bar. The ink is that of the glyphs that the part draws, each at its drawn baseline. The
-/// glyphs and the bars of the fractions inside the part move with it, to the nearest dot.
+/// glyphs and the bars of the fractions inside the part move with it, to the nearest dot. The
+/// part's shift rest takes the move that its exact place needs: from the exact edge of the bar
+/// to the ink or the box of its glyphs at their exact shifts.
 pub(in crate::layout) fn keep(
     (shaper, device): (&mut Shaper, Device),
     pieces: &mut [Piece],
@@ -53,45 +62,53 @@ pub(in crate::layout) fn keep(
         return;
     };
     let base = device.shift_dots(bar.rise);
+    let exact_base = bar.rise + bar.math.shift_rest;
     let (top, bottom) = bar_edges(&device, bar.size);
+    let (exact_top, exact_bottom) = exact_bar_edges(bar.size);
     let (units, em) = match stacked.minimum {
         GapMinimum::Display => params::MATH_FRACTION_DISPLAY_GAP_MIN,
         GapMinimum::Line => params::MATH_FRACTION_GAP_MIN,
     };
     let minimum = (bar.size * units).div_round(em);
     let numerator = stacked.numerator.clone();
-    if let Some((low, _)) = ink(
-        shaper,
-        &device,
-        pieces.get(numerator.clone()).unwrap_or(&[]),
+    let part = pieces.get(numerator.clone()).unwrap_or(&[]);
+    if let (Some((low, _)), Some((exact_low, _))) = (
+        ink(shaper, &device, part),
+        extent(shaper, Place::Exact, part, Clear::Never),
     ) {
-        let short = minimum - (low - base - top);
-        if short > Length::ZERO
-            && let Some(part) = pieces.get_mut(numerator)
-        {
-            move_part((shaper, device), part, short);
+        let short = (minimum - (low - base - top)).max(Length::ZERO);
+        let exact = (minimum - (exact_low - exact_base - exact_top)).max(Length::ZERO);
+        if let Some(part) = pieces.get_mut(numerator) {
+            move_part_exactly((shaper, device), part, (short, exact));
         }
     }
     let denominator = stacked.denominator.clone();
-    if let Some((_, high)) = boxed(
-        shaper,
-        &device,
-        pieces.get(denominator.clone()).unwrap_or(&[]),
+    let part = pieces.get(denominator.clone()).unwrap_or(&[]);
+    if let (Some((_, high)), Some((_, exact_high))) = (
+        boxed(shaper, &device, part),
+        extent(shaper, Place::Exact, part, Clear::Every),
     ) {
-        let short = minimum - (base + bottom - high);
-        if short > Length::ZERO
-            && let Some(part) = pieces.get_mut(denominator)
-        {
-            move_part((shaper, device), part, -short);
+        let short = (minimum - (base + bottom - high)).max(Length::ZERO);
+        let exact = (minimum - (exact_base + exact_bottom - exact_high)).max(Length::ZERO);
+        if let Some(part) = pieces.get_mut(denominator) {
+            move_part_exactly((shaper, device), part, (-short, -exact));
         }
     }
+}
+
+/// Where [`extent`] takes each piece: at its drawn baseline in whole dots of the device, or at
+/// its exact shift, the drawn baseline with its shift rest.
+#[derive(Clone, Copy)]
+enum Place<'a> {
+    Drawn(&'a Device),
+    Exact,
 }
 
 /// The lowest and the highest point of the ink of the glyphs and the drawn bars over or under
 /// an expression among `pieces` above the line's baseline, each at its drawn baseline; none
 /// when nothing among them has ink.
 pub(super) fn ink(shaper: &Shaper, device: &Device, pieces: &[Piece]) -> Option<(Length, Length)> {
-    extent(shaper, device, pieces, Clear::Never)
+    extent(shaper, Place::Drawn(device), pieces, Clear::Never)
 }
 
 /// The lowest and the highest point of the box of `pieces` above the line's baseline: their ink
@@ -102,7 +119,7 @@ pub(super) fn boxed(
     device: &Device,
     pieces: &[Piece],
 ) -> Option<(Length, Length)> {
-    extent(shaper, device, pieces, Clear::Every)
+    extent(shaper, Place::Drawn(device), pieces, Clear::Every)
 }
 
 /// The box of `pieces` as [`boxed`] measures it, where only the bars whose runs lie in a part
@@ -114,7 +131,12 @@ pub(super) fn boxed_on_line(
     pieces: &[Piece],
     in_fraction: bool,
 ) -> Option<(Length, Length)> {
-    extent(shaper, device, pieces, Clear::InFraction(in_fraction))
+    extent(
+        shaper,
+        Place::Drawn(device),
+        pieces,
+        Clear::InFraction(in_fraction),
+    )
 }
 
 /// Which bars of an extent hold the white space above them that the box of their structure
@@ -141,10 +163,11 @@ impl Clear {
     }
 }
 
-/// The ink of `pieces`, with the white space above the bars that `clear` names.
+/// The ink of `pieces`, with the white space above the bars that `clear` names, each piece at
+/// its `place`.
 fn extent(
     shaper: &Shaper,
-    device: &Device,
+    place: Place,
     pieces: &[Piece],
     clear: Clear,
 ) -> Option<(Length, Length)> {
@@ -169,7 +192,11 @@ fn extent(
                 }
                 _ => return None,
             };
-            let base = device.shift_dots(shaper.faces().get(face)?.rise);
+            let face = shaper.faces().get(face)?;
+            let base = match place {
+                Place::Drawn(device) => device.shift_dots(face.rise),
+                Place::Exact => face.rise + face.math.shift_rest,
+            };
             Some((base + low, base + high))
         })
         .reduce(|(low, high), (l, h)| (low.min(l), high.max(h)))
@@ -211,6 +238,35 @@ pub(super) fn lift_part_with_leading(
         *face = *faces
             .entry(*face)
             .or_insert_with(|| shaper.lifted_with_leading(*face, by, leading));
+    }
+}
+
+/// Raises `pieces` by `by`, or lowers them when it is negative, to the nearest dot, where their
+/// exact places move by `exact`: each glyph, bar of a fraction or a radical and strut among them
+/// takes its face moved by the dots, and its shift rest grows by `exact` less them.
+fn move_part_exactly(
+    (shaper, device): (&mut Shaper, Device),
+    pieces: &mut [Piece],
+    (by, exact): (Length, Length),
+) {
+    let by = device.snap(by);
+    let rest = exact - by;
+    if by == Length::ZERO && rest == Length::ZERO {
+        return;
+    }
+    let mut faces = HashMap::new();
+    for piece in pieces {
+        let face = match piece {
+            Piece::Glyph(glyph) => &mut glyph.face,
+            Piece::Bar { face, .. }
+            | Piece::Vinculum { face, .. }
+            | Piece::Diagonal { face, .. }
+            | Piece::Strut(face) => face,
+            _ => continue,
+        };
+        *face = *faces
+            .entry(*face)
+            .or_insert_with(|| shaper.moved_exactly(*face, (by, rest)));
     }
 }
 

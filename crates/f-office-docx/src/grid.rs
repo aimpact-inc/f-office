@@ -286,6 +286,19 @@ impl Device {
         Self::of(dots, &change(&crate::profile::Profile::base()).quirks()).expect("a device dot")
     }
 
+    /// The part of a run's shift rest (its exact shift less its drawn one) that its line adds to
+    /// its drawn baseline where it takes the room of the run's ink: all of it under
+    /// `InkRoomShift::Exact`, and none under `InkRoomShift::Drawn`.
+    #[must_use]
+    pub const fn ink_room_rest(self, rest: Length) -> Length {
+        match self.quirks.ink_room_shift {
+            // quirk: InkRoomShift::Drawn (src/quirks.rs)
+            crate::quirks::InkRoomShift::Drawn => Length::ZERO,
+            // quirk: InkRoomShift::Exact (src/quirks.rs)
+            crate::quirks::InkRoomShift::Exact => rest,
+        }
+    }
+
     /// How the edge check of the glyph steps counts a glyph's exact right edge: the variant of
     /// the quirk `GlyphEdgeCheck` that the device carries ([`EdgeSteps`]).
     #[must_use]

@@ -2954,6 +2954,27 @@ pub enum DisplayFractionRoom {
 }
 quirk!(DisplayFractionRoom: FontLines, Ink);
 
+/// Where the line of an equation takes the ink of a run that has the room of its ink
+/// (`MathRoom::Ink`): the parts of a stacked fraction, a display's n-ary operator and its limits.
+/// A grown delimiter and a radical's sign stand at their own place in whole dots and take the
+/// room of their ink as drawn under both variants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InkRoomShift {
+    /// At the run's drawn baseline: the sum of the shifts of the parts that hold it, rounded to
+    /// the nearest dot. This is F-Office's own layout.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Drawn,
+    /// At the run's exact shift: that sum before the rounding to the nearest dot, which places
+    /// only the glyphs.
+    ///
+    /// - class: undocumented
+    /// - status: unknown
+    Exact,
+}
+quirk!(InkRoomShift: Drawn, Exact);
+
 /// The glyph that a delimiter of an equation (`m:d`) that grows around content that is not line
 /// high draws, and the room that its line gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9015,6 +9036,8 @@ pub struct Quirks {
     pub(crate) cell_frames: CellFrames,
     /// See [`DisplayFractionRoom`].
     pub(crate) display_fraction_room: DisplayFractionRoom,
+    /// See [`InkRoomShift`].
+    pub(crate) ink_room_shift: InkRoomShift,
     /// See [`GrownDelimiters`].
     pub(crate) grown_delimiters: GrownDelimiters,
     /// See [`ScriptRoom`].
@@ -9705,6 +9728,7 @@ pub const NAMES: &[&str] = &[
     ExactRowMargin::NAME,
     CellFrames::NAME,
     DisplayFractionRoom::NAME,
+    InkRoomShift::NAME,
     GrownDelimiters::NAME,
     ScriptRoom::NAME,
     VmlObjectSize::NAME,
@@ -10126,6 +10150,7 @@ impl Quirks {
             exact_row_margin: one(variant)?,
             cell_frames: one(variant)?,
             display_fraction_room: one(variant)?,
+            ink_room_shift: one(variant)?,
             grown_delimiters: one(variant)?,
             script_room: one(variant)?,
             vml_object_size: one(variant)?,
@@ -10515,6 +10540,7 @@ impl Quirks {
             chosen(self.exact_row_margin),
             chosen(self.cell_frames),
             chosen(self.display_fraction_room),
+            chosen(self.ink_room_shift),
             chosen(self.grown_delimiters),
             chosen(self.script_room),
             chosen(self.vml_object_size),

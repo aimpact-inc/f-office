@@ -1532,8 +1532,15 @@ impl Layout<'_> {
                 // baseline; the other faces with the room of their ink take their line raised
                 // with their text.
                 let (leading, shift) = match face.math.room {
-                    MathRoom::Ink { leading } => (leading, face.raised),
-                    MathRoom::LinesAndInk { leading } => (leading, face.rise),
+                    // quirk: InkRoomShift::Exact (src/quirks.rs)
+                    MathRoom::Ink { leading } => (
+                        leading,
+                        face.raised + self.device.ink_room_rest(face.math.shift_rest),
+                    ),
+                    MathRoom::LinesAndInk { leading } => (
+                        leading,
+                        face.rise + self.device.ink_room_rest(face.math.shift_rest),
+                    ),
                     MathRoom::Lines | MathRoom::InkBelow => return None,
                 };
                 let (low, high) = self.shaper.ink(&glyph)?;

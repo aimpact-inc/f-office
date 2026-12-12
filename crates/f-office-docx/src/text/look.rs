@@ -291,14 +291,14 @@ impl MathStyle {
 /// middle of its glyph's ink on the math axis. The sum rounds to the nearest dot. Raised text
 /// (`w:position`) moves by its own distance as well. The limits over and under an operator take
 /// their line raised and lowered, as the parts of a fraction do, so the flag that the function
-/// returns holds for them too.
+/// returns holds for them too. The last value is the shift rest: the sum less its nearest dot.
 pub(super) fn math_size_and_rise(
     props: &RunProps,
     script: MathScript,
     dot: Dot,
     limit: &dyn Fn(MathStep, Length) -> Option<Length>,
     axis: &dyn Fn(char, Length) -> Option<Length>,
-) -> (Length, Length, bool) {
+) -> (Length, Length, bool, Length) {
     let full = full_size(props);
     let mut style = script.outermost_style();
     let mut rise = Length::ZERO;
@@ -339,7 +339,8 @@ pub(super) fn math_size_and_rise(
         .and_then(|ch| axis(ch, size))
         .unwrap_or(Length::ZERO);
     let position = props.position.unwrap_or(Length::ZERO);
-    (size, dot.snap(rise) + position, in_fraction)
+    let drawn = dot.snap(rise);
+    (size, drawn + position, in_fraction, rise - drawn)
 }
 
 /// The shift fraction and direction (`+1` up, `-1` down) of one `MathStep`.

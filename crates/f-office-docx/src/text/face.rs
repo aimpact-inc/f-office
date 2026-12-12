@@ -290,6 +290,11 @@ pub struct MathFace {
     /// Whether the run is the text of a phantom that is not shown, which takes its room in the
     /// line and draws nothing.
     pub phantom: bool,
+    /// The run's shift rest: the sum of the shifts of the parts that hold it less that sum
+    /// rounded to the nearest dot, which places its glyphs. A move that keeps a gap at a bar
+    /// sets it to the part's exact place less its drawn place, and a glyph that stands at a
+    /// place of its own in whole dots has none.
+    pub shift_rest: Length,
 }
 
 impl MathFace {

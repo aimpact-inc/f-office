@@ -1150,6 +1150,11 @@ value = "InFlow"
 [quirks.DisplayFractionRoom]
 value = "Ink"
 
+# A run of an equation with the room of its ink takes that ink at its exact shift, before the
+# rounding to the nearest dot that places its glyphs.
+[quirks.InkRoomShift]
+value = "Exact"
+
 # A delimiter that grows around a tall content draws the first MATH variant that reaches the
 # content less a shortfall, centered on the axis, and its line takes the room of its ink.
 [quirks.GrownDelimiters]
