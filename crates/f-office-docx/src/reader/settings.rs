@@ -45,8 +45,8 @@ use crate::quirks::{
     LinkedStyles, ListLevelReading, Markup, MoveMarks, NumberForms, OwnSeparatorSpacing,
     PageWithoutSection, ParagraphStyleReference, ParagraphsInText, PictureAspect,
     PicturePageBorders, PictureTurns, Quirks, RepeatedNoteId, RunStyleReference,
-    SavedDateWithoutPicture, SectionEndFoot, SmallPageSides, TemplateTheme, TocLinkStyle, UnderlineForms,
-    VmlPictureRoom, VmlPreviewRoom, VmlTextPath, ZeroFontSize,
+    SavedDateWithoutPicture, SectionEndFoot, SmallPageSides, TemplateTheme, TocLinkStyle,
+    UnderlineForms, VmlPictureRoom, VmlPreviewRoom, VmlTextPath, ZeroFontSize,
 };
 use crate::reader::PartReader;
 use crate::styles::{Styles, TemplateStyles, Theme};
