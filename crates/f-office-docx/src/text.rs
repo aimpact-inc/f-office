@@ -385,6 +385,16 @@ const TIMES_EAST_ASIAN_GLYPH_FALLBACK: [&str; 5] = [
     "Microsoft JhengHei",
 ];
 
+/// The fonts that Word tries, in order, for an East Asian character that a face whose layout
+/// is that of the family `family` has no glyph for.
+fn east_asian_glyph_fallback(family: &str) -> &'static [&'static str] {
+    if LAST_RESORT.is(family) {
+        &TIMES_EAST_ASIAN_GLYPH_FALLBACK
+    } else {
+        &EAST_ASIAN_GLYPH_FALLBACK
+    }
+}
+
 /// The character that stands for `w:noBreakHyphen`, which looks like a hyphen-minus but never
 /// breaks. It is a private-use character, because Word's PDFs give the element the text of a
 /// hyphen-minus, while a U+2011 in the text of a run keeps its own text.
@@ -1302,9 +1312,12 @@ impl<'a> Shaper<'a> {
         }
     }
 
-    /// Adds to `out`, for each of `chars` that the face `font` of the slot `slot` with `base`
-    /// lacks, the fonts in which the layout looks for it that the caller has no face of, up to
-    /// the first that has a glyph for it.
+    /// Adds to `out`, for each of `chars` of the slot `slot` with `base` and the face `font`,
+    /// the fonts in which the layout looks for it that the caller has no face of, in the
+    /// layout's order up to the first that has a glyph for it: in the East Asian slot of a face
+    /// that does not keep East Asian characters, the substitute of that slot; for a character
+    /// that the face lacks, the table of substitute faces, and in the East Asian slot then
+    /// Word's East Asian fallback list.
     fn push_slot_glyph_needs(
         &self,
         (font, base): (FontId, &RunProps),
@@ -1315,38 +1328,70 @@ impl<'a> Shaper<'a> {
         let family = self.fonts.layout_family(font).unwrap_or_default();
         let class = self.fonts.classification(font);
         let format = (base.bold.unwrap_or(false), base.italic.unwrap_or(false));
+        let by_block = self.settings.block_substitute(|| Some(())).is_some();
+        let east_asian = slot == FaceSlot::EastAsian;
+        let replaced = east_asian && by_block && !substitute::keeps_east_asian(&family, class);
+        let fallback: Vec<FamilyName> = east_asian_glyph_fallback(&family)
+            .iter()
+            .map(|name| FamilyName::from_static(name))
+            .collect();
+        let look = |names: &[FamilyName], ch, out: &mut Vec<ScannedNeed>| {
+            self.push_substitute_needs((names, ch), (class, east_asian), format, out)
+        };
         for &ch in chars {
-            if self.fonts.glyph(font, ch).is_none() {
-                let names =
-                    substitute::substitutes((&family, class), ch, latin_substitutes(slot, ch));
-                self.push_substitute_needs(&names, ch, format, out);
+            let drawn = (replaced && look(&[substitute::EAST_ASIAN_SUBSTITUTE], ch, out))
+                || self.fonts.glyph(font, ch).is_some()
+                || (by_block && {
+                    let latin = latin_substitutes(slot, ch);
+                    look(
+                        &substitute::substitutes((&family, class), ch, latin),
+                        ch,
+                        out,
+                    )
+                });
+            if !drawn && east_asian {
+                look(&fallback, ch, out);
             }
         }
     }
 
-    /// Adds to `out` the fonts of `names`, the substitute faces for `ch` in the layout's order,
-    /// that the caller has no face of in the format `(bold, italic)`, up to the first face
-    /// that has a glyph for `ch`.
+    /// Whether the layout finds a face for `ch` in `names`, the faces in which it looks for
+    /// `ch` in order, in the format `(bold, italic)`: a face of the caller's fonts with a glyph
+    /// for it, or else a face that stands in for one of the names that the caller has no face
+    /// of ([`Fonts::glyph_stand_in`], with the classification `like` of the face that lacks
+    /// `ch` and whether `ch` is East Asian text). When it finds none, adds those names to
+    /// `out`.
     fn push_substitute_needs(
         &self,
-        names: &[FamilyName],
-        ch: char,
+        (names, ch): (&[FamilyName], char),
+        (like, east_asian): (Option<f_office_fonts::FaceClassification>, bool),
         (bold, italic): (bool, bool),
         out: &mut Vec<ScannedNeed>,
-    ) {
+    ) -> bool {
+        let mut missed = Vec::new();
         for name in names {
             match self.fonts.face(name, bold, italic) {
-                Some(face) if self.fonts.glyph(face.font, ch).is_some() => return,
+                Some(face) if self.fonts.glyph(face.font, ch).is_some() => return true,
                 Some(_) => {}
-                None => {
-                    let name = name.as_str().to_owned();
-                    push_need(
-                        out,
-                        (Some(name.clone()), vec![name], FaceStyle::of(bold, italic)),
-                    );
-                }
+                None => missed.push(name),
             }
         }
+        let stand_in = |name: &&FamilyName| {
+            self.fonts
+                .glyph_stand_in(name, ch, (like, east_asian), (bold, italic))
+                .is_some()
+        };
+        if missed.iter().any(stand_in) {
+            return true;
+        }
+        for name in missed {
+            let name = name.as_str().to_owned();
+            push_need(
+                out,
+                (Some(name.clone()), vec![name], FaceStyle::of(bold, italic)),
+            );
+        }
+        false
     }
 
     /// Collects the `(asked, tried, style)` font needs for the target's math font using the
@@ -4227,16 +4272,12 @@ impl<'a> Shaper<'a> {
 
     /// Fallback family chain for an East Asian character missing from `primary`.
     fn east_asian_fallback_chain(&self, primary: FaceIndex) -> &'static [&'static str] {
-        let is_times = self
+        let family = self
             .faces()
             .get(primary)
             .and_then(|f| self.fonts.layout_family(f.font))
-            .is_some_and(|fam| LAST_RESORT.is(&fam));
-        if is_times {
-            &TIMES_EAST_ASIAN_GLYPH_FALLBACK
-        } else {
-            &EAST_ASIAN_GLYPH_FALLBACK
-        }
+            .unwrap_or_default();
+        east_asian_glyph_fallback(&family)
     }
 
     fn fallback_face_index(&mut self, props: &RunProps, family: &str) -> Option<FaceIndex> {

@@ -175,6 +175,39 @@ fn names_with_the_fonts_the_font_in_which_the_layout_looks_for_a_character_that_
 }
 
 #[test]
+fn names_with_the_fonts_the_east_asian_fonts_in_which_the_layout_looks_for_a_character() {
+    // An East Asian character in a run whose East Asian font is Calibri, which Carlito draws:
+    // a face that keeps no East Asian text and lacks the character.
+    let run = r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri"/></w:rPr><w:t>&#x4E00;</w:t></w:r></w:p>"#;
+    let body = format!("{run}{TWO_PAGES}");
+    let prepared = f_office::PreparedDocument::open(&docx(&body), &Options::default()).unwrap();
+    let names = |needs: &[FontNeed]| -> Vec<String> {
+        needs
+            .iter()
+            .filter_map(|need| need.family.clone())
+            .collect()
+    };
+    let renderer = with_carlito();
+    let scanned = names(&renderer.font_needs_of(&prepared).unwrap());
+    // The substitute of the East Asian slot, and the last font of Word's East Asian list.
+    for family in ["MS Mincho", "Microsoft JhengHei"] {
+        assert!(scanned.iter().any(|name| name == family), "{scanned:?}");
+    }
+    // Every font that the layout with Carlito asks for, the scan named before it.
+    let document = renderer
+        .open_docx(&docx(&body), &Options::default())
+        .unwrap();
+    let laid_out = names(&font_needs(document.warnings()));
+    assert_ne!(laid_out, Vec::<String>::new());
+    for family in &laid_out {
+        assert!(
+            scanned.contains(family),
+            "{family} of {laid_out:?} in {scanned:?}"
+        );
+    }
+}
+
+#[test]
 fn refuses_to_read_the_fonts_of_a_file_that_is_not_a_docx() {
     let needs = Renderer::fonts_needed(b"not a zip", &Options::default());
     assert!(matches!(needs, Err(Error::Docx(_))), "{needs:?}");
