@@ -1697,6 +1697,31 @@ fn after_a_continuous_section_end_the_rest_of_the_space_before_starts_the_next_p
 }
 
 #[test]
+fn an_empty_section_end_with_its_line_before_a_continuous_section_stays_at_a_full_pages_foot() {
+    use crate::quirks::ContinuousSectionEnd::{KeepsSpacesWithoutLine, OnlyBlockKeepsLine};
+    use crate::quirks::SectionEndFoot::{Moves, Stays};
+    // 64 lines fill the first page; a section whose only block is an empty paragraph, which
+    // keeps its line, follows them before the continuous section of "N".
+    let continuous = r#"<w:sectPr><w:type w:val="continuous"/></w:sectPr>"#;
+    let body = format!(
+        r#"{}<w:p><w:pPr><w:sectPr/></w:pPr></w:p><w:p><w:pPr>{continuous}</w:pPr></w:p><w:p><w:r><w:t>N</w:t></w:r></w:p>{continuous}"#,
+        testing::filler(64)
+    );
+    let place = |ends, foot| {
+        let target = testing::on_base_with(|p| p.with_variant(ends).with_variant(foot));
+        let list = testing::pass_with(&body, (NORMAL, None), None, Numbering::default(), target);
+        find(&list.list, 'N')
+    };
+    // The empty paragraph stays at the foot of page 1, and "N" starts page 2 at its top.
+    let top = (1, 1440 * 1270, base(1440));
+    assert_eq!(place(KeepsSpacesWithoutLine, Stays), top);
+    assert_eq!(place(OnlyBlockKeepsLine, Stays), top);
+    // Else the empty paragraph takes the first line of page 2, and "N" stands below it.
+    let (page, _, y) = place(KeepsSpacesWithoutLine, Moves);
+    assert!(page == 1 && y > base(1440), "{y}");
+}
+
+#[test]
 fn after_a_continuous_section_end_a_kept_paragraph_keeps_the_rest_of_its_space_on_the_next_page() {
     // quirk: ContinuousSectionEnd::KeepsSpacesWithoutLine (src/quirks.rs)
     use crate::quirks::ContinuousSectionEnd::KeepsSpacesWithoutLine;

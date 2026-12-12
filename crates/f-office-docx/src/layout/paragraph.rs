@@ -686,12 +686,13 @@ fn kept_tail_lines(r: &Resolved) -> usize {
 /// paragraphs before it. The paragraph after the chain needs the lines that orphan control
 /// keeps together. A paragraph of three lines cannot split under widow control, and one with
 /// `w:keepLines` cannot split at all. The empty paragraph that ends a section before a new
-/// page stays on its page anyway, so the chain needs no room for it. A kept paragraph that
+/// page stays on its page anyway, as does one that the reader marks to stay before a continuous
+/// section, so the chain needs no room for it. A kept paragraph that
 /// `splits` needs only the lines of a paragraph that is not kept.
 fn needed_lines(r: &Resolved, lines: usize, splits: bool) -> usize {
     let flags = r.props.flags();
     let whole = (flags.keep_next && !splits) || flags.keep_lines;
-    if flags.section_end {
+    if flags.stays_at_foot() {
         0
     } else if whole {
         lines

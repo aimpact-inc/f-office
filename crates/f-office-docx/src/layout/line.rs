@@ -951,7 +951,7 @@ impl Layout<'_> {
         (mark, index, last): (Option<FaceIndex>, usize, bool),
     ) -> bool {
         if self.column.cell.is_some()
-            || props.flags().section_end
+            || props.flags().stays_at_foot()
             || self.page_has_no_line()
             || self.first_balanced_line()
         {
@@ -1110,11 +1110,12 @@ impl Layout<'_> {
         // The line must fit above the footnotes of the page, its own ones included. A line in
         // a table cell never starts a page itself.
         let paginate = self.column.cell.is_none();
-        // The empty paragraph that ends a section before a new page stays on its page.
+        // The empty paragraph that ends a section before a new page stays on its page, and so
+        // does the one before a continuous section that the reader marks to stay.
         // So do a leading page break followed by text and an empty column-break line, which
         // execute their break on the current page/column rather than overflowing first.
         let stays = place.stays_on_page
-            || props.flags().section_end
+            || props.flags().stays_at_foot()
             || line.starts_with_page_break(place.index, place.last)
             || line.holds_only_column_break();
         // The paragraph's own space before above its first line, which a new column or page

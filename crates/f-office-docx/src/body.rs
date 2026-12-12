@@ -1690,7 +1690,9 @@ enum MetSection {
 /// section where `settings` keep its spaces (`ReaderSettings::keeps_end_spaces`), one that
 /// holds nothing or only bookmarks after a paragraph of its section is a continuous section end
 /// instead, which layout lays out, and one after a table keeps its line in the modes that
-/// `mode` says.
+/// `mode` says. An empty paragraph before a continuous section that keeps its line stays on its
+/// page where its line has no room, where `settings` say so
+/// (`ReaderSettings::keep_end_on_page`).
 fn keep_section_ends(
     blocks: &mut [Block],
     sections: &Sections<SectionPart>,
@@ -1733,12 +1735,21 @@ fn keep_section_ends(
                 .internal
                 .set_continuous_break_end();
         }
-        if alone {
-            // quirk: ContinuousSectionEnd::OnlyBlockKeepsLine (src/quirks.rs)
-            continue;
+        // The only block of its section keeps its line.
+        // quirk: ContinuousSectionEnd::OnlyBlockKeepsLine (src/quirks.rs)
+        if !alone {
+            mark_continuous_end(paragraph, (keeps_spaces, after_paragraph), keeps_line);
         }
-        mark_continuous_end(paragraph, (keeps_spaces, after_paragraph), keeps_line);
+        if is_empty_paragraph(paragraph) && keeps_its_line(paragraph) {
+            settings.keep_end_on_page(&mut paragraph.props);
+        }
     }
+}
+
+/// Whether the paragraph that ends a section before a continuous section keeps its line: it is
+/// no continuous section end, which has none, and its mark does not hide it.
+fn keeps_its_line(paragraph: &Paragraph) -> bool {
+    !paragraph.props.flags().continuous_end && paragraph.props.mark.hidden != Some(true)
 }
 
 /// Marks the empty paragraph that ends a section before a continuous section and is not the

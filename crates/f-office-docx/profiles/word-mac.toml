@@ -559,6 +559,11 @@ value = "EachCell"
 [quirks.ContinuousSectionEnd]
 value = "OnlyBlockKeepsLine"
 
+# The empty paragraph that ends a section before a continuous section and keeps its line moves
+# to the next page with that line where it has no room at the page's foot.
+[quirks.SectionEndFoot]
+value = "Moves"
+
 # Before Word 2013 mode, a paragraph with a page break before it keeps all of its space before
 # at the top of the new page.
 [quirks.PageBreakBeforeSpace]

@@ -1281,6 +1281,12 @@ value = "SmallestSize"
 [quirks.ContinuousSectionEnd]
 value = "KeepsSpacesWithoutLine"
 
+# The empty paragraph that ends a section before a continuous section and keeps its line, the
+# section's only block or one after a table in mode 15, stays at the foot of its page also
+# without room for that line; the next section's text starts the next page at its top.
+[quirks.SectionEndFoot]
+value = "Stays"
+
 # A paragraph's top or bottom border of none with a space keeps the space and draws no line: a
 # bottom border of none with 10 pt puts 10 pt below its group.
 [quirks.NoneBorders]

@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::num::NonZeroU16;
+use std::rc::Rc;
 
 use f_office_drawingml::shape::quarter_turns;
 use f_office_paint::InkConversion;
@@ -44,7 +45,7 @@ use crate::quirks::{
     LinkedStyles, ListLevelReading, Markup, MoveMarks, NumberForms, OwnSeparatorSpacing,
     PageWithoutSection, ParagraphStyleReference, ParagraphsInText, PictureAspect,
     PicturePageBorders, PictureTurns, Quirks, RepeatedNoteId, RunStyleReference,
-    SavedDateWithoutPicture, SmallPageSides, TemplateTheme, TocLinkStyle, UnderlineForms,
+    SavedDateWithoutPicture, SectionEndFoot, SmallPageSides, TemplateTheme, TocLinkStyle, UnderlineForms,
     VmlPictureRoom, VmlPreviewRoom, VmlTextPath, ZeroFontSize,
 };
 use crate::reader::PartReader;
@@ -77,6 +78,7 @@ pub(crate) struct ReaderSettings {
     header_field_results: HeaderFieldResults,
     automatic_hyphenation: AutomaticHyphenation,
     continuous_section_end: ContinuousSectionEnd,
+    section_end_foot: SectionEndFoot,
     markup: Markup,
     markup_mode: Option<crate::revisions::MarkupMode>,
     list_levels: ListLevels,
@@ -128,6 +130,7 @@ impl ReaderSettings {
             header_field_results: quirks.header_field_results,
             automatic_hyphenation: quirks.automatic_hyphenation,
             continuous_section_end: quirks.continuous_section_end,
+            section_end_foot: quirks.section_end_foot,
             markup: quirks.markup,
             markup_mode: None,
             list_levels: ListLevels::of(quirks),
@@ -227,6 +230,15 @@ impl ReaderSettings {
     pub(crate) const fn with_section_ends(self, value: ContinuousSectionEnd) -> Self {
         Self {
             continuous_section_end: value,
+            ..self
+        }
+    }
+
+    /// The settings with the quirk `SectionEndFoot` as `value`, as the tests choose it.
+    #[cfg(test)]
+    pub(crate) const fn with_section_end_foot(self, value: SectionEndFoot) -> Self {
+        Self {
+            section_end_foot: value,
             ..self
         }
     }
@@ -472,6 +484,17 @@ impl ReaderSettings {
     pub(crate) fn keeps_end_spaces(self, columns: usize) -> bool {
         // quirk: ContinuousSectionEnd::KeepsSpacesWithoutLine (src/quirks.rs)
         self.continuous_section_end == ContinuousSectionEnd::KeepsSpacesWithoutLine && columns <= 1
+    }
+
+    /// Marks `props`, of an empty paragraph that ends a section before a continuous section on
+    /// the same page and keeps its line, to stay on its page also where its line has no room at
+    /// the page's foot, on a target where it does (`SectionEndFoot::Stays`); elsewhere it moves
+    /// to the next page with its line.
+    pub(crate) fn keep_end_on_page(self, props: &mut Rc<ParaProps>) {
+        // quirk: SectionEndFoot::Stays (src/quirks.rs)
+        if self.section_end_foot == SectionEndFoot::Stays {
+            Rc::make_mut(props).internal.set_section_end_stays();
+        }
     }
 
     /// Overrides the effective markup display mode for this layout pass.

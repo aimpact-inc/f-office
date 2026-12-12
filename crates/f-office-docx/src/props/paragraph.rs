@@ -330,6 +330,10 @@ pub(crate) struct ParaFlags {
     pub(crate) section_end: bool,
     /// Whether the paragraph is a continuous section end, off by default.
     pub(crate) continuous_end: bool,
+    /// Whether the paragraph is the empty last paragraph of a section before a continuous
+    /// section that keeps its line and stays on its page where that line has no room, off by
+    /// default.
+    pub(crate) section_end_stays: bool,
     /// Whether the paragraph ends a single-column section before a continuous section in a mode
     /// that drops a trailing empty line after a line break and its space after, off by default.
     pub(crate) continuous_break_end: bool,
@@ -348,6 +352,15 @@ pub(crate) struct ParaFlags {
     pub(crate) suppress_overlap: bool,
     /// `w:textboxTightWrap` other than `none`, which it is by default.
     pub(crate) tight_wrap: bool,
+}
+
+impl ParaFlags {
+    /// Whether the paragraph's empty line stays on its page also where it has no room at the
+    /// page's foot: the empty paragraph that ends a section before a new page, and the one
+    /// before a continuous section that the reader marks to stay.
+    pub(crate) const fn stays_at_foot(self) -> bool {
+        self.section_end || self.section_end_stays
+    }
 }
 
 /// Internal parser-set paragraph flags packed into one byte so `ParaProps` does not grow.
@@ -376,6 +389,10 @@ impl InternalFlags {
     /// Paragraph ends a section before a continuous same-page section in compatibility modes
     /// below 15, where a trailing page break on its last line does not start a new page.
     const CONTINUOUS_PAGE_BREAK_END: u8 = Self::DISPLAY_EQUATION << 1;
+    /// Empty paragraph that ends a section before a continuous section on the same page and
+    /// keeps its line, which stays on its page also where that line has no room at the page's
+    /// foot, as the reader marks it for a target where it does.
+    const SECTION_END_STAYS: u8 = Self::CONTINUOUS_PAGE_BREAK_END << 1;
 
     pub(crate) const fn continuous_break_end(self) -> bool {
         self.0 & Self::CONTINUOUS_BREAK_END != 0
@@ -405,6 +422,10 @@ impl InternalFlags {
         self.0 & Self::CONTINUOUS_PAGE_BREAK_END != 0
     }
 
+    pub(crate) const fn section_end_stays(self) -> bool {
+        self.0 & Self::SECTION_END_STAYS != 0
+    }
+
     pub(crate) const fn set_continuous_break_end(&mut self) {
         self.0 |= Self::CONTINUOUS_BREAK_END;
     }
@@ -431,6 +452,10 @@ impl InternalFlags {
 
     pub(crate) const fn set_continuous_page_break_end(&mut self) {
         self.0 |= Self::CONTINUOUS_PAGE_BREAK_END;
+    }
+
+    pub(crate) const fn set_section_end_stays(&mut self) {
+        self.0 |= Self::SECTION_END_STAYS;
     }
 
     const fn overlay(&mut self, other: Self) {
@@ -1011,6 +1036,7 @@ impl ParaProps {
             page_break_before: off(self.page_break_before),
             section_end: off(self.section_end),
             continuous_end: off(self.continuous_end),
+            section_end_stays: self.internal.section_end_stays(),
             continuous_break_end: self.internal.continuous_break_end(),
             field_code_mark: self.internal.field_code_mark(),
             before_auto: off(self.before_auto),

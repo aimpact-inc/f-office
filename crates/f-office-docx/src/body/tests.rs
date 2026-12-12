@@ -3,7 +3,8 @@ use crate::enumerations::assert_names;
 use crate::ns::{A, PIC, R, V, W, WP};
 use crate::quirks::{
     BodyFieldResults, ContinuousSectionEnd, ElementsInText, HeaderFieldResults, NumberForms,
-    PageWithoutSection, ParagraphsInText, RepeatedNoteId, SavedDateWithoutPicture, SmallPageSides,
+    PageWithoutSection, ParagraphsInText, RepeatedNoteId, SavedDateWithoutPicture, SectionEndFoot,
+    SmallPageSides,
 };
 use crate::reader::PartReader;
 use crate::warnings::ReadAs;
@@ -670,6 +671,73 @@ fn keeps_a_section_end_of_spaces_marks_and_breaks_empty() {
         assert_eq!(paragraph.props.page_break_before, Some(false), "{empty}");
         assert_eq!(paragraph.props.section_end, Some(true), "{empty}");
     }
+}
+
+/// Whether each paragraph of the body `xml`, read in `mode` with the quirks
+/// `ContinuousSectionEnd` and `SectionEndFoot` as `ends` and `foot`, stays on its page where
+/// its line has no room at the page's foot.
+fn stays_at_foot(
+    xml: &str,
+    mode: crate::mode::CompatibilityMode,
+    (ends, foot): (ContinuousSectionEnd, SectionEndFoot),
+) -> Vec<bool> {
+    let doc = Document::parse(
+        format!(r#"<w:body xmlns:w="{W}">{xml}</w:body>"#).as_bytes(),
+        &Limits::default(),
+    )
+    .unwrap();
+    let body = Body::read(
+        &mut PartReader::new(&doc),
+        doc.root().unwrap(),
+        (
+            crate::reader::settings::ReaderSettings::base()
+                .with_body_results(BodyFieldResults::ComputesFields)
+                .with_section_ends(ends)
+                .with_section_end_foot(foot),
+            crate::mode::ModeRules::of(mode),
+        ),
+    );
+    body.blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Paragraph(p) => Some(p.props.flags().stays_at_foot()),
+            Block::Table(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn keeps_an_empty_section_end_with_its_line_before_a_continuous_section_on_its_page() {
+    use crate::mode::CompatibilityMode::{Mode14, Mode15};
+    use ContinuousSectionEnd::{KeepsSpacesWithoutLine, OnlyBlockKeepsLine};
+    use SectionEndFoot::{Moves, Stays};
+    let continuous = r#"<w:sectPr><w:type w:val="continuous"/></w:sectPr>"#;
+    let end = |inner: &str| format!("<w:p><w:pPr>{continuous}</w:pPr>{inner}</w:p>");
+    let text = "<w:p><w:r><w:t>A</w:t></w:r></w:p>";
+    let table = "<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>";
+    let bookmark = r#"<w:bookmarkStart w:id="0" w:name="a"/><w:bookmarkEnd w:id="0"/>"#;
+    // A paragraph of text, the continuous section end of a bookmark after it, a section whose
+    // only block is an empty paragraph, a table and the empty paragraph after it, a section
+    // whose only block holds text, and the last section.
+    let xml = format!(
+        "{text}{}{}{table}{}{}{text}{continuous}",
+        end(bookmark),
+        end(""),
+        end(""),
+        end("<w:r><w:t>B</w:t></w:r>"),
+    );
+    let stays = |mode, quirks| stays_at_foot(&xml, mode, quirks);
+    // The section's only empty block and, in mode 15, the empty paragraph after the table keep
+    // their lines, and stay; the continuous section end has none, and text moves.
+    let kept = vec![false, false, true, true, false, false];
+    assert_eq!(stays(Mode15, (KeepsSpacesWithoutLine, Stays)), kept);
+    let after_table = vec![false, false, true, false, false, false];
+    assert_eq!(stays(Mode14, (KeepsSpacesWithoutLine, Stays)), after_table);
+    // Where the empty paragraph of a bookmark after a paragraph keeps its line, it stays too,
+    // and the one after the table shows nothing.
+    let bookmarked = vec![false, true, true, false, false, false];
+    assert_eq!(stays(Mode15, (OnlyBlockKeepsLine, Stays)), bookmarked);
+    assert_eq!(stays(Mode15, (KeepsSpacesWithoutLine, Moves)), [false; 6]);
 }
 
 #[test]

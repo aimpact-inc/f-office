@@ -5450,6 +5450,27 @@ pub enum ContinuousSectionEnd {
 }
 quirk!(ContinuousSectionEnd: OnlyBlockKeepsLine, KeepsSpacesWithoutLine);
 
+/// Where the empty paragraph that ends a section before a continuous section on the same page,
+/// and keeps its line there, goes when its line has no room at the foot of its page: a
+/// section's only block, and one after a table where `ContinuousSectionEnd` keeps that line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionEndFoot {
+    /// It moves to the next page with its line, as any line without room. This is F-Office's
+    /// layout before the rule of the other variant.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Moves,
+    /// It stays on its page, as the empty paragraph that ends a section before a new page does:
+    /// its line needs no room there, and the text of the continuous section after it starts
+    /// the next page at its top.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    Stays,
+}
+quirk!(SectionEndFoot: Moves, Stays);
+
 /// How much of its space before a paragraph with `w:pageBreakBefore` keeps at the top of the
 /// page that it starts, in the compatibility modes before Word 2013, which keep any of it
 /// (`mode::ModeRules::drops_space_after_page_break`).
@@ -9093,6 +9114,8 @@ pub struct Quirks {
     pub(crate) style_region_borders: StyleRegionBorders,
     /// See [`ContinuousSectionEnd`].
     pub(crate) continuous_section_end: ContinuousSectionEnd,
+    /// See [`SectionEndFoot`].
+    pub(crate) section_end_foot: SectionEndFoot,
     /// See [`PageBreakBeforeSpace`].
     pub(crate) page_break_before_space: PageBreakBeforeSpace,
     /// See [`LeadingBreakSpace`].
@@ -9730,6 +9753,7 @@ pub const NAMES: &[&str] = &[
     CharGridRightIndent::NAME,
     StyleRegionBorders::NAME,
     ContinuousSectionEnd::NAME,
+    SectionEndFoot::NAME,
     PageBreakBeforeSpace::NAME,
     LeadingBreakSpace::NAME,
     ZeroFontSize::NAME,
@@ -10150,6 +10174,7 @@ impl Quirks {
             char_grid_right_indent: one(variant)?,
             style_region_borders: one(variant)?,
             continuous_section_end: one(variant)?,
+            section_end_foot: one(variant)?,
             page_break_before_space: one(variant)?,
             leading_break_space: one(variant)?,
             zero_font_size: one(variant)?,
@@ -10538,6 +10563,7 @@ impl Quirks {
             chosen(self.char_grid_right_indent),
             chosen(self.style_region_borders),
             chosen(self.continuous_section_end),
+            chosen(self.section_end_foot),
             chosen(self.page_break_before_space),
             chosen(self.leading_break_space),
             chosen(self.zero_font_size),
