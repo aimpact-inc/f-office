@@ -105,44 +105,6 @@ impl LineSteps {
     }
 }
 
-/// How the first glyph of a line lands on a dot when it starts the device's steps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FirstGlyph {
-    /// At the dot nearest to its exact place, and it hands its dot less its exact place on to
-    /// the glyph that starts the next segment: the first glyph of a line that starts at its
-    /// indent, as a left-aligned or a justified line does.
-    HandsOn,
-    /// At the dot nearest to its exact place.
-    Nearest,
-    /// At the dot below its exact place, or on it when its exact place is a dot: the first
-    /// glyph of a centered or a right-aligned line that holds an equation, where the target
-    /// starts such a line at its exact place (`Device::equation_line_start`).
-    Below,
-}
-
-impl FirstGlyph {
-    /// The first glyph of a line that starts at its indent (`at_indent`) or of another line.
-    const fn of_line(at_indent: bool) -> Self {
-        if at_indent {
-            Self::HandsOn
-        } else {
-            Self::Nearest
-        }
-    }
-
-    /// The first glyph that lands on a dot by `rounding`: below it under `Rounding::Down`, and
-    /// at the nearest dot under every other rounding.
-    const fn landing(rounding: crate::grid::Rounding) -> Self {
-        match rounding {
-            crate::grid::Rounding::Down => Self::Below,
-            crate::grid::Rounding::HalfUp
-            | crate::grid::Rounding::HalfDown
-            | crate::grid::Rounding::Up
-            | crate::grid::Rounding::TowardZero => Self::Nearest,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Origin {
     x: Length,
@@ -209,8 +171,9 @@ struct Origin {
     /// grid and the column's width give ([`Layout::right_edge_shift`]); `None` for a line of a
     /// left-to-right paragraph.
     right_to_left: Option<Length>,
-    /// How the line's first glyph lands on a dot.
-    first_glyph: FirstGlyph,
+    /// Whether the line starts at its indent, as a left-aligned or a justified line does, so
+    /// that its first glyph hands its rounding on to the next segment.
+    starts_at_indent: bool,
     /// How far the exact start of a centered or right-aligned line at its indent lies right of
     /// the dot from which its glyphs take their places: the text after a tab or a list label's
     /// gap adds it to its exact place before it lands on a dot. Zero for every other line.
@@ -1328,7 +1291,7 @@ impl Layout<'_> {
             text_from: self.text_from(line),
             mark: place.last,
             right_to_left: props.flags().bidi.then(|| self.right_to_left_shift(left)),
-            first_glyph: FirstGlyph::of_line(alignment.starts_at_indent()),
+            starts_at_indent: alignment.starts_at_indent(),
             segment_rest: Length::ZERO,
             line_steps: LineSteps::for_paragraph(props, last),
             rtl_end_excess: 0,

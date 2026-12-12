@@ -166,9 +166,8 @@ impl Layout<'_> {
     }
 
     /// Tells the device's steps where `glyph` goes when it is the first glyph of an equation's
-    /// math text after spaces of the equation (`Device::after_equation_spaces`), and when it is
-    /// where the math text and the line's other text meet (`Device::where_equation_meets_text`),
-    /// and keeps in `edge_steps` what `glyph` is.
+    /// math text after spaces of the equation (`Device::after_equation_spaces`) or after other
+    /// text (`Device::after_text`), and keeps in `edge_steps` what `glyph` is.
     fn step_equation_space(&self, edge_steps: &mut EdgeGlyphs, glyph: &crate::text::Glyph) {
         let math = self
             .shaper
@@ -186,10 +185,7 @@ impl Layout<'_> {
                 self.device.after_equation_spaces(edge);
             }
             (DrawnBefore::Text, DrawnBefore::Equation | DrawnBefore::EquationSpace) => {
-                self.device.where_equation_meets_text(edge, true);
-            }
-            (DrawnBefore::Equation | DrawnBefore::EquationSpace, DrawnBefore::Text) => {
-                self.device.where_equation_meets_text(edge, false);
+                self.device.after_text(edge);
             }
             _ => {}
         }
@@ -3208,13 +3204,13 @@ struct EdgeGlyphs {
     word_steps: WordSteps,
     /// The `w:fitText` span of the glyph before ([`Layout::step_fit_text_start`]).
     fit_text: Option<std::num::NonZeroU16>,
-    /// What the glyph drawn last is, where an equation's math text and the line's other text
-    /// meet ([`Layout::step_equation_space`]).
+    /// What the glyph drawn last is, for the first glyph of an equation's math text
+    /// ([`Layout::step_equation_space`]).
     before: DrawnBefore,
 }
 
-/// What the glyph drawn last on a line is, for the places where an equation's math text and
-/// the line's other text meet.
+/// What the glyph drawn last on a line is, for the first glyph of an equation's math text after
+/// spaces of the equation or after other text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum DrawnBefore {
     /// No glyph of the line yet.
@@ -3246,12 +3242,7 @@ impl EdgeGlyphs {
             .flatten();
         edge_steps.rtl_end_excess = origin.rtl_end_excess;
         edge_steps.word_steps = WordSteps::of(origin.line_steps, origin.right_to_left.is_none());
-        edge_steps
-            .edge
-            .hands_on_start(origin.first_glyph == super::FirstGlyph::HandsOn);
-        if origin.first_glyph == super::FirstGlyph::Below {
-            edge_steps.edge.first_below();
-        }
+        edge_steps.edge.hands_on_start(origin.starts_at_indent);
         if origin.line_steps != super::LineSteps::Checked {
             // A limit and a segment as long as the longest length of a file: no glyph of the
             // line ends that far from its exact place.
@@ -4848,7 +4839,7 @@ mod tests {
             text_from: (0, 0),
             mark: false,
             right_to_left: None,
-            first_glyph: super::super::FirstGlyph::Nearest,
+            starts_at_indent: false,
             segment_rest: Length::ZERO,
             line_steps: super::super::LineSteps::Checked,
             rtl_end_excess: 0,
