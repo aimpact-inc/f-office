@@ -3330,20 +3330,23 @@ impl Stretch {
                     self.point(point);
                 }
             }
-            // The writer draws a picture, with its clip, at its layout place and size; the
-            // page's items under a clip stretch as the page's, with the clip.
-            Item::Group(group) => {
-                if !matches!(group.places, GroupPlaces::Own | GroupPlaces::Dashes { .. }) {
-                    let clip = group.clip.iter_mut().flat_map(|clip| &mut clip.commands);
-                    for point in clip.flat_map(PathCommand::points_mut) {
-                        self.point(point);
-                    }
-                }
-                for item in group.placed_items() {
-                    self.item(item);
-                }
-            }
+            Item::Group(group) => self.group(group),
             Item::Image(_) => {}
+        }
+    }
+
+    /// The writer draws a picture, with its clip, at its layout place and size, and places the
+    /// dashes of a line itself; the page's items under a clip stretch as the page's, with the
+    /// clip.
+    fn group(&self, group: &mut Group) {
+        if !matches!(group.places, GroupPlaces::Own | GroupPlaces::Dashes { .. }) {
+            let clip = group.clip.iter_mut().flat_map(|clip| &mut clip.commands);
+            for point in clip.flat_map(PathCommand::points_mut) {
+                self.point(point);
+            }
+        }
+        for item in group.placed_items() {
+            self.item(item);
         }
     }
 }
