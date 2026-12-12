@@ -221,7 +221,7 @@ pub struct EdgeSteps {
 }
 
 /// The dot of the first glyph of an equation's math text less its exact place, which the text
-/// after the equation can count its place from ([`EdgeSteps::from_equation_start`]).
+/// after the equation can count its place from ([`EdgeSteps::restart_after_equation`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum EquationStart {
     /// No equation's first glyph was placed on the line.
@@ -528,7 +528,7 @@ impl EdgeSteps {
 
     /// Says that the next glyph is the first glyph of an equation's math text: the steps keep
     /// its dot less its exact place for the text after the equation
-    /// ([`Self::from_equation_start`]).
+    /// ([`Self::restart_after_equation`]).
     pub const fn at_equation_start(&mut self) {
         self.equation_start = EquationStart::Next;
     }
@@ -537,7 +537,7 @@ impl EdgeSteps {
     /// the dot of the equation's first glyph: it goes to the dot nearest to its exact place moved
     /// by that glyph's dot less its exact place, and the glyphs after it step from it. Without
     /// such a glyph on the line, it goes to the dot nearest to its exact place.
-    pub const fn from_equation_start(&mut self) {
+    pub const fn restart_after_equation(&mut self) {
         self.previous = None;
         if let EquationStart::Placed(moved) = self.equation_start {
             self.nudge = moved;
@@ -1597,7 +1597,7 @@ pub(in crate::grid) mod tests {
                 u(unit * 5),
             );
             if from_equation {
-                edge.from_equation_start();
+                edge.restart_after_equation();
             } else {
                 edge.restart();
             }
