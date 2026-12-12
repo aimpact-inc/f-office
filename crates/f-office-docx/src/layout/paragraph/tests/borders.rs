@@ -423,8 +423,14 @@ fn meets_a_next_fill_at_the_line_between_them_where_the_target_does() {
     let (apart, lines) = lay(SpaceAfterFill::Unfilled, true);
     let (met, _) = lay(SpaceAfterFill::ToNextFill, true);
     assert_eq!((met[0].0, met[1]), (apart[0].0, apart[1]));
-    assert!((met[0].1 - apart[0].1 - du(200)).abs() <= du(5), "{met:?} {apart:?}");
-    assert!((lines[1].0 - met[0].1 - du(80)).abs() <= du(5), "{met:?} {lines:?}");
+    assert!(
+        (met[0].1 - apart[0].1 - du(200)).abs() <= du(5),
+        "{met:?} {apart:?}"
+    );
+    assert!(
+        (lines[1].0 - met[0].1 - du(80)).abs() <= du(5),
+        "{met:?} {lines:?}"
+    );
 }
 
 #[test]
