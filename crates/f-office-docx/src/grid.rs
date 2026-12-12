@@ -3834,8 +3834,6 @@ mod tests {
             );
             assert_eq!(at(&rounded, false, letter), (right, up));
             assert_eq!(at(&rounded, false, Length::ZERO), (right, up));
-            assert_eq!(rounded.right_to_left_span_move(right), right);
-            assert_eq!(exact.right_to_left_span_move(right), Length::ZERO);
             assert_eq!(at(&exact, true, Length::ZERO), (right, up));
         }
     }
@@ -3899,6 +3897,18 @@ mod tests {
         assert!(!whole.object_per_glyph(less, size, (true, false)));
         assert!(!whole.object_per_glyph(dot, size, (false, false)));
         assert!(!exact.object_per_glyph(dot, size, (true, false)));
+    }
+
+    /// Under `RightToLeftPlacements::OwnSpan` the span of a right-to-left glyph from the right end
+    /// of its step takes all of the glyph's move, and under `RightToLeftPlacements::Exact` none.
+    #[test]
+    fn spans_the_move_as_the_quirk_says() {
+        let (own_span, exact) = placement_devices();
+        for hundredths in [-2246, -944, 70, 1290] {
+            let right = hundredths_of(&own_span, hundredths);
+            assert_eq!(own_span.right_to_left_span_move(right), right);
+            assert_eq!(exact.right_to_left_span_move(right), Length::ZERO);
+        }
     }
 
     /// Under `RightToLeftPlacements::OwnSpan` a mark whose font gives it an advance of its own
