@@ -78,13 +78,13 @@ impl Device {
     }
 
     /// The edge where a shaded paragraph's fill stops next to its own top or bottom border
-    /// line, whose edge on the text's side as drawn is `inner`: that edge under
-    /// `FillAtLines::Inside`, in the body outside table cells (`in_body`). `None` otherwise,
-    /// where the fill runs under the line.
+    /// line, or the line between it and the paragraph before, whose edge on the text's side as
+    /// drawn is `inner`: that edge under `FillAtLines::Inside`, in every story and table cell.
+    /// `None` otherwise, where the fill runs under the line.
     #[must_use]
-    pub fn fill_edge(self, inner: Length, in_body: bool) -> Option<Length> {
+    pub fn fill_edge(self, inner: Length) -> Option<Length> {
         // quirk: FillAtLines::Inside (src/quirks.rs)
-        (self.quirks.fill_at_lines == FillAtLines::Inside && in_body).then_some(inner)
+        (self.quirks.fill_at_lines == FillAtLines::Inside).then_some(inner)
     }
 
     /// Gives a paragraph's resolved borders `props` the device's rules for them.

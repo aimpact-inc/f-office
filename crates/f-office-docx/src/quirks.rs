@@ -7561,8 +7561,8 @@ pub enum BottomBorderParts {
 }
 quirk!(BottomBorderParts: Nearest, Stacked);
 
-/// Where the fill of a shaded paragraph of the body, outside table cells, starts and ends next
-/// to the paragraph's own top and bottom border lines.
+/// Where the fill of a shaded paragraph starts and ends next to the paragraph's own top and
+/// bottom border lines, in the body, in the other stories and in table cells.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FillAtLines {
     /// Under the lines: the fill starts above the top line and ends below the bottom line.
@@ -7599,9 +7599,10 @@ pub enum SpaceAfterFill {
     /// down over that space after, and the lower fill reaches up over the part of its space
     /// before that is larger than it, each in its own color. Where the lower paragraph draws a
     /// line between them and its fill starts below that line (`FillAtLines::Inside`), the
-    /// upper fill reaches down to the line's top edge instead. Before a paragraph of other
-    /// borders or indents, a paragraph without a fill, a table or the end, a fill ends at its
-    /// last line.
+    /// upper fill reaches down to the line's top edge instead, and in a table cell only to
+    /// where its space after ends, the line's space above it unfilled. Before a paragraph of
+    /// other borders or indents, a paragraph without a fill, a table or the end, a fill ends at
+    /// its last line.
     ///
     /// - class: undocumented
     /// - status: measured
