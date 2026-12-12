@@ -7599,10 +7599,10 @@ pub enum SpaceAfterFill {
     /// down over that space after, and the lower fill reaches up over the part of its space
     /// before that is larger than it, each in its own color. Where the lower paragraph draws a
     /// line between them and its fill starts below that line (`FillAtLines::Inside`), the
-    /// upper fill reaches down to the line's top edge instead, and in a table cell only to
-    /// where its space after ends, the line's space above it unfilled. Before a paragraph of
-    /// other borders or indents, a paragraph without a fill, a table or the end, a fill ends at
-    /// its last line.
+    /// upper fill reaches down to the line's top edge instead, and in a table cell, a frame or
+    /// a text box only to where its space after ends, the line's space above it unfilled.
+    /// Before a paragraph of other borders or indents, a paragraph without a fill, a table or
+    /// the end, a fill ends at its last line.
     ///
     /// - class: undocumented
     /// - status: measured

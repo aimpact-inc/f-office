@@ -1,16 +1,18 @@
 //! The borders of paragraphs outside tables: boxed paragraphs, the reach of the lines, at-least
-//! lines and double lines; and the fills at the lines, in table cells too.
+//! lines and double lines; and the fills at the lines, in every story and in table cells too.
 
 use std::fmt::Write as _;
 
 use f_office_paint::{DisplayList, Item};
 
 use crate::layout::testing::{
-    NORMAL, SINGLE, at, base, du, find, lay_out, on_base_with, p, pass_with, rects,
+    AnchoredShape, NORMAL, SINGLE, ShapeText, at, base, du, find, lay_out, on_base_with, p,
+    pass_with, rects,
 };
 use crate::numbering::Numbering;
 use crate::quirks::{
-    BetweenBorders, BorderWidthUnit, BottomBorderParts, NoneBorders, SectionEndBorders,
+    BetweenBorders, BorderWidthUnit, BottomBorderParts, FillAtLines, NoneBorders,
+    SectionEndBorders, SpaceAfterFill,
 };
 
 #[test]
@@ -263,7 +265,7 @@ const SPACED: &str = r#"<w:spacing w:before="100" w:after="200"/>"#;
 /// it, on a target with the rule `rule` of the space after a fill.
 fn space_after_fills(
     paragraphs: &[(&str, &str)],
-    rule: crate::quirks::SpaceAfterFill,
+    rule: SpaceAfterFill,
 ) -> Vec<(
     f_office_units::Length,
     f_office_units::Length,
@@ -295,7 +297,6 @@ fn space_after_fills(
 
 #[test]
 fn fills_the_space_after_up_to_a_next_fill_where_the_target_does() {
-    use crate::quirks::SpaceAfterFill;
     let (first, second, plain) = ("F8CBAD", "A9D08E", "");
     // Without the rule, the space between two fills stays unfilled.
     let pair = [(first, SPACED), (second, SPACED), (plain, SPACED)];
@@ -322,7 +323,6 @@ fn fills_the_space_after_up_to_a_next_fill_where_the_target_does() {
 
 #[test]
 fn meets_a_next_fill_where_the_space_after_ends_and_only_in_one_border_group() {
-    use crate::quirks::SpaceAfterFill;
     use f_office_units::Length;
     let (first, second, plain) = ("F8CBAD", "A9D08E", "");
     // 12 pt after, then 18 pt before: the fills meet where the space after ends. The upper one
@@ -363,9 +363,74 @@ fn in_cell(content: &str) -> String {
     )
 }
 
-#[test]
-fn meets_a_next_fill_at_the_line_between_them_where_the_target_does() {
-    use crate::quirks::{FillAtLines, SpaceAfterFill};
+/// Where a test of the fills at lines puts its shaded paragraphs.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    Body,
+    Header,
+    Cell,
+    Frame,
+    TextBox,
+}
+
+/// The body and the header that hold `blocks` at `place`: in the body, in the header, or in the
+/// body in a table of one cell, in a frame 4 inches wide or in a text box of 4 by 2 inches without
+/// insets, each 1 inch from the page's top and left edges.
+fn placed(blocks: &str, place: Place) -> (String, Option<String>) {
+    match place {
+        Place::Body => (blocks.to_owned(), None),
+        Place::Header => (p("b"), Some(blocks.to_owned())),
+        Place::Cell => (in_cell(blocks), None),
+        Place::Frame => {
+            let frame = r#"<w:pPr><w:framePr w:w="5760" w:wrap="around" w:vAnchor="page" w:hAnchor="page" w:x="1440" w:y="1440"/>"#;
+            (format!("{}<w:p/>", blocks.replace("<w:pPr>", frame)), None)
+        }
+        Place::TextBox => {
+            let shape = AnchoredShape {
+                across: ("page", 914_400),
+                down: ("page", 914_400),
+                size: (3_657_600, 1_828_800),
+                wrap: "<wp:wrapNone/>",
+                outline: None,
+                text: Some(ShapeText {
+                    blocks,
+                    body: r#"<wps:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/>"#,
+                }),
+            };
+            (format!("<w:p><w:r>{}</w:r></w:p>", shape.drawing()), None)
+        }
+    }
+}
+
+/// The rectangles of the first page of `blocks` at `place`, on a target at 300 dots an inch
+/// with `rules` of the space after a fill and of a fill at lines.
+fn placed_rects(
+    blocks: &str,
+    place: Place,
+    (after, lines): (SpaceAfterFill, FillAtLines),
+) -> Vec<(i64, i64, i64, i64)> {
+    let target = crate::layout::testing::target_at(300, |p| {
+        p.with_variant(after)
+            .with_variant(lines)
+            .with_variant(BetweenBorders::Drawn)
+    });
+    let (body, header) = placed(blocks, place);
+    let list = pass_with(
+        &body,
+        (NORMAL, None),
+        header.as_deref(),
+        Numbering::default(),
+        target,
+    )
+    .list;
+    rects(&list, 0)
+}
+
+/// Two shaded paragraphs, each with 10 pt after, in a box of single lines of 0.5 pt 4 pt from
+/// the text with a line between them, at `place`, on a target with `rule` that stops fills at
+/// their lines: the fills, and the lines across the box from the top down, its top line, the
+/// line between and its bottom line, each as its top and bottom in dots.
+fn fills_at_line_between(rule: SpaceAfterFill, place: Place) -> (Vec<(i64, i64)>, Vec<(i64, i64)>) {
     let side = r#"w:val="single" w:sz="4" w:space="4" w:color="000000""#;
     let borders = format!(
         "<w:pBdr><w:top {side}/><w:left {side}/><w:bottom {side}/><w:right {side}/><w:between {side}/></w:pBdr>"
@@ -379,112 +444,113 @@ fn meets_a_next_fill_at_the_line_between_them_where_the_target_does() {
             );
             out
         });
-    // The fills, and the lines across the box from the top down: its top line, the line
-    // between the paragraphs and its bottom line, in the body or in a table cell.
-    let lay = |rule: SpaceAfterFill, cell: bool| {
-        let target = crate::layout::testing::target_at(300, |p| {
-            p.with_variant(rule)
-                .with_variant(FillAtLines::Inside)
-                .with_variant(BetweenBorders::Drawn)
-        });
-        let body = if cell {
-            in_cell(&paragraphs)
-        } else {
-            paragraphs.clone()
-        };
-        let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
-        let mut shapes = rects(&list, 0);
-        shapes.sort_unstable_by_key(|r| r.1);
-        // The fills are wide and tall, the lines across wide and thin, the side lines narrow.
-        let (mut fills, mut across) = (Vec::new(), Vec::new());
-        for (_, y, _, height) in shapes.into_iter().filter(|r| r.2 > 100) {
-            if height > 10 {
-                fills.push((y, y + height));
-            } else {
-                across.push((y, y + height));
-            }
-        }
-        (fills, across)
+    let mut shapes = placed_rects(&paragraphs, place, (rule, FillAtLines::Inside));
+    shapes.sort_unstable_by_key(|r| r.1);
+    // The fills are wide and tall, the lines across wide and thin, the side lines narrow.
+    let (fills, across): (Vec<_>, Vec<_>) = shapes
+        .into_iter()
+        .filter(|r| r.2 > 100)
+        .partition(|r| r.3 > 10);
+    let ends = |shapes: Vec<(i64, i64, i64, i64)>| -> Vec<(i64, i64)> {
+        shapes.into_iter().map(|(_, y, _, h)| (y, y + h)).collect()
     };
-    // Without the rule, the lower fill starts below the line between, and the upper one ends
-    // at its last line, above the line's space; in the body and in a table cell alike.
-    for cell in [false, true] {
-        let (apart, lines) = lay(SpaceAfterFill::Unfilled, cell);
-        assert_eq!((apart.len(), lines.len()), (2, 3), "{apart:?} {lines:?}");
-        assert_eq!(apart[1].0, lines[1].1);
-        assert!(apart[0].1 < lines[1].0, "{apart:?} {lines:?}");
+    (ends(fills), ends(across))
+}
+
+/// The fills and the lines of [`fills_at_line_between`] at `place` without the rule of the space
+/// after a fill, after it asserts that they stop at the line between: the lower fill starts at
+/// its bottom edge, and the upper one ends at its last line, above the line's space.
+fn apart_at_line_between(place: Place) -> (Vec<(i64, i64)>, Vec<(i64, i64)>) {
+    let (apart, lines) = fills_at_line_between(SpaceAfterFill::Unfilled, place);
+    assert_eq!(
+        (apart.len(), lines.len()),
+        (2, 3),
+        "{place:?} {apart:?} {lines:?}"
+    );
+    assert_eq!(apart[1].0, lines[1].1, "{place:?}");
+    assert!(apart[0].1 < lines[1].0, "{place:?} {apart:?} {lines:?}");
+    (apart, lines)
+}
+
+#[test]
+fn meets_a_next_fill_at_the_line_between_them_where_the_target_does() {
+    // In the body and in the header, the upper fill reaches down to the line's top edge, and
+    // the lower one stays.
+    for place in [Place::Body, Place::Header] {
+        let (apart, lines) = apart_at_line_between(place);
+        let (met, _) = fills_at_line_between(SpaceAfterFill::ToNextFill, place);
+        assert_eq!(met, [(apart[0].0, lines[1].0), apart[1]], "{place:?}");
     }
-    // With it, the upper fill reaches down to the line's top edge, and the lower one stays.
-    let (apart, lines) = lay(SpaceAfterFill::Unfilled, false);
-    let (met, _) = lay(SpaceAfterFill::ToNextFill, false);
-    assert_eq!(met, [(apart[0].0, lines[1].0), apart[1]]);
-    // In a table cell, it reaches down only over its 10 pt of space after, and the line's
-    // 4 pt of space above it stays unfilled, each within a dot of 0.24 pt.
-    let (apart, lines) = lay(SpaceAfterFill::Unfilled, true);
-    let (met, _) = lay(SpaceAfterFill::ToNextFill, true);
-    assert_eq!((met[0].0, met[1]), (apart[0].0, apart[1]));
-    assert!(
-        (met[0].1 - apart[0].1 - du(200)).abs() <= du(5),
-        "{met:?} {apart:?}"
+}
+
+#[test]
+fn meets_a_next_fill_where_its_space_after_ends_in_a_cell_a_frame_or_a_text_box() {
+    // The upper fill reaches down only over its 10 pt of space after, and the line's 4 pt of
+    // space above it stays unfilled, each within a dot of 0.24 pt.
+    for place in [Place::Cell, Place::Frame, Place::TextBox] {
+        let (apart, lines) = apart_at_line_between(place);
+        let (met, _) = fills_at_line_between(SpaceAfterFill::ToNextFill, place);
+        assert_eq!((met[0].0, met[1]), (apart[0].0, apart[1]), "{place:?}");
+        let (reach, unfilled) = (met[0].1 - apart[0].1, lines[1].0 - met[0].1);
+        assert!((reach - du(200)).abs() <= du(5), "{place:?} {met:?}");
+        assert!((unfilled - du(80)).abs() <= du(5), "{place:?} {lines:?}");
+    }
+}
+
+/// The fill, the tallest shape, and the lines above and below it from the top down, of a
+/// shaded paragraph with lines of 1 pt 2 pt from the text on `sides`, at `place`, on a target
+/// with `rule`.
+fn fill_and_lines(
+    sides: &[&str],
+    place: Place,
+    rule: FillAtLines,
+) -> ((i64, i64, i64, i64), Vec<(i64, i64, i64, i64)>) {
+    let lines = sides.iter().fold(String::new(), |mut out, side| {
+        let _ = write!(out, r#"<w:{side} w:val="single" w:sz="8" w:space="2"/>"#);
+        out
+    });
+    let shaded = format!(
+        r#"<w:p><w:pPr><w:pBdr>{lines}</w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="DDEEFF"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>"#
     );
+    let mut shapes = placed_rects(&shaded, place, (SpaceAfterFill::Unfilled, rule));
+    shapes.sort_unstable_by_key(|r| r.3);
+    let fill = shapes.pop().unwrap();
+    shapes.sort_unstable_by_key(|r| r.1);
+    (fill, shapes)
+}
+
+/// Asserts that at `place` the fill of a paragraph with a top and a bottom line of 1 pt (4 dots
+/// of 0.24 pt) runs under them under `FillAtLines::Under`, from the top line's top to past the
+/// bottom line's top, and lies inside them under `FillAtLines::Inside`, from the top line's
+/// bottom to the bottom line's top, with the lines in the same places.
+fn assert_fill_inside_lines(place: Place) {
+    let both: &[&str] = &["top", "bottom"];
+    let (under, lines) = fill_and_lines(both, place, FillAtLines::Under);
+    let (top, bottom) = (lines[0], lines[1]);
     assert!(
-        (lines[1].0 - met[0].1 - du(80)).abs() <= du(5),
-        "{met:?} {lines:?}"
+        under.1 <= top.1 && under.1 + under.3 > bottom.1,
+        "{place:?}"
     );
+    let (inside, same) = fill_and_lines(both, place, FillAtLines::Inside);
+    assert_eq!(same, lines, "{place:?}");
+    let ends = (inside.1, inside.1 + inside.3);
+    assert_eq!(ends, (top.1 + top.3, bottom.1), "{place:?}");
 }
 
 #[test]
 fn stops_the_fill_at_the_inner_edges_of_its_own_lines_where_the_target_does() {
-    use crate::quirks::FillAtLines;
-    // The fill, the tallest shape, and the lines above and below it from the top down, of a
-    // shaded paragraph with lines on `sides`, in the body, in the header or in a table cell.
-    let lay = |sides: &[&str], place: &str, rule: FillAtLines| {
-        let target = crate::layout::testing::target_at(300, |p| p.with_variant(rule));
-        let lines = sides.iter().fold(String::new(), |mut out, side| {
-            let _ = write!(out, r#"<w:{side} w:val="single" w:sz="8" w:space="2"/>"#);
-            out
-        });
-        let shaded = format!(
-            r#"<w:p><w:pPr><w:pBdr>{lines}</w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="DDEEFF"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>"#
-        );
-        let (body, story) = match place {
-            "header" => (p("b"), Some(shaded.as_str())),
-            "cell" => (in_cell(&shaded), None),
-            _ => (shaded.clone(), None),
-        };
-        let list = pass_with(&body, (NORMAL, None), story, Numbering::default(), target).list;
-        let mut shapes = rects(&list, 0);
-        shapes.sort_unstable_by_key(|r| r.3);
-        let fill = shapes.pop().unwrap();
-        let mut lines = shapes;
-        lines.sort_unstable_by_key(|r| r.1);
-        (fill, lines)
-    };
-    // Lines of 1 pt (4 dots of 0.24 pt) with 2 pt of space above and below the text: inside
-    // them, the fill starts at the top line's bottom and ends at the bottom line's top.
-    let both: &[&str] = &["top", "bottom"];
-    let (under, lines) = lay(both, "body", FillAtLines::Under);
-    let (top, bottom) = (lines[0], lines[1]);
-    // Under them, it starts at the top line's top and ends past the bottom line's top.
-    assert!(under.1 <= top.1 && under.1 + under.3 > bottom.1);
-    let (inside, same) = lay(both, "body", FillAtLines::Inside);
-    assert_eq!(same, lines);
-    assert_eq!(inside.1, top.1 + top.3);
-    assert_eq!(inside.1 + inside.3, bottom.1);
+    assert_fill_inside_lines(Place::Body);
     // A side without its own line keeps its place.
-    let (under, _) = lay(&["top"], "body", FillAtLines::Under);
-    let (inside, lines) = lay(&["top"], "body", FillAtLines::Inside);
+    let (under, _) = fill_and_lines(&["top"], Place::Body, FillAtLines::Under);
+    let (inside, lines) = fill_and_lines(&["top"], Place::Body, FillAtLines::Inside);
     assert_eq!(inside.1, lines[0].1 + lines[0].3);
     assert_eq!(inside.1 + inside.3, under.1 + under.3);
-    // So it does in a header and in a table cell.
-    for place in ["header", "cell"] {
-        let (under, lines) = lay(both, place, FillAtLines::Under);
-        let (top, bottom) = (lines[0], lines[1]);
-        assert!(under.1 <= top.1 && under.1 + under.3 > bottom.1, "{place}");
-        let (inside, same) = lay(both, place, FillAtLines::Inside);
-        assert_eq!(same, lines, "{place}");
-        assert_eq!(inside.1, top.1 + top.3, "{place}");
-        assert_eq!(inside.1 + inside.3, bottom.1, "{place}");
+}
+
+#[test]
+fn stops_the_fill_at_its_lines_in_every_story_and_table_cell_where_the_target_does() {
+    for place in [Place::Header, Place::Cell, Place::Frame, Place::TextBox] {
+        assert_fill_inside_lines(place);
     }
 }
 
@@ -849,7 +915,6 @@ fn stacks_the_lines_of_a_compound_bottom_border_in_whole_dots_where_the_target_d
 
 #[test]
 fn keeps_the_fill_of_a_bottom_side_without_a_line_where_the_target_stacks_the_lines() {
-    use crate::quirks::FillAtLines;
     // A shaded paragraph whose bottom side of none keeps its 3 pt of space, 12.5 dots, inside
     // which the fill ends.
     let body = r#"<w:p><w:pPr><w:pBdr><w:bottom w:val="none" w:sz="0" w:space="3"/></w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="DDEEFF"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>"#;

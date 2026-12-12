@@ -123,8 +123,8 @@ pub(super) struct FillAbove {
 /// right before it, the paragraph's own space before, the part of its space before that is
 /// larger than the space after of the paragraph before, and where the fill above ends at the
 /// line between the two paragraphs, when the paragraph draws one and its fill starts below it:
-/// the line's top edge as drawn, and in a table cell the end of the space after of the
-/// paragraph above ([`super::decisions::next_fill_reach`]).
+/// the line's top edge as drawn, and in a table cell, a frame or a text box the end of the space
+/// after of the paragraph above ([`super::decisions::next_fill_reach`]).
 #[derive(Clone, Debug)]
 pub(super) struct FillMeet {
     above: FillAbove,
@@ -683,8 +683,8 @@ struct BoxFrom {
     /// Whether the part frame is open.
     framed: bool,
     /// Where the fill of the paragraph before ends at the line between the two paragraphs, when
-    /// the shading starts below that line: the line's top edge as drawn, and in a table cell
-    /// the end of the space after of the paragraph before.
+    /// the shading starts below that line: the line's top edge as drawn, and in a table cell, a
+    /// frame or a text box the end of the space after of the paragraph before.
     line_between: Option<Length>,
 }
 
@@ -2240,15 +2240,15 @@ impl Layout<'_> {
         let mut fill = (fills, self.output.pages.len(), self.y);
         // The shading starts below the line between as below a top line, where the target
         // stops a fill at its lines. The fill of the paragraph before, when it reaches down to
-        // this one, ends at the line's top edge, and in a table cell where its space after
-        // ends, above the line's space.
+        // this one, ends at the line's top edge, and in a table cell, a frame or a text box
+        // where its space after ends, above the line's space.
         let mut line_between = None;
         if let Some(border) = between {
             let space_end = self.device.snap(self.y - self.own_space_before);
             let (line_top, inner) = self.between_line(props, border, moved_below_wrap);
             if let Some(edge) = self.device.fill_edge(inner) {
                 fill.2 = edge;
-                line_between = Some(if self.column.cell.is_some() {
+                line_between = Some(if self.in_cell_frame_or_text_box() {
                     space_end
                 } else {
                     line_top
@@ -4089,6 +4089,15 @@ impl Layout<'_> {
         }
     }
 
+    /// Whether the paragraph being laid out lies in a table cell, a frame or a text box.
+    fn in_cell_frame_or_text_box(&self) -> bool {
+        self.column.cell.is_some()
+            || matches!(
+                self.story.as_ref().map(|story| &story.kind),
+                Some(super::StoryKind::Frame { .. } | super::StoryKind::TextBox { .. })
+            )
+    }
+
     /// Opens the fills entry of a shaded paragraph, before its items. In a table cell, a
     /// drawings entry comes before it, which takes the drawings behind the text that the
     /// paragraph anchors, so that its fill lies above them.
@@ -4199,10 +4208,10 @@ impl Layout<'_> {
     /// as the target does ([`super::decisions::next_fill_reach`]), as `above` says, when `next`
     /// starts on its paragraph's first page (`starts`) and the fill above lies on the page and
     /// in the column of `next`, `at`. At a line between them, the fill above reaches down to
-    /// the line's top edge, and in a table cell to the end of its space after, and `next`
-    /// starts below the line already. Else they meet where the space after of the paragraph
-    /// above ends, the paragraph's own space before above `top`: the fill above reaches down to
-    /// there, and `next` reaches up to there.
+    /// the line's top edge, and in a table cell, a frame or a text box to the end of its space
+    /// after, and `next` starts below the line already. Else they meet where the space after of
+    /// the paragraph above ends, the paragraph's own space before above `top`: the fill above
+    /// reaches down to there, and `next` reaches up to there.
     fn meet_fill_above(
         &mut self,
         above: Option<FillMeet>,
