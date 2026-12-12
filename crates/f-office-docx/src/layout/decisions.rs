@@ -2104,7 +2104,7 @@ fn emf_span(quirks: &Quirks, from_vml: bool) -> f_office_emf::FrameSpan {
         // quirk: EmfFrameSpan::InclusivePlainDrawingMl (src/quirks.rs)
         EmfFrameSpan::InclusivePlainDrawingMl => {
             if from_vml {
-                f_office_emf::FrameSpan::Frame
+                f_office_emf::FrameSpan::WholePixels
             } else {
                 f_office_emf::FrameSpan::InclusivePlain
             }
@@ -2115,8 +2115,9 @@ fn emf_span(quirks: &Quirks, from_vml: bool) -> f_office_emf::FrameSpan {
 /// Plays an EMF picture into `frame` using the target's `EmfFrameSpan` rule: under
 /// `EmfFrameSpan::InclusivePlainDrawingMl`, DrawingML EMF pictures holding plain GDI records
 /// without text, palette creation or realization, or an `EMF+` dual comment map `rclFrame`
-/// plus one reference-device pixel on both axes; VML pictures and all other EMF pictures use
-/// the header frame's span alone.
+/// plus one reference-device pixel on both axes; in VML pictures and all other EMF pictures, a
+/// box of the frame's span and one pixel holds the span on its nearest whole number of pixels,
+/// a half rounded down, and one.
 pub(in crate::layout) fn play_emf(
     quirks: &Quirks,
     from_vml: bool,

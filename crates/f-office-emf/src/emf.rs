@@ -121,9 +121,13 @@ pub enum FrameSpan {
     /// The frame's span alone (`right - left`, `bottom - top` in device pixels).
     #[default]
     Frame,
+    /// On each axis, a box of the frame's span and one device pixel, in which the span fills its
+    /// nearest whole number of device pixels, a half rounded down, and one: the span alone when
+    /// it is a whole number of pixels.
+    WholePixels,
     /// The frame's span plus one device pixel on both axes when the file holds plain GDI records
-    /// without text, palette creation/realization, or an `EMF+` dual comment; otherwise the
-    /// frame's span alone.
+    /// without text, palette creation/realization, or an `EMF+` dual comment; otherwise as
+    /// [`FrameSpan::WholePixels`].
     InclusivePlain,
 }
 
@@ -145,9 +149,15 @@ pub fn play_with_span(file: &[u8], frame: Frame, span: FrameSpan) -> Option<Warn
     let mut list = records(file);
     let first = list.next()?;
     let mut header = header(&first)?;
-    if span == FrameSpan::InclusivePlain && is_plain_gdi(file) {
-        header.frame.right += 1.0;
-        header.frame.bottom += 1.0;
+    match span {
+        FrameSpan::Frame => {}
+        FrameSpan::InclusivePlain if is_plain_gdi(file) => {
+            header.frame.right += 1.0;
+            header.frame.bottom += 1.0;
+        }
+        FrameSpan::WholePixels | FrameSpan::InclusivePlain => {
+            fill_whole_pixels(&first, &mut header)
+        }
     }
     let mut player = Player::new(header, frame, Mapping::default());
     // A device without a size in millimeters counts one pixel to a millimeter.
@@ -161,6 +171,55 @@ pub fn play_with_span(file: &[u8], frame: Frame, span: FrameSpan) -> Option<Warn
         player.play(record.record_type, decoded);
     }
     Some(player.finish(ended))
+}
+
+/// Moves the right and bottom sides of `header`'s frame so that the frame's span f on each axis,
+/// in device pixels, fills its nearest whole number of pixels n, a half rounded down, and one,
+/// inside a box of f + 1 pixels: the span that fills the box becomes f (f + 1) / (n + 1). An
+/// axis whose span is not positive keeps its span.
+fn fill_whole_pixels(first: &Record<'_>, header: &mut Header) {
+    let fill = |near: f64, far: f64, whole: f64| {
+        let span = far - near;
+        near + span * (span + 1.0) / (whole + 1.0)
+    };
+    // The frame's left and right, the device's pixels and its millimeters across, then down.
+    if let Some(whole) = whole_pixels(first, (24, 32), (72, 80)) {
+        header.frame.right = fill(header.frame.left, header.frame.right, whole);
+    }
+    if let Some(whole) = whole_pixels(first, (28, 36), (76, 84)) {
+        header.frame.bottom = fill(header.frame.top, header.frame.bottom, whole);
+    }
+}
+
+/// The nearest whole number of device pixels to the span between the sides of the header
+/// `first`'s frame at the byte offsets `sides`, a half rounded down, on a device whose pixels and
+/// millimeters are at the byte offsets `device`; `None` when the span is not positive. It comes
+/// from the header's integers, so that a span of exactly one half rounds down.
+fn whole_pixels(
+    first: &Record<'_>,
+    (near, far): (usize, usize),
+    (pixels, millimeters): (usize, usize),
+) -> Option<f64> {
+    let hundredths = i128::from(first.i32(far)?) - i128::from(first.i32(near)?);
+    let pixels = i128::from(first.i32(pixels)?);
+    let millimeters = i128::from(first.i32(millimeters)?);
+    // The span is hundredths times pixels over 100 times millimeters pixels; a device without a
+    // size in millimeters counts one pixel to a millimeter, as `header` does.
+    let (numerator, denominator) = if millimeters > 0 {
+        (hundredths * pixels, 100 * millimeters)
+    } else {
+        (hundredths, 100)
+    };
+    if numerator <= 0 {
+        return None;
+    }
+    // The ceiling of numerator / denominator - 1/2.
+    let whole = (2 * numerator + denominator - 1).div_euclid(2 * denominator);
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a span of an EMF frame in device pixels stays far below 2^52"
+    )]
+    Some(whole as f64)
 }
 
 /// Whether `file` holds only plain GDI records without text, palette creation or realization, or

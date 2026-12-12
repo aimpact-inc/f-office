@@ -367,7 +367,7 @@ fn shifts_vml_metafiles_by_half_a_dot_only_under_natural_scale() {
 }
 
 #[test]
-fn plays_plain_drawingml_emf_with_inclusive_span_only_under_rule() {
+fn plays_plain_drawingml_emf_with_inclusive_span_and_others_on_whole_pixels_only_under_rule() {
     let record = |kind: u32, words: &[i32]| {
         let size = u32::try_from(8 + words.len() * 4).unwrap();
         let mut out = Vec::with_capacity(size as usize);
@@ -424,8 +424,17 @@ fn plays_plain_drawingml_emf_with_inclusive_span_only_under_rule() {
     let drawn_frame = play_emf(&span_frame, false, &emf, frame).unwrap().value;
     let drawn_drawingml = play_emf(&span_inc, false, &emf, frame).unwrap().value;
     let drawn_vml = play_emf(&span_inc, true, &emf, frame).unwrap().value;
+    // A frame of whole pixels: a VML picture keeps the span alone.
     assert_eq!(drawn_vml, drawn_frame);
     assert_ne!(drawn_drawingml, drawn_frame);
+    // The frame's right side (bytes 32 to 36 of the header) at 1,005 hundredths of a
+    // millimeter: a span of 100.5 pixels, which a VML picture puts on 101 pixels of a box of
+    // 101.5 under the rule.
+    let mut fraction = emf;
+    fraction[32..36].copy_from_slice(&1005_i32.to_le_bytes());
+    let fraction_frame = play_emf(&span_frame, true, &fraction, frame).unwrap().value;
+    let fraction_vml = play_emf(&span_inc, true, &fraction, frame).unwrap().value;
+    assert_ne!(fraction_vml, fraction_frame);
 }
 
 #[test]

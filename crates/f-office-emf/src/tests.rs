@@ -991,7 +991,8 @@ fn inclusive_plain_span_adds_one_device_pixel_only_for_plain_gdi() {
         x_inc
     );
 
-    // Adding an EMF+ comment falls back to FrameSpan::Frame.
+    // Adding an EMF+ comment falls back to FrameSpan::WholePixels: on this frame of whole
+    // pixels, the span alone.
     let mut emfplus = base_recs.clone();
     let mut plus_data = le(&[4]);
     plus_data.extend_from_slice(b"EMF+");
@@ -1001,7 +1002,7 @@ fn inclusive_plain_span_adds_one_device_pixel_only_for_plain_gdi() {
         x_frame
     );
 
-    // Adding EMR_CREATEPALETTE or EMR_REALIZEPALETTE falls back to FrameSpan::Frame.
+    // Adding EMR_CREATEPALETTE or EMR_REALIZEPALETTE falls back to FrameSpan::WholePixels.
     let mut with_pal = base_recs.clone();
     with_pal.push(record(codes::EMR_REALIZEPALETTE, &[]));
     assert_eq!(
@@ -1009,12 +1010,86 @@ fn inclusive_plain_span_adds_one_device_pixel_only_for_plain_gdi() {
         x_frame
     );
 
-    // Adding a text record falls back to FrameSpan::Frame.
+    // Adding a text record falls back to FrameSpan::WholePixels.
     let mut with_text = base_recs;
     with_text.push(record(codes::EMR_EXTTEXTOUTW, &le(&[0; 16])));
     assert_eq!(
         first_x(&file(&with_text), crate::FrameSpan::InclusivePlain),
         x_frame
+    );
+}
+
+/// A file of a header whose frame is `right` by `bottom` hundredths of a millimeter on a device
+/// of 10 pixels per millimeter, and the records.
+fn file_with_frame(right: i32, bottom: i32, records: &[Vec<u8>]) -> Vec<u8> {
+    let mut fields = le(&[0, 0, 99, 99, 0, 0, right, bottom]);
+    fields.extend_from_slice(&0x464D_4520_u32.to_le_bytes());
+    fields.extend(le(&[0x10000, 0, 0]));
+    fields.extend_from_slice(&[0; 4]);
+    fields.extend(le(&[0, 0, 0, 100, 100, 10, 10]));
+    let mut out = record(1, &fields);
+    for r in records {
+        out.extend_from_slice(r);
+    }
+    out.extend(record(14, &le(&[0, 0, 0])));
+    out
+}
+
+#[test]
+fn whole_pixels_put_the_span_on_its_nearest_whole_pixels_and_one_of_a_box_of_the_span_and_one() {
+    let rect = record(codes::EMR_RECTANGLE, &le(&[50, 50, 100, 100]));
+    let brush = record(codes::EMR_CREATEBRUSHINDIRECT, &le(&[1, 0, 0, 0]));
+    let select_brush = record(codes::EMR_SELECTOBJECT, &le(&[1]));
+    let records = vec![brush, select_brush, rect];
+    // The places of the rectangle's left (device pixel 50) and top (device pixel 50).
+    let corner = |file: &[u8], span: crate::FrameSpan| -> (f64, f64) {
+        let drawings = crate::play_with_span(file, frame(), span).unwrap().value;
+        for d in drawings {
+            if let Drawing::Item(Item::Path(path)) = d
+                && let Some(PathCommand::MoveTo(p)) = path.commands.first()
+            {
+                return (p.x.points_f64(), p.y.points_f64());
+            }
+        }
+        panic!("expected filled rectangle path");
+    };
+    // The frame of 100 by 200 pt at (10 pt, 20 pt) holds a span f that fills n + 1 pixels of
+    // f + 1: device pixel 50 lies at 50 (n + 1) / (f (f + 1)) of the box.
+    let place =
+        |origin: f64, size: f64, f: f64, n: f64| origin + 50.0 * size * (n + 1.0) / (f * (f + 1.0));
+    let close = |(x, y): (f64, f64), (ex, ey): (f64, f64)| {
+        assert!(
+            (x - ex).abs() < 1e-4 && (y - ey).abs() < 1e-4,
+            "{x} {y} against {ex} {ey}"
+        );
+    };
+    // 100.5 by 100.6 pixels: the half rounds down to 100, and 100.6 rounds up to 101.
+    let fraction = file_with_frame(1005, 1006, &records);
+    close(
+        corner(&fraction, crate::FrameSpan::WholePixels),
+        (
+            place(10.0, 100.0, 100.5, 100.0),
+            place(20.0, 200.0, 100.6, 101.0),
+        ),
+    );
+    // The span alone puts device pixel 50 at 50 / f of the box.
+    close(
+        corner(&fraction, crate::FrameSpan::Frame),
+        (10.0 + 50.0 * 100.0 / 100.5, 20.0 + 50.0 * 200.0 / 100.6),
+    );
+    // A frame of whole pixels keeps the span alone.
+    let whole = file_with_frame(1000, 1000, &records);
+    assert_eq!(
+        corner(&whole, crate::FrameSpan::WholePixels),
+        corner(&whole, crate::FrameSpan::Frame)
+    );
+    // A file with text on the plain path takes the whole pixels.
+    let mut with_text = records;
+    with_text.push(record(codes::EMR_EXTTEXTOUTW, &le(&[0; 16])));
+    let text = file_with_frame(1005, 1006, &with_text);
+    assert_eq!(
+        corner(&text, crate::FrameSpan::InclusivePlain),
+        corner(&text, crate::FrameSpan::WholePixels)
     );
 }
 

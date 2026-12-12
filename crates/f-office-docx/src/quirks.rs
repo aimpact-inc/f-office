@@ -1146,8 +1146,10 @@ pub enum EmfFrameSpan {
     Frame,
     /// The header frame's span plus one device pixel on both axes for a DrawingML EMF picture
     /// holding plain GDI records without text, palette creation or realization, or an `EMF+`
-    /// dual comment; every other EMF picture (including VML pictures) uses the frame's span
-    /// alone.
+    /// dual comment. Every other EMF picture (VML pictures, among them OLE objects, and
+    /// DrawingML pictures with text, a palette or an `EMF+` dual) has on each axis a box of the
+    /// frame's span f and one device pixel, in which the span fills its nearest whole number of
+    /// pixels, a half rounded down, and one: the span alone when f is a whole number of pixels.
     ///
     /// - class: undocumented
     /// - status: measured
