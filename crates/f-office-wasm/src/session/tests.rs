@@ -90,6 +90,23 @@ fn lacks_calibri(session: &Session) -> bool {
 }
 
 #[test]
+fn names_the_fonts_that_a_staged_document_lacks_with_the_fonts_that_it_has() {
+    let mut session = Session::new();
+    assert!(matches!(session.staged_font_needs(), Err(Error::NotOpen)));
+    let staged = json(&session.stage_docx(&docx(), None).unwrap());
+    let calibri = |needs: &Value| {
+        let needs = needs.as_array().cloned().unwrap_or_default();
+        needs.iter().any(|need| need["family"] == "Calibri")
+    };
+    assert!(calibri(&staged));
+    assert!(calibri(&json(&session.staged_font_needs().unwrap())));
+    session.add_font(CARLITO).unwrap();
+    assert!(!calibri(&json(&session.staged_font_needs().unwrap())));
+    session.begin_open_staged().unwrap();
+    assert_eq!(json(&session.finish_layout().unwrap())["pageCount"], 2);
+}
+
+#[test]
 fn needs_an_open_document_for_its_font_needs_and_a_new_layout() {
     let mut session = Session::new();
     assert!(matches!(session.font_needs(), Err(Error::NotOpen)));

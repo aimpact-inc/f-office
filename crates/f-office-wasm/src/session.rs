@@ -355,6 +355,22 @@ impl Session {
         Value::Array(needs).to_string()
     }
 
+    /// The fonts that the staged document asks for and the session's fonts lack, as JSON in the
+    /// form of [`Session::fonts_needed`], with, for a character that the face of its slot lacks,
+    /// the fonts in which the layout looks for it
+    /// ([`f_office::PreparedDocument::font_needs_with`]): what a caller adds after the fonts of
+    /// the stage, before [`Session::begin_open_staged`], so that the first layout has every face
+    /// that it looks for.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NotOpen`] when no document is staged.
+    pub fn staged_font_needs(&self) -> Result<String, Error> {
+        let prepared = self.staged.as_ref().ok_or(Error::NotOpen)?;
+        let needs = self.renderer.font_needs_of(prepared)?;
+        Ok(Value::Array(needs.iter().map(font_need).collect()).to_string())
+    }
+
     /// Begins opening the previously staged document incrementally, laying out Page 1 first and
     /// returning initial metadata with `complete`, `blocksDone`, `blocksTotal`, and `pass`.
     ///

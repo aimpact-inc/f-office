@@ -655,6 +655,52 @@ enum FaceSource<'a> {
 
 /// The font slot of a run's ASCII characters, or of its other characters: each falls back to
 /// the other when the run leaves it out.
+/// Adds `need` to `out` when `out` does not hold it.
+fn push_need(out: &mut Vec<ScannedNeed>, need: ScannedNeed) {
+    if !out.contains(&need) {
+        out.push(need);
+    }
+}
+
+/// The format that the face of `slot` takes in a run with `props`, whether its font is the
+/// ASCII font of that format, and its script.
+fn slot_props(props: &RunProps, slot: FaceSlot) -> (Cow<'_, RunProps>, bool, Script) {
+    match slot {
+        FaceSlot::Ascii | FaceSlot::SmallAscii => (Cow::Borrowed(props), true, Script::Latin),
+        FaceSlot::Other | FaceSlot::SmallOther => (Cow::Borrowed(props), false, Script::Latin),
+        FaceSlot::Complex => (Cow::Owned(props.complex_script()), true, Script::Complex),
+        FaceSlot::EastAsian => (Cow::Owned(props.east_asian()), true, Script::EastAsian),
+    }
+}
+
+/// Whether the table of substitute faces gives `ch`, which the face of `slot` lacks, Latin
+/// substitute faces.
+fn latin_substitutes(slot: FaceSlot, ch: char) -> bool {
+    match slot {
+        FaceSlot::Complex => false,
+        FaceSlot::EastAsian => !CharacterClass::EastAsianFont.contains(ch),
+        _ => true,
+    }
+}
+
+/// The characters of `text` by the slot of the face that they take, each once, in a run whose
+/// complex formatting and East Asian hint are `flags` ([`face_slot`]).
+fn chars_by_slot(
+    text: &str,
+    flags: (bool, Option<HintedSet>),
+) -> Vec<(FaceSlot, std::collections::BTreeSet<char>)> {
+    let mut slots: Vec<(FaceSlot, std::collections::BTreeSet<char>)> = Vec::new();
+    for ch in text.chars() {
+        let slot = face_slot(ch, false, flags);
+        if let Some((_, chars)) = slots.iter_mut().find(|(one, _)| *one == slot) {
+            chars.insert(ch);
+        } else {
+            slots.push((slot, std::collections::BTreeSet::from([ch])));
+        }
+    }
+    slots
+}
+
 fn font_slot(props: &RunProps, ascii: bool) -> Option<&FontRef> {
     if ascii {
         props.font_ascii.as_ref().or(props.font_hansi.as_ref())
@@ -1203,10 +1249,8 @@ impl<'a> Shaper<'a> {
         out: &mut Vec<ScannedNeed>,
     ) {
         let mut push = |need: Option<ScannedNeed>| {
-            if let Some(need) = need
-                && !out.contains(&need)
-            {
-                out.push(need);
+            if let Some(need) = need {
+                push_need(out, need);
             }
         };
         push(self.need_for_slot(font_slot(props, true), props, Script::Latin));
@@ -1235,6 +1279,73 @@ impl<'a> Shaper<'a> {
         if saw_complex || props.font_cs.is_some() || props.rtl.unwrap_or(false) {
             let cs = props.complex_script();
             push(self.need_for_slot(font_slot(&cs, true), &cs, Script::Complex));
+        }
+        self.push_glyph_needs(props, text, out);
+    }
+
+    /// Adds to `out` the fonts in which the layout looks for a character of `text`, in a run
+    /// with `props`, that the face of its slot lacks, and that the caller has no face of: the
+    /// faces of the table of substitute faces for the character, in order, up to the first one
+    /// that the caller has with a glyph for it, each with the style of the slot. A slot of
+    /// which the caller has no face adds none: its own need names its font, and the scan with
+    /// the caller's fonts, once it has that face, looks at its glyphs.
+    fn push_glyph_needs(&self, props: &RunProps, text: &str, out: &mut Vec<ScannedNeed>) {
+        if props.hidden.unwrap_or(false) {
+            return;
+        }
+        let flags = (props.uses_complex_formatting(), self.hinted_set(props));
+        for (slot, chars) in chars_by_slot(text, flags) {
+            let (base, ascii, script) = slot_props(props, slot);
+            if let Some((chosen, _)) = self.find(font_slot(&base, ascii), &base, script) {
+                self.push_slot_glyph_needs((chosen.font, &base), slot, &chars, out);
+            }
+        }
+    }
+
+    /// Adds to `out`, for each of `chars` that the face `font` of the slot `slot` with `base`
+    /// lacks, the fonts in which the layout looks for it that the caller has no face of, up to
+    /// the first that has a glyph for it.
+    fn push_slot_glyph_needs(
+        &self,
+        (font, base): (FontId, &RunProps),
+        slot: FaceSlot,
+        chars: &std::collections::BTreeSet<char>,
+        out: &mut Vec<ScannedNeed>,
+    ) {
+        let family = self.fonts.layout_family(font).unwrap_or_default();
+        let class = self.fonts.classification(font);
+        let format = (base.bold.unwrap_or(false), base.italic.unwrap_or(false));
+        for &ch in chars {
+            if self.fonts.glyph(font, ch).is_none() {
+                let names =
+                    substitute::substitutes((&family, class), ch, latin_substitutes(slot, ch));
+                self.push_substitute_needs(&names, ch, format, out);
+            }
+        }
+    }
+
+    /// Adds to `out` the fonts of `names`, the substitute faces for `ch` in the layout's order,
+    /// that the caller has no face of in the format `(bold, italic)`, up to the first face
+    /// that has a glyph for `ch`.
+    fn push_substitute_needs(
+        &self,
+        names: &[FamilyName],
+        ch: char,
+        (bold, italic): (bool, bool),
+        out: &mut Vec<ScannedNeed>,
+    ) {
+        for name in names {
+            match self.fonts.face(name, bold, italic) {
+                Some(face) if self.fonts.glyph(face.font, ch).is_some() => return,
+                Some(_) => {}
+                None => {
+                    let name = name.as_str().to_owned();
+                    push_need(
+                        out,
+                        (Some(name.clone()), vec![name], FaceStyle::of(bold, italic)),
+                    );
+                }
+            }
         }
     }
 
@@ -3960,11 +4071,7 @@ impl<'a> Shaper<'a> {
         }
         let font = self.faces().get(face)?.font;
         let family = self.fonts.layout_family(font).unwrap_or_default();
-        let latin = match slot {
-            FaceSlot::Complex => false,
-            FaceSlot::EastAsian => !CharacterClass::EastAsianFont.contains(ch),
-            _ => true,
-        };
+        let latin = latin_substitutes(slot, ch);
         let substitutes = match self
             .label
             .then(|| substitute::label_substitute(ch))
@@ -5177,22 +5284,10 @@ impl<'a> Shaper<'a> {
     /// Notes that the characters of `slot` in a run with `props` are left out: the caller has
     /// no face for them from any of their face sources.
     fn note_not_drawn(&mut self, props: &RunProps, slot: FaceSlot) {
-        let other;
-        let (props, ascii, script) = match slot {
-            FaceSlot::Ascii | FaceSlot::SmallAscii => (props, true, Script::Latin),
-            FaceSlot::Other | FaceSlot::SmallOther => (props, false, Script::Latin),
-            FaceSlot::Complex => {
-                other = props.complex_script();
-                (&other, true, Script::Complex)
-            }
-            FaceSlot::EastAsian => {
-                other = props.east_asian();
-                (&other, true, Script::EastAsian)
-            }
-        };
-        let slot = font_slot(props, ascii);
-        let not_drawn = self.asked_and_tried(slot, props, script);
-        let style = self.slot_style(slot, props);
+        let (props, ascii, script) = slot_props(props, slot);
+        let slot = font_slot(&props, ascii);
+        let not_drawn = self.asked_and_tried(slot, &props, script);
+        let style = self.slot_style(slot, &props);
         note_style(&mut self.notes.get_mut().not_drawn, not_drawn, style);
     }
 

@@ -149,6 +149,18 @@ impl JsSession {
         self.0.stage_source(source, target.as_deref()).map_err(js)
     }
 
+    /// The fonts that the staged document asks for and the session's fonts lack, as JSON in the
+    /// form of `fontsNeeded`, with the fonts in which the layout looks for a character that the
+    /// face of its slot lacks: what a caller adds before `beginOpenStaged`.
+    ///
+    /// # Errors
+    ///
+    /// Throws when no document is staged.
+    #[wasm_bindgen(js_name = stagedFontNeeds)]
+    pub fn staged_font_needs(&self) -> Result<String, JsError> {
+        self.0.staged_font_needs().map_err(js)
+    }
+
     /// Begins opening the previously staged document incrementally, laying out Page 1 first.
     ///
     /// # Errors

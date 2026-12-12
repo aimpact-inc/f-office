@@ -360,6 +360,22 @@ impl Renderer {
         let prepared = f_office::PreparedDocument::open(docx, options).map_err(Error::Docx)?;
         Ok(prepared.font_needs())
     }
+
+    /// Returns the fonts that the prepared document `prepared` asks for and the renderer's fonts
+    /// lack, with, for a character that the face of its slot lacks, the fonts in which the
+    /// layout looks for it ([`f_office::PreparedDocument::font_needs_with`]): what a caller
+    /// fetches after the fonts of [`Self::fonts_needed`], before it opens the document.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Busy`] when the renderer's fonts are in use.
+    pub(crate) fn font_needs_of(
+        &self,
+        prepared: &f_office::PreparedDocument,
+    ) -> Result<Vec<FontNeed>, Error> {
+        let fonts = self.fonts.try_borrow().map_err(|_| Error::Busy)?;
+        Ok(prepared.font_needs_with(&fonts))
+    }
 }
 
 /// A document laid out into pages, which draw one at a time: F-Office's document with the

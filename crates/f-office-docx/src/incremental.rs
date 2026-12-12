@@ -93,8 +93,26 @@ impl PreparedDocx {
     /// styles of the faces that its runs and marks ask for, in the order of [`FaceStyle::ALL`].
     #[must_use]
     pub fn font_needs(&self) -> Vec<(Option<String>, Vec<String>, Vec<FaceStyle>)> {
-        let empty = FontDb::default();
-        let db = self.parsed.embedded_fonts.as_ref().unwrap_or(&empty);
+        self.font_needs_with(&FontDb::default())
+    }
+
+    /// The font needs of the scan ([`Self::font_needs`]) with the caller's fonts `fonts`
+    /// beside the document's embedded fonts: the faces that the text asks for and the caller
+    /// lacks, and, for a character that the face of its slot lacks, the fonts in which the
+    /// layout looks for it and that the caller lacks, up to the first that has it. A caller that
+    /// adds the faces of these needs and scans again, until the needs name no face that it has
+    /// not tried, holds every face that the layout of the document looks for.
+    #[must_use]
+    pub fn font_needs_with(
+        &self,
+        fonts: &FontDb,
+    ) -> Vec<(Option<String>, Vec<String>, Vec<FaceStyle>)> {
+        let merged = self
+            .parsed
+            .embedded_fonts
+            .as_ref()
+            .map(|embedded| fonts.with_embedded(embedded));
+        let db = merged.as_ref().unwrap_or(fonts);
         let font_choice = FontChoice::of(db, &self.profile);
         let shaper_settings = ShaperSettings::of(
             &self.parsed.settings,

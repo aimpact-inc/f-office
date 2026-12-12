@@ -109,6 +109,31 @@ fn says_the_styles_of_the_faces_that_the_text_asks_for_and_those_that_the_layout
 }
 
 #[test]
+fn names_with_the_fonts_the_font_in_which_the_layout_looks_for_a_character_that_the_face_lacks() {
+    let body = format!("{}{TWO_PAGES}", paragraph("", "Thai \u{0E01}"));
+    let prepared = f_office::PreparedDocument::open(&docx(&body), &Options::default()).unwrap();
+    let names = |needs: &[FontNeed]| -> Vec<Option<String>> {
+        needs.iter().map(|need| need.family.clone()).collect()
+    };
+    let thai = Some("Leelawadee UI".to_owned());
+    // Without fonts the scan cannot tell which characters a face lacks.
+    assert!(!names(&prepared.font_needs()).contains(&thai));
+    // With Carlito, which lacks the Thai letter, it names the face of the table of substitute
+    // faces, as the layout with Carlito does, and no longer Calibri.
+    let renderer = with_carlito();
+    let scanned = names(&renderer.font_needs_of(&prepared).unwrap());
+    assert!(scanned.contains(&thai), "{scanned:?}");
+    assert!(
+        !scanned.contains(&Some("Calibri".to_owned())),
+        "{scanned:?}"
+    );
+    let document = renderer
+        .open_docx(&docx(&body), &Options::default())
+        .unwrap();
+    assert!(names(&font_needs(document.warnings())).contains(&thai));
+}
+
+#[test]
 fn refuses_to_read_the_fonts_of_a_file_that_is_not_a_docx() {
     let needs = Renderer::fonts_needed(b"not a zip", &Options::default());
     assert!(matches!(needs, Err(Error::Docx(_))), "{needs:?}");

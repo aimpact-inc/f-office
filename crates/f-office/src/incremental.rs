@@ -83,6 +83,19 @@ impl PreparedDocument {
             .collect()
     }
 
+    /// The fonts of [`Self::font_needs`] that the caller's fonts `fonts` lack, by the same scan
+    /// with those fonts, and, for a character that the face of its slot lacks, the fonts in
+    /// which the layout looks for it that `fonts` lack, up to the first that has it, with the
+    /// style of the slot. A caller that adds the faces of these needs and asks again, until the
+    /// needs name no face that it has not tried, lays the document out with every face that the
+    /// layout looks for, without a layout to find them.
+    #[must_use]
+    pub fn font_needs_with(&self, fonts: &FontDb) -> Vec<FontNeed> {
+        (self.inner.font_needs_with(fonts).into_iter())
+            .map(|(family, tried, faces)| FontNeed::new(family, tried, faces))
+            .collect()
+    }
+
     /// Number of top-level blocks in the document body.
     #[must_use]
     pub fn block_count(&self) -> usize {
