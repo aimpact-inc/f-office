@@ -847,22 +847,19 @@ impl SolidPaint {
         on_white(self.color, self.opacity)
     }
 
-    /// `items`, which take this paint's color, laid over what is under them at its opacity:
-    /// as they are at a whole, and below it as one group of the page's items, without a clip,
-    /// at the opacity. A group of opacity none shows nothing.
+    /// `items`, which take this paint's color, each laid over what is under it at the paint's
+    /// opacity ([`Self::layered_item`]): each item is one paint, as each letter of a text path
+    /// is one fill of Word's PDF.
     pub(in crate::layout) fn layered(self, items: Vec<Item>) -> Vec<Item> {
-        if self.opacity >= Opacity::FULL || items.is_empty() {
-            return items;
-        }
-        vec![Item::Group(Group {
-            items,
-            clip: None,
-            places: GroupPlaces::Page,
-            opacity: self.opacity,
-        })]
+        items
+            .into_iter()
+            .map(|item| self.layered_item(item))
+            .collect()
     }
 
-    /// One item that takes this paint's color, laid over what is under it ([`Self::layered`]).
+    /// One item that takes this paint's color, laid over what is under it at the paint's
+    /// opacity: as it is at a whole, and below it in a group of the page's items, without a
+    /// clip, at the opacity. A group of opacity none shows nothing.
     pub(in crate::layout) fn layered_item(self, item: Item) -> Item {
         if self.opacity >= Opacity::FULL {
             return item;

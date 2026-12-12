@@ -651,7 +651,7 @@ pub(super) fn push_rect_outline(
     let other_half = width - half;
     let outer_left = rect.left - half;
     let outer_width = (rect.right + other_half) - outer_left;
-    let mut sides = Vec::with_capacity(4);
+    let mut sides = Vec::new();
     sides.push(Item::Rect(Rect {
         x: outer_left,
         y: rect.top - half,

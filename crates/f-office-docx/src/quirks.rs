@@ -6614,8 +6614,8 @@ pub enum TranslucentPaint {
     /// - status: derived
     #[default]
     OnWhite,
-    /// The color laid over what lies under it at its opacity, as one layer of the paint that
-    /// takes it: a fill, the strokes of a line, the glyphs of a text. Word's PDF writes the
+    /// The color laid over what lies under it at its opacity, each item of the paint in a
+    /// layer of its own, as each letter of a VML text path is one fill. Word's PDF writes the
     /// color as it is and the opacity in whole 255ths (`ca` for a fill, `CA` for a stroke), and
     /// a page shows the paint under it through it.
     ///

@@ -812,7 +812,8 @@ fn paints_a_translucent_color_mixed_with_white_or_as_itself_at_its_opacity() {
 }
 
 #[test]
-fn lays_a_translucent_paint_s_items_in_one_layer_of_its_opacity_and_an_opaque_one_s_as_they_are() {
+fn lays_each_item_of_a_translucent_paint_in_a_layer_of_its_opacity_and_an_opaque_one_s_as_they_are()
+{
     let half = Opacity::clamped(50_000);
     let square = Item::Rect(f_office_paint::Rect {
         x: Length::ZERO,
@@ -825,21 +826,22 @@ fn lays_a_translucent_paint_s_items_in_one_layer_of_its_opacity_and_an_opaque_on
         color: RED,
         opacity: half,
     };
-    // One group of the page's items, clipped by nothing, at the paint's opacity.
-    let layer = |items: Vec<Item>| {
+    // A group of the page's items, clipped by nothing, at the paint's opacity, for each item:
+    // each item is one paint, whose parts that overlap another item do not join it.
+    let layer = |item: Item| {
         Item::Group(Group {
-            items,
+            items: vec![item],
             clip: None,
             places: GroupPlaces::Page,
             opacity: half,
         })
     };
     let two = vec![square.clone(), square.clone()];
-    assert_eq!(laid.layered(two.clone()), vec![layer(two.clone())]);
     assert_eq!(
-        laid.layered_item(square.clone()),
-        layer(vec![square.clone()])
+        laid.layered(two.clone()),
+        vec![layer(square.clone()), layer(square.clone())]
     );
+    assert_eq!(laid.layered_item(square.clone()), layer(square.clone()));
     assert_eq!(laid.layered(Vec::new()), Vec::<Item>::new());
     let opaque = SolidPaint::opaque(RED);
     assert_eq!(opaque.layered(two.clone()), two);
