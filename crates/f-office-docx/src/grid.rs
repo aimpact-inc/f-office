@@ -368,14 +368,12 @@ impl Device {
     }
 
     /// How far a glyph lies `right` of its step, and up, where the font's layout tables move it
-    /// `(right, up)` from its step. Under `RightToLeftPlacements::Rounded` a glyph of
-    /// right-to-left text lies its move to the right in whole dots, so that it lies on a dot as
-    /// its step does, and the move counts at the device's em, the glyph's size in whole dots:
-    /// scaled from the size to that em. A glyph whose advance in its line is zero, a mark, lies
-    /// its move with the advance that its font gives it taken out, rounded toward zero, less
-    /// that advance rounded to the nearest dot: the shaper takes a mark's own advance into its
-    /// move when it gives the mark no advance in the line. Another glyph lies its move rounded
-    /// to the nearest dot. Under `RightToLeftPlacements::OwnSpan` a mark lies so, and another
+    /// `(right, up)` from its step. Under `RightToLeftPlacements::OwnSpan` a glyph of
+    /// right-to-left text whose advance in its line is zero, a mark, lies its move to the right
+    /// in whole dots, so that it lies on a dot as its step does: its move with the advance that
+    /// its font gives it taken out, counted at the device's em, the glyph's size in whole dots,
+    /// and rounded toward zero, less that advance rounded to the nearest dot; the shaper takes a
+    /// mark's own advance into its move when it gives the mark no advance in the line. Another
     /// glyph of right-to-left text lies no move here: its span from the right end of its step
     /// takes the move ([`Self::right_to_left_span_move`]). Otherwise the glyph lies its exact
     /// move. It lies its move up as [`Self::vertical_placement`] says.
@@ -388,26 +386,16 @@ impl Device {
         let up = self.vertical_placement(up, glyph.size);
         // quirk: RightToLeftPlacements (src/quirks.rs)
         match self.quirks.right_to_left_placements {
-            crate::quirks::RightToLeftPlacements::OwnSpan
-                if glyph.right_to_left && glyph.advance != Length::ZERO =>
-            {
-                (Length::ZERO, up)
-            }
-            crate::quirks::RightToLeftPlacements::Rounded
-            | crate::quirks::RightToLeftPlacements::OwnSpan
-                if glyph.right_to_left =>
-            {
+            crate::quirks::RightToLeftPlacements::OwnSpan if glyph.right_to_left => {
+                if glyph.advance != Length::ZERO {
+                    return (Length::ZERO, up);
+                }
                 let at_em = |length: Length| scaled(length, (self.em(glyph.size), glyph.size));
-                let dots = if glyph.advance == Length::ZERO {
-                    self.count(at_em(right + glyph.own), Rounding::TowardZero)
-                        - self.count(at_em(glyph.own), Rounding::HalfUp)
-                } else {
-                    self.count(at_em(right), Rounding::HalfUp)
-                };
+                let dots = self.count(at_em(right + glyph.own), Rounding::TowardZero)
+                    - self.count(at_em(glyph.own), Rounding::HalfUp);
                 (self.dots(dots), up)
             }
             crate::quirks::RightToLeftPlacements::Exact
-            | crate::quirks::RightToLeftPlacements::Rounded
             | crate::quirks::RightToLeftPlacements::OwnSpan => (right, up),
         }
     }
@@ -422,8 +410,7 @@ impl Device {
         // quirk: RightToLeftPlacements (src/quirks.rs)
         match self.quirks.right_to_left_placements {
             crate::quirks::RightToLeftPlacements::OwnSpan => right,
-            crate::quirks::RightToLeftPlacements::Exact
-            | crate::quirks::RightToLeftPlacements::Rounded => Length::ZERO,
+            crate::quirks::RightToLeftPlacements::Exact => Length::ZERO,
         }
     }
 
@@ -3785,7 +3772,7 @@ mod tests {
         assert_eq!(step(RightToLeftSteps::Nearest), (None, true));
     }
 
-    /// The devices of `RightToLeftPlacements::Rounded` and `RightToLeftPlacements::Exact`.
+    /// The devices of `RightToLeftPlacements::OwnSpan` and `RightToLeftPlacements::Exact`.
     fn placement_devices() -> (Device, Device) {
         use crate::quirks::RightToLeftPlacements;
         let device = |variant| {
@@ -3794,7 +3781,7 @@ mod tests {
                 .device()
         };
         (
-            device(RightToLeftPlacements::Rounded),
+            device(RightToLeftPlacements::OwnSpan),
             device(RightToLeftPlacements::Exact),
         )
     }
@@ -3804,27 +3791,26 @@ mod tests {
         Length::from_units(device.dots(1).units() * hundredths / 100)
     }
 
-    /// Under `RightToLeftPlacements::Rounded` a glyph of right-to-left text at a size on the
-    /// device's grid lies its placement in whole dots off its step: a mark, which has no
-    /// advance, rounded toward zero, and another glyph rounded to the nearest dot; its move up
-    /// and every move of a glyph of left-to-right text stay exact. Under
-    /// `RightToLeftPlacements::Exact` every move stays exact.
+    /// Under `RightToLeftPlacements::OwnSpan` a mark of right-to-left text at a size on the
+    /// device's grid lies its placement in whole dots off its step, rounded toward zero, and
+    /// another glyph of right-to-left text lies no move, as its span takes the move; its move
+    /// up and every move of a glyph of left-to-right text stay exact. Under
+    /// `RightToLeftPlacements::Exact` every move stays exact and no span takes it.
     #[test]
-    fn rounds_the_placement_of_right_to_left_glyphs_as_the_quirk_says() {
+    fn places_right_to_left_glyphs_as_the_quirk_says() {
         let (rounded, exact) = placement_devices();
         let up = Length::from_units(1_001);
         let letter = rounded.dots(40);
         let size = rounded.dots(125);
-        // Each move in hundredths of a dot, with the dots that it rounds to for a letter and
-        // for a mark.
-        for (hundredths, nearest, toward_zero) in [
-            (-2246, -22, -22),
-            (-944, -9, -9),
-            (-960, -10, -9),
-            (70, 1, 0),
-            (-40, 0, 0),
-            (350, 4, 3),
-            (1290, 13, 12),
+        // Each move in hundredths of a dot, with the dots that it rounds to for a mark.
+        for (hundredths, toward_zero) in [
+            (-2246, -22),
+            (-944, -9),
+            (-960, -9),
+            (70, 0),
+            (-40, 0),
+            (350, 3),
+            (1290, 12),
         ] {
             let right = hundredths_of(&rounded, hundredths);
             let at = |device: &Device, right_to_left, advance| {
@@ -3841,56 +3827,16 @@ mod tests {
                 };
                 device.placement((right, up), glyph)
             };
-            assert_eq!(at(&rounded, true, letter), (rounded.dots(nearest), up));
+            assert_eq!(at(&rounded, true, letter), (Length::ZERO, up));
             assert_eq!(
                 at(&rounded, true, Length::ZERO),
                 (rounded.dots(toward_zero), up)
             );
             assert_eq!(at(&rounded, false, letter), (right, up));
             assert_eq!(at(&rounded, false, Length::ZERO), (right, up));
+            assert_eq!(rounded.right_to_left_span_move(right), right);
+            assert_eq!(exact.right_to_left_span_move(right), Length::ZERO);
             assert_eq!(at(&exact, true, Length::ZERO), (right, up));
-        }
-    }
-
-    /// Under `RightToLeftPlacements::OwnSpan` a glyph of right-to-left text with room in its
-    /// line lies no move off its step, and its span from the right end of its step takes the
-    /// move; a mark lies as under `Rounded`, and a glyph of left-to-right text its exact move.
-    /// Under `Rounded` the span takes no move.
-    #[test]
-    fn spans_the_move_of_a_right_to_left_letter_from_the_end_of_its_step() {
-        let (rounded, _) = placement_devices();
-        let own_span = crate::profile::Profile::base()
-            .with_variant(crate::quirks::RightToLeftPlacements::OwnSpan)
-            .device();
-        let up = Length::from_units(1_001);
-        let letter = own_span.dots(40);
-        let size = own_span.dots(125);
-        for hundredths in [-2246, -944, -960, 70, 350] {
-            let right = hundredths_of(&own_span, hundredths);
-            let glyph = |right_to_left, advance| PlacedGlyph {
-                right_to_left,
-                advance,
-                own: if advance == Length::ZERO {
-                    Length::ZERO
-                } else {
-                    letter
-                },
-                size,
-            };
-            assert_eq!(
-                own_span.placement((right, up), glyph(true, letter)),
-                (Length::ZERO, up)
-            );
-            assert_eq!(
-                own_span.placement((right, up), glyph(true, Length::ZERO)),
-                rounded.placement((right, up), glyph(true, Length::ZERO))
-            );
-            assert_eq!(
-                own_span.placement((right, up), glyph(false, letter)),
-                (right, up)
-            );
-            assert_eq!(own_span.right_to_left_span_move(right), right);
-            assert_eq!(rounded.right_to_left_span_move(right), Length::ZERO);
         }
     }
 
@@ -3955,7 +3901,7 @@ mod tests {
         assert!(!exact.object_per_glyph(dot, size, (true, false)));
     }
 
-    /// Under `RightToLeftPlacements::Rounded` a mark whose font gives it an advance of its own
+    /// Under `RightToLeftPlacements::OwnSpan` a mark whose font gives it an advance of its own
     /// lies its move by its anchors rounded toward zero, less that advance rounded to the
     /// nearest dot: the shaper's move holds the advance taken away.
     #[test]
@@ -3984,9 +3930,9 @@ mod tests {
         }
     }
 
-    /// Under `RightToLeftPlacements::Rounded` a size off the device's grid counts a placement at
-    /// the device's em: at 10.5 pt, 87.5 dots, the em is 88 dots, and a move counts 88/87.5 of
-    /// itself.
+    /// Under `RightToLeftPlacements::OwnSpan` a size off the device's grid counts the placement
+    /// of a mark at the device's em: at 10.5 pt, 87.5 dots, the em is 88 dots, and a move counts
+    /// 88/87.5 of itself. A glyph with room in its line lies no move.
     #[test]
     fn counts_a_placement_at_the_devices_em() {
         let (rounded, _) = placement_devices();
@@ -4003,7 +3949,7 @@ mod tests {
         };
         assert_eq!(at(597, (0, 0)), (rounded.dots(6), up));
         assert_eq!(at(-564, (0, 5251)), (rounded.dots(-6), up));
-        assert_eq!(at(-946, (4000, 4000)), (rounded.dots(-10), up));
+        assert_eq!(at(-946, (4000, 4000)), (Length::ZERO, up));
     }
 
     /// Under `FormatCharacterObjects::StartsObject` the writer counts a glyph after a format

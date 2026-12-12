@@ -4996,26 +4996,20 @@ pub enum RightToLeftPlacements {
     /// - class: undocumented
     /// - status: derived
     Exact,
-    /// Its placement in whole dots off its step, so that the glyph lies on a dot as its step
-    /// does, counted at the device's em, the size in whole dots: for a glyph that takes no room
-    /// in its line, a mark, the placement without the advance that its font gives it, rounded
-    /// toward zero, less that advance rounded to the nearest dot; for another glyph the
-    /// placement rounded to the nearest dot.
+    /// A mark, a glyph that takes no room in its line, lies at its placement in whole dots off
+    /// its step, so that it lies on a dot as its step does: the placement without the advance
+    /// that its font gives it, counted at the device's em, the size in whole dots, and rounded
+    /// toward zero, less that advance rounded to the nearest dot. Another glyph lies at its
+    /// exact distance from the right end of its step, its advance less its placement to the
+    /// right, as one span in whole dots, the span that its step's own width counts, and its
+    /// placement is not rounded apart: a letter that a pair kerning makes narrower and moves
+    /// right by as much keeps the span of its own advance from the right end of its step.
     ///
     /// - class: undocumented
     /// - status: derived
-    Rounded,
-    /// A glyph that takes room in its line lies at its exact distance from the right end of its
-    /// step, its advance less its placement to the right, as one span in whole dots, the span
-    /// that its step's own width counts, and its placement is not rounded apart: a letter that
-    /// a pair kerning makes narrower and moves right by as much keeps the span of its own
-    /// advance from the right end of its step. A mark lies as under `Rounded`.
-    ///
-    /// - class: undocumented
-    /// - status: fitted
     OwnSpan,
 }
-quirk!(RightToLeftPlacements: Exact, Rounded, OwnSpan);
+quirk!(RightToLeftPlacements: Exact, OwnSpan);
 
 /// Where the device draws a glyph that the font's layout tables place up or down from the
 /// baseline, such as a mark over or under its letter, and how the PDF writer writes the text
