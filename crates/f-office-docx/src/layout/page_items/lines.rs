@@ -134,9 +134,15 @@ impl BorderLines {
         let mut stale = false;
         if let Some(index) = &mut self.index {
             for &(at, _) in self.places.get(kept..).unwrap_or_default() {
-                let Some(Item::Rect(rect)) = item_at(items, at) else {
-                    stale = true;
-                    break;
+                // Another item than a filled rectangle, such as a group of a line's dashes, was
+                // never in the index; a place without an item makes it stale.
+                let rect = match item_at(items, at) {
+                    Some(Item::Rect(rect)) => rect,
+                    Some(_) => continue,
+                    None => {
+                        stale = true;
+                        break;
+                    }
                 };
                 if let Some(places) = index.get_mut(&LineKey::of(rect)) {
                     while places.last().is_some_and(|&place| place >= len) {

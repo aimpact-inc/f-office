@@ -5,7 +5,7 @@
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use f_office_paint::Item;
+use f_office_paint::{GroupPlaces, Item};
 use f_office_units::{Edges, Length};
 
 use super::table::{CellClips, move_items};
@@ -30,7 +30,24 @@ enum Entry {
     Empty,
 }
 
+/// How many items `item` paints, as the count of the page items counts them: a group of the
+/// dashes of one line ([`GroupPlaces::Dashes`]) its dashes, at least one, so that the limit of
+/// dashed items bounds the dashes of a page; any other item one.
+pub(in crate::layout) fn painted(item: &Item) -> usize {
+    match item {
+        Item::Group(group) if matches!(group.places, GroupPlaces::Dashes { .. }) => {
+            group.items.len().max(1)
+        }
+        _ => 1,
+    }
+}
+
 impl Entry {
+    /// How many items the entry paints ([`painted`]).
+    fn painted(&self) -> usize {
+        self.items().iter().map(painted).sum()
+    }
+
     /// The items that the entry paints, in their order.
     fn items(&self) -> &[Item] {
         match self {
@@ -197,7 +214,8 @@ impl PageItems {
         self.entries.len()
     }
 
-    /// The count of the items that the entries paint.
+    /// The count of the items that the entries paint, a group of a line's dashes counted by its
+    /// dashes ([`painted`]).
     pub(in crate::layout) const fn count(&self) -> usize {
         self.count
     }
@@ -210,7 +228,7 @@ impl PageItems {
     /// The count of the items that the entries before the place `at` paint.
     pub(in crate::layout) fn count_before(&self, at: usize) -> usize {
         let after: usize = (self.entries.get(at..).into_iter().flatten())
-            .map(|entry| entry.items().len())
+            .map(Entry::painted)
             .sum();
         self.count - after
     }
@@ -266,7 +284,7 @@ impl PageItems {
 
     /// Adds `item` after the others.
     pub(in crate::layout) fn push(&mut self, item: Item) {
-        self.count += 1;
+        self.count += painted(&item);
         self.entries.push(Entry::Item(item));
     }
 
@@ -287,7 +305,7 @@ impl PageItems {
     pub(in crate::layout) fn cut(&mut self, len: usize) {
         self.lines.cut(len, &self.entries);
         let cut: usize = (self.entries.get(len..).into_iter().flatten())
-            .map(|entry| entry.items().len())
+            .map(Entry::painted)
             .sum();
         self.count -= cut;
         self.entries.truncate(len);
@@ -311,7 +329,7 @@ impl PageItems {
             return None;
         };
         self.lines.stale();
-        self.count -= 1;
+        self.count -= painted(&item);
         Some(item)
     }
 
@@ -323,7 +341,7 @@ impl PageItems {
         }
         for entry in self.entries.get_mut(range.clone()).into_iter().flatten() {
             let old = std::mem::replace(entry, Entry::Empty);
-            self.count -= old.items().len();
+            self.count -= old.painted();
         }
         self.lines.stale();
         self.column_pictures
@@ -420,7 +438,7 @@ impl PageItems {
     /// Adds the fills of a table row after those of its fills entry `entry`. A fills entry that
     /// the part of a cell of a row that splits took away gets none.
     pub(in crate::layout) fn put_fills(&mut self, entry: FillsEntry, mut fills: Vec<Item>) {
-        let added = fills.len();
+        let added = fills.iter().map(painted).sum::<usize>();
         if let Some(to) = self.fills_of(entry) {
             to.append(&mut fills);
             self.count += added;
@@ -430,9 +448,10 @@ impl PageItems {
     /// Adds the fill of a cell that goes on with a merged region after the fills of the
     /// region's fills entry `entry`, and notes it in the undo list.
     pub(in crate::layout) fn put_region_fill(&mut self, entry: FillsEntry, fill: Item) {
+        let added = painted(&fill);
         if let Some(fills) = self.fills_of(entry) {
             fills.push(fill);
-            self.count += 1;
+            self.count += added;
             self.undo.push(entry.at);
         }
     }
@@ -440,8 +459,8 @@ impl PageItems {
     /// Adds the fill of the part of a shaded paragraph that goes on from an earlier page to
     /// the page's own fills, in front of those that came before it.
     pub(in crate::layout) fn put_page_fill(&mut self, fill: Item) {
+        self.count += painted(&fill);
         self.page_fills.insert(0, fill);
-        self.count += 1;
     }
 
     /// The count of the fills in the undo list, which a row mark keeps.
@@ -455,9 +474,9 @@ impl PageItems {
         let later = self.undo.split_off(count.min(self.undo.len()));
         for at in later.into_iter().rev() {
             if let Some(Entry::Fills(_, fills)) = self.entries.get_mut(at)
-                && fills.pop().is_some()
+                && let Some(fill) = fills.pop()
             {
-                self.count -= 1;
+                self.count -= painted(&fill);
             }
         }
     }

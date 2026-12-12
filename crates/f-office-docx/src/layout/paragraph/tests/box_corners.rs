@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::layout::testing::{NORMAL, on_base_with, pass_with, rects};
+use crate::layout::testing::{NORMAL, drawn_items, on_base_with, pass_with, rects};
 use crate::numbering::Numbering;
 use crate::quirks::{
     BorderTextEdge, BottomBorderParts, BoxCorners, ParagraphBorderDashes, ThreeDBorders,
@@ -59,8 +59,7 @@ fn boxed(sides: &str, rule: BoxCorners) -> Vec<Rect> {
 
 /// The rectangles of the first page of `list` with their colors, in the order of drawing.
 fn painted(list: &DisplayList) -> Vec<Painted> {
-    list.pages()[0]
-        .items()
+    drawn_items(&list.pages()[0])
         .iter()
         .filter_map(|item| match item {
             Item::Rect(r) => Some((

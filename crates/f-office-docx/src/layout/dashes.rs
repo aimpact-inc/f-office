@@ -1,8 +1,11 @@
 //! The dashes of border lines: how a line of a dash style of `ST_Border` is drawn as its dashes
-//! along its length, for the lines of tables and of paragraph borders. The dashes of
-//! `dashSmallGap`, which a target draws only where it fixes them to the page, repeat from the
-//! page's left or top edge; those of the other styles from each piece's start.
+//! along its length, for the lines of tables, of paragraph borders and of page borders. The
+//! dashes of `dashSmallGap`, which a target draws only where it fixes them to the page, repeat
+//! from the page's left or top edge; those of the other styles from each piece's start. A piece
+//! drawn as its dashes is one group of them under the piece's box, which the PDF writer places
+//! as its target's writer does (`f_office_paint::GroupPlaces::Dashes`).
 
+use f_office_paint::{Group, GroupPlaces, Item, Rect, Rgb};
 use f_office_units::{Edges, Length};
 
 use crate::params::MAX_DASHED_PAGE_ITEMS;
@@ -56,24 +59,39 @@ pub(in crate::layout) fn along(
     }
 }
 
-/// The rectangles that draw the piece `b` of a line of the dash style `dash` that runs in
-/// `direction`, on a page whose body holds `held` items before them: the piece's dashes, or the
-/// piece whole when it has no dash style or when its dashes would take the page beyond
-/// [`MAX_DASHED_PAGE_ITEMS`] items. Says whether the limit made the piece whole.
+/// The item that draws the piece `b` of a line of the dash style `dash` that runs in
+/// `direction`, in `color`, on a page whose body holds `held` items before it: a group of the
+/// piece's dashes under the piece's box ([`Group::of_dashes`]), or the piece whole, one filled
+/// rectangle, when it has no dash style or no width, or when its dashes would take the page
+/// beyond [`MAX_DASHED_PAGE_ITEMS`] items. Says whether the limit made the piece whole.
 pub(in crate::layout) fn drawn_piece(
     b: Edges<Length>,
-    dash: Option<DashStyle>,
+    (dash, color): (Option<DashStyle>, Rgb),
     direction: Direction,
     held: usize,
-) -> (Vec<Edges<Length>>, bool) {
+) -> (Item, bool) {
+    let rect = |edges: Edges<Length>| {
+        Item::Rect(Rect {
+            x: edges.left,
+            y: edges.top,
+            width: edges.width(),
+            height: edges.height(),
+            color,
+        })
+    };
+    let (_, _, width) = along_and_across(b, direction);
     match dash {
+        Some(_) if width <= Length::ZERO => (rect(b), false),
         Some(dash)
             if held.saturating_add(dash_count(b, dash, direction)) <= MAX_DASHED_PAGE_ITEMS =>
         {
-            (dashes(b, dash, direction), false)
+            let items = dashes(b, dash, direction).into_iter().map(rect).collect();
+            let line = [b.left, b.top, b.width(), b.height()];
+            let across = direction == Direction::Across;
+            (Item::Group(Group::of_dashes(items, line, across)), false)
         }
-        Some(_) => (vec![b], true),
-        None => (vec![b], false),
+        Some(_) => (rect(b), true),
+        None => (rect(b), false),
     }
 }
 
@@ -102,9 +120,34 @@ pub(in crate::layout) fn squares_at_ends(dash: Option<DashStyle>) -> bool {
     dash.is_some_and(fixed_to_page)
 }
 
+/// The piece of a line that `item` draws, as one filled rectangle in its color: the item where
+/// it is a filled rectangle, and the piece's box in the color of its dashes where it is a group
+/// of a piece's dashes ([`drawn_piece`]). `None` for any other item.
+pub(in crate::layout) fn drawn_line(item: &Item) -> Option<Rect> {
+    match item {
+        Item::Rect(rect) => Some(rect.clone()),
+        Item::Group(group) if matches!(group.places, GroupPlaces::Dashes { .. }) => {
+            let edges = group.clip.as_ref()?.bounds()?;
+            let color = group.items.iter().find_map(|item| match item {
+                Item::Rect(rect) => Some(rect.color),
+                _ => None,
+            })?;
+            Some(Rect {
+                x: edges.left,
+                y: edges.top,
+                width: edges.width(),
+                height: edges.height(),
+                color,
+            })
+        }
+        _ => None,
+    }
+}
+
 /// At least as many dashes as [`dashes`] gives the piece `b` of a line of the dash style
-/// `dash`: the dashes of each repeat of the style's pattern that the piece reaches into, and of
-/// one repeat more where the pattern is fixed to the page.
+/// `dash`: the dashes of each repeat of the style's pattern that the piece reaches into, of the
+/// repeat that [`dashes`] lays past its end, and of one repeat more where the pattern is fixed
+/// to the page.
 fn dash_count(b: Edges<Length>, dash: DashStyle, direction: Direction) -> usize {
     let (start, end, width) = along_and_across(b, direction);
     let pattern = dash.pattern();
@@ -113,7 +156,7 @@ fn dash_count(b: Edges<Length>, dash: DashStyle, direction: Direction) -> usize 
     if repeat <= 0 {
         return 1;
     }
-    let repeats = (end - start).units().max(0) / repeat + 1 + i64::from(fixed_to_page(dash));
+    let repeats = (end - start).units().max(0) / repeat + 2 + i64::from(fixed_to_page(dash));
     usize::try_from(repeats)
         .unwrap_or(usize::MAX)
         .saturating_mul(pattern.len().div_ceil(2))
@@ -132,27 +175,27 @@ fn pattern_start(dash: DashStyle, start: Length, width: Length) -> Length {
     }
 }
 
-/// The dashes of the piece `b` of a line of the dash style `dash`: each dash and each gap the
-/// number of the line's widths across that the style's pattern gives, from a dash where the
-/// pattern starts ([`pattern_start`]), at the piece's left end, or its top end for a piece that
-/// runs down, or for a pattern fixed to the page at or before it; each dash cut to the piece. A
-/// piece without a width is drawn whole.
+/// The dashes of the piece `b` of a line of the dash style `dash`, whose width across is
+/// positive: each dash and each gap the number of the line's widths across that the style's
+/// pattern gives, from a dash where the pattern starts ([`pattern_start`]), at the piece's left
+/// end, or its top end for a piece that runs down, or for a pattern fixed to the page at or
+/// before it; each dash cut at the piece's start. The dashes go on for one repeat of the
+/// pattern past the piece's end, uncut, so that the PDF writer can cut them where it places the
+/// piece's end; until then the clip of the piece's box cuts them ([`drawn_piece`]).
 fn dashes(b: Edges<Length>, dash: DashStyle, direction: Direction) -> Vec<Edges<Length>> {
     let (start, end, width) = along_and_across(b, direction);
-    if width <= Length::ZERO {
-        return vec![b];
-    }
+    let repeat = width * dash.pattern().iter().sum::<i64>();
     let mut out = Vec::new();
     let mut at = pattern_start(dash, start, width);
     // The pattern alternates a dash and a gap, from a dash.
     for (index, widths) in dash.pattern().iter().cycle().enumerate() {
-        if at >= end {
+        if at >= end + repeat {
             break;
         }
         let next = at + width * *widths;
-        let (from, to) = (at.max(start), next.min(end));
-        if index % 2 == 0 && from < to {
-            out.push(along(b, (from, to), direction));
+        let from = at.max(start);
+        if index % 2 == 0 && from < next {
+            out.push(along(b, (from, next), direction));
         }
         at = next;
     }

@@ -3643,25 +3643,15 @@ impl Layout<'_> {
             right: piece.x + piece.width,
             bottom: piece.y + piece.height,
         };
-        let (drawn, limited) = drawn_piece(edges, dash, direction, self.items.count());
+        let (item, limited) =
+            drawn_piece(edges, (dash, piece.color), direction, self.items.count());
         if limited {
             self.output.warnings.push(crate::Warning::LimitReached {
                 part: (*self.body_part).clone(),
                 limit: crate::warnings::Limit::DashedItems,
             });
         }
-        drawn
-            .into_iter()
-            .map(|b| {
-                Item::Rect(Rect {
-                    x: b.left,
-                    y: b.top,
-                    width: b.width(),
-                    height: b.height(),
-                    color: piece.color,
-                })
-            })
-            .collect()
+        vec![item]
     }
 
     /// The rooms of the top border, `top` (its width and space), and of the bottom border,

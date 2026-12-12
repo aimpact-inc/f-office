@@ -5,7 +5,7 @@ use super::{Slot, align};
 use crate::grid::TextObject;
 use crate::layout::{CellPlace, Column, Layout, LineTurn, TurnedGlyphs, Within, decisions};
 use crate::table::{TextDirection, VerticalAlign};
-use f_office_paint::{FillRule, Item, PathCommand, PathItem, Point, Turn};
+use f_office_paint::{FillRule, GroupPlaces, Item, PathCommand, PathItem, Point, Turn};
 use f_office_units::Length;
 
 /// The turn of the text that reads from bottom to top: a step along a line goes up the page,
@@ -338,7 +338,24 @@ pub(in crate::layout) fn turn_item(
             }
             let clip = group.clip.iter_mut().flat_map(|clip| &mut clip.commands);
             turn_points(clip.flat_map(PathCommand::points_mut), places, turn);
+            if let GroupPlaces::Dashes { across } = group.places {
+                group.places = turned_dashes(across, turn);
+            }
         }
+    }
+}
+
+/// How the writer places the dashes of a line across the page when `across`, else down it,
+/// after `turn`: along the same axis after a turn that keeps the page's axes, along the other
+/// after a quarter turn that swaps them, and as items of the page under the turned clip of
+/// their line after any other turn, whose dashes no longer run along an axis.
+const fn turned_dashes(across: bool, turn: Turn) -> GroupPlaces {
+    if turn.xy == 0 && turn.yx == 0 {
+        GroupPlaces::Dashes { across }
+    } else if turn.xx == 0 && turn.yy == 0 {
+        GroupPlaces::Dashes { across: !across }
+    } else {
+        GroupPlaces::Page
     }
 }
 

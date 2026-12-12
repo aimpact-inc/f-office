@@ -12,7 +12,7 @@ use f_office_units::Length;
 use crate::grid::{Device, LineRounding};
 use crate::props::{Border, ParaProps};
 
-use super::super::dashes::Direction;
+use super::super::dashes::{Direction, drawn_line};
 use super::super::page_items::FillsEntry;
 use super::super::pages::{Join, Nest, corner_join, side_nest};
 use super::{BoxLine, Layout};
@@ -344,8 +344,9 @@ impl Layout<'_> {
 
     /// The band of `line`, the top line of a paragraph's box when `outer_first` and else its
     /// bottom line, which runs between `ends`: the line's rectangles as the paragraph drew them,
-    /// where the page items still hold them, each line once however many dashes draw it, and
-    /// else the band of its border from its inner edge ([`Layout::band`]).
+    /// a group of a line's dashes as the line's box ([`drawn_line`]), where the page items
+    /// still hold them, each line once, and else the band of its border from its inner edge
+    /// ([`Layout::band`]).
     fn line_band(&self, line: BoxLine, outer_first: bool, ends: (Length, Length)) -> Band {
         let drawn = line
             .drawn
@@ -353,10 +354,7 @@ impl Layout<'_> {
         let rects: Vec<(usize, Rect)> = drawn.map_or_else(Vec::new, |drawn| {
             self.items
                 .placed(drawn.places.0..drawn.places.1)
-                .filter_map(|(at, item)| match item {
-                    Item::Rect(rect) => Some((at, rect.clone())),
-                    _ => None,
-                })
+                .filter_map(|(at, item)| Some((at, drawn_line(item)?)))
                 .collect()
         });
         let (Some(drawn), Some(start), Some(end)) = (

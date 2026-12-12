@@ -150,6 +150,13 @@ value = "plain"
 [writer.color_effects]
 value = "after_resampling"
 
+# The writer places each dash of a line of a dash style, such as a dotted border, as a filled
+# rectangle of its own (`each_dash`), F-Office's drawing before Word for Windows's rule. The
+# other variant, `whole_line`, places the line's box once and lays the dashes from its placed
+# start by their exact lengths.
+[writer.dashed_lines]
+value = "each_dash"
+
 # The writer's filter resamples a picture of at most `linear_limit` source pixels (the measure
 # `pixels`) by the linear interpolation and a larger one by the mean of the covered area. The
 # other measure, `side`, counts the larger side of the picture's file in place of its pixels.

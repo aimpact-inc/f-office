@@ -384,6 +384,8 @@ keyed_table! {
         alpha_mix: String,
         /// When the writer applies a picture's color effects to a picture that it resamples.
         color_effects: String,
+        /// How the writer places the dashes of a line of a dash style.
+        dashed_lines: String,
         /// The measure of the writer's linear limit.
         linear_limit_of: String,
         /// The pictures that the writer resamples by linear interpolation: those up to this.

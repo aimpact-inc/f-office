@@ -1,18 +1,20 @@
 //! Tests of the dashes of border lines.
 
+use f_office_paint::{GroupPlaces, Item, Orientation, Page, Rgb};
 use f_office_units::Length;
 
 use super::Direction;
+use crate::layout::testing::drawn_items;
 use crate::props::DashStyle;
 
 /// The dashes of a piece from 0 to `end` units along, `width` units across, as start and end
-/// along it.
+/// along it, as the PDF writer draws them.
 fn dash_spans(dash: DashStyle, end: i64, width: i64, direction: Direction) -> Vec<(i64, i64)> {
     spans_between(dash, (0, end), width, direction)
 }
 
 /// The dashes of a piece from `start` to `end` units along the page, `width` units across, as
-/// start and end along it.
+/// start and end along it, as the PDF writer draws them without offsets ([`drawn_items`]).
 fn spans_between(
     dash: DashStyle,
     (start, end): (i64, i64),
@@ -35,16 +37,53 @@ fn spans_between(
             bottom: u(end),
         }
     };
-    super::dashes(piece, dash, direction)
+    let (item, _) = super::drawn_piece(piece, (Some(dash), Rgb::BLACK), direction, 0);
+    let page = Page::new(u(100_000), u(100_000), Orientation::Portrait, vec![item]);
+    drawn_items(&page)
         .into_iter()
-        .map(|b| {
-            if direction == Direction::Across {
-                (b.left.units(), b.right.units())
-            } else {
-                (b.top.units(), b.bottom.units())
+        .filter_map(|item| match item {
+            Item::Rect(b) if direction == Direction::Across => {
+                Some((b.x.units(), (b.x + b.width).units()))
             }
+            Item::Rect(b) => Some((b.y.units(), (b.y + b.height).units())),
+            _ => None,
         })
         .collect()
+}
+
+#[test]
+fn lays_the_dashes_a_repeat_past_the_end_under_the_clip_of_the_piece() {
+    // Dots of two units every four from 0, on a piece to 10: the layout lays them on to the end
+    // of the repeat past 10, uncut, under the piece's box, so that the writer cuts them where it
+    // places the piece's end.
+    let u = Length::from_units;
+    let piece = f_office_units::Edges {
+        left: u(0),
+        top: u(50),
+        right: u(10),
+        bottom: u(52),
+    };
+    let (item, limited) = super::drawn_piece(
+        piece,
+        (Some(DashStyle::Dotted), Rgb::BLACK),
+        Direction::Across,
+        0,
+    );
+    assert!(!limited);
+    let Item::Group(group) = item else {
+        unreachable!("a dashed piece is a group of its dashes")
+    };
+    assert_eq!(group.places, GroupPlaces::Dashes { across: true });
+    assert!(group.clip.is_some());
+    let spans: Vec<_> = group
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Rect(b) => Some((b.x.units(), (b.x + b.width).units())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(spans, [(0, 2), (4, 6), (8, 10), (12, 14)]);
 }
 
 #[test]

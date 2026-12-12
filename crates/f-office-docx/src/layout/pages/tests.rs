@@ -314,8 +314,7 @@ fn border_rects_in(
     let hundredths = |length: f_office_units::Length| {
         length.units() * 100 / f_office_units::Length::UNITS_PER_POINT
     };
-    list.pages()[0]
-        .items()
+    crate::layout::testing::drawn_items(&list.pages()[0])
         .iter()
         .filter_map(|item| match item {
             f_office_paint::Item::Rect(r) => {

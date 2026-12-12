@@ -24,8 +24,8 @@ use std::sync::{Arc, OnceLock};
 use crate::font_choice::{SymbolFonts, TargetFileMetrics};
 use f_office_fonts::environment::{EnvironmentError, FontEnvironment};
 use f_office_paint::{
-    AlphaMix, ColorEffectsOrder, JpegQuality, JpegSample, JpegShare, LinearLimit, PaletteDensity,
-    PictureCrop, PictureDensity, Writer, WriterOffset,
+    AlphaMix, ColorEffectsOrder, DashedLines, JpegQuality, JpegSample, JpegShare, LinearLimit,
+    PaletteDensity, PictureCrop, PictureDensity, Writer, WriterOffset,
 };
 use f_office_units::Length;
 
@@ -1166,6 +1166,13 @@ const COLOR_EFFECTS: [(&str, ColorEffectsOrder); 2] = [
     ("before_resampling", ColorEffectsOrder::BeforeResampling),
 ];
 
+/// The names of the ways in which a writer places the dashes of a line of a dash style
+/// (`writer.dashed_lines`, [`DashedLines`]).
+const DASHED_LINES: [(&str, DashedLines); 2] = [
+    ("each_dash", DashedLines::EachDash),
+    ("whole_line", DashedLines::WholeLine),
+];
+
 /// A linear limit of one measure, from its count.
 type LinearLimitOf = fn(NonZeroU32) -> LinearLimit;
 
@@ -1330,6 +1337,7 @@ fn profile_writer(
         &COLOR_EFFECTS,
     )?;
     let linear_limit = linear_limit(writer)?;
+    let dashed_lines = variant(writer.dashed_lines.as_ref(), "dashed_lines", &DASHED_LINES)?;
     Ok(writer_of(steps)?
         .with_vertical_stretch(stretch)
         .with_glyph_stretch_step(glyph_step)
@@ -1351,7 +1359,8 @@ fn profile_writer(
         .with_picture_crop(crop)
         .with_alpha_mix(alpha_mix)
         .with_color_effects(color_effects)
-        .with_linear_limit(linear_limit))
+        .with_linear_limit(linear_limit)
+        .with_dashed_lines(dashed_lines))
 }
 
 /// The stretch factors of `writer.stretch_factors`: a list, empty or of entries `height factor`

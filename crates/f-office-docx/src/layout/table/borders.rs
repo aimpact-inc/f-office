@@ -9,7 +9,7 @@ use super::{ClosingStart, Gaps, Shape, Sides, Slot, TopPart, width};
 use crate::grid::{Device, Rounding};
 use crate::layout::dashes::{Direction, along, drawn_piece, span};
 use crate::layout::line::height::{BoxTop, SpaceBefore, row_line_dot};
-use crate::layout::page_items::{LineMark, PageItems};
+use crate::layout::page_items::{LineMark, PageItems, painted};
 use crate::layout::{Layout, decisions};
 use crate::props::{Border, DashStyle};
 
@@ -1718,7 +1718,9 @@ impl Layout<'_> {
         let dashed_order = SquareOrder::of(&[squares.as_slice(), &rooms].concat());
         // The items of the page before the row's lines, for the limit of the dashes.
         let held = self.items.count_before(from);
-        let mut pieces: Vec<(Edges<Length>, Rgb)> = Vec::new();
+        let mut pieces: Vec<Item> = Vec::new();
+        // The items that the pieces so far paint, for the limit of the dashes.
+        let mut painted_so_far = 0;
         let mut whole = false;
         for (lines, direction) in [(&horizontal, Direction::Across), (&drawn, Direction::Down)] {
             for line in lines {
@@ -1733,10 +1735,15 @@ impl Layout<'_> {
                     .filter(|&piece| joints::keeps(&joints, side, piece));
                 for piece in kept {
                     let piece = started(piece, (line, direction), (&cell_cuts, lead));
-                    let (drawn, limited) =
-                        drawn_piece(piece, line.dash, direction, held + pieces.len());
+                    let (item, limited) = drawn_piece(
+                        piece,
+                        (line.dash, line.color),
+                        direction,
+                        held + painted_so_far,
+                    );
                     whole |= limited;
-                    pieces.extend(drawn.into_iter().map(|b| (b, line.color)));
+                    painted_so_far += painted(&item);
+                    pieces.push(item);
                 }
             }
         }
@@ -1753,20 +1760,19 @@ impl Layout<'_> {
             .chain(cell_cuts.iter().map(|cell_cut| &cell_cut.square))
         {
             if let Some(color) = joints::square_color(&joints, square) {
-                pieces.extend(std::iter::repeat_n((square.edges, color), square.count));
-            }
-        }
-        self.items.cut(from);
-        self.items
-            .extend_lines(pieces.into_iter().map(|(b, color)| {
-                Item::Rect(Rect {
+                let b = square.edges;
+                let rect = Item::Rect(Rect {
                     x: b.left,
                     y: b.top,
                     width: b.width(),
                     height: b.height(),
                     color,
-                })
-            }));
+                });
+                pieces.extend(std::iter::repeat_n(rect, square.count));
+            }
+        }
+        self.items.cut(from);
+        self.items.extend_lines(pieces);
         vertical
             .iter()
             .map(|v| Point {

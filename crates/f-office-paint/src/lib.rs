@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use f_office_fonts::FontId;
 use f_office_units::binary::Binary32;
-use f_office_units::{Length, div_round, div_round_i128};
+use f_office_units::{Edges, Length, div_round, div_round_i128};
 
 mod color_effect;
 #[cfg(feature = "development")]
@@ -244,6 +244,16 @@ pub enum GroupPlaces {
         /// The width of the outline around each rectangle.
         width: Length,
     },
+    /// The dashes of one straight line of a dash style, such as a dotted border: filled
+    /// rectangles laid along the line from where its pattern starts and on past its end, under
+    /// the clip of the line's box, which cuts them at the line's ends ([`Group::of_dashes`]).
+    /// The writer places them after the page's other items, as its setting [`DashedLines`]
+    /// says ([`Writer::with_dashed_lines`]), cuts them at the line's placed box and leaves the
+    /// clip out. The group holds filled rectangles only.
+    Dashes {
+        /// Whether the line runs across the page, else down it.
+        across: bool,
+    },
 }
 
 impl Group {
@@ -278,15 +288,28 @@ impl Group {
         }
     }
 
+    /// A group of the dashes `items` of one straight line whose box is `[x, y, width, height]`,
+    /// which runs across the page when `across`, else down it ([`GroupPlaces::Dashes`]): the
+    /// box's clip cuts the dashes at the line's ends.
+    #[must_use]
+    pub fn of_dashes(items: Vec<Item>, [x, y, width, height]: [Length; 4], across: bool) -> Self {
+        Self {
+            items,
+            clip: Some(GroupClip::rect(x, y, width, height)),
+            places: GroupPlaces::Dashes { across },
+        }
+    }
+
     /// The items that the writer places as the page's: those of a group of the page's items,
-    /// and none of a picture's own.
+    /// and none of a picture's own, nor the dashes of a line, which the writer places in a step
+    /// of their own ([`GroupPlaces::Dashes`]).
     fn placed_items(&mut self) -> &mut [Item] {
         match self.places {
             GroupPlaces::Page
             | GroupPlaces::Cell
             | GroupPlaces::Points
             | GroupPlaces::Stroked { .. } => &mut self.items,
-            GroupPlaces::Own => &mut [],
+            GroupPlaces::Own | GroupPlaces::Dashes { .. } => &mut [],
         }
     }
 
@@ -351,6 +374,26 @@ impl GroupClip {
             ],
             fill_rule: FillRule::NonZero,
         }
+    }
+
+    /// The box around the clip's points, control points too, or `None` for a clip without
+    /// points. For the clip of a rectangle ([`Self::rect`]) it is the rectangle.
+    #[must_use]
+    pub fn bounds(&self) -> Option<Edges<Length>> {
+        let mut points = self.commands.iter().flat_map(PathCommand::points);
+        let first = points.next()?;
+        let start = Edges {
+            left: first.x,
+            top: first.y,
+            right: first.x,
+            bottom: first.y,
+        };
+        Some(points.fold(start, |edges, point| Edges {
+            left: edges.left.min(point.x),
+            top: edges.top.min(point.y),
+            right: edges.right.max(point.x),
+            bottom: edges.bottom.max(point.y),
+        }))
     }
 
     /// Whether the clip can enclose area: whether the box around its points has both a width
@@ -1717,6 +1760,7 @@ pub struct Writer {
     alpha_mix: AlphaMix,
     color_effects: ColorEffectsOrder,
     linear_limit: LinearLimit,
+    dashed_lines: DashedLines,
 }
 
 /// How a writer mixes the colors of a picture with an alpha when it resamples the picture
@@ -1788,6 +1832,20 @@ pub enum ColorEffectsOrder {
     /// the result and writes it, so a black and white picture keeps the filter's gray levels
     /// at its edges.
     BeforeResampling,
+}
+
+/// How a writer places the dashes of a line of a dash style, which a group of the line's
+/// dashes holds ([`GroupPlaces::Dashes`], [`Writer::with_dashed_lines`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DashedLines {
+    /// Each dash on its own: the dash, cut at the line's ends, at the places of a filled
+    /// rectangle.
+    EachDash,
+    /// The line at once, as a PDF strokes a line with a dash array: the line's box at the
+    /// places of a filled rectangle, and each dash from the box's placed start by its exact
+    /// distance along the line, across at the box's placed edges, cut at the placed box.
+    WholeLine,
 }
 
 /// The quality of the tables of ITU-T T.81 Annex K at which a writer writes a JPEG picture
@@ -2026,6 +2084,7 @@ impl Writer {
                 alpha_mix: AlphaMix::Plain,
                 color_effects: ColorEffectsOrder::AfterResampling,
                 linear_limit: DEFAULT_LINEAR_LIMIT,
+                dashed_lines: DashedLines::EachDash,
             })
         } else {
             None
@@ -2126,6 +2185,16 @@ impl Writer {
     #[must_use]
     pub const fn picture_crop(&self) -> PictureCrop {
         self.picture_crop
+    }
+
+    /// The same writer, which places the dashes of a line of a dash style as `lines` says
+    /// ([`DashedLines`]). A new writer places each dash on its own.
+    #[must_use]
+    pub const fn with_dashed_lines(self, lines: DashedLines) -> Self {
+        Self {
+            dashed_lines: lines,
+            ..self
+        }
     }
 
     /// The same writer, which mixes the colors of a picture with an alpha as `mix` says when
@@ -2480,15 +2549,17 @@ impl Writer {
             page.width = self.page_side(page.width);
             page.height = self.page_side(page.height);
             let extra = self.vertical_stretch * self.page_step;
-            if extra != 0 && page.height.units() > 0 {
+            let stretch = (extra != 0 && page.height.units() > 0).then(|| {
                 let (factor, offset) = self.stretch_factor(page.height);
-                let stretch = Stretch {
+                Stretch {
                     taller: page.height.units() + extra,
                     height: page.height.units(),
                     glyph_step: self.glyph_stretch_step,
                     factor,
                     offset,
-                };
+                }
+            });
+            if let Some(stretch) = &stretch {
                 for item in &mut page.items {
                     stretch.item(item);
                 }
@@ -2500,6 +2571,7 @@ impl Writer {
                     self.write_digits(page.height, digits, item);
                 }
             }
+            self.place_dashes(page, stretch.as_ref());
             stroke_items(&mut page.items);
         }
     }
@@ -2551,6 +2623,48 @@ impl Writer {
         });
     }
 
+    /// A filled rectangle's left edge, top edge, width and height, `exact`, as the writer
+    /// writes them with `digits`, its significant digits and least decimals, on a page of
+    /// `height`: held on its steps where it has them ([`held_box`]), else as [`written_box`]
+    /// writes them.
+    fn written_rect(&self, height: Length, digits: Digits, exact: Box4) -> Box4 {
+        self.rectangle_steps
+            .and_then(|steps| held_box(height, exact, (digits, i64::from(steps.get()))))
+            .unwrap_or_else(|| written_box(height, exact, digits))
+    }
+
+    /// Places the dashes of each line of a dash style on `page`, at any depth below the groups
+    /// whose items the writer places ([`GroupPlaces::Dashes`]), after the page's other items,
+    /// with the page's `stretch`, as [`DashedLines`] says ([`lay_dashes`]).
+    fn place_dashes(&self, page: &mut Page, stretch: Option<&Stretch>) {
+        let size = (page.width, page.height);
+        let offsets = self.page_offsets(page.width, page.height, page.orientation);
+        let place = |exact: Box4| self.placed_box(exact, stretch, offsets, size);
+        lay_dashes(&mut page.items, &place, self.dashed_lines);
+    }
+
+    /// A filled rectangle's left edge, top edge, width and height, `exact`, where the writer
+    /// places them on a page of `size` with the page's `stretch` and `offsets`: stretched,
+    /// moved by the offsets and written with the writer's digits, as the steps of
+    /// [`Self::finish`] place a filled rectangle of the page.
+    fn placed_box(
+        &self,
+        exact: Box4,
+        stretch: Option<&Stretch>,
+        offsets: (Offset, Offset),
+        size: (Length, Length),
+    ) -> Box4 {
+        let (x, mut y, width, mut height) = exact;
+        if let Some(stretch) = stretch {
+            (y, height) = stretch.stepped_span((y, height));
+        }
+        let moved = offset_box((x, y, width, height), offsets, size);
+        match self.digits {
+            Some(digits) => self.written_rect(size.1, (digits.get(), self.least_decimals), moved),
+            None => moved,
+        }
+    }
+
     /// Places a glyph run's baselines, or a filled rectangle's edges, where the writer writes
     /// them with `digits`, its significant digits and least decimals, on a page of `height`.
     fn write_digits(&self, height: Length, digits: (u32, u32), item: &mut Item) {
@@ -2566,11 +2680,8 @@ impl Writer {
                 }
             }
             Item::Rect(rect) => {
-                let exact = (rect.x, rect.y, rect.width, rect.height);
-                (rect.x, rect.y, rect.width, rect.height) = self
-                    .rectangle_steps
-                    .and_then(|steps| held_box(height, exact, (digits, i64::from(steps.get()))))
-                    .unwrap_or_else(|| written_box(height, exact, digits));
+                (rect.x, rect.y, rect.width, rect.height) =
+                    self.written_rect(height, digits, (rect.x, rect.y, rect.width, rect.height));
             }
             Item::Group(group) => {
                 if group.places == GroupPlaces::Points {
@@ -2664,6 +2775,89 @@ fn place_edges(
         rect.y = Length::from_units(top);
         rect.width = Length::from_units(right - left);
         rect.height = Length::from_units(bottom - top);
+    }
+}
+
+/// A box's left edge, top edge, width and height.
+type Box4 = (Length, Length, Length, Length);
+
+/// Lays the dashes of each group of a line's dashes among `items` ([`GroupPlaces::Dashes`]),
+/// at any depth below the groups whose items the writer places, with `place`, which gives a
+/// filled rectangle's places, as `lines` says: each dash cut at the line's box, the group's
+/// clip, and placed as a filled rectangle ([`DashedLines::EachDash`]); or the line's box placed
+/// so, and each dash moved along the line by the distance that the box's start moved, across
+/// to the placed box's edges, and cut at the placed box ([`DashedLines::WholeLine`]). The clip
+/// goes, since the dashes then end at the line's placed box.
+fn lay_dashes(items: &mut [Item], place: &dyn Fn(Box4) -> Box4, lines: DashedLines) {
+    for item in items {
+        let Item::Group(group) = item else {
+            continue;
+        };
+        let GroupPlaces::Dashes { across } = group.places else {
+            lay_dashes(group.placed_items(), place, lines);
+            continue;
+        };
+        let Some(line) = group.clip.as_ref().and_then(GroupClip::bounds) else {
+            continue;
+        };
+        let line = (line.left, line.top, line.width(), line.height());
+        let placed = place(line);
+        let start = |(x, y, _, _): Box4| if across { x } else { y };
+        let shift = start(placed) - start(line);
+        group.items = std::mem::take(&mut group.items)
+            .into_iter()
+            .filter_map(|item| {
+                let Item::Rect(dash) = item else {
+                    return Some(item);
+                };
+                let exact = (dash.x, dash.y, dash.width, dash.height);
+                let (x, y, width, height) = match lines {
+                    DashedLines::EachDash => place(cut_along(exact, line, across)?),
+                    DashedLines::WholeLine => {
+                        cut_along(moved_along(exact, placed, shift, across), placed, across)?
+                    }
+                };
+                Some(Item::Rect(Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    ..dash
+                }))
+            })
+            .collect();
+        group.clip = None;
+    }
+}
+
+/// The part of the dash `dash` that lies within the line's box `line` along the line, across
+/// the page when `across`, else down it, or `None` when none does.
+fn cut_along(dash: Box4, line: Box4, across: bool) -> Option<Box4> {
+    let (x, y, width, height) = dash;
+    let (left, top, line_width, line_height) = line;
+    let (from, to) = if across {
+        (x.max(left), (x + width).min(left + line_width))
+    } else {
+        (y.max(top), (y + height).min(top + line_height))
+    };
+    (from < to).then(|| {
+        if across {
+            (from, y, to - from, height)
+        } else {
+            (x, from, width, to - from)
+        }
+    })
+}
+
+/// The dash `dash` moved along its line, across the page when `across`, else down it, by
+/// `shift`, with its edges across the line at those of the line's placed box `placed`.
+fn moved_along(dash: Box4, placed: Box4, shift: Length, across: bool) -> Box4 {
+    let (x, y, width, height) = dash;
+    let (left, top, line_width, line_height) = placed;
+    if across {
+        (x + shift, top, width, line_height)
+    } else {
+        (left, y + shift, line_width, height)
     }
 }
 
@@ -3139,7 +3333,7 @@ impl Stretch {
             // The writer draws a picture, with its clip, at its layout place and size; the
             // page's items under a clip stretch as the page's, with the clip.
             Item::Group(group) => {
-                if group.places != GroupPlaces::Own {
+                if !matches!(group.places, GroupPlaces::Own | GroupPlaces::Dashes { .. }) {
                     let clip = group.clip.iter_mut().flat_map(|clip| &mut clip.commands);
                     for point in clip.flat_map(PathCommand::points_mut) {
                         self.point(point);
@@ -4660,6 +4854,80 @@ mod tests {
             share.written_place(between, side),
             between + share.of(between, side)
         );
+    }
+
+    /// The dashes that a writer draws, as left edge, top edge, width and height, which moves
+    /// each place right by a tenth of its distance from the page's left edge and lays the
+    /// dashes of a line as `lines` says, and whether their group keeps its clip. The line runs
+    /// across from 1,000 to 2,000 units, 20 units wide, and the layout lays its dashes, 100
+    /// units long every 200 from its start, to one repeat past its end.
+    fn drawn_dashes(lines: super::DashedLines) -> (Vec<(i64, i64, i64, i64)>, bool) {
+        use super::{Group, Item, Rect};
+        let u = Length::from_units;
+        let writer = Writer::new(u(1))
+            .unwrap()
+            .with_horizontal_offset(WriterOffset::EveryPage(Offset::Share {
+                share: 10,
+                bias: 0,
+                step: 1,
+            }))
+            .with_dashed_lines(lines);
+        let dashes = (0..6)
+            .map(|n| {
+                Item::Rect(Rect {
+                    x: u(1_000 + 200 * n),
+                    y: u(500),
+                    width: u(100),
+                    height: u(20),
+                    color: Rgb::BLACK,
+                })
+            })
+            .collect();
+        let line = [u(1_000), u(500), u(1_000), u(20)];
+        let mut list = DisplayList {
+            pages: vec![Page {
+                width: u(10_000),
+                height: u(10_000),
+                items: vec![Item::Group(Group::of_dashes(dashes, line, true))],
+                ..sample_page()
+            }],
+        };
+        writer.finish(&mut list);
+        let Item::Group(group) = &list.pages[0].items[0] else {
+            unreachable!("the page holds one group")
+        };
+        let boxes = group
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Rect(r) => {
+                    Some((r.x.units(), r.y.units(), r.width.units(), r.height.units()))
+                }
+                _ => None,
+            })
+            .collect();
+        (boxes, group.clip.is_some())
+    }
+
+    #[test]
+    fn lays_the_dashes_of_a_line_from_its_placed_start_or_each_dash_alone() {
+        // The offset moves the line's start from 1,000 to 1,100 units and its end from 2,000 to
+        // 2,200. Drawn as one line, the dashes keep their period of 200 from the placed start,
+        // and the dash that the layout laid past the end, at 2,000, falls inside the placed line.
+        let (whole, clipped) = drawn_dashes(super::DashedLines::WholeLine);
+        let period = |count: i64, step: i64, long: i64| {
+            (0..count)
+                .map(|n| (1_100 + step * n, 500, long, 20))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(whole, period(6, 200, 100));
+        assert!(!clipped);
+        // Drawn dash by dash, each dash is cut at the line's end and then moved as a filled
+        // rectangle on its own: each grows to 110 units and the period to 220, and the dash past
+        // the end is gone.
+        let (each, clipped) = drawn_dashes(super::DashedLines::EachDash);
+        assert_eq!(each, period(5, 220, 110));
+        assert!(!clipped);
     }
 
     /// The items that the writer draws from a group of `places` on a Letter page of Word for

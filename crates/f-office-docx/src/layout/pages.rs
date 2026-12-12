@@ -21,6 +21,7 @@ use super::decisions;
 use super::line::height::REST_PARTS;
 use super::notes::{Footnote, Separator};
 use super::output::{BodyArea, PassOutput};
+use super::page_items::painted;
 use super::sections::Parity;
 use super::style_refs::StyledPages;
 use super::{Kind, Layout, LineStory, PartStory, PlacedLine, Story, StoryKind, StoryNumbers};
@@ -1761,17 +1762,11 @@ fn dashed_side(
             continue;
         }
         let piece = dashes::along(edges, (from, to), direction);
-        let (drawn, made_whole) = dashes::drawn_piece(piece, Some(dash), direction, items.len());
+        let held = items.iter().map(painted).sum();
+        let (item, made_whole) =
+            dashes::drawn_piece(piece, (Some(dash), line.color), direction, held);
         limited |= made_whole;
-        items.extend(drawn.into_iter().map(|b| {
-            Item::Rect(Rect {
-                x: b.left,
-                y: b.top,
-                width: b.width(),
-                height: b.height(),
-                color: line.color,
-            })
-        }));
+        items.push(item);
     }
     limited
 }

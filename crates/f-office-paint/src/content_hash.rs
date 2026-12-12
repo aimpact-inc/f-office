@@ -257,6 +257,7 @@ fn hash_group(hasher: &mut impl ContentHasher, group: &Group) {
             hasher.update(&[4]);
             hasher.update(&(width.units()).to_le_bytes());
         }
+        GroupPlaces::Dashes { across } => hasher.update(&[5, u8::from(*across)]),
     }
     match clip {
         Some(GroupClip {

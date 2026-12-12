@@ -10,7 +10,7 @@ use f_office_fonts::{
     FamilyName, FontId, MathBars, MathCorner, MathLimitGaps, MathLimits, MathRadical,
     MathSkewedFraction, OutlineError,
 };
-use f_office_paint::{DisplayList, Item, Page, Painted, PathCommand};
+use f_office_paint::{DisplayList, GroupPlaces, Item, Page, Painted, PathCommand, Writer};
 use f_office_units::Length;
 use f_office_xml::{Document, Limits};
 
@@ -901,10 +901,28 @@ pub(super) fn at(list: &DisplayList, ch: char) -> (i64, i64) {
     (x_du(x), y)
 }
 
-/// The rectangles of a page in device dots: x, y, width and height.
+/// The items of `page` as the PDF writer draws them without offsets, digits or stretch: the
+/// dashes of each line of a dash style ([`GroupPlaces::Dashes`]) cut at the line's box, in place
+/// of their group, and every other item as the page holds it.
+pub(super) fn drawn_items(page: &Page) -> Vec<Item> {
+    let mut list = DisplayList::new(vec![page.clone()]);
+    Writer::new(Length::from_units(1))
+        .unwrap()
+        .finish(&mut list);
+    list.into_pages()
+        .into_iter()
+        .flat_map(|page| page.items().to_vec())
+        .flat_map(|item| match item {
+            Item::Group(group) if matches!(group.places, GroupPlaces::Dashes { .. }) => group.items,
+            item => vec![item],
+        })
+        .collect()
+}
+
+/// The rectangles of a page in device dots, as the PDF writer draws them ([`drawn_items`]): x,
+/// y, width and height.
 pub(super) fn rects(list: &DisplayList, page: usize) -> Vec<(i64, i64, i64, i64)> {
-    list.pages()[page]
-        .items()
+    drawn_items(&list.pages()[page])
         .iter()
         .filter_map(|item| match item {
             Item::Rect(r) => Some(

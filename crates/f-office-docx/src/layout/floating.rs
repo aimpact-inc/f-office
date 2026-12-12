@@ -2912,14 +2912,17 @@ fn wrap_box_clipped(text: Vec<Item>, clip: GroupClip) -> Vec<Item> {
 
 /// The items of a text box's `text` without the glyph runs and the filled rectangles that
 /// start on a line that `on_hidden` leaves out, also inside the group of a table cell's clip,
-/// which holds the cell's glyph runs and rectangles. A cell's group that keeps no item is left
-/// out.
+/// which holds the cell's glyph runs and rectangles, and inside the group of a line's dashes,
+/// whose dashes each start where they start. A cell's group or a line's group that keeps no
+/// item is left out.
 fn without_hidden(text: Vec<Item>, on_hidden: &dyn Fn(Length) -> bool) -> Vec<Item> {
     text.into_iter()
         .filter_map(|item| match item {
             Item::Glyphs(run) if run.glyphs.first().is_some_and(|g| on_hidden(g.y)) => None,
             Item::Rect(rect) if on_hidden(rect.y) => None,
-            Item::Group(mut group) if group.places == GroupPlaces::Cell => {
+            Item::Group(mut group)
+                if matches!(group.places, GroupPlaces::Cell | GroupPlaces::Dashes { .. }) =>
+            {
                 group.items = without_hidden(group.items, on_hidden);
                 (!group.items.is_empty()).then_some(Item::Group(group))
             }
