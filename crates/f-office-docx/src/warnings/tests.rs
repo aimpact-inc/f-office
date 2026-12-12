@@ -1685,6 +1685,46 @@ fn the_scan_names_the_face_of_a_watermark_in_a_group_that_the_layout_does_not_dr
 }
 
 #[test]
+fn the_scan_names_the_face_of_the_text_of_a_metafile_picture() {
+    // Two UTF-16 code units in one field.
+    let units = |text: &str| -> Vec<i32> {
+        let units: Vec<i32> = text.encode_utf16().map(i32::from).collect();
+        units
+            .chunks(2)
+            .map(|pair| pair[0] | pair.get(1).map_or(0, |unit| unit << 16))
+            .collect()
+    };
+    // A bold font (weight 600, the least that draws bold) in Lost Sans
+    // (EMR_EXTCREATEFONTINDIRECTW, handle 1), its selection (EMR_SELECTOBJECT), and a line of
+    // two characters (EMR_EXTTEXTOUTW).
+    let font = [vec![1, 12, 0, 0, 0, 600, 0, 0], units("Lost Sans")].concat();
+    let text = [
+        vec![0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 76, 0, 0, 0, 0, 0, 0],
+        units("Hi"),
+    ]
+    .concat();
+    let file = emf(&[(82, &font), (37, &[1]), (84, &text)]);
+    let bytes = package(
+        &picture("m"),
+        "",
+        &[("m", "media/m.emf")],
+        &[("word/media/m.emf", &file)],
+    );
+    let package = Package::open(&bytes, &f_office_opc::Limits::default()).unwrap();
+    let needs = crate::PreparedDocx::open(package, &Options::base())
+        .unwrap()
+        .font_needs();
+    let lost = needs
+        .iter()
+        .find(|(asked, _, _)| asked.as_deref() == Some("Lost Sans"));
+    assert_eq!(
+        lost.map(|(_, _, faces)| faces.clone()),
+        Some(vec![FaceStyle::Bold]),
+        "{needs:?}"
+    );
+}
+
+#[test]
 fn draws_a_watermark_without_a_warning_of_its_geometry_or_rotation() {
     let watermark = |face: &str| {
         pict(&format!(

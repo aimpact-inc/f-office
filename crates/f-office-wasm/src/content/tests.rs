@@ -207,6 +207,71 @@ fn names_with_the_fonts_the_east_asian_fonts_in_which_the_layout_looks_for_a_cha
     }
 }
 
+/// The fonts and faces that the scan with Carlito names for `file`, once it is checked that
+/// the layout with Carlito asks for no face that the scan did not name.
+fn scanned_faces_covering_the_layout(file: &[u8]) -> Vec<(String, FaceStyle)> {
+    let faces = |needs: &[FontNeed]| -> Vec<(String, FaceStyle)> {
+        needs
+            .iter()
+            .flat_map(|need| {
+                let family = need.family.clone().unwrap_or_default();
+                need.faces.iter().map(move |&face| (family.clone(), face))
+            })
+            .collect()
+    };
+    let prepared = f_office::PreparedDocument::open(file, &Options::default()).unwrap();
+    let renderer = with_carlito();
+    let scanned = faces(&renderer.font_needs_of(&prepared).unwrap());
+    let document = renderer.open_docx(file, &Options::default()).unwrap();
+    let laid_out = faces(&font_needs(document.warnings()));
+    for face in &laid_out {
+        assert!(
+            scanned.contains(face),
+            "{face:?} of {laid_out:?} in {scanned:?}"
+        );
+    }
+    scanned
+}
+
+#[test]
+fn names_with_the_fonts_the_face_of_the_letters_of_a_run_that_splits_by_its_suffixed_font_name() {
+    use f_office_docx::testing::WordParts;
+    // A bold run in Calibri CYR, a suffixed name of Calibri whose font table entry names the
+    // Cyrillic character set and no alternate: its Cyrillic letter takes Calibri in the run's
+    // style, while Carlito stands for Calibri in regular only.
+    let fonts = r#"<w:font w:name="Calibri CYR"><w:charset w:val="CC"/></w:font>"#;
+    let run = r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri CYR" w:hAnsi="Calibri CYR"/><w:b/></w:rPr><w:t>&#x416;</w:t></w:r></w:p>"#;
+    let file = f_office_docx::testing::docx(&format!("{run}{TWO_PAGES}"))
+        .word_part("fonts", "fontTable", "fontTable.xml", "fonts", fonts)
+        .zip()
+        .unwrap();
+    let scanned = scanned_faces_covering_the_layout(&file);
+    let bold = ("Calibri".to_owned(), FaceStyle::Bold);
+    assert!(scanned.contains(&bold), "{scanned:?}");
+}
+
+#[test]
+fn names_the_face_of_the_space_after_a_list_label() {
+    use f_office_docx::testing::WordParts;
+    // A list label in a bold paragraph mark, followed by a space, which Word draws in Arial in
+    // the label's style.
+    let numbering = r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:suff w:val="space"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#;
+    let item = r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:b/></w:rPr></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/></w:rPr><w:t>Item</w:t></w:r></w:p>"#;
+    let file = f_office_docx::testing::docx(&format!("{item}{TWO_PAGES}"))
+        .word_part(
+            "numbering",
+            "numbering",
+            "numbering.xml",
+            "numbering",
+            numbering,
+        )
+        .zip()
+        .unwrap();
+    let scanned = scanned_faces_covering_the_layout(&file);
+    let bold = ("Arial".to_owned(), FaceStyle::Bold);
+    assert!(scanned.contains(&bold), "{scanned:?}");
+}
+
 #[test]
 fn refuses_to_read_the_fonts_of_a_file_that_is_not_a_docx() {
     let needs = Renderer::fonts_needed(b"not a zip", &Options::default());

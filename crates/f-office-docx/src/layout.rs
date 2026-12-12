@@ -45,7 +45,8 @@ pub use floating::{LaterAnchors, NoteHeights};
 pub(crate) use incremental_state::{BodyCursor, LayoutState};
 pub(crate) use line_text::RunSpan;
 pub use line_text::{LineText, LineTextEnd, LineTurn, TextCluster};
-pub(crate) use measure::{list_label_props, mark_run_props};
+pub(crate) use measure::{label_space_props, list_label_props, mark_run_props};
+pub(crate) use metafile::{metafile_props, metafile_texts};
 pub use notes::NotePlaces;
 
 use std::borrow::Cow;

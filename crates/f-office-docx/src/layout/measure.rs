@@ -2703,14 +2703,7 @@ impl Layout<'_> {
     /// space in Arial at the label's size, bold, and italic, and snaps the following body text to
     /// the nearest whole device dot as after a label tab or legacy gap.
     fn label_space_gap(&mut self, props: &RunProps) -> Piece {
-        let arial = crate::props::FontRef::Name("Arial".to_owned());
-        let space_props = RunProps {
-            font_ascii: Some(arial.clone()),
-            font_hansi: Some(arial.clone()),
-            font_east_asia: Some(Box::new(arial.clone())),
-            font_cs: Some(Box::new(arial)),
-            ..props.clone()
-        };
+        let space_props = label_space_props(props);
         let mut space_glyphs = Vec::new();
         self.shaper.measure(&space_props, " ", &mut space_glyphs);
         let width: Length = space_glyphs.iter().map(|g| g.advance).sum();
@@ -4178,6 +4171,20 @@ pub(crate) fn mark_run_props(
     }
     mark.apply(&props.mark);
     mark
+}
+
+/// The run properties of the space of a space list-label suffix (`<w:suff w:val="space"/>`)
+/// after a label with `props`: the label's, with Arial for every slot, in which Word draws it.
+/// Shared between layout and staged font discovery.
+pub(crate) fn label_space_props(props: &RunProps) -> RunProps {
+    let arial = crate::props::FontRef::Name("Arial".to_owned());
+    RunProps {
+        font_ascii: Some(arial.clone()),
+        font_hansi: Some(arial.clone()),
+        font_east_asia: Some(Box::new(arial.clone())),
+        font_cs: Some(Box::new(arial)),
+        ..props.clone()
+    }
 }
 
 /// The run properties of a list label: the paragraph mark's without its underline, with the

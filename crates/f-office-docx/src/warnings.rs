@@ -1754,6 +1754,23 @@ pub(crate) fn skipped(drawing: Drawing, part: &str, reason: Reason) -> Warning {
 /// each story part that shows it gives them, however many times and at whatever size the layout
 /// draws it.
 pub(crate) fn of_metafile(image: &Image, part: &str, warnings: &mut Warnings) {
+    if let Some(played) = play_metafile(image) {
+        let part = Name::new(part);
+        warnings.extend(played.warnings, |warning| Warning::Metafile {
+            part: part.clone(),
+            warning,
+        });
+    }
+}
+
+/// What an EMF or WMF picture draws into a frame of one inch, with the warnings of the records
+/// that its player leaves out; `None` for an image of another format or one that does not play.
+pub(crate) fn play_metafile(
+    image: &Image,
+) -> Option<f_office_emf::Warned<Vec<f_office_emf::Drawing>>> {
+    if !matches!(image.format, ImageFormat::Emf | ImageFormat::Wmf) {
+        return None;
+    }
     let inch = Length::from_units(Length::UNITS_PER_INCH);
     let frame = Frame {
         x: Length::ZERO,
@@ -1761,20 +1778,11 @@ pub(crate) fn of_metafile(image: &Image, part: &str, warnings: &mut Warnings) {
         width: inch,
         height: inch,
     };
-    let Some(bytes) = image.load_bytes() else {
-        return;
-    };
-    let played = match image.format {
-        ImageFormat::Emf => f_office_emf::play(&bytes, frame),
-        ImageFormat::Wmf => f_office_emf::play_wmf(&bytes, frame),
-        _ => return,
-    };
-    if let Some(played) = played {
-        let part = Name::new(part);
-        warnings.extend(played.warnings, |warning| Warning::Metafile {
-            part: part.clone(),
-            warning,
-        });
+    let bytes = image.load_bytes()?;
+    if image.format == ImageFormat::Emf {
+        f_office_emf::play(&bytes, frame)
+    } else {
+        f_office_emf::play_wmf(&bytes, frame)
     }
 }
 

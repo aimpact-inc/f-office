@@ -445,16 +445,7 @@ impl Layout<'_> {
     /// The items of a line of metafile text: optional opaque background box, glyph run, and
     /// optional strikeout line; empty when no face has its glyphs.
     fn metafile_text(&mut self, text: &Text) -> Vec<Item> {
-        let bold = text.weight >= BOLD_WEIGHT;
-        let family = self.metafile_family(text, bold);
-        let props = RunProps {
-            font_ascii: Some(FontRef::Name(family.clone())),
-            font_hansi: Some(FontRef::Name(family)),
-            bold: Some(bold),
-            italic: Some(text.italic),
-            size: Some(1),
-            ..RunProps::default()
-        };
+        let props = metafile_props(self.shaper.fonts(), text);
         let Some(face) = self.shaper.line_face(&props) else {
             return Vec::new();
         };
@@ -625,21 +616,42 @@ impl Layout<'_> {
             i64::from(pels.max(1)),
         ))
     }
+}
 
-    /// The family that draws a line of metafile text: the font's own face when the target has
-    /// it, else the face that the target's font mapper gives the font's character set and
-    /// pitch and family, when the target's font environment knows it, else the font's own
-    /// name, for the faces that a run's text would take. The characters that the face lacks
-    /// draw as its missing glyph.
-    fn metafile_family(&self, text: &Text, bold: bool) -> String {
-        let fonts = self.shaper.fonts();
-        let own = FamilyName::new(text.face.as_str());
-        if fonts.face(&own, bold, text.italic).is_some() {
-            return text.face.clone();
-        }
+/// The run properties with which a line of metafile text takes its face from `fonts`: the
+/// font's own face when the caller has it in the line's style, else the family that the
+/// target's font mapper gives the font's character set and pitch and family, when the target's
+/// font environment knows it, else the font's own name, for the faces that a run's text would
+/// take; bold from the font's weight, the font's italic, at a size of one (the line gives its
+/// own size). The characters that the face lacks draw as its missing glyph.
+pub(crate) fn metafile_props(fonts: &dyn crate::Fonts, text: &Text) -> RunProps {
+    let bold = text.weight >= BOLD_WEIGHT;
+    let own = FamilyName::new(text.face.as_str());
+    let family = if fonts.face(&own, bold, text.italic).is_some() {
+        text.face.clone()
+    } else {
         fonts
             .metafile_face(&own, text.charset, text.pitch_and_family)
             .map_or_else(|| text.face.clone(), |mapped| mapped.as_str().to_owned())
+    };
+    RunProps {
+        font_ascii: Some(FontRef::Name(family.clone())),
+        font_hansi: Some(FontRef::Name(family)),
+        bold: Some(bold),
+        italic: Some(text.italic),
+        size: Some(1),
+        ..RunProps::default()
+    }
+}
+
+/// Adds to `out` the lines of text of `drawings`, those inside clips too, in painting order.
+pub(crate) fn metafile_texts<'d>(drawings: &'d [Drawing], out: &mut Vec<&'d Text>) {
+    for drawing in drawings {
+        match drawing {
+            Drawing::Text(text) => out.push(text),
+            Drawing::Clipped(clipped) => metafile_texts(&clipped.drawings, out),
+            Drawing::Item(_) => {}
+        }
     }
 }
 

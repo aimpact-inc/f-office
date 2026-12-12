@@ -179,15 +179,34 @@ enum SplitClass {
 }
 
 impl SplitClass {
+    /// Every class, in the order in which a character is looked up.
+    const ALL: [Self; 3] = [Self::Letter, Self::Punctuation, Self::Symbol];
+
     /// The class of a character that leaves a split run's face, or `None` for a character
     /// that keeps it: one of code page 1252, or of no class.
     fn of(ch: char) -> Option<Self> {
         if in_code_page_1252(ch) {
             return None;
         }
-        [Self::Letter, Self::Punctuation, Self::Symbol]
+        Self::ALL
             .into_iter()
             .find(|class| class.characters().contains(ch))
+    }
+
+    /// Whether `text` holds a character of the class.
+    fn in_text(self, text: &str) -> bool {
+        text.chars().any(|ch| Self::of(ch) == Some(self))
+    }
+
+    /// The properties with which the class's characters of a split run with `props` take their
+    /// face: the run's, with the class's font as the font of the Latin slots.
+    fn props(self, props: &RunProps) -> RunProps {
+        let named = Some(FontRef::Name(self.family().as_str().to_owned()));
+        RunProps {
+            font_ascii: named.clone(),
+            font_hansi: named,
+            ..props.clone()
+        }
     }
 
     /// The characters of the class.
@@ -666,6 +685,12 @@ enum FaceSource<'a> {
 /// The font slot of a run's ASCII characters, or of its other characters: each falls back to
 /// the other when the run leaves it out.
 /// Adds `need` to `out` when `out` does not hold it.
+/// Whether a face that the caller chose has the style asked for, so that the layout makes no
+/// synthetic bold or italic with it and asks for no other face.
+const fn styled(chosen: &ChosenFace) -> bool {
+    !chosen.synthetic_bold && !chosen.synthetic_italic
+}
+
 fn push_need(out: &mut Vec<ScannedNeed>, need: ScannedNeed) {
     if !out.contains(&need) {
         out.push(need);
@@ -1291,6 +1316,25 @@ impl<'a> Shaper<'a> {
             push(self.need_for_slot(font_slot(&cs, true), &cs, Script::Complex));
         }
         self.push_glyph_needs(props, text, out);
+        self.push_split_needs(props, text, out);
+    }
+
+    /// Adds to `out` the needs of the fonts that the characters of `text` take when a run
+    /// with `props` splits by the character set of its suffixed font name, which the scan with
+    /// the caller's fonts can tell ([`Self::splits`]): each class's font in the run's style.
+    fn push_split_needs(&self, props: &RunProps, text: &str, out: &mut Vec<ScannedNeed>) {
+        if props.hidden.unwrap_or(false) || !self.splits(props) {
+            return;
+        }
+        for class in SplitClass::ALL {
+            if class.in_text(text) {
+                let other = class.props(props);
+                let need = self.need_for_slot(font_slot(&other, false), &other, Script::Latin);
+                if let Some(need) = need {
+                    push_need(out, need);
+                }
+            }
+        }
     }
 
     /// Adds to `out` the fonts in which the layout looks for a character of `text`, in a run
@@ -1371,7 +1415,14 @@ impl<'a> Shaper<'a> {
         let mut missed = Vec::new();
         for name in names {
             match self.fonts.face(name, bold, italic) {
-                Some(face) if self.fonts.glyph(face.font, ch).is_some() => return true,
+                Some(face) if self.fonts.glyph(face.font, ch).is_some() => {
+                    if !styled(&face) {
+                        let name = name.as_str().to_owned();
+                        let style = FaceStyle::of(bold, italic);
+                        push_need(out, (Some(name.clone()), vec![name], style));
+                    }
+                    return true;
+                }
                 Some(_) => {}
                 None => missed.push(name),
             }
@@ -2535,39 +2586,41 @@ impl<'a> Shaper<'a> {
     /// whose font table entry names the suffix's character set and no alternate, and whose
     /// family the caller has. Each class's font comes in the run's style.
     fn split_faces(&mut self, props: &RunProps, text: &str) -> Option<SplitFaces> {
-        if !text.chars().any(|ch| SplitClass::of(ch).is_some()) {
-            return None;
-        }
-        let written = self.asked_family(font_slot(props, false), props)?;
-        let (base, set) = self.settings.suffixed_base(written)?;
-        let name = FamilyName::new(written);
-        let splits = self.table.suffix_charset(&name) == Some(set)
-            && self.table.alternate(&name).is_none()
-            && self.fonts.face(&name, false, false).is_none()
-            && self
-                .fonts
-                .substitute(&FamilyName::new(base), false, false)
-                .is_some();
-        if !splits {
+        if !text.chars().any(|ch| SplitClass::of(ch).is_some()) || !self.splits(props) {
             return None;
         }
         let mut face = |class: SplitClass| {
-            if !text.chars().any(|ch| SplitClass::of(ch) == Some(class)) {
+            if !class.in_text(text) {
                 return None;
             }
-            let named = Some(FontRef::Name(class.family().as_str().to_owned()));
-            let other = RunProps {
-                font_ascii: named.clone(),
-                font_hansi: named,
-                ..props.clone()
-            };
-            self.face_at(&other, false, false, Script::Latin)
+            self.face_at(&class.props(props), false, false, Script::Latin)
         };
         Some(SplitFaces {
             letter: face(SplitClass::Letter),
             punctuation: face(SplitClass::Punctuation),
             symbol: face(SplitClass::Symbol),
         })
+    }
+
+    /// Whether a run with `props` splits by the character set of its suffixed font name: on a
+    /// target where the family of a suffixed font name stands for it, when its font for
+    /// characters outside ASCII is such a name that the caller lacks, whose font table entry
+    /// names the suffix's character set and no alternate, and whose family the caller has.
+    fn splits(&self, props: &RunProps) -> bool {
+        let Some(written) = self.asked_family(font_slot(props, false), props) else {
+            return false;
+        };
+        let Some((base, set)) = self.settings.suffixed_base(written) else {
+            return false;
+        };
+        let name = FamilyName::new(written);
+        self.table.suffix_charset(&name) == Some(set)
+            && self.table.alternate(&name).is_none()
+            && self.fonts.face(&name, false, false).is_none()
+            && self
+                .fonts
+                .substitute(&FamilyName::new(base), false, false)
+                .is_some()
     }
 
     /// Measures the text of a list label into glyphs, as [`Self::measure`] does with the
@@ -5358,7 +5411,7 @@ impl<'a> Shaper<'a> {
             && self
                 .fonts
                 .face(&name, style.bold(), style.italic())
-                .is_some()
+                .is_some_and(|chosen| styled(&chosen))
         {
             return None;
         }
@@ -5405,6 +5458,15 @@ impl<'a> Shaper<'a> {
     /// The face of a line of text whose characters all take one face, such as a line of
     /// metafile text: the ASCII face of `props`. When there is none, the text is noted as not
     /// drawn.
+    /// Adds to `out` the need of the face of a line in one face with `props`
+    /// ([`Self::line_face`]), such as a line of metafile text, when the caller has no face of
+    /// it in its style.
+    pub(crate) fn collect_line_needs(&self, props: &RunProps, out: &mut Vec<ScannedNeed>) {
+        if let Some(need) = self.need_for_slot(font_slot(props, true), props, Script::Latin) {
+            push_need(out, need);
+        }
+    }
+
     pub fn line_face(&mut self, props: &RunProps) -> Option<FaceIndex> {
         let face = self.face(props, true);
         if face.is_none() {

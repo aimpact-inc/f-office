@@ -13,10 +13,12 @@ use crate::body::{Block, Content, Paragraph};
 use crate::font_choice::FontChoice;
 use crate::layout::markup::{BalloonKinds, balloon_text_props};
 use crate::layout::{
-    BodyCursor, Context, EarlierPass, Layout, LayoutState, Pass, list_label_props, mark_run_props,
+    BodyCursor, Context, EarlierPass, Layout, LayoutState, Pass, label_space_props,
+    list_label_props, mark_run_props, metafile_props, metafile_texts,
 };
-use crate::numbering::Numbering;
+use crate::numbering::{Numbering, Suffix};
 use crate::pass_loop::{PassDecision, PassLoop};
+use crate::picture::Picture;
 use crate::props::{ListLevel, ListRef, RunProps};
 use crate::quirks::Quirks;
 use crate::revisions::RevisionKind;
@@ -349,12 +351,14 @@ fn collect_list_label_needs(
     let Some(label) = numbering.next_label(new, original) else {
         return;
     };
-    if label.picture || label.text.is_empty() {
-        return;
-    }
     let rtl = para_props.bidi.unwrap_or(false);
     let label_props = list_label_props(shaper, &label, mark_run, rtl);
-    shaper.collect_run_needs(&label_props, &label.text, &mut out.text);
+    if !label.picture && !label.text.is_empty() {
+        shaper.collect_run_needs(&label_props, &label.text, &mut out.text);
+    }
+    if label.suffix == Suffix::Space {
+        shaper.collect_run_needs(&label_space_props(&label_props), " ", &mut out.text);
+    }
 }
 
 /// Collects the fonts of `run`, in the format that layout gives it: a computed field's value
@@ -396,6 +400,9 @@ fn scan_drawing(
     out: &mut CollectedNeeds,
 ) {
     scan_blocks(&drawing.blocks, scan, None, numbering, out);
+    if let Some(picture) = &drawing.picture {
+        scan_picture(picture, scan, out);
+    }
     let fonts = scan.shaper.fonts();
     let lacking = (drawing.text_path.as_ref()).filter(|path| {
         (fonts.face(&path.face, false, false))
@@ -411,6 +418,20 @@ fn scan_drawing(
     }
     for (_, _, part) in &drawing.parts {
         scan_drawing(part, scan, numbering, out);
+    }
+}
+
+/// Collects the fonts of the lines of text of a metafile picture, in the faces that the layout
+/// draws them with.
+fn scan_picture(picture: &Picture, scan: &Scan<'_, '_>, out: &mut CollectedNeeds) {
+    let Some(played) = (picture.image.as_ref()).and_then(crate::warnings::play_metafile) else {
+        return;
+    };
+    let mut texts = Vec::new();
+    metafile_texts(&played.value, &mut texts);
+    for text in texts {
+        let props = metafile_props(scan.shaper.fonts(), text);
+        scan.shaper.collect_line_needs(&props, &mut out.text);
     }
 }
 
@@ -448,6 +469,13 @@ fn scan_run_item(
         }
         Content::Floating(floating) => {
             scan_drawing(floating, scan, numbering, out);
+            (false, false)
+        }
+        Content::Object {
+            picture: Some(picture),
+            ..
+        } => {
+            scan_picture(picture, scan, out);
             (false, false)
         }
         Content::Stack(_)
