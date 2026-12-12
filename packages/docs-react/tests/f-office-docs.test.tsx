@@ -302,7 +302,7 @@ describe("<FOfficeDocs /> headless React 19 wrapper", () => {
               new MessageEvent("message", { data: { kind: "ready", reqId } }),
             );
           });
-        } else if (message["kind"] === "needs") {
+        } else if (message["kind"] === "needs" || message["kind"] === "fonts") {
           queueMicrotask(() => {
             onmessage?.(
               new MessageEvent("message", {
@@ -402,8 +402,12 @@ describe("<FOfficeDocs /> headless React 19 wrapper", () => {
         family.toLowerCase() === "calibri" ? new Uint8Array([4, 5, 6]) : null,
       );
     });
-    const first = await source([{ family: "Calibri", tried: ["Carlito"] }]);
-    const second = await source([{ family: "Calibri", tried: ["Carlito"] }]);
+    const first = await source([
+      { family: "Calibri", tried: ["Carlito"], faces: ["regular"] },
+    ]);
+    const second = await source([
+      { family: "Calibri", tried: ["Carlito"], faces: ["regular"] },
+    ]);
     expect(fetcherCalls).toBe(1);
     expect(first).toHaveLength(1);
     expect(second).toHaveLength(1);

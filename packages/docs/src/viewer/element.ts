@@ -53,7 +53,23 @@ const DOCUMENT_MESSAGES: ReadonlySet<FromWorker["kind"]> = new Set([
   "print-copy",
   "pages-updated",
   "fidelity",
+  "layout-needs",
 ]);
+
+/** How long the viewer waits after its engine is ready, or after an open, before the font
+ * source fetches ahead the fonts that most documents take. */
+const WARM_AFTER_MS = 1000;
+/** The most rounds of fonts that an open fetches after the fonts of its scan, for the characters
+ * that the faces of the rounds before lack. */
+const FONT_ROUNDS = 2;
+
+/** Whether the reader's browser asks pages to save data (the Save-Data setting). */
+function savesData(): boolean {
+  const connection = (
+    navigator as Navigator & { connection?: { saveData?: boolean } }
+  ).connection;
+  return connection?.saveData === true;
+}
 
 /** The events of the element, each a `CustomEvent` with its detail. `menu` can be cancelled:
  * a listener that shows its own context menu calls `preventDefault`, and the browser's menu
@@ -148,6 +164,9 @@ export class FOfficeViewer extends BaseElement {
   /** The open sequence number whose `opened` answer the viewer waits for, which is the only
    * answer that it shows. */
   #openAsked = -1;
+  /** Stops the font source's fetch ahead, which an open or a disconnect ends; null while none
+   * runs. */
+  #warmStop: AbortController | null = null;
   readonly #onBeforePrint = (): void => {
     this.preparePrintCopies();
   };
@@ -200,6 +219,7 @@ export class FOfficeViewer extends BaseElement {
   }
 
   disconnectedCallback(): void {
+    this.#stopWarm();
     this.#openSeq += 1;
     this.#opening = false;
     this.#pendingEngineProgress = null;
@@ -243,6 +263,7 @@ export class FOfficeViewer extends BaseElement {
       .then((answer) => {
         this.#engineReady = true;
         this.#pendingEngineProgress = null;
+        this.#scheduleWarm();
         return answer;
       });
     this.#ready.catch(() => undefined);
@@ -307,6 +328,7 @@ export class FOfficeViewer extends BaseElement {
   ): Promise<number> {
     const seq = ++this.#openSeq;
     let openRequested = false;
+    this.#stopWarm();
     try {
       if (this.#lastMemoryBytes > RECYCLE_MEMORY_BYTES) {
         this.#recycleWorker();
@@ -348,12 +370,16 @@ export class FOfficeViewer extends BaseElement {
       if (seq !== this.#openSeq) {
         throw new Error("a newer file was opened");
       }
+      await this.#moreFonts(fonts, seq);
+      if (seq !== this.#openSeq) {
+        throw new Error("a newer file was opened");
+      }
       openRequested = true;
       this.#openAsked = seq;
       const opened = await this.#channel.ask(
         "opened",
-        { kind: "open", fonts },
-        fonts,
+        { kind: "open", fonts: [] },
+        [],
       );
       if (seq !== this.#openSeq) {
         // A close came while this doc opened, and no open after it: the worker lets the doc go.
@@ -366,6 +392,7 @@ export class FOfficeViewer extends BaseElement {
       this.#controls.status.textContent = "";
       if (opened.kind === "opened") {
         this.#lastMemoryBytes = opened.memoryBytes ?? this.#lastMemoryBytes;
+        this.#scheduleWarm();
         return opened.pageCount;
       }
       return 0;
@@ -390,6 +417,32 @@ export class FOfficeViewer extends BaseElement {
     if (!this.#opened) return;
     this.#clearDocumentState();
     await this.#closeInWorker();
+  }
+
+  /** Lets the font source fetch ahead the fonts that most documents take, a moment after the
+   * engine is ready or an open ended, while no open runs and the browser does not ask to save
+   * data. */
+  #scheduleWarm(): void {
+    const clock =
+      (this.constructor as typeof FOfficeViewer).clock ?? BROWSER_CLOCK;
+    clock.after(WARM_AFTER_MS, () => {
+      const source = this.fontSource;
+      if (!source?.warm || this.#warmStop || this.#opening) return;
+      if (!this.isConnected || savesData()) return;
+      const stop = new AbortController();
+      this.#warmStop = stop;
+      source
+        .warm(stop.signal)
+        .catch(() => undefined)
+        .finally(() => {
+          if (this.#warmStop === stop) this.#warmStop = null;
+        });
+    });
+  }
+
+  #stopWarm(): void {
+    this.#warmStop?.abort();
+    this.#warmStop = null;
   }
 
   /** Closes the doc in the worker, which keeps its engine for the next doc, and makes a new
@@ -552,12 +605,18 @@ export class FOfficeViewer extends BaseElement {
     this.#send({ kind: "step", inward, anchor });
   }
 
-  #fonts(needs: readonly FontNeed[], seq: number): Promise<ArrayBuffer[]> {
-    const source =
+  /** The font source: the element's `fontSource`, or the font folder of its `fonts`. */
+  #source(): FontSource {
+    return (
       this.fontSource ??
       fontFolder(
         new URL(this.getAttribute("fonts") ?? "fonts/", document.baseURI),
-      );
+      )
+    );
+  }
+
+  #fonts(needs: readonly FontNeed[], seq: number): Promise<ArrayBuffer[]> {
+    const source = this.#source();
     this.#recordProgress({
       stage: "fonts",
       loaded: 0,
@@ -577,6 +636,43 @@ export class FOfficeViewer extends BaseElement {
         complete: false,
       });
     });
+  }
+
+  /**
+   * Gives the worker the font files of the doc that opens next, and fetches the fonts that the
+   * worker's scan with them names, before the open: the fonts in which the layout looks for a
+   * character that the doc's faces lack, which only a scan with those faces finds, so that the
+   * first layout has them and page 1 draws once. The fetch adds no progress of its own, so the
+   * progress does not go back. A file that a round brings can lack a character too, so the
+   * rounds go on while they bring files, at most `FONT_ROUNDS` times. When a fetch fails, the
+   * doc opens without its files, and the late faces of its layout can still bring them.
+   */
+  async #moreFonts(fonts: ArrayBuffer[], seq: number): Promise<void> {
+    let files = fonts;
+    for (let round = 0; ; round += 1) {
+      const more = await this.#channel.ask(
+        "needs",
+        { kind: "fonts", fonts: files },
+        files,
+      );
+      if (seq !== this.#openSeq || more.kind !== "needs") return;
+      if (more.needs.length === 0 || round === FONT_ROUNDS) return;
+      files = await this.#source()(more.needs).catch(() => []);
+      if (seq !== this.#openSeq || files.length === 0) return;
+    }
+  }
+
+  /** Fetches from the font source the faces that the open doc's layout lacked, without a
+   * progress of their own, and gives them to the worker, which lays the doc out again once when
+   * one of them adds a face. When the fetch fails, the pages keep the faces that they have. */
+  #lateFaces(layout: number, needs: readonly FontNeed[]): void {
+    const seq = this.#openSeq;
+    this.#source()(needs)
+      .then((fonts) => {
+        if (seq !== this.#openSeq || !this.#opened || fonts.length === 0) return;
+        this.#channel.post({ kind: "add-fonts", layout, fonts }, fonts);
+      })
+      .catch(() => undefined);
   }
 
   #send(message: ToWorker): void {
@@ -625,6 +721,9 @@ export class FOfficeViewer extends BaseElement {
         return;
       case "fidelity":
         this.#setFidelity(message.fidelity);
+        return;
+      case "layout-needs":
+        this.#lateFaces(message.layout, message.needs);
         return;
       case "error":
         this.#error(message.message, message.reqId);

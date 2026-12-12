@@ -33,6 +33,7 @@ export type AskMessage = Extract<
     kind:
       | "init"
       | "needs"
+      | "fonts"
       | "open"
       | "close"
       | "pdf"

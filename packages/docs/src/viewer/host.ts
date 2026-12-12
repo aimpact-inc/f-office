@@ -7,6 +7,7 @@ import {
   openedSchema,
   reason,
   type FidelityReport,
+  type FontNeed,
   type Frame,
   type FromWorker,
   type LayoutStep,
@@ -116,6 +117,16 @@ export class Host {
   #copyIdleTimer: ReturnType<typeof setTimeout> | null = null;
   #asked: Frame["draw"] = [];
   readonly #failed = new Set<string>();
+  /** The layouts of documents that the host began, which the asks for late faces name. */
+  #layouts = 0;
+  /** The faces that the element was asked for, for the document that opens or is open, each
+   * once. */
+  readonly #askedFaces = new Set<string>();
+  /** The font files of the document that opens next, which the host adds at its open when it
+   * has no staged session to add them to before. */
+  #heldFonts: ArrayBuffer[] = [];
+  /** The font files of the document that opens next that were no font. */
+  #fontsSkipped = 0;
   readonly #copies: CopyQueue;
   readonly #copyIdleMs: number;
   readonly #useImageBitmap: boolean;
@@ -170,9 +181,14 @@ export class Host {
       });
     } else if (message.kind === "needs") {
       await this.#needs(message.docx, message.target, reqId);
+    } else if (message.kind === "fonts") {
+      this.#moreNeeds(message.fonts, reqId);
     } else if (message.kind === "open") {
       await this.#open(message.fonts, reqId);
       this.#update();
+      this.#askLateFaces();
+    } else if (message.kind === "add-fonts") {
+      this.#addFonts(message.layout, message.fonts);
     } else if (message.kind === "close") {
       this.#close(reqId);
     } else if (message.kind === "new") {
@@ -198,6 +214,7 @@ export class Host {
         this.#post(post, reply.transfer);
       }
       this.#update();
+      this.#askLateFaces();
     } else {
       if (!this.#session) {
         if (isExportKind(message.kind)) {
@@ -252,6 +269,10 @@ export class Host {
     this.#stagedSession = null;
     const rawNeeds = await this.#stageOrScan(docx, target);
     const needs = fontNeedsSchema.parse(JSON.parse(rawNeeds));
+    this.#askedFaces.clear();
+    this.#asksFor(needs);
+    this.#heldFonts = [];
+    this.#fontsSkipped = 0;
     this.#post({
       kind: "needs",
       needs,
@@ -345,6 +366,7 @@ export class Host {
       progress: { stage: "layout", fraction: null, pagesReady: 0, complete: false },
     });
     this.#resetSession();
+    this.#layouts += 1;
     const staged = this.#stagedSession;
     this.#stagedSession = null;
     const session = staged ?? this.#engine.session();
@@ -357,14 +379,15 @@ export class Host {
     if (this.#dictionaries.state === "held") {
       session.addDictionaries(this.#dictionaries.blob);
     }
-    let fontsSkipped = 0;
-    for (const font of fonts) {
+    let fontsSkipped = this.#fontsSkipped;
+    for (const font of [...this.#heldFonts, ...fonts]) {
       try {
         session.addFont(new Uint8Array(font));
       } catch {
         fontsSkipped += 1;
       }
     }
+    this.#heldFonts = [];
     const rawOpened =
       staged && session.beginOpenStaged
         ? session.beginOpenStaged()
@@ -457,18 +480,8 @@ export class Host {
   }
 
   #emitLayoutStep(step: LayoutStep): void {
-    const { fidelity: stepFidelity, ...stepRest } = step;
-    this.#pageCount = stepRest.pageCount;
-    const fidelity =
-      stepFidelity ??
-      (stepRest.complete && this.#session
-        ? readSessionFidelity(this.#session)
-        : null);
-    this.#post({
-      kind: "pages-updated",
-      ...stepRest,
-      ...(fidelity !== null ? { fidelity } : {}),
-    });
+    const stepRest = this.#postPages(step);
+    this.#askLateFaces();
     this.#post({
       kind: "progress",
       progress: {
@@ -484,6 +497,106 @@ export class Host {
         complete: stepRest.complete,
       },
     });
+  }
+
+  /**
+   * Takes the font files that the element fetched for the document that opens next: adds them
+   * to its staged session, or holds them for its open, and answers with the faces that the
+   * staged document still lacks with them, by a scan with the session's fonts, which no ask
+   * named before: the fonts in which the layout looks for a character that a face lacks, which
+   * the element fetches before the open, so that the first layout has them.
+   */
+  #moreNeeds(fonts: readonly ArrayBuffer[], reqId?: number): void {
+    const session = this.#stagedSession;
+    if (session) {
+      for (const font of fonts) {
+        try {
+          session.addFont(new Uint8Array(font));
+        } catch {
+          this.#fontsSkipped += 1;
+        }
+      }
+    } else {
+      this.#heldFonts.push(...fonts);
+    }
+    const raw = session?.stagedFontNeeds?.();
+    const needs = raw
+      ? this.#asksFor(fontNeedsSchema.parse(JSON.parse(raw)))
+      : [];
+    this.#post({
+      kind: "needs",
+      needs,
+      ...(reqId !== undefined ? { reqId } : {}),
+    });
+  }
+
+  /** Posts the pages of a layout step, and returns the step without its fidelity. */
+  #postPages(step: LayoutStep): Omit<LayoutStep, "fidelity"> {
+    const { fidelity: stepFidelity, ...stepRest } = step;
+    this.#pageCount = stepRest.pageCount;
+    const fidelity =
+      stepFidelity ??
+      (stepRest.complete && this.#session
+        ? readSessionFidelity(this.#session)
+        : null);
+    this.#post({
+      kind: "pages-updated",
+      ...stepRest,
+      ...(fidelity !== null ? { fidelity } : {}),
+    });
+    return stepRest;
+  }
+
+  /** Keeps the faces of `needs` as asked, and returns those that were not asked before. */
+  #asksFor(needs: readonly FontNeed[]): FontNeed[] {
+    const fresh: FontNeed[] = [];
+    for (const need of needs) {
+      const faces = need.faces.filter((face) => {
+        const asked = JSON.stringify([need.family, need.tried, face]);
+        if (this.#askedFaces.has(asked)) return false;
+        this.#askedFaces.add(asked);
+        return true;
+      });
+      if (faces.length > 0) fresh.push({ ...need, faces });
+    }
+    return fresh;
+  }
+
+  /** Asks the element for the faces that the layout of the open document looked for and
+   * lacked, of the pages laid out so far, which neither the scan nor an earlier ask named. */
+  #askLateFaces(): void {
+    const session = this.#session;
+    if (!session?.fontNeeds || !session.relayout) return;
+    const needs = this.#asksFor(
+      fontNeedsSchema.parse(JSON.parse(session.fontNeeds())),
+    );
+    if (needs.length > 0) {
+      this.#post({ kind: "layout-needs", layout: this.#layouts, needs });
+    }
+  }
+
+  /** Adds the font files that the element fetched for the faces of `layout`, and lays the
+   * open document out again once when one of them adds a face; a file that the session has, or
+   * that is no font, adds none. */
+  #addFonts(layout: number, fonts: readonly ArrayBuffer[]): void {
+    const session = this.#session;
+    if (!session?.relayout || layout !== this.#layouts) return;
+    let added = 0;
+    for (const font of fonts) {
+      try {
+        added += session.addFont(new Uint8Array(font));
+      } catch {
+        // A file that is no font adds no face, as at the open.
+      }
+    }
+    if (added === 0) return;
+    this.#failed.clear();
+    this.#asked = [];
+    const step = layoutStepSchema.parse(JSON.parse(session.relayout()));
+    this.#layoutPending = false;
+    this.#postPages(step);
+    this.#update();
+    this.#askLateFaces();
   }
 
   #trackCopyActivity(message: ViewMessage): void {

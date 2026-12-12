@@ -3,12 +3,18 @@ import type { FontNeed } from "./protocol.ts";
 
 /**
  * Gives the font files for the fonts that a document needs: for each need, the files of the
- * first family that it has, in the order of the folder's files.
+ * first family that it has, in the order of the folder's files. A source that fetches its files
+ * over the network can also fetch ahead (`warm`), while the page is idle, the files that most
+ * documents take, so that their open waits for none of them; it fetches one file at a time and
+ * starts no new one once `stop` is aborted.
  */
-export type FontSource = (
-  needs: readonly FontNeed[],
-  onProgress?: (loaded: number, total: number) => void,
-) => Promise<ArrayBuffer[]>;
+export type FontSource = {
+  (
+    needs: readonly FontNeed[],
+    onProgress?: (loaded: number, total: number) => void,
+  ): Promise<ArrayBuffer[]>;
+  readonly warm?: (stop: AbortSignal) => Promise<void>;
+};
 
 /**
  * The fonts that the viewer draws with: the open fonts of the font folder, with the folder's

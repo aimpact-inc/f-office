@@ -79,10 +79,16 @@ export const frameSchema = z.object({
 });
 export type Frame = z.infer<typeof frameSchema>;
 
-/** A font that a document's text asks for, and the families that the target tries for it. */
+/** The style of a face of a font: regular, bold, italic or bold italic. */
+export const faceStyleSchema = z.enum(["regular", "bold", "italic", "bold-italic"]);
+export type FaceStyle = z.infer<typeof faceStyleSchema>;
+
+/** A font that a document's text asks for, the families that the target tries for it, and the
+ * styles of the faces that the text asks for. */
 export const fontNeedSchema = z.object({
   family: z.string().nullable(),
   tried: z.array(z.string()),
+  faces: z.array(faceStyleSchema),
 });
 export type FontNeed = z.infer<typeof fontNeedSchema>;
 
@@ -302,7 +308,9 @@ export type ToWorker =
       docx: ArrayBuffer | Blob;
       target: string | null;
     }
+  | { kind: "fonts"; reqId?: number; fonts: ArrayBuffer[] }
   | { kind: "open"; reqId?: number; fonts: ArrayBuffer[] }
+  | { kind: "add-fonts"; layout: number; fonts: ArrayBuffer[] }
   | { kind: "close"; reqId?: number }
   | { kind: "resize"; width: number; height: number; ratio: number }
   | { kind: "scroll"; left: number; top: number }
@@ -347,6 +355,7 @@ export type ToWorker =
 export type FromWorker =
   | { kind: "ready"; reqId?: number }
   | { kind: "needs"; reqId?: number; needs: FontNeed[] }
+  | { kind: "layout-needs"; layout: number; needs: FontNeed[] }
   | ({
       kind: "opened";
       reqId?: number;
