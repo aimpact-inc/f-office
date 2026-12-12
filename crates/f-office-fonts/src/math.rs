@@ -1,7 +1,7 @@
 //! Values of the `MATH` table (OpenType specification) for the layout of equations: the
-//! constants that place the limits of n-ary operators and accents, the larger variants of
-//! glyphs that displays and growing delimiters draw, the wider variants and assemblies of
-//! accents, the bars over and under a base, the top accent attachments, the italic corrections
+//! constants that place the limits of n-ary operators and accents, the larger variants and
+//! assemblies of glyphs that displays and growing delimiters draw, the wider variants and
+//! assemblies of accents, the bars over and under a base, the top accent attachments, the italic corrections
 //! of glyphs, and the kerns and the space that place scripts.
 
 use skrifa::GlyphId;
@@ -150,7 +150,8 @@ pub struct MathAccent {
     pub min_connector_overlap: i32,
 }
 
-/// One part of a glyph assembly of a font's `MATH` table, in font units.
+/// One part of a glyph assembly of a font's `MATH` table, in font units. Along a vertical
+/// assembly the start is the part's bottom and the end its top.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AssemblyPart {
     /// The part's glyph.
@@ -165,15 +166,31 @@ pub struct AssemblyPart {
     pub extender: bool,
 }
 
-/// How a font's `MATH` table makes a glyph wider: its horizontal size variants, each with its
-/// advance measurement in font units, the glyph itself first in the fonts that list it, and the
-/// parts of its glyph assembly, if it has one.
+/// The direction along which a font's `MATH` table makes a glyph larger: wider (its
+/// `HorizGlyphConstruction`) or taller (its `VertGlyphConstruction`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum StretchDirection {
+    /// Wider, as an accent or a bar over its base.
+    Horizontal,
+    /// Taller, as a delimiter around its content.
+    Vertical,
+}
+
+/// How a font's `MATH` table makes a glyph wider or taller: its size variants along one
+/// direction, each with its advance measurement in font units, the glyph itself first in the
+/// fonts that list it, the parts of its glyph assembly, if it has one, and the least overlap of
+/// two parts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct HorizontalConstruction {
-    /// The variants, from the narrowest.
+#[non_exhaustive]
+pub struct GlyphConstruction {
+    /// The variants, from the narrowest or the shortest.
     pub variants: Vec<(u32, i32)>,
-    /// The parts of the glyph assembly, from the left; none for a glyph without one.
+    /// The parts of the glyph assembly, from the left or from the bottom; none for a glyph
+    /// without one.
     pub assembly: Vec<AssemblyPart>,
+    /// The least overlap of two parts of the assembly (`MinConnectorOverlap`), in font units.
+    pub min_connector_overlap: i32,
 }
 
 impl FontDb {
@@ -215,22 +232,26 @@ impl FontDb {
             .map(|record| i32::from(record.value().to_i16()))
     }
 
-    /// Returns how the font's `MATH` table makes a glyph wider: its horizontal variants and
-    /// the parts of its glyph assembly.
+    /// Returns how the font's `MATH` table makes a glyph wider or taller along `direction`: its
+    /// variants and the parts of its glyph assembly, from the left or from the bottom.
     ///
     /// Returns `None` for an unknown face, a font without the table, and a glyph that the
-    /// table does not make wider.
+    /// table does not make larger along `direction`.
     #[must_use]
-    pub fn horizontal_construction(
+    pub fn glyph_construction(
         &self,
         id: FontId,
         glyph: u32,
-    ) -> Option<HorizontalConstruction> {
+        direction: StretchDirection,
+    ) -> Option<GlyphConstruction> {
+        let axis = match direction {
+            StretchDirection::Horizontal => StretchAxis::Horizontal,
+            StretchDirection::Vertical => StretchAxis::Vertical,
+        };
         let math = self.face(id)?.font()?.tables().math().ok()?;
-        let construction = math
-            .math_variants()
-            .ok()?
-            .glyph_construction(GlyphId::new(glyph), StretchAxis::Horizontal)?;
+        let variants_table = math.math_variants().ok()?;
+        let min_connector_overlap = i32::from(variants_table.min_connector_overlap().to_u16());
+        let construction = variants_table.glyph_construction(GlyphId::new(glyph), axis)?;
         let variants = construction
             .math_glyph_variant_records()
             .iter()
@@ -257,7 +278,11 @@ impl FontDb {
                     })
                     .collect()
             });
-        Some(HorizontalConstruction { variants, assembly })
+        Some(GlyphConstruction {
+            variants,
+            assembly,
+            min_connector_overlap,
+        })
     }
 
     /// Returns the constants of a font's `MATH` table that place the root sign, the bar and the

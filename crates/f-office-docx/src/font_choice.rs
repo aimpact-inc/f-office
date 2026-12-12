@@ -538,12 +538,13 @@ impl Fonts for FontChoice<'_> {
         self.db.top_accent_attachment(font, glyph)
     }
 
-    fn horizontal_construction(
+    fn glyph_construction(
         &self,
         font: FontId,
         glyph: u32,
-    ) -> Option<f_office_fonts::HorizontalConstruction> {
-        self.db.horizontal_construction(font, glyph)
+        direction: f_office_fonts::StretchDirection,
+    ) -> Option<f_office_fonts::GlyphConstruction> {
+        self.db.glyph_construction(font, glyph, direction)
     }
 
     fn flattened_accent(&self, font: FontId, glyph: u32) -> Option<u32> {

@@ -109,7 +109,11 @@ impl Shaper<'_> {
         let em = i64::from(f.metrics.units_per_em.max(1));
         let size = f.size.units().max(1);
         let target_units = i32::try_from((target_width.units() * em).div_euclid(size)).ok()?;
-        let construction = self.fonts.horizontal_construction(f.font, glyph.id);
+        let construction = self.fonts.glyph_construction(
+            f.font,
+            glyph.id,
+            f_office_fonts::StretchDirection::Horizontal,
+        );
         let own = self.fonts.advance(f.font, glyph.id).unwrap_or(0);
         let (variants, assembly) = construction.map_or_else(
             || (vec![(glyph.id, i32::from(own))], Vec::new()),
@@ -201,7 +205,11 @@ impl Shaper<'_> {
             .max(Length::ZERO)
             * 2;
         let room = units(room)?;
-        let construction = self.fonts.horizontal_construction(f.font, glyph.id);
+        let construction = self.fonts.glyph_construction(
+            f.font,
+            glyph.id,
+            f_office_fonts::StretchDirection::Horizontal,
+        );
         let own = self.fonts.advance(f.font, glyph.id).unwrap_or(0);
         let (variants, assembly) = construction.map_or_else(
             || (vec![(glyph.id, i32::from(own))], Vec::new()),

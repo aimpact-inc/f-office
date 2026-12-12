@@ -518,14 +518,15 @@ pub trait Fonts {
         let _ = (font, glyph);
         None
     }
-    /// Returns the horizontal variants and the glyph assembly of a glyph in the font's `MATH`
-    /// table, when the table makes the glyph wider; else nothing.
-    fn horizontal_construction(
+    /// Returns the variants and the glyph assembly of a glyph in the font's `MATH` table along
+    /// `direction`, when the table makes the glyph larger along it; else nothing.
+    fn glyph_construction(
         &self,
         font: FontId,
         glyph: u32,
-    ) -> Option<f_office_fonts::HorizontalConstruction> {
-        let _ = (font, glyph);
+        direction: f_office_fonts::StretchDirection,
+    ) -> Option<f_office_fonts::GlyphConstruction> {
+        let _ = (font, glyph, direction);
         None
     }
     /// Returns the flattened form of an accent's glyph, which the font's `flac` feature puts in

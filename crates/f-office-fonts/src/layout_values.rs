@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::{
-    FontDb, FontId, KerningSource, MathCorner, PathCommand, ScriptLevel, ShapeRequest, ShapedScript,
+    FontDb, FontId, KerningSource, MathCorner, PathCommand, ScriptLevel, ShapeRequest,
+    ShapedScript, StretchDirection,
 };
 
 mod compare;
@@ -568,9 +569,9 @@ impl Reader<'_> {
 
     /// The values of one glyph in the `MATH` table: its italic correction, its top accent
     /// attachment, its display variant, its vertical variant for the heights 0, half an em,
-    /// an em, one and a half, two and three ems and the greatest height, its horizontal
-    /// construction, and its math kerning at each corner at the heights 0, half an em and an
-    /// em.
+    /// an em, one and a half, two and three ems and the greatest height, its horizontal and
+    /// vertical constructions, and its math kerning at each corner at the heights 0, half an em
+    /// and an em.
     fn math_values(&self, glyph: u32, units_per_em: u16) -> Vec<(&'static str, Values)> {
         let (db, id) = (self.db, self.id);
         let mut found = Vec::new();
@@ -597,8 +598,11 @@ impl Reader<'_> {
         if !variants.is_empty() {
             found.push(("vertical variants", variants.concat()));
         }
-        if let Some(construction) = db.horizontal_construction(id, glyph) {
+        if let Some(construction) = db.glyph_construction(id, glyph, StretchDirection::Horizontal) {
             found.push(("horizontal construction", self.construction(&construction)));
+        }
+        if let Some(construction) = db.glyph_construction(id, glyph, StretchDirection::Vertical) {
+            found.push(("vertical construction", self.construction(&construction)));
         }
         found.extend(math_kerning(db, id, glyph, units_per_em));
         found
@@ -639,9 +643,10 @@ impl Reader<'_> {
         }
     }
 
-    /// A horizontal construction as values: each variant's measurement and glyph values, and
-    /// each part's full advance, extender flag and glyph values.
-    fn construction(&self, construction: &crate::HorizontalConstruction) -> Values {
+    /// A construction as values: each variant's measurement and glyph values, each part's full
+    /// advance, connector lengths, extender flag and glyph values, and the least overlap of two
+    /// parts.
+    fn construction(&self, construction: &crate::GlyphConstruction) -> Values {
         let mut values = vec![count(construction.variants.len())];
         for &(variant, measurement) in &construction.variants {
             values.push(number(measurement));
@@ -650,9 +655,12 @@ impl Reader<'_> {
         values.push(count(construction.assembly.len()));
         for part in &construction.assembly {
             values.push(number(part.full_advance));
+            values.push(number(part.start_connector_length));
+            values.push(number(part.end_connector_length));
             values.push(flag(part.extender));
             values.extend(self.glyph_values(part.glyph));
         }
+        values.push(number(construction.min_connector_overlap));
         values
     }
 }
