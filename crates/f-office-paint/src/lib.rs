@@ -1732,6 +1732,21 @@ pub enum AlphaMix {
     Weighted,
 }
 
+/// The color that a reader shows for a pixel whose color a writer multiplied by its alpha on a
+/// black matte (a soft mask marked `/Matte [0 0 0]`): each color times 255 over the alpha,
+/// rounded to the nearest level and at most 255, and 0 where the alpha is 0. The alpha stays.
+#[must_use]
+pub fn divided_by_alpha([red, green, blue, alpha]: [u8; 4]) -> [u8; 4] {
+    let divided = |color: u8| match u32::from(alpha) {
+        0 => 0,
+        alpha => {
+            let level = (u32::from(color) * u32::from(u8::MAX) * 2 + alpha) / (alpha * 2);
+            u8::try_from(level).unwrap_or(u8::MAX)
+        }
+    };
+    [divided(red), divided(green), divided(blue), alpha]
+}
+
 /// How a writer writes a cropped picture, a picture whose crop shows only its visible part
 /// ([`Writer::with_picture_crop`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

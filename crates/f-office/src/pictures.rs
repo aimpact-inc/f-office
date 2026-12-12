@@ -1560,19 +1560,10 @@ fn weighted_level(product: u32) -> u8 {
 }
 
 /// Premultiplied RGBA samples with each color divided by its alpha again, as a reader of a
-/// soft mask marked with a black matte does: the color times 255 over the alpha, rounded to the
-/// nearest level and at most 255, and 0 where the alpha is 0.
+/// soft mask marked with a black matte does ([`f_office_paint::divided_by_alpha`]).
 fn divided_by_alpha(mut samples: Vec<u8>) -> Vec<u8> {
-    for [red, green, blue, alpha] in samples.as_chunks_mut::<4>().0 {
-        let alpha = u32::from(*alpha);
-        for color in [red, green, blue] {
-            *color = if alpha == 0 {
-                0
-            } else {
-                let value = (u32::from(*color) * 255 * 2 + alpha) / (alpha * 2);
-                u8::try_from(value.min(255)).unwrap_or(u8::MAX)
-            };
-        }
+    for pixel in samples.as_chunks_mut::<4>().0 {
+        *pixel = f_office_paint::divided_by_alpha(*pixel);
     }
     samples
 }

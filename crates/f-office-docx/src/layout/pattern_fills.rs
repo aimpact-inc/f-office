@@ -2,8 +2,9 @@
 //! path filled with copies of one picture of the preset's eight by eight cells, which repeat
 //! upright from the page's top left corner. Each cell is a square of pixels in the
 //! foreground's color, the background's, or, for a preset with a third color, a mix of the
-//! two; a translucent color keeps its opacity as the pixels' alpha and its channels as Word
-//! writes them.
+//! two; a translucent color keeps its opacity as the pixels' alpha, and its channels are the
+//! ones that Word writes multiplied by the alpha, divided by the alpha again as a reader of
+//! Word's black matte divides them.
 
 use f_office_drawingml::color::SchemeColors;
 use f_office_drawingml::pattern::PatternFill;
@@ -11,7 +12,7 @@ use f_office_drawingml::shape::ShapeItems;
 use f_office_effects::{Picture, Pixels, Scene};
 use f_office_paint::{
     FillRule, Image, ImageColor, ImageFormat, InkConversion, Item, Opacity, PathCommand, Point,
-    Rgb, TilingItem,
+    Rgb, TilingItem, divided_by_alpha,
 };
 use f_office_units::scale::DRAWING_WHOLE;
 
@@ -85,9 +86,15 @@ impl CellColor {
         let [red, green, blue] = self.channels.map(|value| byte(channel(value)));
         [red, green, blue, byte(self.alpha)]
     }
+
+    /// The pixel that Word's page shows for the color: the pixel that Word writes, whose soft
+    /// mask has a black matte, so that a reader divides its channels by the alpha again.
+    fn shown(self) -> [u8; 4] {
+        divided_by_alpha(self.written())
+    }
 }
 
-/// The pixels that Word writes for the three kinds of cell of a pattern.
+/// The pixels that Word's page shows for the three kinds of cell of a pattern.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CellPixels {
     /// A set cell.
@@ -109,17 +116,17 @@ fn cell_pixels(pattern: &PatternFill, colors: &SchemeColors) -> Option<CellPixel
             .map(|(rgb, opacity)| CellColor::new(rgb, opacity))
     });
     let (fg, bg) = (fg?, bg?);
-    let clear = bg.written();
+    let clear = bg.shown();
     let third = PATTERN_THIRD_COLOR_PRESETS.contains(&pattern.preset);
     Some(if third {
         CellPixels {
-            set: fg.mixed(bg, PATTERN_THIRD_COLOR_SET_SHARE).written(),
-            beside: fg.mixed(bg, PATTERN_THIRD_COLOR_BESIDE_SHARE).written(),
+            set: fg.mixed(bg, PATTERN_THIRD_COLOR_SET_SHARE).shown(),
+            beside: fg.mixed(bg, PATTERN_THIRD_COLOR_BESIDE_SHARE).shown(),
             clear,
         }
     } else {
         CellPixels {
-            set: fg.written(),
+            set: fg.shown(),
             beside: clear,
             clear,
         }
@@ -251,27 +258,22 @@ mod tests {
     }
 
     #[test]
-    fn a_translucent_color_keeps_its_alpha_and_the_channels_word_writes() {
-        // At half opacity the alpha is 128: 0x40 multiplied by it is 32, divided by it and
-        // multiplied again four times.
+    fn a_translucent_color_keeps_its_alpha_and_shows_the_channels_word_writes_divided_by_it() {
+        // At half opacity the alpha is 128. Word writes 0x40 as 31: multiplied by the alpha it
+        // is 32, divided by it and multiplied again four times. A reader shows 31 times 255
+        // over 128, 62. 0x80 is written as 63 and shown as 126, and 0xFF is written as 128 and
+        // shown as 255.
         let drawn = pixels("horz", ("4080FF", 50_000), ("FFFFFF", 100_000));
-        let set = cell(&drawn, 0, 0);
-        assert_eq!(set[3], 128);
-        let alpha = 128_i64;
-        let expected = |c: i64| {
-            let inverse = (255 << 16) / alpha;
-            let mut value = (2 * c * alpha + 255) / 510;
-            for trip in 0..4 {
-                let product = ((value * inverse) >> 16).min(255) * alpha;
-                value = if trip < 3 {
-                    (2 * product + 255) / 510
-                } else {
-                    product / 255
-                };
-            }
-            u8::try_from(value).unwrap()
-        };
-        assert_eq!(set[..3], [expected(0x40), expected(0x80), expected(0xFF)]);
+        assert_eq!(cell(&drawn, 0, 0), [62, 126, 255, 128]);
         assert_eq!(cell(&drawn, 0, 1), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn a_white_and_a_blue_at_80_percent_show_white_and_the_blue() {
+        // White at an alpha of 204 is written as 204 and shown as 255 again, so white at 80%
+        // over a white page stays white.
+        let drawn = pixels("ltVert", ("1B8BD4", 80_000), ("FFFFFF", 80_000));
+        assert_eq!(cell(&drawn, 1, 0), [255, 255, 255, 204]);
+        assert_eq!(cell(&drawn, 0, 0)[3], 204);
     }
 }
