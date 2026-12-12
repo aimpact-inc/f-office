@@ -838,6 +838,21 @@ pub const SHADOW_BOX_STEP: Length = point_parts(3, 25);
 /// - status: measured
 pub const SHADOW_BOX_ROOM: i64 = 1;
 
+/// The steps of [`SHADOW_BOX_STEP`] by which each rounded edge of the outline that a chart's
+/// shape casts stays inside the clip of its shadow's picture, before the box grows by the blur.
+///
+/// - unit: steps
+/// - status: measured
+pub const CHART_SHADOW_CLIP_ROOM: i64 = 1;
+
+/// The share of one of the picture's own pixels (its box's width over its pixels across, its
+/// height over its pixels down) by which the right and bottom edges of the picture of a chart's
+/// shadow lie inside its box: a numerator and a denominator.
+///
+/// - unit: share
+/// - status: measured
+pub const CHART_SHADOW_TRIM: (i64, i64) = (1, 2);
+
 /// The gap between the circle of a pie and the text boxes of its data labels at the inner end,
 /// along each slice's bisector, as a share of the radius: a numerator and a denominator.
 ///
@@ -1981,6 +1996,16 @@ pub const TEXT_OBJECT_GLYPHS: usize = 125;
 /// - unit: bits
 /// - status: measured
 pub const LINE_START_FRACTION_BITS: u32 = 16;
+
+/// The bits of fraction with which the bar of a radical or of a bar structure takes its
+/// thickness on the device: the math font's thickness to the nearest 1/64 of a dot, as a
+/// font scaler keeps a scaled value in fixed point, and then to the nearest dot, a half up
+/// (`MathBarDots::SixtyFourths`). A thickness 0.4922 dots or more past a whole dot so takes the
+/// dot above: 6.494 dots of Cambria Math's 133 units at 12 pt give 7, and 19.482 at 36 pt give 19.
+///
+/// - unit: bits
+/// - status: measured
+pub const MATH_BAR_FRACTION_BITS: u32 = 6;
 
 /// The characters of a tab leader that the PDF writer puts in one text object: it starts a
 /// new object at every this many characters of the leader, counted from its first character,

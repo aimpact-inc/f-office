@@ -11,9 +11,13 @@ afterEach(leavePage);
 /** Mounts the app with a keeper of its own, and opens `report.docx` in it. */
 async function opened(props: Partial<DocsAppProps> = {}) {
   const slots = new MemorySlots();
-  const page = shown(new Keeper(Promise.resolve(slots), 0), props);
+  const page = shown(new Keeper(Promise.resolve(slots), { delay: 0 }), props);
   fireEvent.change(page.picker(), { target: { files: files("report.docx") } });
   await screen.findByRole("heading", { name: "report" });
+  // The viewer opens the bytes after the title shows, once the review state is in step.
+  await waitFor(() => {
+    expect(page.open).toHaveBeenCalledTimes(1);
+  });
   return { ...page, slots };
 }
 

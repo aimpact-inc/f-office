@@ -7,6 +7,7 @@
 
 /** A command of the viewer. */
 export type CommandId =
+  | "new"
   | "open"
   | "rename"
   | "print"
@@ -70,6 +71,8 @@ const command = (
 
 /** The commands of the viewer. */
 export const COMMANDS: Readonly<Record<CommandId, Command>> = {
+  // New takes no key: the browser keeps Ctrl+N for a new window.
+  new: { name: "New", keys: [], taker: "page", needs: "nothing" },
   open: {
     name: "Open…",
     keys: [command("o")],

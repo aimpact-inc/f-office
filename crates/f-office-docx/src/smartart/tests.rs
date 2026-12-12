@@ -341,13 +341,14 @@ fn reads_the_smallest_kerned_size_of_a_run_in_half_points() {
         let (paragraph, _) = sized_paragraph(&sz, "50%", r#"<a:spcPts val="600"/>"#);
         paragraph.runs[0].props.kern
     };
-    // 12 pt is 24 half points, 12.25 pt is above 24 and so 25, and 0 kerns every size. A run
-    // without `kern`, or with a value below 0 or not a number, gets none of its own and keeps
-    // the one that the layout gives it from the styles part.
+    // 12 pt is 24 half points, 12.25 pt is above 24 and so 25, and 0 kerns no size, as the
+    // `w:kern` of 0. A run without `kern`, or with a value below 0 or not a number, gets none of
+    // its own and keeps the one that the layout gives it from the styles part.
     for (value, threshold) in [
         (Some("1200"), Some(24)),
         (Some("1225"), Some(25)),
-        (Some("0"), Some(1)),
+        (Some("1"), Some(1)),
+        (Some("0"), Some(0)),
         (None, None),
         (Some("-1"), None),
         (Some("twelve"), None),

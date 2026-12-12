@@ -26,11 +26,13 @@ pub(in crate::layout) struct LineBox {
     pub(in crate::layout) text_height: Length,
     /// The offset of the baseline from its top.
     pub(in crate::layout) baseline: Length,
-    /// The offset of the baseline from its top in whole dots of the device, which places the
-    /// baseline in place of `baseline` on a line whose tallest item is a lowered picture
-    /// (`LoweredPictureAscent::WholeDots`, [`Layout::lowered_picture_dots`]); `baseline` stays
-    /// the exact offset on which the line's pictures stand. `None` for another line.
-    pub(in crate::layout) dots_baseline: Option<Length>,
+    /// How the page puts the baseline whole dots of the device below the rounded top of the
+    /// line's box, in place of `baseline`, on a line whose tallest item is a lowered picture
+    /// (`LoweredPictureAscent::WholeDots`, [`Layout::lowered_picture_dots`]), or on a line
+    /// beside a taller inline object that the rules of a single line's box do not place
+    /// ([`Layout::tall_object_dots`]); `baseline` stays the exact offset on which the line's
+    /// objects stand. `None` for another line.
+    pub(in crate::layout) dots_baseline: Option<WholeDots>,
     /// How far below its top the text reaches, which must fit above the end of the body.
     pub(in crate::layout) text_bottom: Length,
     /// The ascent and the descent of the box whose rules of single spacing place its baseline,
@@ -48,8 +50,10 @@ pub(in crate::layout) struct LineBox {
     /// The paragraph's space after that its box holds below the extra spacing, on the last
     /// line of a paragraph of automatic spacing at or above single spacing outside table cells
     /// whose space after follows it, which the next paragraph does not remove, under
-    /// `MultipleBaseline::DescentAboveExtra`, and on such a line whose at-least minimum sets its
-    /// height under `AtLeastSpaceAfter::Held`; otherwise 0 (see [`placed_baseline`]).
+    /// `MultipleBaseline::DescentAboveExtra`, on such a line below single spacing under
+    /// `LowSpaceAfter::Held`, and on such a line whose at-least minimum sets its height under
+    /// `AtLeastSpaceAfter::Held`; otherwise 0 (see [`placed_baseline`]). The room of a bottom
+    /// border that the box holds counts as space after.
     pub(in crate::layout) after: Length,
     /// The frame's bottom, down to which its box reaches on the last line of the last paragraph
     /// of a frame whose last paragraph's box reaches there, which places the baseline of such a
@@ -356,6 +360,20 @@ impl LineBox {
 }
 
 /// Whether the page places the baseline of a line up from the line's bottom.
+/// How the page puts a line's baseline whole dots of the device below the rounded top of the
+/// line's box, which holds the line's space before ([`LineBox::dots_baseline`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::layout) enum WholeDots {
+    /// This offset below the rounded space before: a line whose tallest item is a lowered
+    /// picture (`LoweredPictureAscent::WholeDots`).
+    Offset(Length),
+    /// The larger of the ascent part of the space before and this ascent of whole dots, the
+    /// height of a taller inline object, and the descent part of the box that holds the space
+    /// before, the line and the space after that it holds ([`LineBox::after`]), as the box of a
+    /// line of text does under the target's `MultipleBaseline` (`TallObjectAscent::HeldSpaces`).
+    Held(Length),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::layout) enum FromBottom {
     /// It does not: the rules of the line's spacing place its baseline.
@@ -404,19 +422,24 @@ impl Layout<'_> {
     /// The space after that the box of a line of a paragraph with the properties `props` holds,
     /// with the bottom border's room `border` that the box holds, on a line that the space
     /// after follows and that no object makes taller (`spaced`): the box of a line of exact
-    /// spacing, or of automatic spacing below single spacing, holds the border's room alone.
+    /// spacing holds the border's room alone, and the box of a line of automatic spacing below
+    /// single spacing at least that room, and the space after with it where
+    /// [`Device::held_after`] gives it.
     fn box_after(&self, props: &ParaProps, border: Length, spaced: bool) -> Length {
         let rule = props.line.unwrap_or(LineSpacing::Auto(LINE));
-        if matches!(rule, LineSpacing::Exact(_)) || matches!(rule, LineSpacing::Auto(n) if n < LINE)
-        {
-            border
+        if matches!(rule, LineSpacing::Exact(_)) {
+            return border;
+        }
+        let held = self.device.held_after(
+            props.space_after() + border,
+            rule,
+            spaced && self.grid_pitch.is_none(),
+            self.column.cell.is_some(),
+        );
+        if matches!(rule, LineSpacing::Auto(n) if n < LINE) {
+            held.max(border)
         } else {
-            self.device.held_after(
-                props.space_after() + border,
-                rule,
-                spaced && self.grid_pitch.is_none(),
-                self.column.cell.is_some(),
-            )
+            held
         }
     }
 
@@ -516,7 +539,7 @@ impl Layout<'_> {
             (excess, spaced, depth),
             (height, baseline, rest),
         );
-        let (single, multiple, text_bottom, after_ok) = self.line_box_tail(
+        let (single, multiple, text_bottom, after_ok, dots_baseline) = self.line_box_tail(
             line,
             rule,
             (ascent, descent, excess, drop, spaced),
@@ -528,7 +551,7 @@ impl Layout<'_> {
             height,
             text_height,
             baseline,
-            dots_baseline: self.lowered_picture_dots(line, rule, excess, baseline),
+            dots_baseline,
             text_bottom,
             single,
             from_bottom: self.bottom_kind(rule, (excess, text + drop), spaced),
@@ -1804,7 +1827,13 @@ impl Layout<'_> {
         rule: LineSpacing,
         (ascent, descent, excess, drop, spaced): (Length, Length, Length, Length, bool),
         (height, baseline, depth, last, smartart_tall): (Length, Length, Length, bool, bool),
-    ) -> (Option<(Length, Length)>, bool, Length, bool) {
+    ) -> (
+        Option<(Length, Length)>,
+        bool,
+        Length,
+        bool,
+        Option<WholeDots>,
+    ) {
         let text = ascent + descent;
         let single = (!spaced
             && excess <= Length::ZERO
@@ -1835,11 +1864,13 @@ impl Layout<'_> {
             baseline,
             (depth, Length::ZERO),
         ) + self.foot_border_room(last);
+        let dots = self.whole_dots_baseline(line, rule, (excess, spaced, depth), baseline);
+        // The box of a line beside a taller object that holds its spaces holds its space after.
         let hold_after = !smartart_tall
             && spaced
-            && excess <= Length::ZERO
+            && (excess <= Length::ZERO || matches!(dots, Some(WholeDots::Held(_))))
             && (drop <= Length::ZERO || !matches!(rule, LineSpacing::AtLeast(_)));
-        (single, multiple, text_bottom, hold_after)
+        (single, multiple, text_bottom, hold_after, dots)
     }
 
     /// The box of height `height` of a line of automatic spacing below single spacing off a
@@ -2073,6 +2104,50 @@ impl Layout<'_> {
             }
             _ => None,
         }
+    }
+
+    /// How the page puts the baseline whole dots below the top of the box
+    /// ([`LineBox::dots_baseline`]) of a line of the spacing `rule` whose exact baseline is
+    /// `baseline` below its top, beside an inline object taller than its text by `excess`, which
+    /// the paragraph's space after follows where `spaced` holds, and whose lowered objects reach
+    /// `depth` below the baseline: as a lowered picture's line ([`Self::lowered_picture_dots`])
+    /// or else as the line of a taller object that the rules of a single line's box do not
+    /// place ([`Self::tall_object_dots`]).
+    fn whole_dots_baseline(
+        &self,
+        line: &Line,
+        rule: LineSpacing,
+        (excess, spaced, depth): (Length, bool, Length),
+        baseline: Length,
+    ) -> Option<WholeDots> {
+        self.lowered_picture_dots(line, rule, excess, baseline)
+            .map(WholeDots::Offset)
+            .or_else(|| self.tall_object_dots(line, rule, (excess, spaced, depth), baseline))
+    }
+
+    /// How the page puts the baseline whole dots below the top of the box of a line of
+    /// automatic spacing whose height an inline object taller than its text sets (`excess`),
+    /// which the rules of a single line's box do not place ([`Self::tall_object_box`]): a line
+    /// that the paragraph's space after follows (`spaced`), or of automatic spacing above single
+    /// spacing, on a line that holds text, without a line grid or an object of a lowered run
+    /// (`depth`), outside SmartArt: from the line's exact `baseline` below its top, the object's
+    /// height, as the target's `TallObjectAscent` says ([`decisions::tall_object_ascent`]).
+    /// `None` for another line.
+    fn tall_object_dots(
+        &self,
+        line: &Line,
+        rule: LineSpacing,
+        (excess, spaced, depth): (Length, bool, Length),
+        baseline: Length,
+    ) -> Option<WholeDots> {
+        decisions::tall_object_ascent(&self.context.quirks, &self.device, baseline, || {
+            matches!(rule, LineSpacing::Auto(n) if n > LINE || (n == LINE && spaced))
+                && excess > Length::ZERO
+                && depth <= Length::ZERO
+                && self.grid_pitch.is_none()
+                && !self.smartart_text()
+                && holds_glyph_besides_white_space(line)
+        })
     }
 
     /// The baseline below the line's top in whole dots of a line of automatic spacing whose
@@ -2448,18 +2523,28 @@ fn boxed_baseline_and_form(
     }
 }
 
-/// The baseline and its form of a line whose tallest item is a lowered picture
-/// ([`LineBox::dots_baseline`]): its whole dots below the rounded top of its box and its rounded
-/// space `before`. `None` for another line.
+/// The baseline and its form of a line whose baseline lies whole dots below the top of its box
+/// ([`LineBox::dots_baseline`]), a line whose tallest item is a lowered picture or one beside a
+/// taller inline object that the rules of a single line's box do not place, with its space
+/// `before` above it: below the rounded top of its box, which holds that space, as
+/// [`WholeDots`] says. `None` for another line.
 fn dots_box_baseline(
     device: &Device,
     (top, before): (ExactPlace, Length),
     size: &LineBox,
     (ties, box_top): (Ties, BoxTop),
 ) -> Option<(Length, BaselineForm)> {
-    let offset = size.dots_baseline?;
-    // quirk: LoweredPictureAscent::WholeDots (src/quirks.rs)
-    let at = box_top_place(device, top - before, ties, box_top) + device.snap(before) + offset;
+    let offset = match size.dots_baseline? {
+        // quirk: LoweredPictureAscent::WholeDots (src/quirks.rs)
+        WholeDots::Offset(offset) => device.snap(before) + offset,
+        // quirk: TallObjectAscent::HeldSpaces (src/quirks.rs)
+        WholeDots::Held(ascent) => {
+            let height = before + size.height + size.after;
+            let descent = descent_part(device, (before + size.baseline, size.descent), height);
+            device.held_baseline(device.ascent_part(before, ascent), descent)
+        }
+    };
+    let at = box_top_place(device, top - before, ties, box_top) + offset;
     Some((at, BaselineForm::WholeDotsBelowTop))
 }
 
@@ -2485,8 +2570,9 @@ fn bottom_room_baseline(
 }
 
 /// The baseline and its form of a line below single spacing whose box holds its paragraph's
-/// border rooms, with the box's exact top `before` (with the top border's room) above the line's
-/// top `top`. With a bottom room (`size.after`), the baseline lies below the box's rounded top by
+/// border rooms or its space after, with the box's exact top `before` (with the top border's
+/// room) above the line's top `top`. With a bottom room (`size.after`, the bottom border's room
+/// and the space after that the box holds), the baseline lies below the box's rounded top by
 /// the larger of the rounded space above the line plus the rounded offset of the baseline, and
 /// the rounded box less the rounded bottom room and the rounded part of the line below the
 /// baseline. With a top room alone, the box's bottom lies at the higher of its exact bottom

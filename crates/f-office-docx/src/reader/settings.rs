@@ -43,9 +43,9 @@ use crate::quirks::{
     FourComponentInks, HeaderFieldResults, InlineVmlSize, InsertionRevision, LargeGapBorders,
     LinkedStyles, ListLevelReading, Markup, MoveMarks, NumberForms, OwnSeparatorSpacing,
     PageWithoutSection, ParagraphStyleReference, ParagraphsInText, PictureAspect,
-    PicturePageBorders, PictureTurns, Quirks, RepeatedNoteId, SavedDateWithoutPicture,
-    SmallPageSides, TemplateTheme, TocLinkStyle, UnderlineForms, VmlPictureRoom, VmlPreviewRoom,
-    VmlTextPath, ZeroFontSize,
+    PicturePageBorders, PictureTurns, Quirks, RepeatedNoteId, RunStyleReference,
+    SavedDateWithoutPicture, SmallPageSides, TemplateTheme, TocLinkStyle, UnderlineForms,
+    VmlPictureRoom, VmlPreviewRoom, VmlTextPath, ZeroFontSize,
 };
 use crate::reader::PartReader;
 use crate::styles::{Styles, TemplateStyles, Theme};
@@ -62,6 +62,7 @@ pub(crate) struct ReaderSettings {
     four_component_inks: FourComponentInks,
     linked_styles: LinkedStyles,
     paragraph_style_reference: ParagraphStyleReference,
+    run_style_reference: RunStyleReference,
     template_theme: TemplateTheme,
     number_formats: NumberFormats,
     vml_sizes: VmlSizes,
@@ -112,6 +113,7 @@ impl ReaderSettings {
             four_component_inks: quirks.four_component_inks,
             linked_styles: quirks.linked_styles,
             paragraph_style_reference: quirks.paragraph_style_reference,
+            run_style_reference: quirks.run_style_reference,
             template_theme: quirks.template_theme,
             number_formats: NumberFormats::of(quirks),
             vml_sizes: VmlSizes::of(quirks),
@@ -691,6 +693,17 @@ impl ReaderSettings {
             ParagraphStyleReference::AnyStyle => {}
             // quirk: ParagraphStyleReference::ParagraphStyle (src/quirks.rs)
             ParagraphStyleReference::ParagraphStyle => styles.refer_only_paragraph_styles(),
+        }
+    }
+
+    /// Sets what a run or a paragraph mark of `styles` takes from a `w:rStyle` that names no
+    /// character style of the part: under `RunStyleReference::CharacterStyle`, nothing; under
+    /// `AnyStyle`, the run properties of the chain of the style that it names.
+    pub(crate) fn refer_runs(self, styles: &mut Styles) {
+        match self.run_style_reference {
+            RunStyleReference::AnyStyle => {}
+            // quirk: RunStyleReference::CharacterStyle (src/quirks.rs)
+            RunStyleReference::CharacterStyle => styles.refer_runs_only_to_character_styles(),
         }
     }
 

@@ -72,6 +72,7 @@ fn images_and_baselines(page: &Page) -> (Vec<&ImageItem>, Vec<i64>) {
             Painted::Rect(_)
             | Painted::Path(_)
             | Painted::Gradient(_)
+            | Painted::Tiling(_)
             | Painted::ClipStart(_)
             | Painted::ClipEnd => {}
         }

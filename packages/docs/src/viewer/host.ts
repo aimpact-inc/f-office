@@ -44,6 +44,9 @@ export type Engine = {
   progressiveDraft?: boolean;
   stagedOpen?: boolean;
   session: () => Session;
+  /** The bytes of a new blank document named `name`, from the engine's `new` tool; a module
+   * without the engine's tools has none. */
+  newDocx?: (name: string) => Promise<ArrayBuffer>;
 };
 
 /** Posts a message to the element, with the buffers or bitmaps that it hands over. */
@@ -73,6 +76,9 @@ type Dictionaries =
 const NOT_LOADED = "the WebAssembly module is not loaded";
 const NO_DICTIONARIES: Dictionaries = { state: "none" };
 const NOT_OPEN = "no document is open";
+
+/** Why a module without the engine's tools makes no new document. */
+const NO_NEW = "this module cannot make a new document";
 /** Body blocks processed per background layout slice (~5-10 ms on typical docs). */
 const LAYOUT_CHUNK_BLOCKS = 24;
 
@@ -169,6 +175,8 @@ export class Host {
       this.#update();
     } else if (message.kind === "close") {
       this.#close(reqId);
+    } else if (message.kind === "new") {
+      await this.#newDocument(message.name, reqId);
     } else if (message.kind === "markup-mode") {
       this.#markupMode = message.mode;
       if (!this.#session) {
@@ -209,6 +217,22 @@ export class Host {
         this.#update();
       }
     }
+  }
+
+  /** Makes a new blank document named `name` with the engine's `new` tool, and posts its bytes.
+   * The open document, if any, stays open. */
+  async #newDocument(name: string, reqId?: number): Promise<void> {
+    if (!this.#engine) {
+      throw new Error(NOT_LOADED);
+    }
+    if (!this.#engine.newDocx) {
+      throw new Error(NO_NEW);
+    }
+    const bytes = await this.#engine.newDocx(name);
+    this.#post(
+      { kind: "new", bytes, ...(reqId !== undefined ? { reqId } : {}) },
+      [bytes],
+    );
   }
 
   async #needs(

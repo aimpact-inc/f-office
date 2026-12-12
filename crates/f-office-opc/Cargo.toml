@@ -21,4 +21,4 @@ zip = { version = "9.3", default-features = false, features = ["deflate"] }
 # The deflate encoder and the CRC-32 of the parts that the package writer changes; the same
 # version and backend as the ZIP reader's deflate.
 flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
-f-office-xml = { version = "0.8.0", path = "../f-office-xml" }
+f-office-xml = { version = "0.9.0", path = "../f-office-xml" }

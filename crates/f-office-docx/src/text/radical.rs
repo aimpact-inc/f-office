@@ -10,9 +10,12 @@ use crate::props::RunProps;
 /// `MATH` table of its math font.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RadicalLengths {
-    /// The gap between the top of the element and the bar (`RadicalVerticalGap`), in a line of
-    /// text and in a display alike.
+    /// The gap between the top of the element and the bar: `RadicalDisplayStyleVerticalGap` at
+    /// the outermost level of a display, and `RadicalVerticalGap` elsewhere.
     pub gap: Length,
+    /// Whether the radical stands at the outermost level of a display, where the bar keeps at
+    /// least the gap over the top of the element.
+    pub display: bool,
     /// The thickness of the bar (`RadicalRuleThickness`).
     pub rule: Length,
     /// The room of the line above the bar: `RadicalExtraAscender`, and the `MathLeading` at the
@@ -46,16 +49,23 @@ pub struct RootSign {
 
 impl Shaper<'_> {
     /// The lengths of the parts of a radical whose marks have the properties `props`, at their
-    /// size; none for a font without the radical's constants of a `MATH` table.
-    pub fn radical_lengths(&mut self, props: &RunProps) -> Option<RadicalLengths> {
+    /// size, in display style when `display` says so; none for a font without the radical's
+    /// constants of a `MATH` table.
+    pub fn radical_lengths(&mut self, props: &RunProps, display: bool) -> Option<RadicalLengths> {
         let face = self.face(props, true)?;
         let f = self.faces().get(face).copied()?;
         let radical = self.fonts.math_radical(f.font)?;
         let em = i64::from(f.metrics.units_per_em.max(1));
         let at = |units: i32| f.scale(i64::from(units));
         let leading = self.math_leading(props, f.font, em)?;
+        let gap = if display {
+            radical.display_style_vertical_gap
+        } else {
+            radical.vertical_gap
+        };
         Some(RadicalLengths {
-            gap: at(radical.vertical_gap),
+            gap: at(gap),
+            display,
             rule: at(radical.rule_thickness),
             room_above: at(radical.extra_ascender) + leading,
             extra_ascender: at(radical.extra_ascender),
@@ -73,7 +83,10 @@ impl Shaper<'_> {
     /// its glyph in the font's `MATH` table whose height reaches that height with the gap and
     /// the bar's thickness, or else the tallest one, with the middle of its ink the bar's
     /// thickness above the middle of the element's height, in whole dots, and the room of its
-    /// ink with `room_above` over it. The element starts at the end of the variant's advance.
+    /// ink with `room_above` over it. At the outermost level of a display the sign rises
+    /// further where that place leaves less than the gap between the top of the element's
+    /// height and the bar: the top of its ink lies at least the gap and the bar's thickness
+    /// above that top. The element starts at the end of the variant's advance.
     /// Returns the sign's ink and its bar's top; none when the glyph's font has no vertical
     /// variants of it.
     pub fn root_sign(
@@ -99,7 +112,13 @@ impl Shaper<'_> {
         let at = |units: i64| (f.size * units).div_round(em);
         let middle = (low + top).div_round(2) + lengths.rule;
         let own_middle = (f.size * (i64::from(bottom) + i64::from(summit))).div_round(2 * em);
-        let rise = dot.snap(middle - own_middle);
+        let centered = middle - own_middle;
+        let rise = if lengths.display {
+            centered.max(top + lengths.gap + lengths.rule - at(i64::from(summit)))
+        } else {
+            centered
+        };
+        let rise = dot.snap(rise);
         let mut drawn = f;
         drawn.rise = rise;
         drawn.raised = rise;

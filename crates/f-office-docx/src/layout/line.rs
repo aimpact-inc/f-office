@@ -1233,7 +1233,8 @@ impl Layout<'_> {
         let has_kashida = props
             .kashidas
             .is_some_and(|k| k != crate::props::Kashidas::None);
-        let drawn = self.emit_aligned(line, origin, align, (place.width, has_kashida));
+        let display = props.internal.display_equation();
+        let drawn = self.emit_aligned(line, origin, align, (place.width, has_kashida, display));
         self.text_piece_length = None;
         self.centered_middle = None;
         drawn

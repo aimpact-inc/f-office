@@ -1993,6 +1993,7 @@ fn rects_600(list: &DisplayList) -> Vec<(i64, i64, i64, i64)> {
             Item::Glyphs(_)
             | Item::Path(_)
             | Item::Gradient(_)
+            | Item::Tiling(_)
             | Item::Image(_)
             | Item::Group(_) => None,
         })

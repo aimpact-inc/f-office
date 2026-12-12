@@ -450,6 +450,11 @@ impl FillAnchor {
         )
     }
 
+    /// A length, such as a radius, in the fill's own units.
+    pub(crate) fn length(self, length: Length) -> f32 {
+        self.number(length.points_f64())
+    }
+
     pub(crate) fn span(self, start: Length, length: Length) -> (f32, f32) {
         let from = start.points_f64();
         let to = from + length.points_f64();

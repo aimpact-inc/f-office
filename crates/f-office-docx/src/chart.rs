@@ -5,6 +5,7 @@
 //! frame.
 
 use f_office_drawingml::color::{DrawColor, SchemeSlot};
+use f_office_drawingml::effect::OuterShadow;
 use f_office_drawingml::gradient::LinearGradient;
 use f_office_drawingml::shape::{Geometry, ShapeLook};
 use f_office_units::scale::{HALF_POINTS_PER_POINT, PERCENT, QUARTER_TURN, TENTHS, THOUSANDTHS};
@@ -15,6 +16,7 @@ use f_office_xml::{Document, NodeId};
 
 use crate::body::{Block, DrawingMut, visit_drawings};
 use crate::floating::{Floating, body_insets};
+use crate::lengths::KernedSize;
 use crate::ns::{A, C, R};
 use crate::params::{
     CHART_DATA_LABEL_INSETS, CHART_EXPONENT_LIMIT, CHART_GAP_WIDTH, CHART_OVERLAP,
@@ -256,6 +258,9 @@ pub struct Columns {
     /// Optional explicit `<c:ser><c:spPr><a:ln>` outline for each bar/column series, in series
     /// order, drawn under `ChartStyleLook::StyleTwo`.
     pub series_outlines: Vec<Option<ShapeLook>>,
+    /// The outer shadows that each series and its points write ([`SeriesShadows`]), in series
+    /// order; empty for a chart whose series write none.
+    pub series_shadows: Vec<SeriesShadows>,
     /// Per-series resolved error bars (`<c:ser><c:errBars>`), in series order, drawn under
     /// `ChartStyleLook::StyleTwo`.
     pub series_error_bars: Vec<Option<ErrorBars>>,
@@ -2813,6 +2818,49 @@ pub(crate) struct TitleRun {
     pub(crate) kern: i64,
 }
 
+/// The outer shadows that a series' shapes cast (`a:outerShdw` of the effect list of its
+/// `c:spPr`, and of its points' `c:dPt/c:spPr`), when they are not skewed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SeriesShadows {
+    /// The series' own shadow.
+    pub series: Option<OuterShadow>,
+    /// The shadow of each point whose properties write an effect list, by the point's index:
+    /// its own, or `None` for a list without one.
+    pub points: Vec<(usize, Option<OuterShadow>)>,
+}
+
+impl SeriesShadows {
+    /// The shadows of a series whose own shadow is `series` and whose points set `points`, or
+    /// `None` when they cast none.
+    fn of(series: Option<OuterShadow>, points: &[pie::PointFill]) -> Option<Self> {
+        let points: Vec<(usize, Option<OuterShadow>)> = points
+            .iter()
+            .filter_map(pie::PointFill::own_shadow)
+            .collect();
+        (series.is_some() || points.iter().any(|(_, own)| own.is_some()))
+            .then_some(Self { series, points })
+    }
+
+    /// The shadow of the point `index`: its own where its properties write an effect list, else
+    /// the series'.
+    #[must_use]
+    pub fn of_point(&self, index: usize) -> Option<&OuterShadow> {
+        match self.points.iter().find(|(at, _)| *at == index) {
+            Some((_, own)) => own.as_ref(),
+            None => self.series.as_ref(),
+        }
+    }
+}
+
+/// The shadows `shadows` of each series of a chart, those of a series that casts none empty, or
+/// an empty list when none casts one.
+fn series_shadows(shadows: Vec<Option<SeriesShadows>>) -> Vec<SeriesShadows> {
+    if shadows.iter().all(Option::is_none) {
+        return Vec::new();
+    }
+    shadows.into_iter().map(Option::unwrap_or_default).collect()
+}
+
 /// A series of a column or line chart (`c:ser`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Series {
@@ -3555,9 +3603,8 @@ struct ChartText {
     complex_font: Option<FontRef>,
     /// Whether it is bold (`b` of its `a:defRPr`), when it says so.
     bold: Option<bool>,
-    /// The smallest kerned size of its `a:defRPr`, in half-points, as
-    /// [`PartReader::kerned_size`] reads it.
-    kern: Option<i64>,
+    /// The smallest kerned size of its `a:defRPr`, as [`PartReader::kerned_size`] reads it.
+    kern: Option<KernedSize>,
     /// Whether the part names its chart style in Word's form: `c14:style` in its
     /// `mc:AlternateContent`, whatever the number.
     styled: bool,
@@ -3598,8 +3645,9 @@ impl ChartText {
     /// The smallest kerned size of a title whose places write `own`, in half-points: its own,
     /// else the chart text's, else [`CHART_TITLE_KERN`] when neither writes one. 0 kerns no
     /// size.
-    fn title_kern(&self, own: Option<i64>) -> i64 {
-        own.or(self.kern).unwrap_or(CHART_TITLE_KERN)
+    fn title_kern(&self, own: Option<KernedSize>) -> i64 {
+        own.or(self.kern)
+            .map_or(CHART_TITLE_KERN, KernedSize::half_points)
     }
 
     /// The font of an element whose own text names `own`.
@@ -3867,9 +3915,8 @@ struct TitleProps {
     lang: Option<String>,
     /// The fill (`a:solidFill`).
     fill: Option<DrawColor>,
-    /// The smallest kerned size (`kern`), in half-points, as [`PartReader::kerned_size`] reads
-    /// it.
-    kern: Option<i64>,
+    /// The smallest kerned size (`kern`), as [`PartReader::kerned_size`] reads it.
+    kern: Option<KernedSize>,
 }
 
 impl TitleProps {
@@ -4529,6 +4576,9 @@ struct ChartSeries {
     point_fills: Vec<pie::PointFill>,
     /// Optional explicit `<c:spPr><a:ln>` outline for bar/column series.
     outline: Option<ShapeLook>,
+    /// The outer shadow of its properties (`a:outerShdw` of the effect list of its `c:spPr`),
+    /// when it is not skewed.
+    shadow: Option<OuterShadow>,
     /// Unresolved `<c:errBars>` children on this series.
     error_bars: Vec<error_bars::ErrorBarsMarkup>,
     /// Its name, as [`series_name`] reads it.
@@ -5548,6 +5598,9 @@ impl ChartSeries {
                     .is_some_and(|ln| doc.child(ln, A, "noFill").is_none())
             })
             .map(|props| ShapeLook::read_line(doc, Some(props), &mut Warnings::new()));
+        let shadow = doc.child(ser, C, "spPr").and_then(|props| {
+            f_office_drawingml::effect::effects(doc, props, &mut Warnings::new())
+        });
         Self {
             index,
             fill: Warned::new(fill, warnings),
@@ -5557,6 +5610,7 @@ impl ChartSeries {
             no_fill,
             point_fills: Vec::new(),
             outline,
+            shadow,
             error_bars: error_bars::ErrorBarsMarkup::read_all(reader, ser),
             name: series_name(doc, ser),
             values: cached_values(reader, ser, values),
@@ -6354,6 +6408,7 @@ impl Part {
                 plot_area_look: box_look_when(axis_lines, plot_area_look),
                 legend_box_look: box_look_when(axis_lines, legend.box_look),
                 series_outlines: resolved.series_outlines,
+                series_shadows: resolved.series_shadows,
                 series_error_bars: resolved.series_error_bars,
                 empty_date_slots: resolved.empty_date_slots,
             },
@@ -6367,6 +6422,7 @@ struct ResolvedSeries {
     series: Vec<Series>,
     other_labels: bool,
     series_outlines: Vec<Option<ShapeLook>>,
+    series_shadows: Vec<SeriesShadows>,
     series_error_bars: Vec<Option<ErrorBars>>,
     categories: usize,
     data_table: Option<Box<DataTable>>,
@@ -6407,6 +6463,12 @@ fn resolve_series_table(
     };
     let first_categories = first_categories(group, &drawn_series);
     let series_outlines = bar_series_outlines(group, &mut drawn_series, rules);
+    let series_shadows = series_shadows(
+        drawn_series
+            .iter()
+            .map(|s| SeriesShadows::of(s.shadow.clone(), &s.point_fills))
+            .collect(),
+    );
     let mut series_error_bars =
         error_bars::resolve_series_error_bars(group, &mut drawn_series, rules, warnings);
     let mut series = drawn_series_of(
@@ -6450,6 +6512,7 @@ fn resolve_series_table(
         series,
         other_labels,
         series_outlines,
+        series_shadows,
         series_error_bars,
         categories,
         data_table,
@@ -8707,6 +8770,7 @@ impl Columns {
             plot_area_look: None,
             legend_box_look: None,
             series_outlines: Vec::new(),
+            series_shadows: Vec::new(),
             series_error_bars: Vec::new(),
             empty_date_slots: Vec::new(),
         }

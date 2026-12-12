@@ -4,7 +4,7 @@ use f_office_fonts::{FontDb, FontId, OutlineError};
 use f_office_paint::testing::{CARLITO, carlito, encoded, image_item, page, pt, rect};
 use f_office_paint::{
     Clip, FillRule, Glyph, GlyphRun, Image, ImageFault, ImageFormat, ImageItem, Item, Join,
-    Orientation, Outline, Page, PathCommand, PathItem, Point, Rect, Rgb, Turn,
+    Orientation, Outline, Page, PathCommand, PathItem, Point, Rect, Rgb, TilingItem, Turn,
 };
 
 /// A page `width` by `height` with `items`, in a portrait section.
@@ -234,6 +234,85 @@ fn fills_a_path_with_the_color_of_its_gradient_at_each_pixels_centre() {
             }
             5..10 => [200, 200, 200, 255],
             _ => WHITE,
+        };
+        assert_eq!(pixel(&pixmap, x, y), expected, "pixel {x}, {y}");
+    }
+}
+
+/// A square path of 10 by 10 points filled with a radial gradient from black at the circle
+/// `start` to a gray of 200 at the circle `end`, each a centre in points and a radius, drawn at
+/// 72 dpi on a page of 10 by 10 pixels.
+fn radial_square(start: ((i32, i32), i32), end: ((i32, i32), i32)) -> Pixmap {
+    use f_office_paint::{GradientItem, GradientStop};
+    let at = |(x, y): (i32, i32)| Point { x: pt(x), y: pt(y) };
+    let gray = |v| Rgb { r: v, g: v, b: v };
+    let outline = vec![
+        PathCommand::MoveTo(at((0, 0))),
+        PathCommand::LineTo(at((10, 0))),
+        PathCommand::LineTo(at((10, 10))),
+        PathCommand::LineTo(at((0, 10))),
+        PathCommand::Close,
+    ];
+    let stops = vec![
+        GradientStop::new(GradientStop::START, gray(0)),
+        GradientStop::new(GradientStop::END, gray(200)),
+    ];
+    let gradient = GradientItem::radial(
+        outline,
+        FillRule::NonZero,
+        (at(start.0), pt(start.1)),
+        (at(end.0), pt(end.1)),
+        stops,
+    );
+    render_page(
+        &page(10, 10, vec![Item::Gradient(gradient)]),
+        &FontDb::new(),
+        72,
+    )
+    .unwrap()
+}
+
+/// The gray of the gradient of [`radial_square`] at `fraction` of the way from its start to
+/// its end: its place in millionths, rounded, and the gray in proportion, rounded half up.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the place is clamped to the gradient's millionths"
+)]
+fn radial_gray(fraction: f64) -> [u8; 4] {
+    let place = (fraction * 1e6).round().clamp(0.0, 1e6) as i64;
+    let v = u8::try_from((place * 200 + 500_000) / 1_000_000).unwrap();
+    [v, v, v, 255]
+}
+
+#[test]
+fn fills_a_path_with_the_color_of_the_circle_through_each_pixels_centre() {
+    // Circles about the page's centre grow from a point to a radius of 5 pt: the place of a
+    // pixel is its centre's distance from the page's centre over 5, and the corners lie past
+    // the last circle and take its color.
+    let pixmap = radial_square(((5, 5), 0), ((5, 5), 5));
+    for (x, y) in (0..10).flat_map(|y| (0..10).map(move |x| (x, y))) {
+        let distance = (f64::from(x) + 0.5 - 5.0).hypot(f64::from(y) + 0.5 - 5.0);
+        assert_eq!(
+            pixel(&pixmap, x, y),
+            radial_gray(distance / 5.0),
+            "pixel {x}, {y}"
+        );
+    }
+}
+
+#[test]
+fn takes_the_last_circle_through_a_pixel_and_leaves_out_pixels_that_no_circle_passes() {
+    // Circles of 1 pt whose centres run from x 2 to x 8 at y 5 sweep the band from y 4 to y 6:
+    // a pixel in the band takes the last circle through its centre, before the start the first
+    // stop's color, and a pixel outside the band shows nothing.
+    let pixmap = radial_square(((2, 5), 1), ((8, 5), 1));
+    for (x, y) in (0..10).flat_map(|y| (0..10).map(move |x| (x, y))) {
+        let across = f64::from(y) + 0.5 - 5.0;
+        let expected = if across.abs() > 1.0 {
+            WHITE
+        } else {
+            let fraction = (f64::from(x) + 0.5 - 2.0 + (1.0 - across * across).sqrt()) / 6.0;
+            radial_gray(fraction)
         };
         assert_eq!(pixel(&pixmap, x, y), expected, "pixel {x}, {y}");
     }
@@ -1021,6 +1100,65 @@ fn keeps_the_first_row_and_column_of_an_image_at_its_top_left() {
         let gray = |x, y| pixel(&pixmap, x, y)[0];
         assert!(gray(10, 15) < 16, "{encoding:?}");
         assert!(gray(30, 15) > 240 && gray(10, 45) > 240, "{encoding:?}");
+    }
+}
+
+/// A tiling of a square from 0 to `extent` points, filled with copies of `image` of `step` by
+/// `step` from the corner `corner`, with no turn.
+fn tiling(extent: i32, image: Image, corner: Point, step: Length) -> Item {
+    Item::Tiling(TilingItem::new(
+        square(0, 0, extent, true),
+        FillRule::NonZero,
+        corner,
+        (step, step),
+        None,
+        image,
+    ))
+}
+
+#[test]
+fn fills_a_path_with_copies_of_a_picture_from_its_corner_in_every_direction() {
+    let fonts = FontDb::new();
+    // Black in the top left pixel of four; each copy covers 2 by 2 points from (1, 1).
+    let corner = image::RgbaImage::from_fn(2, 2, |x, y| {
+        let gray = if x == 0 && y == 0 { 0 } else { 255 };
+        image::Rgba([gray, gray, gray, 255])
+    });
+    let image = encoded(corner, image::ImageFormat::Png).unwrap();
+    let items = vec![tiling(8, image, at(1, 1), pt(2))];
+    let pixmap = render_page(&page(10, 10, items), &fonts, 72).unwrap();
+    for (x, y) in (0..10).flat_map(|y| (0..10).map(move |x| (x, y))) {
+        let gray = pixel(&pixmap, x, y)[0];
+        // The copies repeat above and left of the corner as well, and stop at the path.
+        if x < 8 && y < 8 && x % 2 == 1 && y % 2 == 1 {
+            assert!(gray < 16, "pixel {x}, {y}: {gray}");
+        } else {
+            assert!(gray > 240, "pixel {x}, {y}: {gray}");
+        }
+    }
+}
+
+#[test]
+fn copies_of_a_picture_meet_without_a_seam() {
+    let fonts = FontDb::new();
+    // Copies of 1.5 points from (0.25, 0.25): drawn one by one, each copy would smooth its own
+    // edges, and the page would show through where two copies meet.
+    let black = encoded(filled(2, 2, [0, 0, 0]), image::ImageFormat::Png).unwrap();
+    let quarter = Length::from_units(Length::UNITS_PER_POINT / 4);
+    let corner = Point {
+        x: quarter,
+        y: quarter,
+    };
+    let size = Length::from_units(Length::UNITS_PER_POINT * 3 / 2);
+    let items = vec![tiling(10, black, corner, size)];
+    let pixmap = render_page(&page(12, 12, items), &fonts, 72).unwrap();
+    for (x, y) in (0..12).flat_map(|y| (0..12).map(move |x| (x, y))) {
+        let expected = if x < 10 && y < 10 {
+            [0, 0, 0, 255]
+        } else {
+            WHITE
+        };
+        assert_eq!(pixel(&pixmap, x, y), expected, "pixel {x}, {y}");
     }
 }
 

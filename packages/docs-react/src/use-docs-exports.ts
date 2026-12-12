@@ -2,6 +2,10 @@ import { useCallback, useRef, type RefObject } from "react";
 import type { FOfficeDocsElement } from "@f-office/docs";
 import type { Kept } from "./keep.js";
 
+/** The media type of a Word document. */
+export const DOCX_TYPE =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
 export type ExportFormat = "docx" | "pdf" | "text" | "markdown";
 
 function downloadBlob(blob: Blob, name: string): void {
@@ -37,12 +41,7 @@ export function useDocsExports({
         return;
       }
       if (format === "docx") {
-        downloadBlob(
-          new Blob([file.bytes], {
-            type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-          }),
-          file.name,
-        );
+        downloadBlob(new Blob([file.bytes], { type: DOCX_TYPE }), file.name);
         return;
       }
       const element = elementRef.current;

@@ -934,6 +934,7 @@ fn emit_radical(
 ) {
     runs.push(control.mark(Content::Radical(RadicalMark::Start {
         degree: r.has_degree,
+        display: control.script.style() == MathStyle::Display,
     })));
     state.wants_fraction_space = false;
     state.after_grown_end = GrownEnd::None;

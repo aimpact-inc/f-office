@@ -94,7 +94,7 @@ callback.
 
 ### Rust library
 
-Add `f-office = "0.8"` to `Cargo.toml` and pass font files (or open fonts from
+Add `f-office = "0.9"` to `Cargo.toml` and pass font files (or open fonts from
 Compatifont) into `f_office::FontDatabase`.
 
 ## Working with DOCX files (verification loop)

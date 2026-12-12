@@ -17,7 +17,7 @@ pub use border::{
     PieceStyle, Relief,
 };
 pub(crate) use border::{
-    BORDER_NAMES, read_border, read_border_as, read_line_style, read_table_border,
+    BORDER_NAMES, dash_of, read_border, read_border_as, read_line_style, read_table_border,
 };
 pub(crate) use color::{
     CellShading, Highlight, parse_color, read_cell_shading, read_page_color, read_shading,

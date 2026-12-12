@@ -630,6 +630,117 @@ pub enum FormatCharacterObjects {
 }
 quirk!(FormatCharacterObjects: Joins, StartsObject);
 
+/// Whether the PDF writer starts a text object inside a run of an equation where the kind of its
+/// characters changes (`grid::EquationKind`, `grid::TextObjects`): the mathematical alphanumeric
+/// symbols, Latin letters, Greek letters and the letters of other scripts, with digits,
+/// ordinary signs, such as the percent and infinity signs, and the letters of the letterlike
+/// symbols, such as the script l, that keep the kind of the object before them, and each
+/// character that is not ordinary, such as an operator, and the partial differential an object
+/// of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EquationObjects {
+    /// The writer keeps a run of an equation in one text object, as a run of other text. This
+    /// keeps F-Office's existing objects rather than asserting a behavior of the targets that
+    /// choose it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Joins,
+    /// The writer starts a text object at a glyph of a math run (`m:r` outside normal text)
+    /// that is a letter of another kind than the letters of the object before it, where a digit,
+    /// a sign or a letter of the letterlike symbols leaves the object's kind as it was, between a
+    /// character of the mathematical alphanumeric symbols and any other character, and at each
+    /// character that is not ordinary and the glyph after it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    ByKind,
+}
+quirk!(EquationObjects: Joins, ByKind);
+
+/// How the bar of a radical or of a bar structure takes whole dots of its thickness, a rule
+/// thickness of the math font (`grid::LineRounding`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MathBarDots {
+    /// To the nearest dot, a half up, as a line of the text layout. This keeps F-Office's
+    /// earlier rounding rather than asserting a behavior of the targets that choose it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Nearest,
+    /// To the nearest 1/64 of a dot and then to the nearest dot, each a half up, as a font
+    /// scaler keeps a scaled value in fixed point with `params::MATH_BAR_FRACTION_BITS` bits of
+    /// fraction: a thickness 0.4922 dots or more past a whole dot takes the dot above.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    SixtyFourths,
+}
+quirk!(MathBarDots: Nearest, SixtyFourths);
+
+/// Where the device puts the first glyph of an equation's math text after one or more spaces of
+/// the equation, such as the spaces around an operator (`grid::EdgeSteps`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EquationSpaceStarts {
+    /// The glyph steps from the glyph before, as a glyph after spaces in other text does. This
+    /// keeps F-Office's existing places rather than asserting a behavior of the targets that
+    /// choose it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Stepped,
+    /// The steps start again at the glyph, as at the first glyph of a line: it goes to the dot
+    /// nearest to its exact place, and the glyphs after it count their exact places from it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Restarted,
+}
+quirk!(EquationSpaceStarts: Stepped, Restarted);
+
+/// Where a centered or a right-aligned line of a paragraph that holds display equations alone
+/// (`m:oMathPara`) starts (`layout::line`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayStarts {
+    /// As a centered or a right-aligned line of text, by the quirk `AlignedEnds`. This keeps
+    /// F-Office's existing places rather than asserting a behavior of the targets that choose
+    /// it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    AsText,
+    /// At its exact place: its start at its indent plus the free space of its exact width, or
+    /// half of it, without whole dots. Its first glyph goes to the dot nearest to that place, as
+    /// the first glyph of a line does, and the exact places of its glyphs count from it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Exact,
+}
+quirk!(DisplayStarts: AsText, Exact);
+
+/// Whether the last glyph of an equation that ends its paragraph takes its italic correction from
+/// the `MATH` table of its font into its advance, as the last glyph of an equation does before
+/// the text after it (`layout::measure`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EquationEndItalic {
+    /// Only when a glyph follows it: the last glyph of an equation that ends its paragraph keeps
+    /// its advance. This keeps F-Office's existing places rather than asserting a behavior of
+    /// the targets that choose it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Followed,
+    /// Always: the last glyph of an equation that ends its paragraph, such as the last glyph of
+    /// a display, adds its italic correction to its advance, so that the width of the
+    /// paragraph's last line holds it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Always,
+}
+quirk!(EquationEndItalic: Followed, Always);
+
 /// The order in which the PDF writer counts the glyphs and leading spaces of right-to-left
 /// text when starting text objects (`grid::TextObjects`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1973,6 +2084,28 @@ pub enum PageBorderGaps {
     White,
 }
 quirk!(PageBorderGaps: Empty, White);
+
+/// How Word draws a page border's side of the dash styles `dotted`, `dashed`, `dotDash` and
+/// `dotDotDash`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageBorderDashes {
+    /// Each side is drawn solid, as a side of the style `single`.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    DrawsSolid,
+    /// Each side is drawn in pieces. Each corner with such a side joins with the top or the
+    /// bottom side over, and the sides down run between the bands of the top and the bottom.
+    /// The top and the bottom side is cut at the inner edge of the side that it meets at its
+    /// right end, and at that of the side at its left end only where that side has the same
+    /// dashes and draws like it; each piece is drawn as its dashes in widths of the line as
+    /// drawn, from a dash at the piece's left or top end, the last dash cut at the piece's end.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    CornerPieces,
+}
+quirk!(PageBorderDashes: DrawsSolid, CornerPieces);
 
 /// How Word draws a paragraph border's lines of the dash styles `dotted`, `dashed`, `dotDash`
 /// and `dotDotDash`.
@@ -3791,6 +3924,26 @@ pub enum ParagraphStyleReference {
     ParagraphStyle,
 }
 quirk!(ParagraphStyleReference: AnyStyle, ParagraphStyle);
+
+/// Which properties a run, or a paragraph mark, takes from a `w:rStyle` that names a style ID
+/// that is not a character style of the styles part: a paragraph, table or numbering style, or
+/// an ID that the part does not define.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunStyleReference {
+    /// The run takes the run properties of the chain of the style that the ID names, whatever
+    /// its kind; an ID that the part does not define adds nothing. This keeps F-Office's reading
+    /// rather than asserting a behavior of the targets that choose it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    AnyStyle,
+    /// The run takes nothing from the reference, as a run without `w:rStyle` does.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    CharacterStyle,
+}
+quirk!(RunStyleReference: AnyStyle, CharacterStyle);
 
 /// The size at which an inline VML shape without a picture, a line or a horizontal rule, with or
 /// without an anchor lock, is drawn, and the room that it takes on its line, across and down,
@@ -6288,6 +6441,31 @@ pub enum ShapeShadows {
 }
 quirk!(ShapeShadows: Unknown, Picture);
 
+/// The **outer shadows of a chart's shapes**: whether the outer shadows (`a:outerShdw`) that a
+/// chart's series give their columns and bars, and its points give their slices, are drawn, and
+/// how.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChartShadows {
+    /// Not known: the shadows are left out.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    Unknown,
+    /// Each shape that the chart draws as one path casts one shadow: all the columns or bars of
+    /// a series, or one slice. All shadows of a chart group come before all its shapes, inside
+    /// the plot area's clip of the lines for columns and bars and inside the chart's frame for
+    /// slices. A shadow with a blur or an alpha below 100% is one picture by the rule of a
+    /// shape's shadow, of the outline's exact bounds scaled about its alignment point, each
+    /// rounded edge held one step inside the clip, and drawn with its right and bottom edges
+    /// half a pixel in; an opaque one without a blur is the paths moved.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    Picture,
+}
+quirk!(ChartShadows: Unknown, Picture);
+
 /// The **outer shadows of pictures**: whether a picture's own outer shadow (`a:outerShdw` of
 /// `pic:spPr`) of the picture's size and not skewed is drawn, and how.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -7243,6 +7421,30 @@ pub enum AtLeastSpaceAfter {
 }
 quirk!(AtLeastSpaceAfter: Outside, Held);
 
+/// Where the space after that follows a line of automatic spacing below single spacing lies
+/// for the rounding of the line's baseline (`layout::line::height`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LowSpaceAfter {
+    /// Outside the line's box, which places its baseline as without it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    Outside,
+    /// In the line's box, as on a line of automatic spacing at or above single spacing: the box
+    /// of the last line of a paragraph holds the paragraph's space after that follows it, under
+    /// the same conditions, and it holds the room of a bottom border as before. The box's top
+    /// rounds, and the baseline lies below it the larger of the rounded offset of the baseline
+    /// below the line's top and the box's rounded length less the rounded space after and the
+    /// rounded part of the line below the baseline, whatever part of a dot the line's height
+    /// lies past a whole dot.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    Held,
+}
+quirk!(LowSpaceAfter: Outside, Held);
+
 /// Where the pieces of a line go whose paragraph's text alignment is `center`
 /// (`w:textAlignment`, ECMA-376 Part 1, 17.3.1.39), in `layout::line::centered`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -8092,6 +8294,26 @@ pub enum NoteReferenceBreak {
 }
 quirk!(NoteReferenceBreak: After, AsText);
 
+/// Whether a line may break at a plain space right before or right after a non-breaking hyphen
+/// (`w:noBreakHyphen`), in a paragraph where joined space runs keep their words together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NonBreakingHyphenSpaces {
+    /// A line may break at the spaces beside the hyphen, as at other plain spaces. This is
+    /// F-Office's layout before the rule of the other variant.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Break,
+    /// The hyphen joins the plain spaces beside it as a no-break space does: a space run right
+    /// before or right after it is a joined space run, and the words on its two sides stay on
+    /// one line. U+2011 in the text of a run does not join its spaces.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    Join,
+}
+quirk!(NonBreakingHyphenSpaces: Break, Join);
+
 /// What a page or column break (`w:br` of the type `page` or `column`) does in the text of a
 /// table cell, where no page or column starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8175,6 +8397,37 @@ pub enum TallObjectBaseline {
 }
 quirk!(TallObjectBaseline: Rounded, SingleBox);
 
+/// How far below the rounded top of its box the page puts the text of a line of automatic
+/// spacing, without a line grid, whose height an inline object taller than the line's single
+/// line of text sets, which the rules of a single line's box do not place
+/// (`TallObjectBaseline`): a line that the paragraph's space after follows, or a line of
+/// automatic spacing above single spacing. The object is of a run that is not lowered, beside
+/// text on its line, and stands on the line's exact baseline either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TallObjectAscent {
+    /// The line's exact baseline, its exact top plus the object's height, rounded once to a
+    /// device dot, or the object's height below the rounded top where it is whole dots. This
+    /// keeps F-Office's layout before the rules of the other variants.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Rounded,
+    /// The line's box holds its spaces as the box of a line of text does under the target's
+    /// `MultipleBaseline`, with the object's height as its ascent: below the rounded top of the
+    /// box, which holds the space before, the larger of the ascent part, the rounded space
+    /// before plus the object's height taken in the nearest whole 1/4096 pt, a half up, then
+    /// rounded to the nearest whole dot, a half dot up, and the descent part, the box's rounded
+    /// height, which holds the space before, the object, the text's descent, the part of the
+    /// spacing above single spacing and the space after that follows the line, less the
+    /// rounded part below the descent and the rounded descent; under
+    /// `MultipleBaseline::DescentAboveExtraOneDot`, at most one dot below the ascent part.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    HeldSpaces,
+}
+quirk!(TallObjectAscent: Rounded, HeldSpaces);
+
 /// The font that a missing font whose font table entry names an East Asian character set gives
 /// way to, for its Latin and its East Asian text, by the entry's font class (`w:family`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8196,9 +8449,9 @@ pub enum CharsetClassFaces {
 }
 quirk!(CharsetClassFaces: OneFace, RomanSerif);
 
-/// Which parts of a missing font's font table entry give it an East Asian set, whose font then
-/// draws its Latin and its East Asian text, and what the East Asian text of a missing font
-/// without a set takes.
+/// Which parts of a missing font's font table entry, and whether its name, give it an East Asian
+/// set, whose font then draws its Latin and its East Asian text, and what the East Asian text of
+/// a missing font without a set takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MissingFontSets {
     /// Only the entry's character set (`w:charset`) names a set; the East Asian text of a
@@ -8211,16 +8464,19 @@ pub enum MissingFontSets {
     /// its own for, the first code page of the entry's font signature of Shift JIS, Wansung,
     /// Big5 and GB 2312, in that order, or else its Unicode range of Bopomofo, which names Big5;
     /// the class `roman` takes the serif font of the set as with the character set, and
-    /// `MingLiU` for Big5 of the range. The East Asian text of a missing font without a set, with
-    /// or without an entry, takes the faces of East Asian text in a Latin font: the target's
-    /// substitute or the Latin fallback, which have no East Asian glyphs, and the fonts that Word
-    /// tries for missing glyphs.
+    /// `MingLiU` for Big5 of the range. A name without an entry, for which the target has no
+    /// substitute of its own, gives what Word knows of it: some names of Chinese fonts give the
+    /// set and the class of their font, or stand for a font of the machine, and any other name
+    /// with a character of the East Asian font gives Shift JIS. The East Asian text of a missing
+    /// font without a set, with or without an entry, takes the faces of East Asian text in a
+    /// Latin font: the target's substitute or the Latin fallback, which have no East Asian
+    /// glyphs, and the fonts that Word tries for missing glyphs.
     ///
     /// - class: undocumented
     /// - status: measured
-    CharsetOrSignature,
+    CharsetSignatureOrName,
 }
-quirk!(MissingFontSets: Charset, CharsetOrSignature);
+quirk!(MissingFontSets: Charset, CharsetSignatureOrName);
 
 /// What a run's text element (`w:t`) does with the elements that it holds, which some
 /// generators write between pieces of its text.
@@ -8845,6 +9101,16 @@ pub struct Quirks {
     pub(crate) font_side_change: FontSideChange,
     /// See [`FormatCharacterObjects`].
     pub(crate) format_character_objects: FormatCharacterObjects,
+    /// See [`EquationObjects`].
+    pub(crate) equation_objects: EquationObjects,
+    /// See [`MathBarDots`].
+    pub(crate) math_bar_dots: MathBarDots,
+    /// See [`EquationSpaceStarts`].
+    pub(crate) equation_space_starts: EquationSpaceStarts,
+    /// See [`DisplayStarts`].
+    pub(crate) display_starts: DisplayStarts,
+    /// See [`EquationEndItalic`].
+    pub(crate) equation_end_italic: EquationEndItalic,
     /// See [`RightToLeftObjectCount`].
     pub(crate) right_to_left_object_count: RightToLeftObjectCount,
     /// See [`HyperlinkObjects`].
@@ -8883,6 +9149,8 @@ pub struct Quirks {
     pub(crate) linked_styles: LinkedStyles,
     /// See [`ParagraphStyleReference`].
     pub(crate) paragraph_style_reference: ParagraphStyleReference,
+    /// See [`RunStyleReference`].
+    pub(crate) run_style_reference: RunStyleReference,
     /// See [`InlineVmlSize`].
     pub(crate) inline_vml_size: InlineVmlSize,
     /// See [`VmlPictureRoom`].
@@ -9025,6 +9293,8 @@ pub struct Quirks {
     pub(crate) cell_space_after: CellSpaceAfter,
     /// See [`AtLeastSpaceAfter`].
     pub(crate) at_least_space_after: AtLeastSpaceAfter,
+    /// See [`LowSpaceAfter`].
+    pub(crate) low_space_after: LowSpaceAfter,
     /// See [`CenteredLine`].
     pub(crate) centered_line: CenteredLine,
     /// See [`CenteredMultiple`].
@@ -9131,6 +9401,8 @@ pub struct Quirks {
     pub(crate) chart_columns_3d: ChartColumns3D,
     /// See [`ShapeShadows`].
     pub(crate) shape_shadows: ShapeShadows,
+    /// See [`ChartShadows`].
+    pub(crate) chart_shadows: ChartShadows,
     /// See [`PictureShadows`].
     pub(crate) picture_shadows: PictureShadows,
     /// See [`PictureAspect`].
@@ -9191,6 +9463,8 @@ pub struct Quirks {
     pub(crate) aligned_tab_overrun: AlignedTabOverrun,
     /// See [`NoteReferenceBreak`].
     pub(crate) note_reference_break: NoteReferenceBreak,
+    /// See [`NonBreakingHyphenSpaces`].
+    pub(crate) non_breaking_hyphen_spaces: NonBreakingHyphenSpaces,
     /// See [`CellBreak`].
     pub(crate) cell_break: CellBreak,
     /// See [`HeaderFooterBreak`].
@@ -9199,6 +9473,8 @@ pub struct Quirks {
     pub(crate) inline_shape_baseline: InlineShapeBaseline,
     /// See [`TallObjectBaseline`].
     pub(crate) tall_object_baseline: TallObjectBaseline,
+    /// See [`TallObjectAscent`].
+    pub(crate) tall_object_ascent: TallObjectAscent,
     /// See [`CharsetClassFaces`].
     pub(crate) charset_class_faces: CharsetClassFaces,
     /// See [`MissingFontSets`].
@@ -9253,6 +9529,8 @@ pub struct Quirks {
     pub(crate) page_border_corners: PageBorderCorners,
     /// See [`PageBorderGaps`].
     pub(crate) page_border_gaps: PageBorderGaps,
+    /// See [`PageBorderDashes`].
+    pub(crate) page_border_dashes: PageBorderDashes,
     /// See [`ParagraphBorderDashes`].
     pub(crate) paragraph_border_dashes: ParagraphBorderDashes,
     /// See [`ParagraphPartFrames`].
@@ -9283,8 +9561,9 @@ pub struct Quirks {
     pub(crate) highlight_colors: HighlightColors,
 }
 
-/// The names of all quirks, as profiles name them.
-pub const NAMES: [&str; 362] = [
+/// The names of all quirks, as profiles name them. The list keeps no count of its own, so that
+/// two changes that each add a quirk change no common line.
+pub const NAMES: &[&str] = &[
     Markup::NAME,
     GridAdvances::NAME,
     PictureImage::NAME,
@@ -9431,6 +9710,11 @@ pub const NAMES: [&str; 362] = [
     NoBreakSpaceShare::NAME,
     FontSideChange::NAME,
     FormatCharacterObjects::NAME,
+    EquationObjects::NAME,
+    MathBarDots::NAME,
+    EquationSpaceStarts::NAME,
+    DisplayStarts::NAME,
+    EquationEndItalic::NAME,
     RightToLeftObjectCount::NAME,
     HyperlinkObjects::NAME,
     FieldBuffer::NAME,
@@ -9448,6 +9732,7 @@ pub const NAMES: [&str; 362] = [
     TemplateTheme::NAME,
     LinkedStyles::NAME,
     ParagraphStyleReference::NAME,
+    RunStyleReference::NAME,
     InlineVmlSize::NAME,
     VmlPictureRoom::NAME,
     WmfForm::NAME,
@@ -9519,6 +9804,7 @@ pub const NAMES: [&str; 362] = [
     FillAtLines::NAME,
     CellSpaceAfter::NAME,
     AtLeastSpaceAfter::NAME,
+    LowSpaceAfter::NAME,
     CenteredLine::NAME,
     CenteredMultiple::NAME,
     SoftBreakLine::NAME,
@@ -9569,6 +9855,7 @@ pub const NAMES: [&str; 362] = [
     ChartPies3D::NAME,
     ChartColumns3D::NAME,
     ShapeShadows::NAME,
+    ChartShadows::NAME,
     PictureShadows::NAME,
     PictureAspect::NAME,
     TextShadows::NAME,
@@ -9599,10 +9886,12 @@ pub const NAMES: [&str; 362] = [
     ChartLineClip::NAME,
     AlignedTabOverrun::NAME,
     NoteReferenceBreak::NAME,
+    NonBreakingHyphenSpaces::NAME,
     CellBreak::NAME,
     HeaderFooterBreak::NAME,
     InlineShapeBaseline::NAME,
     TallObjectBaseline::NAME,
+    TallObjectAscent::NAME,
     CharsetClassFaces::NAME,
     MissingFontSets::NAME,
     ElementsInText::NAME,
@@ -9633,6 +9922,7 @@ pub const NAMES: [&str; 362] = [
     NumberForms::NAME,
     PageBorderCorners::NAME,
     PageBorderGaps::NAME,
+    PageBorderDashes::NAME,
     ParagraphBorderDashes::NAME,
     ParagraphPartFrames::NAME,
     AuthorColors::NAME,
@@ -9838,6 +10128,11 @@ impl Quirks {
             no_break_space_share: one(variant)?,
             font_side_change: one(variant)?,
             format_character_objects: one(variant)?,
+            equation_objects: one(variant)?,
+            math_bar_dots: one(variant)?,
+            equation_space_starts: one(variant)?,
+            display_starts: one(variant)?,
+            equation_end_italic: one(variant)?,
             right_to_left_object_count: one(variant)?,
             hyperlink_objects: one(variant)?,
             field_buffer: one(variant)?,
@@ -9855,6 +10150,7 @@ impl Quirks {
             template_theme: one(variant)?,
             linked_styles: one(variant)?,
             paragraph_style_reference: one(variant)?,
+            run_style_reference: one(variant)?,
             inline_vml_size: one(variant)?,
             vml_picture_room: one(variant)?,
             wmf_form: one(variant)?,
@@ -9926,6 +10222,7 @@ impl Quirks {
             fill_at_lines: one(variant)?,
             cell_space_after: one(variant)?,
             at_least_space_after: one(variant)?,
+            low_space_after: one(variant)?,
             centered_line: one(variant)?,
             centered_multiple: one(variant)?,
             soft_break_line: one(variant)?,
@@ -9976,6 +10273,7 @@ impl Quirks {
             chart_pies_3d: one(variant)?,
             chart_columns_3d: one(variant)?,
             shape_shadows: one(variant)?,
+            chart_shadows: one(variant)?,
             picture_shadows: one(variant)?,
             picture_aspect: one(variant)?,
             text_shadows: one(variant)?,
@@ -10006,10 +10304,12 @@ impl Quirks {
             chart_line_clip: one(variant)?,
             aligned_tab_overrun: one(variant)?,
             note_reference_break: one(variant)?,
+            non_breaking_hyphen_spaces: one(variant)?,
             cell_break: one(variant)?,
             header_footer_break: one(variant)?,
             inline_shape_baseline: one(variant)?,
             tall_object_baseline: one(variant)?,
+            tall_object_ascent: one(variant)?,
             charset_class_faces: one(variant)?,
             missing_font_sets: one(variant)?,
             elements_in_text: one(variant)?,
@@ -10040,6 +10340,7 @@ impl Quirks {
             number_forms: one(variant)?,
             page_border_corners: one(variant)?,
             page_border_gaps: one(variant)?,
+            page_border_dashes: one(variant)?,
             paragraph_border_dashes: one(variant)?,
             paragraph_part_frames: one(variant)?,
             author_colors: one(variant)?,
@@ -10213,6 +10514,11 @@ impl Quirks {
             chosen(self.no_break_space_share),
             chosen(self.font_side_change),
             chosen(self.format_character_objects),
+            chosen(self.equation_objects),
+            chosen(self.math_bar_dots),
+            chosen(self.equation_space_starts),
+            chosen(self.display_starts),
+            chosen(self.equation_end_italic),
             chosen(self.right_to_left_object_count),
             chosen(self.hyperlink_objects),
             chosen(self.field_buffer),
@@ -10230,6 +10536,7 @@ impl Quirks {
             chosen(self.template_theme),
             chosen(self.linked_styles),
             chosen(self.paragraph_style_reference),
+            chosen(self.run_style_reference),
             chosen(self.inline_vml_size),
             chosen(self.vml_picture_room),
             chosen(self.wmf_form),
@@ -10301,6 +10608,7 @@ impl Quirks {
             chosen(self.fill_at_lines),
             chosen(self.cell_space_after),
             chosen(self.at_least_space_after),
+            chosen(self.low_space_after),
             chosen(self.centered_line),
             chosen(self.centered_multiple),
             chosen(self.soft_break_line),
@@ -10351,6 +10659,7 @@ impl Quirks {
             chosen(self.chart_pies_3d),
             chosen(self.chart_columns_3d),
             chosen(self.shape_shadows),
+            chosen(self.chart_shadows),
             chosen(self.picture_shadows),
             chosen(self.picture_aspect),
             chosen(self.text_shadows),
@@ -10381,10 +10690,12 @@ impl Quirks {
             chosen(self.chart_line_clip),
             chosen(self.aligned_tab_overrun),
             chosen(self.note_reference_break),
+            chosen(self.non_breaking_hyphen_spaces),
             chosen(self.cell_break),
             chosen(self.header_footer_break),
             chosen(self.inline_shape_baseline),
             chosen(self.tall_object_baseline),
+            chosen(self.tall_object_ascent),
             chosen(self.charset_class_faces),
             chosen(self.missing_font_sets),
             chosen(self.elements_in_text),
@@ -10415,6 +10726,7 @@ impl Quirks {
             chosen(self.number_forms),
             chosen(self.page_border_corners),
             chosen(self.page_border_gaps),
+            chosen(self.page_border_dashes),
             chosen(self.paragraph_border_dashes),
             chosen(self.paragraph_part_frames),
             chosen(self.author_colors),

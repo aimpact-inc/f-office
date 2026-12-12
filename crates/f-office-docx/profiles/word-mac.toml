@@ -341,6 +341,10 @@ value = "Crossed"
 [quirks.PageBorderGaps]
 value = "Empty"
 
+# A page border's sides of a dash style are drawn solid, F-Office's drawing before the rule.
+[quirks.PageBorderDashes]
+value = "DrawsSolid"
+
 # The lines of a paragraph border of a dash style are drawn solid, F-Office's drawing before the
 # rule.
 [quirks.ParagraphBorderDashes]
@@ -660,6 +664,29 @@ value = "Joins"
 [quirks.FormatCharacterObjects]
 value = "Joins"
 
+# The PDF writer keeps a run of an equation in one text object, as a run of other text.
+[quirks.EquationObjects]
+value = "Joins"
+
+# The bar of a radical or of a bar structure takes the nearest dot of its thickness, as a line
+# of the text layout.
+[quirks.MathBarDots]
+value = "Nearest"
+
+# The first glyph of an equation's math text after spaces of the equation steps from the glyph
+# before, as a glyph after spaces in other text does.
+[quirks.EquationSpaceStarts]
+value = "Stepped"
+
+# A line of a paragraph of display equations alone starts as a centered or a right-aligned line
+# of text does.
+[quirks.DisplayStarts]
+value = "AsText"
+
+# The last glyph of an equation that ends its paragraph keeps its advance.
+[quirks.EquationEndItalic]
+value = "Followed"
+
 # The PDF writer counts the glyphs of a text object of right-to-left text from the line's left
 # end, as those of left-to-right text.
 [quirks.RightToLeftObjectCount]
@@ -768,6 +795,11 @@ value = "Template"
 # A paragraph whose `w:pStyle` names a style of another kind, or an ID that the styles part does
 # not define, takes the chain of that ID: the named style, or only the document defaults.
 [quirks.ParagraphStyleReference]
+value = "AnyStyle"
+
+# A run or a paragraph mark whose `w:rStyle` names a style of another kind takes the run
+# properties of that style's chain; an ID that the styles part does not define adds nothing.
+[quirks.RunStyleReference]
 value = "AnyStyle"
 
 # An inline VML shape without a picture, a line or a horizontal rule, with or without an anchor
@@ -1227,6 +1259,10 @@ value = "Unknown"
 [quirks.ShapeShadows]
 value = "Unknown"
 
+# The outer shadows of a chart's columns, bars and slices are left out.
+[quirks.ChartShadows]
+value = "Unknown"
+
 # A picture's outer shadow is not drawn.
 [quirks.PictureShadows]
 value = "Unknown"
@@ -1408,6 +1444,11 @@ value = "Outside"
 [quirks.AtLeastSpaceAfter]
 value = "Outside"
 
+# The space after that follows a line of automatic spacing below single spacing lies outside the
+# line's box, which places its baseline as without it.
+[quirks.LowSpaceAfter]
+value = "Outside"
+
 # The pieces of a line whose paragraph's text alignment is `center` lie on one baseline, as
 # without a text alignment.
 [quirks.CenteredLine]
@@ -1568,6 +1609,10 @@ value = "RunsPast"
 [quirks.NoteReferenceBreak]
 value = "After"
 
+# A line may break at a plain space right before or right after a non-breaking hyphen.
+[quirks.NonBreakingHyphenSpaces]
+value = "Break"
+
 # A page or column break in a table cell ends its line, and the text after it starts the next
 # line of the cell.
 [quirks.CellBreak]
@@ -1586,6 +1631,11 @@ value = "Rounded"
 # The text of a line of single spacing whose height a taller inline object sets lies on the
 # line's exact baseline rounded once to a device dot.
 [quirks.TallObjectBaseline]
+value = "Rounded"
+
+# The text of a line beside a taller inline object that a space after follows, or of spacing
+# above single spacing, lies on the line's exact baseline rounded once to a device dot.
+[quirks.TallObjectAscent]
 value = "Rounded"
 
 # A missing font whose font table entry names an East Asian character set gives way to the one

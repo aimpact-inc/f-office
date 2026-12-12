@@ -87,15 +87,16 @@ impl Layout<'_> {
     /// Draws `line` from the start that [`Self::aligned_start`] gives it, and returns what
     /// lies before each glyph that it draws, with the glyph's character spacing. Kashida-justified
     /// paragraphs (`has_kashida`) keep zero `rtl_end_excess` so synthetic tatweel slots are not
-    /// collapsed onto adjacent tatweels.
+    /// collapsed onto adjacent tatweels. `display` says that the line's paragraph holds display
+    /// equations alone.
     pub(super) fn emit_aligned(
         &mut self,
         line: &Line,
         origin: &Origin,
         moved: (Alignment, Length),
-        (width, has_kashida): (Length, bool),
+        (width, has_kashida, display): (Length, bool, bool),
     ) -> super::draw::DrawnSteps {
-        let mut origin = self.aligned_start(line, origin, moved, width);
+        let mut origin = self.aligned_start(line, origin, moved, (width, display));
         if has_kashida {
             origin.rtl_end_excess = 0;
         }
@@ -237,13 +238,15 @@ impl Layout<'_> {
     /// those of such a start-aligned line. A line that ends with a tab that no glyph follows
     /// ends where the quirk `AlignedTabEnd` says. Every other line keeps `origin`, and so does
     /// a line without a written end or with an inline drawing. A centered line that ends its
-    /// right-to-left paragraph lies where [`Self::right_to_left_center`] puts it.
+    /// right-to-left paragraph lies where [`Self::right_to_left_center`] puts it. A line of a
+    /// paragraph of display equations alone (`display`) keeps `origin` where the target starts
+    /// a display at its exact place ([`crate::grid::Device::aligns_display_on_dots`]).
     fn aligned_start(
         &mut self,
         line: &Line,
         origin: &Origin,
         (alignment, offset): (Alignment, Length),
-        width: Length,
+        (width, display): (Length, bool),
     ) -> Origin {
         let centered = alignment == Alignment::Center;
         let moves = centered || alignment == Alignment::End;
@@ -279,6 +282,7 @@ impl Layout<'_> {
         if !(moves || ends_at_edge)
             || boxed
             || !self.device.aligns_on_dots()
+            || (display && !self.device.aligns_display_on_dots())
             || (right_to_left && !steps_alone)
         {
             return *origin;

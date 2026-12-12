@@ -17,10 +17,11 @@ use crate::{A, Feature, Warning, attribute_of, emus_of, integer_of};
 /// The units of a whole in a shadow's scale (`sx`, `sy`, `ST_Percentage`): 100,000.
 const WHOLE_SCALE: i64 = 100_000;
 
-/// An outer shadow of a shape (`a:outerShdw`, ECMA-376 Part 1, 20.1.8.49) that a layout can
-/// draw: of the shape's own size and not skewed (`sx` and `sy` of 100%, `kx` and `ky` of 0), so
-/// that its alignment (`algn`) moves nothing. It casts the shape moved by its distance in its
-/// direction, blurred by its radius, in its color.
+/// An outer shadow of a shape (`a:outerShdw`, ECMA-376 Part 1, 20.1.8.49) that is not skewed
+/// (`kx` and `ky` of 0). It casts the shape scaled by its scale ([`ShadowScale`]) and moved by
+/// its distance in its direction, blurred by its radius, in its color. The readers of shapes,
+/// pictures and themes give only a shadow of the shape's own size ([`ShadowScale::is_whole`]),
+/// and warn of another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OuterShadow {
     /// The radius of its blur (`blurRad`), 0 for a sharp shadow.
@@ -30,10 +31,116 @@ pub struct OuterShadow {
     /// The direction in which it lies, in 60,000ths of a degree clockwise from the right
     /// (`dir`).
     pub direction: i64,
+    /// Its size against the shape's, and the point of the shape's box that stays where it is.
+    pub scale: ShadowScale,
     /// Whether it turns and flips with its shape (`rotWithShape`, true by default).
     turns_with_shape: bool,
     /// Its color, with its alpha.
     color: DrawColor,
+}
+
+/// The size of an outer shadow against its shape's (`sx` and `sy`, ECMA-376 Part 1, 20.1.8.49),
+/// and the point of the shape's box about which it scales (`algn`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ShadowScale {
+    /// The scale across (`sx`), in 100,000ths: 100,000 keeps the shape's width.
+    pub across: i64,
+    /// The scale down (`sy`), in 100,000ths.
+    pub down: i64,
+    /// The point of the shape's box that the scale keeps in place (`algn`, the bottom by
+    /// default).
+    pub align: RectAlignment,
+}
+
+impl ShadowScale {
+    /// The shape's own size, about the bottom: `sx` and `sy` of 100%.
+    pub const WHOLE: Self = Self {
+        across: WHOLE_SCALE,
+        down: WHOLE_SCALE,
+        align: RectAlignment::Bottom,
+    };
+
+    /// The units of a whole in [`Self::across`] and [`Self::down`]: 100,000.
+    pub const UNITS: i64 = WHOLE_SCALE;
+
+    /// The scale of `across` and `down` 100,000ths about the point `align`.
+    #[must_use]
+    pub const fn new(across: i64, down: i64, align: RectAlignment) -> Self {
+        Self {
+            across,
+            down,
+            align,
+        }
+    }
+
+    /// Whether the shadow keeps the shape's size, so that its alignment moves nothing.
+    #[must_use]
+    pub const fn is_whole(&self) -> bool {
+        self.across == WHOLE_SCALE && self.down == WHOLE_SCALE
+    }
+}
+
+/// A point of a rectangle (`ST_RectAlignment`, ECMA-376 Part 1, 20.1.10.53): one of its corners,
+/// the middle of one of its edges, or its center.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RectAlignment {
+    /// The top left corner (`tl`).
+    TopLeft,
+    /// The middle of the top edge (`t`).
+    Top,
+    /// The top right corner (`tr`).
+    TopRight,
+    /// The middle of the left edge (`l`).
+    Left,
+    /// The center (`ctr`).
+    Center,
+    /// The middle of the right edge (`r`).
+    Right,
+    /// The bottom left corner (`bl`).
+    BottomLeft,
+    /// The middle of the bottom edge (`b`).
+    Bottom,
+    /// The bottom right corner (`br`).
+    BottomRight,
+}
+
+impl RectAlignment {
+    /// The alignment that the value `value` of `ST_RectAlignment` names, or `None` for another
+    /// value.
+    #[must_use]
+    pub fn of(value: &str) -> Option<Self> {
+        Some(match value {
+            "tl" => Self::TopLeft,
+            "t" => Self::Top,
+            "tr" => Self::TopRight,
+            "l" => Self::Left,
+            "ctr" => Self::Center,
+            "r" => Self::Right,
+            "bl" => Self::BottomLeft,
+            "b" => Self::Bottom,
+            "br" => Self::BottomRight,
+            _ => return None,
+        })
+    }
+
+    /// Where the point lies across and down a rectangle, each in halves of its side from its left
+    /// or its top: 0, 1 or 2.
+    #[must_use]
+    pub const fn halves(self) -> (i64, i64) {
+        match self {
+            Self::TopLeft => (0, 0),
+            Self::Top => (1, 0),
+            Self::TopRight => (2, 0),
+            Self::Left => (0, 1),
+            Self::Center => (1, 1),
+            Self::Right => (2, 1),
+            Self::BottomLeft => (0, 2),
+            Self::Bottom => (1, 2),
+            Self::BottomRight => (2, 2),
+        }
+    }
 }
 
 /// How far an outer shadow lies right of and below its shape.
@@ -204,10 +311,10 @@ const EFFECTS: [(&str, Feature); 8] = [
 ];
 
 /// The outer shadow of the effect list of the properties `props` of a shape or a picture
-/// (`spPr`) that a layout can draw ([`OuterShadow`]), the first in the list, of which it does
-/// not warn; and warns in `warnings` of each other feature of the effects and the 3-D look,
-/// once for each feature: another effect of its effect list, a graph of effects with an effect
-/// in it, and a 3-D look (`three_d`). An empty effect list gives no warning. A caller that does
+/// (`spPr`) that is not skewed ([`OuterShadow`]), scaled or not, the first in the list, of which
+/// it does not warn; and warns in `warnings` of each other feature of the effects and the 3-D
+/// look, once for each feature: another effect of its effect list, a graph of effects with an
+/// effect in it, and a 3-D look (`three_d`). An empty effect list gives no warning. A caller that does
 /// not draw the outer shadow warns of [`Feature::Shadow`] itself.
 pub fn effects(
     doc: &Document,
@@ -358,7 +465,8 @@ fn read_effects(
     let list = doc.child(props, A, "effectLst");
     let shadow = list
         .and_then(|list| doc.child(list, A, "outerShdw"))
-        .and_then(|node| outer_shadow(doc, node, warnings).map(|shadow| (node, shadow)));
+        .and_then(|node| outer_shadow(doc, node, warnings).map(|shadow| (node, shadow)))
+        .filter(|(_, shadow)| shadow.scale.is_whole());
     let inner = list
         .and_then(|list| doc.child(list, A, "innerShdw"))
         .and_then(|node| inner_shadow(doc, node, warnings).map(|shadow| (node, shadow)));
@@ -458,6 +566,7 @@ impl ThemeShadow {
         Some(OuterShadow {
             blur: self.blur,
             distance: self.distance,
+            scale: ShadowScale::WHOLE,
             direction: self.direction,
             turns_with_shape: self.turns_with_shape,
             color,
@@ -465,21 +574,29 @@ impl ThemeShadow {
     }
 }
 
-/// The geometry of an outer shadow (`blur`, `distance`, `direction`, `turns_with_shape`) when
-/// a layout can draw it (unscaled, unskewed, non-negative direction/blur/distance).
+/// The geometry of an outer shadow when it is not skewed and its direction, blur and distance
+/// are not negative.
+struct ShadowGeometry {
+    blur: Length,
+    distance: Length,
+    direction: i64,
+    scale: ShadowScale,
+    turns_with_shape: bool,
+}
+
+/// The geometry of the outer shadow `node` ([`ShadowGeometry`]), or `None` when it is skewed or
+/// a direction, blur or distance is negative. A scale that does not read counts as missing, with
+/// a warning in `warnings`, and a missing one as 100%; an alignment that does not read, or is
+/// missing, is the bottom.
 fn outer_shadow_geometry(
     doc: &Document,
     node: NodeId,
     warnings: &mut Warnings<Warning>,
-) -> Option<(Length, Length, i64, bool)> {
-    let mut value =
-        |name: &str, default: i64| integer_of(doc, node, name, warnings).unwrap_or(default);
-    let plain = value("sx", WHOLE_SCALE) == WHOLE_SCALE
-        && value("sy", WHOLE_SCALE) == WHOLE_SCALE
-        && value("kx", 0) == 0
-        && value("ky", 0) == 0;
-    let direction = value("dir", 0);
-    if !plain || direction < 0 {
+) -> Option<ShadowGeometry> {
+    let skewed = integer_of(doc, node, "kx", warnings).unwrap_or(0) != 0
+        || integer_of(doc, node, "ky", warnings).unwrap_or(0) != 0;
+    let direction = integer_of(doc, node, "dir", warnings).unwrap_or(0);
+    if skewed || direction < 0 {
         return None;
     }
     let blur = emus_of(doc, node, "blurRad", warnings).unwrap_or(Length::ZERO);
@@ -487,10 +604,26 @@ fn outer_shadow_geometry(
     if blur < Length::ZERO || distance < Length::ZERO {
         return None;
     }
+    let mut part = |name: &str| integer_of(doc, node, name, warnings).unwrap_or(WHOLE_SCALE);
+    let (across, down) = (part("sx"), part("sy"));
+    let align = doc
+        .attribute(node, None, "algn")
+        .and_then(RectAlignment::of)
+        .unwrap_or(RectAlignment::Bottom);
     let turns_with_shape = doc
         .attribute(node, None, "rotWithShape")
         .is_none_or(crate::boolean);
-    Some((blur, distance, direction, turns_with_shape))
+    Some(ShadowGeometry {
+        blur,
+        distance,
+        direction,
+        scale: ShadowScale {
+            across,
+            down,
+            align,
+        },
+        turns_with_shape,
+    })
 }
 
 /// The inner shadow of `node` (`a:innerShdw`), or `None` when a layout cannot draw it: when
@@ -514,21 +647,22 @@ fn inner_shadow(
     })
 }
 
-/// The outer shadow of `node` (`a:outerShdw`), or `None` when a layout cannot draw it: when it
-/// is scaled or skewed, or gives no color. A length or an angle that does not read counts as
-/// missing, with a warning in `warnings`, and a missing one as the schema's default: no blur,
-/// no distance, the direction 0 and no scale or skew.
+/// The outer shadow of `node` (`a:outerShdw`), or `None` when it is skewed or gives no color. A
+/// length or an angle that does not read counts as missing, with a warning in `warnings`, and a
+/// missing one as the schema's default: no blur, no distance, the direction 0 and no scale or
+/// skew.
 fn outer_shadow(
     doc: &Document,
     node: NodeId,
     warnings: &mut Warnings<Warning>,
 ) -> Option<OuterShadow> {
-    let (blur, distance, direction, turns_with_shape) = outer_shadow_geometry(doc, node, warnings)?;
+    let geometry = outer_shadow_geometry(doc, node, warnings)?;
     Some(OuterShadow {
-        blur,
-        distance,
-        direction,
-        turns_with_shape,
+        blur: geometry.blur,
+        distance: geometry.distance,
+        direction: geometry.direction,
+        scale: geometry.scale,
+        turns_with_shape: geometry.turns_with_shape,
         color: DrawColor::read(doc, node, warnings)?,
     })
 }
@@ -545,8 +679,16 @@ pub(crate) fn effect_style(
         .child(style, A, "effectLst")
         .and_then(|list| doc.child(list, A, "outerShdw"))
         .and_then(|node| {
-            let (blur, distance, direction, turns_with_shape) =
-                outer_shadow_geometry(doc, node, warnings)?;
+            let ShadowGeometry {
+                blur,
+                distance,
+                direction,
+                scale,
+                turns_with_shape,
+            } = outer_shadow_geometry(doc, node, warnings)?;
+            if !scale.is_whole() {
+                return None;
+            }
             let color = PlaceholderModifiers::read_child(doc, node, warnings)
                 .map(ThemeShadowColor::Placeholder)
                 .or_else(|| DrawColor::read(doc, node, warnings).map(ThemeShadowColor::Fixed))?;

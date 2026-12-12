@@ -35,11 +35,12 @@ pub(in crate::layout) struct Stacked {
     pub(in crate::layout) denominator: Range<usize>,
 }
 
-/// Moves each part of the fraction `stacked` whose ink comes closer to the bar's edge than the
-/// fraction's gap minimum away from the bar, until its ink keeps the gap, at the fraction's
-/// size. The ink is that of the glyphs that the part draws, each at its drawn
-/// baseline. The glyphs and the bars of the fractions inside the part move with it, to the
-/// nearest dot.
+/// Moves each part of the fraction `stacked` that comes closer to the bar's edge than the
+/// fraction's gap minimum away from the bar, until it keeps the gap, at the fraction's size.
+/// The numerator keeps the gap with the bottom of its ink, and the denominator with the top of
+/// its box: its ink with the white space that a radical or a bar over its base holds above its
+/// own bar. The ink is that of the glyphs that the part draws, each at its drawn baseline. The
+/// glyphs and the bars of the fractions inside the part move with it, to the nearest dot.
 pub(in crate::layout) fn keep(
     (shaper, device): (&mut Shaper, Device),
     pieces: &mut [Piece],
@@ -72,7 +73,7 @@ pub(in crate::layout) fn keep(
         }
     }
     let denominator = stacked.denominator.clone();
-    if let Some((_, high)) = ink(
+    if let Some((_, high)) = boxed(
         shaper,
         &device,
         pieces.get(denominator.clone()).unwrap_or(&[]),

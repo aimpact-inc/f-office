@@ -13,19 +13,19 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-f-office-drawingml = { version = "0.8.0", path = "../f-office-drawingml" }
-f-office-fonts = { version = "0.8.0", path = "../f-office-fonts" }
-f-office-effects = { version = "0.8.0", path = "../f-office-effects" }
-f-office-hyphenate = { version = "0.8.0", path = "../f-office-hyphenate", default-features = false }
-f-office-opc = { version = "0.8.0", path = "../f-office-opc" }
-f-office-schema = { version = "0.8.0", path = "../f-office-schema" }
-f-office-paint = { version = "0.8.0", path = "../f-office-paint", features = ["decode"] }
-f-office-units = { version = "0.8.0", path = "../f-office-units" }
-f-office-vml = { version = "0.8.0", path = "../f-office-vml" }
-f-office-warnings = { version = "0.8.0", path = "../f-office-warnings" }
-f-office-emf = { version = "0.8.0", path = "../f-office-emf" }
-f-office-svg = { version = "0.8.0", path = "../f-office-svg" }
-f-office-xml = { version = "0.8.0", path = "../f-office-xml" }
+f-office-drawingml = { version = "0.9.0", path = "../f-office-drawingml" }
+f-office-fonts = { version = "0.9.0", path = "../f-office-fonts" }
+f-office-effects = { version = "0.9.0", path = "../f-office-effects" }
+f-office-hyphenate = { version = "0.9.0", path = "../f-office-hyphenate", default-features = false }
+f-office-opc = { version = "0.9.0", path = "../f-office-opc" }
+f-office-schema = { version = "0.9.0", path = "../f-office-schema" }
+f-office-paint = { version = "0.9.0", path = "../f-office-paint", features = ["decode"] }
+f-office-units = { version = "0.9.0", path = "../f-office-units" }
+f-office-vml = { version = "0.9.0", path = "../f-office-vml" }
+f-office-warnings = { version = "0.9.0", path = "../f-office-warnings" }
+f-office-emf = { version = "0.9.0", path = "../f-office-emf" }
+f-office-svg = { version = "0.9.0", path = "../f-office-svg" }
+f-office-xml = { version = "0.9.0", path = "../f-office-xml" }
 # The Compatifont descriptions that the font choice ranks, with the known ones compiled in; the
 # commit is the one of f-office-fonts, and the TOML reader stays out.
 compatifont = { version = "0.3.0", default-features = false, features = ["known"] }

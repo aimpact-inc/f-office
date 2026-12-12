@@ -7233,3 +7233,62 @@ fn reads_horizontal_3d_bar_charts_and_gates_on_quirks() {
         Some(ChartReason::DataTable)
     );
 }
+
+/// The effect list of a shape's properties with the outer shadow `shadow`.
+fn with_shadow(fill: &str, shadow: &str) -> String {
+    fill.replace(
+        "</c:spPr>",
+        &format!("<a:effectLst>{shadow}</a:effectLst></c:spPr>"),
+    )
+}
+
+#[test]
+fn reads_the_outer_shadows_of_bar_series_and_of_pie_points() {
+    use f_office_drawingml::effect::{RectAlignment, ShadowScale};
+    use f_office_units::Length;
+    let scaled = r#"<a:outerShdw blurRad="40000" dist="23000" dir="5400000" sx="120000" sy="110000" algn="ctr"><a:srgbClr val="000000"><a:alpha val="35000"/></a:srgbClr></a:outerShdw>"#;
+    let xml = default_chart("b", TITLE).replacen(FIRST_FILL, &with_shadow(FIRST_FILL, scaled), 1);
+    let doc = parse(&xml);
+    let shadows = read(&mut PartReader::new(&doc), doc.root().unwrap())
+        .unwrap()
+        .columns
+        .series_shadows;
+    let first = shadows[0].series.as_ref().unwrap();
+    assert_eq!(
+        (first.blur, first.scale),
+        (
+            Length::from_emus(40_000).unwrap(),
+            ShadowScale::new(120_000, 110_000, RectAlignment::Center)
+        )
+    );
+    assert_eq!(shadows[1], super::SeriesShadows::default());
+    // A chart whose series cast no shadow keeps no list.
+    let plain = parse(&default_chart("b", TITLE));
+    let none = read(&mut PartReader::new(&plain), plain.root().unwrap()).unwrap();
+    assert_eq!(none.columns.series_shadows, Vec::new());
+
+    // A pie's first point writes its own shadow over the series' shadow, and its second point
+    // an effect list without one.
+    let sharp = r#"<a:outerShdw dist="76200"><a:srgbClr val="FF0000"/></a:outerShdw>"#;
+    let point = |index: usize, effects: &str| {
+        format!(
+            r#"<c:dPt><c:idx val="{index}"/><c:spPr><a:solidFill><a:schemeClr val="accent2"/></a:solidFill><a:effectLst>{effects}</a:effectLst></c:spPr></c:dPt>"#
+        )
+    };
+    let series_props = with_shadow(FIRST_FILL, scaled);
+    let points = format!("{series_props}{}{}", point(0, sharp), point(1, ""));
+    let pie = bare_pie(3, r#"<c:varyColors val="1"/>"#, &points);
+    let found = pie_part(&pie, crate::quirks::ChartPies::Inscribed).unwrap();
+    let [shadows] = found.columns.series_shadows.as_slice() else {
+        panic!("not one series");
+    };
+    let blur = |index| shadows.of_point(index).map(|shadow| shadow.blur);
+    assert_eq!(
+        (blur(0), blur(1), blur(2)),
+        (
+            Some(Length::ZERO),
+            None,
+            Some(Length::from_emus(40_000).unwrap())
+        )
+    );
+}

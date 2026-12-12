@@ -54,11 +54,18 @@ impl Layout<'_> {
     /// its right edge and bottom, each [`CHART_SCATTER_CLIP_ROOM`] further out and rounded
     /// down. A point at the plot area's left edge shows the right half of its line's round cap.
     pub(super) fn lines_clip(&self, plot: Edges<Length>) -> GroupClip {
-        let left = self.device.floor(plot.left);
-        let top = self.device.floor(plot.top);
-        let right = self.device.floor(plot.right + CHART_SCATTER_CLIP_ROOM);
-        let bottom = self.device.floor(plot.bottom + CHART_SCATTER_CLIP_ROOM);
-        GroupClip::rect(left, top, right - left, bottom - top)
+        let edges = self.lines_clip_edges(plot);
+        GroupClip::rect(edges.left, edges.top, edges.width(), edges.height())
+    }
+
+    /// The edges of [`Self::lines_clip`] on the page.
+    pub(super) fn lines_clip_edges(&self, plot: Edges<Length>) -> Edges<Length> {
+        Edges {
+            left: self.device.floor(plot.left),
+            top: self.device.floor(plot.top),
+            right: self.device.floor(plot.right + CHART_SCATTER_CLIP_ROOM),
+            bottom: self.device.floor(plot.bottom + CHART_SCATTER_CLIP_ROOM),
+        }
     }
 
     /// The x axis' tick marks outside the plot area below the axis at `crossing`, when the

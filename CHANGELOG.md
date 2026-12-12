@@ -6,6 +6,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-12
+
+### Added
+
+- **Radial gradients (`f-office-paint`)**: A gradient item can now have the shape of two circles (`GradientShape::Radial`, `GradientItem::radial`), whose colors change from the first circle to the second as in a radial shading of a PDF. The raster draws it, and the PDF writer writes it as a radial shading that extends at both ends.
+- **Tiling items (`f-office-paint`)**: A tiling item (`TilingItem`, `Item::Tiling`) fills a path with copies of one picture laid edge to edge, as a PDF tiling pattern whose cell is one picture over its whole step. The raster draws the picture once and repeats its pixels, so two copies meet without a seam, and the PDF writer writes a colored tiling pattern. A page sink now has the method `PageSink::tiling`.
+- **New (`@f-office/docs`, `@f-office/docs-react`)**: **File > New** and the start screen's **Blank document** run one command, `new`, which makes a blank document named as Word names new documents (`Document1.docx`, `Document2.docx` and on) and opens it. The viewer makes the document in its worker with the engine's `new` tool (`newDocument(name)` of `<f-office-docs>`), and a page can give its own New with the provider's `newDocument` prop, which gets whether a document is open and the default as `makeHere` (`NewDocumentCall`), such as to open a new tab while a document is open.
+
+### Changed
+
+- **Documents kept in the browser (`@f-office/docs-react`)**: The keeper keeps each document that the viewer opens under an ID of its own, with its name, size, view and times, in place of one document that the next one replaced. A reload of a tab opens the document that the tab showed, and another tab keeps its own. **File > Close** keeps the document. The browser keeps at most 50 documents and 500 MB (`KEPT_COUNT_LIMIT`, `KEPT_SIZE_LIMIT`) and drops the documents that changed first. `Keeper.recent()` lists the kept documents and `Keeper.open(id)` loads one. The keeper moves the document that an earlier version kept into the new store once. The constructor takes options (`{ delay, tab, now }`) in place of the delay alone, `Slots` names its entries with strings and lists them with `names()`, `Keeper.forget()` is gone, and `Slot` is no longer exported.
+
+### Fixed
+
+- **Text beside a taller inline object on Word for Windows (`f-office-docx`)**: The text of a line beside an inline object taller than the text, where a space after follows the line or its automatic spacing is above single, now lies in the box that holds the line's spaces, with the object's height as its ascent, as Word for Windows places it. F-Office had placed such text from the exact baseline rounded once, one dot off Word's on some lines.
+- **Lines below single spacing with space after on Word for Windows (`f-office-docx`)**: The last line of a paragraph of automatic spacing below single spacing now holds the paragraph's space after in its box when that space follows it, as a line at or above single spacing does, so its baseline lies where Word for Windows puts it. F-Office had placed such a line as one without its space after, one dot off Word's on some lines.
+- **Spaces beside a non-breaking hyphen on Word for Windows (`f-office-docx`)**: From compatibility mode 14, a non-breaking hyphen (`w:noBreakHyphen`) now keeps the plain spaces right before and right after it on the line of the words beside it, as Word for Windows does and as a no-break space does, so no line breaks at those spaces. F-Office had broken lines there, which moved every later line and page of a long document.
+- **Missing Chinese fonts by their names on Word for Windows (`f-office-docx`)**: A font that the machine lacks, with no entry in the font table, now takes its East Asian set from its name, as Word for Windows does: the old and extended names of the Chinese fonts that Word knows, such as `仿宋_GB2312`, `楷体_GB2312` and `SimSun-18030`, draw in SimSun, `新宋体-18030` in NSimSun and `標楷體` in Microsoft YaHei, and any other name with an East Asian character draws from Yu Gothic. F-Office had drawn such text from Cambria and MS Mincho.
+- **A root or a top bar in a fraction's denominator (`f-office-docx`)**: A fraction's denominator that holds a square root or a bar over its base now keeps the fraction's gap from the white space that the root or the bar holds above its own bar, as Word for Windows places it. Such a denominator now stands lower under the fraction's bar, by 1 to 4 pt in displays from 15 to 64 pt, and the lines after it move down with it.
+- **SmartArt text with a `kern` of 0 (`f-office-docx`)**: A run of SmartArt text whose `kern` is 0 is no longer kerned, as Word for Windows draws it and as F-Office already read it in chart titles. F-Office had kerned such a run at every size, as the standard reads 0.
+- **The thickness of a root's bar and of an equation's bar on Word for Windows (`f-office-docx`)**: The bar of a radical (`m:rad`) and the bar of a bar structure (`m:bar`) now take the math font's rule thickness to the nearest 1/64 of a device dot and then to the nearest dot, as Word for Windows draws them. A thickness just under half a dot past a whole dot now takes the dot above, so with Cambria Math such a bar at 12 pt is 7 dots thick in place of 6, and one dot thicker at 54.5, 97 and 139.5 pt too.
+- **The places of equation glyphs after an operator's spaces on Word for Windows (`f-office-docx`)**: The first glyph of an equation after the spaces around an operator, a relation or a comma now goes to the device dot nearest to its exact place, and the glyphs after it count from it, as Word for Windows draws them. Before, such a glyph stepped from the glyph before it and often lay one dot off.
+- **The start of display equations on Word for Windows (`f-office-docx`)**: A centered or right-aligned display equation now starts at its exact place, not on the whole dots of a line of text, and its width holds the italic correction of its last glyph, so that its glyphs lie at Word for Windows' places.
+- **Dotted and dashed page borders on Word for Windows (`f-office-docx`)**: A page border's side of `dotted`, `dashed`, `dotDash` or `dotDotDash` is now drawn as Word for Windows draws it: as its dots and dashes, with the top and the bottom side running over the corners and the sides between them. F-Office drew each such side as one solid line, which filled every gap of Word's pattern all around the page. A page border's line width is now also cut to whole twips before it is drawn, as Word for Windows does for paragraph and table borders, so a line of 3/8 pt is 0.24 pt wide instead of 0.36 pt.
+- **A run's style that is no character style (`f-office-docx`)**: On Word for Windows, a run or a paragraph mark whose `w:rStyle` names a paragraph, table or numbering style, or an ID that the styles part does not define, now takes nothing from it, as Word for Windows draws it. It took the run properties of the named style, so its text could show in another font and size and move the lines below it.
+
 ## [0.8.0] - 2026-12-12
 
 ### Added
@@ -308,7 +334,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - CLI commands `foffice convert` (PDF and PNG), `foffice read` (paragraph/table addresses and page spans), `foffice edit` (atomic JSON edit lists), and `foffice diff` (cropped changed regions), bundling metric-compatible open fonts from Compatifont (`OFL-1.1`).
 - Prebuilt binaries for macOS (`aarch64`, `x86_64`), Linux (`x86_64`, `aarch64`), and Windows (`x86_64`) with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/osolmaz/f-office/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/osolmaz/f-office/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/osolmaz/f-office/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/osolmaz/f-office/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/osolmaz/f-office/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/osolmaz/f-office/compare/v0.6.0...v0.7.0

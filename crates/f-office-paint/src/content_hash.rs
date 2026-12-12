@@ -6,9 +6,10 @@
 //! hashes it.
 
 use crate::{
-    Clip, ColorEffect, DisplayList, FillRule, Glyph, GlyphRun, GradientItem, GradientStop, Group,
-    GroupClip, GroupPlaces, Image, ImageColor, ImageFormat, ImageItem, InkConversion, Item, Join,
-    Orientation, Outline, Page, PathCommand, PathItem, Point, Rect, Rgb, Turn,
+    Clip, ColorEffect, DisplayList, FillRule, Glyph, GlyphRun, GradientItem, GradientShape,
+    GradientStop, Group, GroupClip, GroupPlaces, Image, ImageColor, ImageFormat, ImageItem,
+    InkConversion, Item, Join, Orientation, Outline, Page, PathCommand, PathItem, Point, Rect, Rgb,
+    TilingItem, Turn,
 };
 
 /// Sink fed canonical bytes by [`DisplayList::feed_content`].
@@ -85,6 +86,10 @@ fn hash_item(hasher: &mut impl ContentHasher, item: &Item) {
             hasher.update(&[5]);
             hash_group(hasher, group);
         }
+        Item::Tiling(tiling) => {
+            hasher.update(&[6]);
+            hash_tiling(hasher, tiling);
+        }
     }
 }
 
@@ -156,12 +161,24 @@ fn hash_gradient(hasher: &mut impl ContentHasher, gradient: &GradientItem) {
         fill_rule,
         start,
         end,
+        shape,
         stops,
     } = gradient;
     hash_path_commands(hasher, commands);
     hasher.update(&[fill_rule_tag(*fill_rule)]);
     hash_point(hasher, *start);
     hash_point(hasher, *end);
+    match *shape {
+        GradientShape::Axial => hasher.update(&[0]),
+        GradientShape::Radial {
+            start_radius,
+            end_radius,
+        } => {
+            hasher.update(&[1]);
+            hasher.update(&start_radius.units().to_le_bytes());
+            hasher.update(&end_radius.units().to_le_bytes());
+        }
+    }
     update_usize(hasher, stops.len());
     for stop in stops {
         let GradientStop { place, color } = *stop;
@@ -185,6 +202,27 @@ fn hash_image_item(hasher: &mut impl ContentHasher, item: &ImageItem) {
     hasher.update(&(width.units()).to_le_bytes());
     hasher.update(&(height.units()).to_le_bytes());
     hash_option_clip(hasher, *clip);
+    hash_option_turn(hasher, *turn);
+    hash_image(hasher, image);
+}
+
+fn hash_tiling(hasher: &mut impl ContentHasher, tiling: &TilingItem) {
+    let TilingItem {
+        commands,
+        fill_rule,
+        x,
+        y,
+        width,
+        height,
+        turn,
+        image,
+    } = tiling;
+    hash_path_commands(hasher, commands);
+    hasher.update(&[fill_rule_tag(*fill_rule)]);
+    hasher.update(&(x.units()).to_le_bytes());
+    hasher.update(&(y.units()).to_le_bytes());
+    hasher.update(&(width.units()).to_le_bytes());
+    hasher.update(&(height.units()).to_le_bytes());
     hash_option_turn(hasher, *turn);
     hash_image(hasher, image);
 }

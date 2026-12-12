@@ -3,14 +3,34 @@ import { parseView, type View } from "@f-office/docs/chrome";
 /** The largest file kept across reloads, in bytes: 50 MB. */
 export const KEEP_LIMIT = 50_000_000;
 
+/** The most documents that the browser keeps: as many as Word's list of recent documents shows. */
+export const KEPT_COUNT_LIMIT = 50;
+
+/** The most bytes that the kept documents take together: 500 MB. */
+export const KEPT_SIZE_LIMIT = 500_000_000;
+
 /** How long the view stays still before persisting it, in milliseconds. */
 export const VIEW_DELAY = 400;
 
-/** A document kept in browser-private storage: its name, bytes, and last view. */
+/** A file that the viewer shows: its name, its bytes, and its last view. */
 export type Kept = {
   readonly name: string;
   readonly bytes: ArrayBuffer;
   readonly view: View | null;
+};
+
+/** A document kept in this browser: its file, under the ID that the keeper gave it. */
+export type KeptDocument = Kept & { readonly id: string };
+
+/** A document of the recent list: a kept document without its bytes. */
+export type RecentDocument = {
+  readonly id: string;
+  readonly name: string;
+  readonly sizeBytes: number;
+  /** When the document was first kept, as an ISO 8601 time in UTC. */
+  readonly createdAt: string;
+  /** When the document, its name or its view last changed, as an ISO 8601 time in UTC. */
+  readonly updatedAt: string;
 };
 
 /** Outcome of attempting to persist an opened file across reloads. */
@@ -18,20 +38,74 @@ export type KeepResult = "kept" | "too-large" | "failed";
 
 /** User-facing note describing persistence status. */
 export const KEEP_NOTES: Record<KeepResult, string> = {
-  kept: "Kept in this browser until you close it",
+  kept: "Kept in this browser",
   "too-large": `Not kept across a reload: larger than ${String(KEEP_LIMIT / 1_000_000)} MB`,
   failed: "Not kept across a reload: the browser's storage is blocked or full",
 };
 
-/** Storage slots for the persisted document. */
-export type Slot = "name" | "bytes" | "view";
-
-/** Storage adapter for reading, writing, and removing kept slots. */
+/** Browser storage of named entries of bytes. */
 export type Slots = {
-  read: (slot: Slot) => Promise<ArrayBuffer | null>;
-  write: (slot: Slot, data: ArrayBuffer) => Promise<void>;
-  remove: (slot: Slot) => Promise<void>;
+  read: (name: string) => Promise<ArrayBuffer | null>;
+  write: (name: string, data: ArrayBuffer) => Promise<void>;
+  remove: (name: string) => Promise<void>;
+  /** The names of the stored entries. */
+  names: () => Promise<string[]>;
 };
+
+/**
+ * Which kept document a browser tab shows: its ID, `""` after the tab closed its document, or
+ * `null` in a tab that has shown none yet. A reload keeps it, and another tab has its own.
+ */
+export type TabMemory = {
+  read: () => string | null;
+  write: (value: string) => void;
+};
+
+/** The value of {@link TabMemory} after the tab closed its document. */
+const CLOSED = "";
+
+/** The key of the tab's document in `sessionStorage`. */
+const TAB_KEY = "f-office-docs:document";
+
+/** The tab's memory in `sessionStorage`, or a memory of this page alone where it is blocked. */
+export function sessionTabMemory(): TabMemory {
+  let own: string | null = null;
+  return {
+    read: () => {
+      try {
+        return sessionStorage.getItem(TAB_KEY);
+      } catch {
+        return own;
+      }
+    },
+    write: (value) => {
+      own = value;
+      try {
+        sessionStorage.setItem(TAB_KEY, value);
+      } catch {
+        // The page's own memory holds it.
+      }
+    },
+  };
+}
+
+/** The stored record of a kept document, without its bytes; its keys are those it is stored
+ * with. */
+type DocumentRecord = {
+  readonly id: string;
+  readonly display_name: string;
+  readonly size_bytes: number;
+  readonly view: View | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+};
+
+const recordName = (id: string) => `document-${id}.json`;
+const bytesName = (id: string) => `document-${id}.docx`;
+const RECORD_NAME = /^document-(.+)\.json$/;
+
+/** The entries of the one document that keepers before the per-document store kept. */
+const OLD_ENTRIES = ["name", "bytes", "view"] as const;
 
 function encode(value: unknown): ArrayBuffer {
   return new TextEncoder().encode(JSON.stringify(value)).slice().buffer;
@@ -44,115 +118,358 @@ function decodeJson(data: ArrayBuffer | null): unknown {
   return JSON.parse(new TextDecoder().decode(data)) as unknown;
 }
 
-function decodeName(data: ArrayBuffer | null): string | null {
+/** The record that `data` holds, or `null` when it holds none. */
+function decodeRecord(data: ArrayBuffer | null): DocumentRecord | null {
   const value = decodeJson(data);
-  return typeof value === "string" ? value : null;
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+  const fields = value as Record<string, unknown>;
+  const { id, display_name, size_bytes, created_at, updated_at } = fields;
+  if (
+    typeof id !== "string" ||
+    typeof display_name !== "string" ||
+    typeof size_bytes !== "number" ||
+    typeof created_at !== "string" ||
+    typeof updated_at !== "string"
+  ) {
+    return null;
+  }
+  const view = fields.view === null ? null : parseView(fields.view);
+  return { id, display_name, size_bytes, view, created_at, updated_at };
 }
 
-function decodeView(data: ArrayBuffer | null): View | null {
-  const value = decodeJson(data);
-  return value === null ? null : parseView(value);
+/** A UUIDv7 of the time `ms`: the time in its first 48 bits, then random bits. */
+function uuidV7(ms: number): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  for (let at = 5, rest = ms; at >= 0; at -= 1, rest = Math.floor(rest / 256)) {
+    bytes[at] = rest % 256;
+  }
+  bytes[6] = 0x70 | ((bytes[6] ?? 0) & 0x0f);
+  bytes[8] = 0x80 | ((bytes[8] ?? 0) & 0x3f);
+  const hex = [...bytes]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
+
+/** Options of a {@link Keeper}. */
+export type KeeperOptions = {
+  /** How long the view stays still before it is kept, in milliseconds. */
+  delay?: number;
+  /** Which document this tab shows; `sessionStorage` by default. */
+  tab?: TabMemory;
+  /** The time now, in milliseconds since 1970. */
+  now?: () => number;
+};
 
 /**
- * Keeps the last opened file and its view in browser-private storage (OPFS with IndexedDB
- * fallback) so reloads reopen it locally. Calls never throw and execute in order.
+ * Keeps the documents that the viewer opens in browser-private storage (OPFS with IndexedDB
+ * fallback), each under its own ID with its last view, so that a reload reopens the tab's
+ * document and no document replaces another. The oldest documents go first when the store holds
+ * more than {@link KEPT_COUNT_LIMIT} documents or {@link KEPT_SIZE_LIMIT} bytes. Calls never
+ * throw and execute in order.
  */
 export class Keeper {
   readonly #slots: Promise<Slots | null>;
   readonly #delay: number;
+  readonly #tab: TabMemory;
+  readonly #now: () => number;
   #queue: Promise<unknown> = Promise.resolve();
-  #holds = false;
-  #view: View | null = null;
+  /** The ID of the kept document that this page shows: one that it loaded, opened or kept. */
+  #shown: string | null = null;
+  #moved = false;
+  #lastTime = 0;
+  #pending: { readonly id: string; readonly view: View } | null = null;
   #timer: ReturnType<typeof setTimeout> | undefined = undefined;
 
-  constructor(slots: Promise<Slots | null>, delay = VIEW_DELAY) {
+  constructor(
+    slots: Promise<Slots | null>,
+    {
+      delay = VIEW_DELAY,
+      tab = sessionTabMemory(),
+      now = Date.now,
+    }: KeeperOptions = {},
+  ) {
     this.#slots = slots.catch(() => null);
     this.#delay = delay;
+    this.#tab = tab;
+    this.#now = now;
   }
 
-  /** Loads the kept file, or `null` when none exists or storage cannot be read. */
-  load(): Promise<Kept | null> {
+  /**
+   * Loads the tab's document: the one that it showed before a reload, nothing after it closed
+   * its document, and in a tab that has shown none, the document that changed last. Resolves
+   * with `null` when there is none or storage cannot be read.
+   */
+  load(): Promise<KeptDocument | null> {
     return this.#run(null, async (slots) => {
-      const name = decodeName(await slots.read("name"));
-      const bytes = await slots.read("bytes");
-      if (name === null || bytes === null) {
+      const shown = this.#tab.read();
+      if (shown === CLOSED) {
         return null;
       }
-      this.#holds = true;
-      return {
-        name,
-        bytes,
-        view: decodeView(await slots.read("view")),
-      };
+      if (shown !== null) {
+        return this.#show(await this.#read(slots, shown));
+      }
+      const newest = (await this.#records(slots))[0];
+      if (!newest || this.#tab.read() !== null) {
+        return null;
+      }
+      this.#tab.write(newest.id);
+      return this.#show(await this.#read(slots, newest.id));
     });
   }
 
-  /** Persists a newly opened file, replacing any previously kept file. */
-  keep(name: string, bytes: ArrayBuffer): Promise<KeepResult> {
-    this.#cancel();
-    this.#holds = false;
-    if (bytes.byteLength > KEEP_LIMIT) {
-      return this.forget().then(() => "too-large");
+  /** Loads the kept document `id` and makes it the tab's document; `null` when it is gone. */
+  open(id: string): Promise<KeptDocument | null> {
+    if (this.#pending) {
+      void this.flush();
     }
-    return this.#run("failed", async (slots) => {
-      await slots.remove("name");
-      await slots.remove("view");
-      await slots.write("bytes", bytes.slice(0));
-      await slots.write("name", encode(name));
-      this.#holds = true;
-      return "kept" as const;
+    this.#shown = id;
+    this.#tab.write(id);
+    return this.#run(null, (slots) => this.#read(slots, id));
+  }
+
+  /** The kept documents, the one that changed last first. */
+  recent(): Promise<RecentDocument[]> {
+    return this.#run([], async (slots) =>
+      (await this.#records(slots)).map((record) => ({
+        id: record.id,
+        name: record.display_name,
+        sizeBytes: record.size_bytes,
+        createdAt: record.created_at,
+        updatedAt: record.updated_at,
+      })),
+    );
+  }
+
+  /** Keeps a document that the tab opens as a new document of its own, such as a new blank
+   * document, and makes it the tab's document. The documents kept before stay kept. */
+  keep(name: string, bytes: ArrayBuffer): Promise<KeepResult> {
+    const id = this.#newDocument();
+    return this.#write(name, bytes, () => Promise.resolve(id));
+  }
+
+  /**
+   * Keeps a file that the page opens: when the document that the page shows has the name
+   * `name`, as a new version of it, such as the same file opened again after a reload or the
+   * version that a host loads after an edit; otherwise as a new document of its own, which
+   * becomes the tab's document. A document of the tab that the page did not load stays as it
+   * is.
+   */
+  keepVersion(name: string, bytes: ArrayBuffer): Promise<KeepResult> {
+    return this.#write(name, bytes, async (slots) => {
+      const shown = this.#shown;
+      const record = shown
+        ? decodeRecord(await slots.read(recordName(shown)))
+        : null;
+      return shown && record?.display_name === name
+        ? shown
+        : this.#newDocument();
     });
   }
 
-  /** Gives the kept file a new name, and keeps its bytes and its view. */
+  /** Gives the document that the page shows a new name, and keeps its bytes and its view. */
   rename(name: string): Promise<void> {
+    const shown = this.#shown;
     return this.#run(undefined, async (slots) => {
-      if (this.#holds) {
-        await slots.write("name", encode(name));
+      if (shown) {
+        await this.#change(slots, shown, (record) => ({
+          ...record,
+          display_name: name,
+        }));
       }
     });
   }
 
-  /** Persists the current view once scrolling/zooming settles for the debounce delay. */
+  /** Keeps the view of the document that the page shows once scrolling and zooming settle for
+   * the delay. */
   keepView(view: View): void {
-    this.#cancel();
-    this.#view = view;
+    const shown = this.#shown;
+    if (!shown) {
+      return;
+    }
+    clearTimeout(this.#timer);
+    this.#pending = { id: shown, view };
     this.#timer = setTimeout(() => void this.flush(), this.#delay);
   }
 
-  /** Immediately flushes any pending view write (e.g. on `pagehide`). */
+  /** Keeps a pending view at once (e.g. on `pagehide`). */
   flush(): Promise<void> {
-    const view = this.#view;
-    this.#cancel();
-    return this.#run(undefined, async (slots) => {
-      if (view && this.#holds) {
-        await slots.write("view", encode(view));
-      }
-    });
-  }
-
-  /** Removes the kept file and view from browser storage. */
-  forget(): Promise<void> {
-    this.#cancel();
-    this.#holds = false;
-    return this.#run(undefined, async (slots) => {
-      for (const slot of ["name", "view", "bytes"] as const) {
-        await slots.remove(slot);
-      }
-    });
-  }
-
-  #cancel(): void {
+    const pending = this.#pending;
     clearTimeout(this.#timer);
     this.#timer = undefined;
-    this.#view = null;
+    this.#pending = null;
+    return this.#run(undefined, async (slots) => {
+      if (pending) {
+        await this.#change(slots, pending.id, (record) => ({
+          ...record,
+          view: pending.view,
+        }));
+      }
+    });
+  }
+
+  /** Closes the tab's document: a reload of the tab shows none, and the document stays kept. */
+  close(): Promise<void> {
+    const flushed = this.flush();
+    this.#shown = null;
+    this.#tab.write(CLOSED);
+    return flushed;
+  }
+
+  /** Makes `kept` the document that the page shows. */
+  #show(kept: KeptDocument | null): KeptDocument | null {
+    if (kept) {
+      this.#shown = kept.id;
+    }
+    return kept;
+  }
+
+  /** Makes a new document the tab's document, and gives its ID. The pending view of the
+   * document that the tab leaves is kept. */
+  #newDocument(): string {
+    if (this.#pending) {
+      void this.flush();
+    }
+    const id = uuidV7(this.#now());
+    this.#shown = id;
+    this.#tab.write(id);
+    return id;
+  }
+
+  /** A time after every time that this keeper gave before, as an ISO 8601 time in UTC. */
+  #time(): string {
+    this.#lastTime = Math.max(this.#now(), this.#lastTime + 1);
+    return new Date(this.#lastTime).toISOString();
+  }
+
+  /** Keeps `bytes` under the name `name` as the document whose ID `idOf` gives, in the queue. A
+   * file larger than {@link KEEP_LIMIT} is not kept, and the tab's document stays the one that
+   * `idOf` gave. */
+  #write(
+    name: string,
+    bytes: ArrayBuffer,
+    idOf: (slots: Slots) => Promise<string>,
+  ): Promise<KeepResult> {
+    const copy = bytes.byteLength > KEEP_LIMIT ? null : bytes.slice(0);
+    return this.#run<KeepResult>("failed", async (slots) => {
+      const id = await idOf(slots);
+      if (!copy) {
+        return "too-large";
+      }
+      const before = decodeRecord(await slots.read(recordName(id)));
+      const time = this.#time();
+      await slots.write(bytesName(id), copy);
+      await slots.write(
+        recordName(id),
+        encode({
+          id,
+          display_name: name,
+          size_bytes: copy.byteLength,
+          view: before?.view ?? null,
+          created_at: before?.created_at ?? time,
+          updated_at: time,
+        } satisfies DocumentRecord),
+      );
+      await this.#trim(slots, id);
+      return "kept";
+    });
+  }
+
+  async #change(
+    slots: Slots,
+    id: string,
+    change: (record: DocumentRecord) => DocumentRecord,
+  ): Promise<void> {
+    const record = decodeRecord(await slots.read(recordName(id)));
+    if (record) {
+      await slots.write(
+        recordName(id),
+        encode({ ...change(record), updated_at: this.#time() }),
+      );
+    }
+  }
+
+  async #read(slots: Slots, id: string): Promise<KeptDocument | null> {
+    const record = decodeRecord(await slots.read(recordName(id)));
+    const bytes = record && (await slots.read(bytesName(id)));
+    return record && bytes
+      ? { id, name: record.display_name, bytes, view: record.view }
+      : null;
+  }
+
+  /** The records of the kept documents, the one that changed last first. */
+  async #records(slots: Slots): Promise<DocumentRecord[]> {
+    const records: DocumentRecord[] = [];
+    for (const name of await slots.names()) {
+      const id = RECORD_NAME.exec(name)?.[1];
+      const record =
+        id === undefined ? null : decodeRecord(await slots.read(name));
+      if (record) {
+        records.push(record);
+      }
+    }
+    return records.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  }
+
+  /** Removes the oldest documents but `kept` while the store holds too many or too much. */
+  async #trim(slots: Slots, kept: string): Promise<void> {
+    const records = await this.#records(slots);
+    let count = records.length;
+    let size = records.reduce((sum, record) => sum + record.size_bytes, 0);
+    for (const record of records.reverse()) {
+      if (count <= KEPT_COUNT_LIMIT && size <= KEPT_SIZE_LIMIT) {
+        return;
+      }
+      if (record.id !== kept) {
+        await slots.remove(bytesName(record.id));
+        await slots.remove(recordName(record.id));
+        count -= 1;
+        size -= record.size_bytes;
+      }
+    }
+  }
+
+  /** Moves the one document that keepers before the per-document store kept into the store, as
+   * a document of its own, once. */
+  async #move(slots: Slots): Promise<void> {
+    if (this.#moved) {
+      return;
+    }
+    this.#moved = true;
+    const name = decodeJson(await slots.read("name"));
+    const bytes = await slots.read("bytes");
+    if (typeof name === "string" && bytes !== null) {
+      const view = decodeJson(await slots.read("view"));
+      const id = uuidV7(this.#now());
+      const time = this.#time();
+      await slots.write(bytesName(id), bytes);
+      await slots.write(
+        recordName(id),
+        encode({
+          id,
+          display_name: name,
+          size_bytes: bytes.byteLength,
+          view: view === null ? null : parseView(view),
+          created_at: time,
+          updated_at: time,
+        } satisfies DocumentRecord),
+      );
+    }
+    for (const entry of OLD_ENTRIES) {
+      await slots.remove(entry);
+    }
   }
 
   #run<T>(fallback: T, work: (slots: Slots) => Promise<T>): Promise<T> {
     const run = this.#queue.then(async () => {
       const slots = await this.#slots;
-      return slots ? await work(slots) : fallback;
+      if (!slots) {
+        return fallback;
+      }
+      await this.#move(slots);
+      return await work(slots);
     });
     const result = run.catch(() => fallback);
     this.#queue = result;
@@ -173,19 +490,20 @@ export type Folder = {
     }>;
   }>;
   removeEntry: (name: string) => Promise<void>;
+  keys: () => AsyncIterable<string>;
 };
 
 function missing(error: unknown): boolean {
   return error instanceof DOMException && error.name === "NotFoundError";
 }
 
-/** Stores slots as `.bin` files in an OPFS folder. */
+/** Stores entries as `.bin` files in an OPFS folder. */
 export function folderSlots(folder: Folder): Slots {
-  const file = (slot: Slot) => `${slot}.bin`;
+  const file = (name: string) => `${name}.bin`;
   return {
-    read: async (slot) => {
+    read: async (name) => {
       try {
-        const handle = await folder.getFileHandle(file(slot));
+        const handle = await folder.getFileHandle(file(name));
         return await (await handle.getFile()).arrayBuffer();
       } catch (error) {
         if (missing(error)) {
@@ -194,18 +512,27 @@ export function folderSlots(folder: Folder): Slots {
         throw error;
       }
     },
-    write: async (slot, data) => {
-      const handle = await folder.getFileHandle(file(slot), { create: true });
+    write: async (name, data) => {
+      const handle = await folder.getFileHandle(file(name), { create: true });
       const writable = await handle.createWritable();
       await writable.write(data);
       await writable.close();
     },
-    remove: async (slot) => {
-      await folder.removeEntry(file(slot)).catch((error: unknown) => {
+    remove: async (name) => {
+      await folder.removeEntry(file(name)).catch((error: unknown) => {
         if (!missing(error)) {
           throw error;
         }
       });
+    },
+    names: async () => {
+      const names: string[] = [];
+      for await (const name of folder.keys()) {
+        if (name.endsWith(".bin")) {
+          names.push(name.slice(0, -".bin".length));
+        }
+      }
+      return names;
     },
   };
 }
@@ -213,7 +540,7 @@ export function folderSlots(folder: Folder): Slots {
 const DATABASE = "f-office-viewer";
 const STORE = "kept";
 
-/** Stores slots in an IndexedDB object store. */
+/** Stores entries in an IndexedDB object store. */
 export function databaseSlots(database: IDBDatabase): Slots {
   const run = <T>(
     mode: IDBTransactionMode,
@@ -230,15 +557,19 @@ export function databaseSlots(database: IDBDatabase): Slots {
       };
     });
   return {
-    read: async (slot) => {
-      const data: unknown = await run("readonly", (store) => store.get(slot));
+    read: async (name) => {
+      const data: unknown = await run("readonly", (store) => store.get(name));
       return data instanceof ArrayBuffer ? data : null;
     },
-    write: async (slot, data) => {
-      await run("readwrite", (store) => store.put(data, slot));
+    write: async (name, data) => {
+      await run("readwrite", (store) => store.put(data, name));
     },
-    remove: async (slot) => {
-      await run("readwrite", (store) => store.delete(slot));
+    remove: async (name) => {
+      await run("readwrite", (store) => store.delete(name));
+    },
+    names: async () => {
+      const keys = await run("readonly", (store) => store.getAllKeys());
+      return keys.filter((key): key is string => typeof key === "string");
     },
   };
 }

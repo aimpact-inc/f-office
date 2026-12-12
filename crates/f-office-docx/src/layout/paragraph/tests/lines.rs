@@ -1360,6 +1360,33 @@ fn holds_the_space_after_of_an_at_least_line_of_single_spacing_where_the_device_
 }
 
 #[test]
+fn holds_the_space_after_of_a_line_below_single_spacing_where_the_device_holds_it() {
+    use crate::layout::testing::{on_base_with, pass_with};
+    use crate::numbering::Numbering;
+    use crate::quirks::{LowMultipleBaseline, LowSpaceAfter};
+    // A line of the fake font at 10 pt at 220/240 of single spacing above 6 pt of space after,
+    // at the body's top, on a whole dot. On the base device, its height is 38.19 dots, 0.19
+    // past a whole dot, so its top rounds, and its baseline's offset is 30.56 dots. Without the
+    // space after in its box, the baseline lies the offset less half that part, 30.46, rounded
+    // to 30, below the top. A box that holds the space after, 25 dots, puts the baseline the
+    // larger of the rounded offset, 31, and the rounded box less the space and the rounded part
+    // below the baseline, 63 - 25 - 8 = 30, below the top: a dot lower.
+    let baseline = |held: LowSpaceAfter| {
+        let body = r#"<w:p><w:pPr><w:spacing w:before="0" w:after="120" w:line="220" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t>a</w:t></w:r></w:p><w:p><w:r><w:t>b</w:t></w:r></w:p>"#;
+        let target = on_base_with(|p| {
+            p.with_variant(LowMultipleBaseline::HeightFraction)
+                .with_variant(held)
+        });
+        let dot = target.0.dots(1);
+        let pass = pass_with(body, ("", None), None, Numbering::default(), target);
+        (pass.lines[0].baseline, dot)
+    };
+    let (held, dot) = baseline(LowSpaceAfter::Held);
+    let (outside, _) = baseline(LowSpaceAfter::Outside);
+    assert_eq!(held - outside, dot);
+}
+
+#[test]
 fn a_ligature_of_right_to_left_text_writes_the_letters_of_its_group_in_their_order() {
     use crate::quirks::ShapedGlyphText;
     // A beh and then a lam with an alef, in a right-to-left paragraph. The line draws the

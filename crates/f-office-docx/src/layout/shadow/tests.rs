@@ -1,4 +1,5 @@
 use super::*;
+use f_office_drawingml::effect::RectAlignment;
 use f_office_paint::Rgb;
 
 /// A length of `hundredths` hundredths of a point.
@@ -60,7 +61,8 @@ fn picture(items: &[Item]) -> ([i64; 4], (u32, u32), Vec<u8>) {
         panic!("not one picture: {items:?}");
     };
     assert_eq!(image.image.format, ImageFormat::EffectPicture);
-    let at = |length: Length| length.units() * 100 / Length::UNITS_PER_POINT;
+    // Each edge to the nearest hundredth of a point, as Word writes a picture's place.
+    let at = |length: Length| div_round(length.units() * 100, Length::UNITS_PER_POINT);
     let drawn = f_office_effects::draw(&image.image.load_bytes().unwrap(), u64::MAX).unwrap();
     (
         [
@@ -362,4 +364,174 @@ fn inner_shadow_paints_over_picture_and_under_border_and_handles_shapes() {
 
     let (_, warned_unknown) = laid_picture(PictureShadows::Unknown, &picture);
     assert!(warned_unknown);
+}
+
+/// The filled rectangle from `left`, `top` to `right`, `bottom` hundredths of a point.
+fn filled_box([left, top, right, bottom]: [i64; 4]) -> Item {
+    let at = |x, y| Point {
+        x: hundredths(x),
+        y: hundredths(y),
+    };
+    Item::Path(PathItem {
+        commands: vec![
+            PathCommand::MoveTo(at(left, top)),
+            PathCommand::LineTo(at(right, top)),
+            PathCommand::LineTo(at(right, bottom)),
+            PathCommand::LineTo(at(left, bottom)),
+            PathCommand::Close,
+        ],
+        color: BLACK,
+        fill_rule: FillRule::NonZero,
+    })
+}
+
+/// The edges from `left`, `top` to `right`, `bottom` hundredths of a point.
+fn edges_of([left, top, right, bottom]: [i64; 4]) -> Edges<Length> {
+    Edges {
+        left: hundredths(left),
+        top: hundredths(top),
+        right: hundredths(right),
+        bottom: hundredths(bottom),
+    }
+}
+
+/// The clip of the shadows of a column chart of 432 by 252 pt at 72 pt from the page's left
+/// edge and 85.43 pt from its top, in hundredths of a point.
+const PLOT_CLIP: [i64; 4] = [9_132, 9_636, 49_368, 29_208];
+
+/// The bounds of the four columns of a series of that chart, in hundredths of a point.
+const SERIES_COLUMNS: [i64; 4] = [11_064, 14_520, 42_936, 29_135];
+
+/// Red at the opacity of `alpha` 1,000ths of a percent.
+fn red(alpha: i64) -> ShadowColor {
+    ShadowColor {
+        rgb: Rgb { r: 255, g: 0, b: 0 },
+        opacity: Opacity::clamped(alpha),
+    }
+}
+
+/// No offset.
+const STILL: ShadowOffset = ShadowOffset {
+    across: Length::ZERO,
+    down: Length::ZERO,
+};
+
+#[test]
+fn places_a_chart_shadow_inside_the_clip_with_its_right_and_bottom_half_a_pixel_in() {
+    // Word 2007's shadow of the charts: a blur of 3.15 pt, 1.81 pt down, black at 35%.
+    let cast = ChartCast {
+        blur: Length::from_emus(40_000).unwrap(),
+        offset: ShadowOffset::of(Length::from_emus(23_000).unwrap(), 5_400_000),
+        scale: ShadowScale::WHOLE,
+        color: black(35_000),
+        clip: edges_of(PLOT_CLIP),
+    };
+    let Some(ChartShadow::Picture(item)) = chart_items(&cast, &[filled_box(SERIES_COLUMNS)]) else {
+        panic!("not a picture");
+    };
+    // The bottom, 293.16 pt after the offset, holds at 291.96 pt, one step inside the clip, and
+    // the box grows by 28 steps; the picture's 452 by 211 pixels of 0.72 pt fill the box less
+    // 0.36 pt at the right and the bottom.
+    let (frame, pixels, _) = picture(&[item]);
+    assert_eq!(
+        (frame, pixels),
+        ([10_728, 14_364, 43_236, 29_496], (452, 211))
+    );
+}
+
+#[test]
+fn scales_a_chart_shadow_about_the_point_that_its_alignment_names() {
+    for (align, frame, pixels) in [
+        (
+            RectAlignment::Center,
+            [9_132, 13_044, 46_122, 29_190],
+            (1_028, 449),
+        ),
+        (
+            RectAlignment::TopLeft,
+            [11_052, 14_508, 49_302, 29_190],
+            (1_063, 408),
+        ),
+        (
+            RectAlignment::Bottom,
+            [9_132, 11_580, 46_122, 29_130],
+            (1_028, 488),
+        ),
+    ] {
+        let cast = ChartCast {
+            blur: Length::ZERO,
+            offset: STILL,
+            scale: ShadowScale::new(120_000, 120_000, align),
+            color: red(50_000),
+            clip: edges_of(PLOT_CLIP),
+        };
+        let Some(ChartShadow::Picture(item)) = chart_items(&cast, &[filled_box(SERIES_COLUMNS)])
+        else {
+            panic!("not a picture");
+        };
+        let (found, size, _) = picture(&[item]);
+        assert_eq!((found, size), (frame, pixels), "{align:?}");
+    }
+}
+
+#[test]
+fn casts_an_opaque_chart_shadow_without_a_blur_as_its_paths_scaled_and_moved() {
+    let cast = ChartCast {
+        blur: Length::ZERO,
+        offset: ShadowOffset {
+            across: hundredths(-600),
+            down: Length::ZERO,
+        },
+        scale: ShadowScale::new(200_000, 100_000, RectAlignment::Left),
+        color: red(100_000),
+        clip: edges_of(PLOT_CLIP),
+    };
+    let Some(ChartShadow::Paths(paths)) =
+        chart_items(&cast, &[filled_box([10_000, 10_000, 12_000, 11_000])])
+    else {
+        panic!("not paths");
+    };
+    let [Item::Path(path)] = paths.as_slice() else {
+        panic!("not one path: {paths:?}");
+    };
+    // Twice as wide from its left edge, then 6 pt to the left.
+    assert_eq!(path.color, Rgb { r: 255, g: 0, b: 0 });
+    assert_eq!(
+        bounds_of(&path.commands, Curves::ControlPoints),
+        Some(edges_of([9_400, 10_000, 13_400, 11_000]))
+    );
+}
+
+#[test]
+fn casts_no_chart_shadow_picture_wholly_outside_the_clip() {
+    let cast = ChartCast {
+        blur: Length::from_emus(40_000).unwrap(),
+        offset: STILL,
+        scale: ShadowScale::WHOLE,
+        color: black(35_000),
+        clip: edges_of(PLOT_CLIP),
+    };
+    assert!(chart_items(&cast, &[filled_box([50_000, 10_000, 51_000, 11_000])]).is_none());
+}
+
+#[test]
+fn bounds_a_cubic_curve_by_its_turning_points_or_by_its_control_points() {
+    // From (0, 0) through the control points (0, 100) and (100, 100) to (100, 0) pt, the curve
+    // reaches 75 pt down at its middle.
+    let at = |x, y| Point {
+        x: hundredths(x),
+        y: hundredths(y),
+    };
+    let commands = [
+        PathCommand::MoveTo(at(0, 0)),
+        PathCommand::CubicTo(at(0, 10_000), at(10_000, 10_000), at(10_000, 0)),
+    ];
+    assert_eq!(
+        bounds_of(&commands, Curves::Turns),
+        Some(edges_of([0, 0, 10_000, 7_500]))
+    );
+    assert_eq!(
+        bounds_of(&commands, Curves::ControlPoints),
+        Some(edges_of([0, 0, 10_000, 10_000]))
+    );
 }

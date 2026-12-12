@@ -3,6 +3,7 @@
 //! charts of horizontal bars.
 
 use f_office_drawingml::color::{DrawColor, on_white};
+use f_office_drawingml::effect::OuterShadow;
 use f_office_drawingml::gradient::LinearGradient;
 use f_office_drawingml::shape::ShapeLook;
 use f_office_drawingml::theme::ShapeTheme;
@@ -13,8 +14,8 @@ use f_office_units::scale::{PERCENT, TENTHS, THOUSANDTHS};
 use f_office_units::{Edges, Length};
 use std::borrow::Cow;
 
-use super::Layout;
 use super::decisions::{self, ChartUnits};
+use super::{Layout, shadow};
 use crate::chart::{
     AxisForms, BarPointFill, BarStacking, CategoryCrossing, ChartGroup, Columns, Decimal,
     LabelFormat, LabelPiece, LayoutBox, LayoutCorner, LegendPlace, LineDash, LineExtras, LineLook,
@@ -2975,7 +2976,10 @@ impl Layout<'_> {
     /// value endpoints and its edges along the run on the layout device; a bar of a gradient has
     /// them at their exact places, with the gradient over its own box. When any bar series carries
     /// an explicit `<c:ser><c:spPr><a:ln>` outline, each series paints its filled bars and then
-    /// its centered bar outlines, clipped to [`Self::lines_clip`].
+    /// its centered bar outlines, clipped to [`Self::lines_clip`]. On a target that draws the
+    /// shadows of a chart's shapes ([`decisions::chart_shadows`]), the outer shadow of each series
+    /// that casts one comes first, all its bars casting it together, every series' shadow before
+    /// the first bar, inside [`Self::lines_clip`].
     fn bars(
         &self,
         chart: &Columns,
@@ -2992,12 +2996,14 @@ impl Layout<'_> {
         };
         let mut items = Vec::new();
         let mut any_outlined = false;
+        let mut casts = Vec::new();
         for (index, one) in (0_i64..).zip(chart.bar_series()) {
-            let outline = usize::try_from(index)
-                .ok()
+            let slot = usize::try_from(index).ok();
+            let outline = slot
                 .and_then(|slot| chart.series_outlines.get(slot))
                 .and_then(|look| look.as_ref())
                 .and_then(|look| look.line(theme));
+            let first = items.len();
             any_outlined |= self.push_series_bars(
                 (&clusters, &spans),
                 (axis, direction, plot, crossing),
@@ -3005,16 +3011,58 @@ impl Layout<'_> {
                 theme,
                 &mut items,
             );
+            if let Some(shadow) = slot
+                .and_then(|slot| chart.series_shadows.get(slot))
+                .and_then(|shadows| shadows.series.as_ref())
+            {
+                casts.push((shadow, first..items.len()));
+            }
+        }
+        let mut drawn = Vec::new();
+        if decisions::chart_shadows(&self.context.quirks) {
+            let clip = self.lines_clip_edges(plot);
+            let shadows: Vec<Item> = casts
+                .into_iter()
+                .filter_map(|(shadow, range)| self.chart_shadow(shadow, clip, items.get(range)?))
+                .flat_map(shadow::ChartShadow::into_items)
+                .collect();
+            if !shadows.is_empty() {
+                drawn.push(Item::Group(Group {
+                    clip: Some(self.lines_clip(plot)),
+                    items: shadows,
+                    places: f_office_paint::GroupPlaces::Own,
+                }));
+            }
         }
         if any_outlined {
-            vec![Item::Group(Group {
+            drawn.push(Item::Group(Group {
                 clip: Some(self.lines_clip(plot)),
                 items,
                 places: f_office_paint::GroupPlaces::Own,
-            })]
+            }));
         } else {
-            items
+            drawn.extend(items);
         }
+        drawn
+    }
+
+    /// The outer shadow `shadow` that a chart's shape of the items `items` casts, with its
+    /// picture's box held inside the clip `clip` ([`shadow::chart_items`]), or `None` when the
+    /// theme does not give its color or it casts nothing.
+    fn chart_shadow(
+        &self,
+        shadow: &OuterShadow,
+        clip: Edges<Length>,
+        items: &[Item],
+    ) -> Option<shadow::ChartShadow> {
+        let cast = shadow::ChartCast {
+            blur: shadow.blur,
+            offset: shadow.offset(),
+            scale: shadow.scale,
+            color: shadow.color(&self.shaper.theme().shapes)?,
+            clip,
+        };
+        shadow::chart_items(&cast, items)
     }
 
     /// Appends one bar series' filled bars and optional centered outlines to `items`; returns

@@ -45,9 +45,12 @@ fn runs(page: &Page) -> Vec<(String, i64, i64)> {
                 .glyphs
                 .first()
                 .map(|g| (run.text.clone(), g.x.units(), g.y.units())),
-            Item::Rect(_) | Item::Path(_) | Item::Gradient(_) | Item::Image(_) | Item::Group(_) => {
-                None
-            }
+            Item::Rect(_)
+            | Item::Path(_)
+            | Item::Gradient(_)
+            | Item::Tiling(_)
+            | Item::Image(_)
+            | Item::Group(_) => None,
         })
         .collect()
 }

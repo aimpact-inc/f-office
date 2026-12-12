@@ -129,6 +129,22 @@ The title shows the open document's name without `.docx`. A click on the name, o
 
 `<DocsName />` is the name alone, for a custom header.
 
+## New (`newDocument`)
+
+**File > New** and the start screen's **Blank document** run one command, `new`. By default it makes a blank document in the viewer's worker, named `Document1.docx`, `Document2.docx` and on as Word names new documents, and opens it in place of the open one, which stays kept in the browser. `calls.run("new")` from `useDocs()` runs it from code. A page that makes its documents elsewhere, or opens a new one in a new tab, passes its own, which gets whether a document is open and `makeHere`, the default:
+
+```tsx
+<DocsApp
+  newDocument={({ documentOpen, makeHere }) =>
+    documentOpen ? window.open("/docs?new=1") : makeHere()
+  }
+/>
+```
+
+## Documents kept in the browser (`keeper`)
+
+The browser keeps each document that the viewer opens under an ID of its own, with its last view, in private storage (OPFS, or IndexedDB where OPFS cannot write). A reload of a tab opens the document that the tab showed, another tab keeps its own, and a tab that has shown none opens the document that changed last. A file with the name of the open document is a new version of it, and any other file a document of its own. **File > Close** closes the document and keeps it. The browser keeps at most `KEPT_COUNT_LIMIT` documents and `KEPT_SIZE_LIMIT` bytes, and drops the documents that changed first; a file larger than `KEEP_LIMIT` is not kept. `new Keeper(browserSlots())` is the default; `keeper.recent()` lists the kept documents and `keeper.open(id)` loads one.
+
 ## License
 
 Licensed under `MIT`.

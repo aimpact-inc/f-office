@@ -335,6 +335,35 @@ value = "StartsObject"
 [quirks.FormatCharacterObjects]
 value = "StartsObject"
 
+# The PDF writer starts a text object inside a run of an equation where the kind of its
+# characters changes: at a letter of another script than the letters before it in the object,
+# between the mathematical alphanumeric symbols and other characters, and at each character that
+# is not ordinary in an equation and the character after it.
+[quirks.EquationObjects]
+value = "ByKind"
+
+# The bar of a radical or of a bar structure takes its thickness to the nearest 1/64 of a dot
+# and then to the nearest dot: a thickness 0.4922 dots or more past a whole dot takes the dot
+# above.
+[quirks.MathBarDots]
+value = "SixtyFourths"
+
+# The steps start again at the first glyph of an equation's math text after spaces of the
+# equation, such as the spaces around an operator: it goes to the dot nearest to its exact place.
+[quirks.EquationSpaceStarts]
+value = "Restarted"
+
+# A line of a paragraph of display equations alone starts at its exact place, without whole
+# dots: its first glyph goes to the dot nearest to it, and its glyphs count their exact places
+# from it.
+[quirks.DisplayStarts]
+value = "Exact"
+
+# The last glyph of an equation that ends its paragraph, such as the last glyph of a display,
+# adds its italic correction to its advance, as before the text after an equation.
+[quirks.EquationEndItalic]
+value = "Always"
+
 # The PDF writer counts the glyphs of a text object of right-to-left text in reading order, from
 # the right end of the text and from each run or text piece, and starts the next object, left
 # of the full one, after the most glyphs.
@@ -565,6 +594,12 @@ value = "Nested"
 # the lines and the page, and each side is drawn from its outer edge in.
 [quirks.PageBorderGaps]
 value = "White"
+
+# A page border's side of a dash style is drawn in pieces: at each end the part of its line in
+# the band of the side that it meets, drawn whole, and between them its dashes from the left or
+# the top.
+[quirks.PageBorderDashes]
+value = "CornerPieces"
 
 # Each line of a paragraph border of a dash style is drawn as its dashes: a top, bottom or
 # between line from its left end, a side line as a corner piece at each end where the paragraph
@@ -1343,6 +1378,12 @@ value = "Picture"
 [quirks.ShapeShadows]
 value = "Picture"
 
+# A chart's columns, bars and slices cast their outer shadows: one for each path, all before
+# the group's shapes, in the plot area's clip or the frame, as pictures of the shape rule drawn
+# half a pixel smaller at the right and the bottom, or as moved paths.
+[quirks.ChartShadows]
+value = "Picture"
+
 # A picture's outer shadow of its size is the shadow of its frame, its box and its line,
 # drawn as a shape's shadow.
 [quirks.PictureShadows]
@@ -1659,6 +1700,13 @@ value = "Held"
 [quirks.AtLeastSpaceAfter]
 value = "Held"
 
+# The box of a line of automatic spacing below single spacing holds the space after that follows
+# it, as the box of a line at or above single spacing does: the box's top rounds, and the
+# baseline lies the larger of the rounded offset and the rounded box less the rounded space after
+# and the rounded part of the line below the baseline below it.
+[quirks.LowSpaceAfter]
+value = "Held"
+
 # On a centered line of automatic single spacing, the middles of the pieces' win lines lie on one
 # line, the highest win top stays at the line's highest win top, and the line ends at the lowest
 # win bottom of its text.
@@ -1845,6 +1893,11 @@ value = "EndsAtAreaEnd"
 [quirks.NoteReferenceBreak]
 value = "AsText"
 
+# A non-breaking hyphen joins the plain spaces right before and right after it as a no-break
+# space does, where joined space runs hold: the words on both sides stay on one line.
+[quirks.NonBreakingHyphenSpaces]
+value = "Join"
+
 # A page or column break in a table cell does nothing: the text on its two sides stays on one
 # line, and a paragraph that holds only breaks keeps one empty line.
 [quirks.CellBreak]
@@ -1866,6 +1919,12 @@ value = "Exact"
 [quirks.TallObjectBaseline]
 value = "SingleBox"
 
+# The box of a line beside a taller inline object that a space after follows, or of spacing
+# above single spacing, holds its spaces as the box of a line of text does, with the object's
+# height in whole dots of its nearest 4096th of a point as its ascent.
+[quirks.TallObjectAscent]
+value = "HeldSpaces"
+
 # A missing font whose font table entry names the Hangul, GB 2312 or Big5 set and the font class
 # roman gives way to the set's serif font, Batang, SimSun or PMingLiU; Shift JIS and the other
 # classes keep the one font of the set.
@@ -1874,10 +1933,13 @@ value = "RomanSerif"
 
 # A missing font takes an East Asian set from its font table entry's character set, or else from
 # the first code page of its signature of Shift JIS, Wansung, Big5 and GB 2312, or else from its
-# Unicode range of Bopomofo (Big5); without a set, its East Asian text starts from the Latin
-# fallback and takes the fonts that Word tries for missing glyphs.
+# Unicode range of Bopomofo (Big5), or else, without an entry, from what Word knows of its name:
+# some names of Chinese fonts give the set and the class of their font or stand for a font of the
+# machine, and any other name with a character of the East Asian font gives Shift JIS; without a
+# set, its East Asian text starts from the Latin fallback and takes the fonts that Word tries for
+# missing glyphs.
 [quirks.MissingFontSets]
-value = "CharsetOrSignature"
+value = "CharsetSignatureOrName"
 
 # An element inside a run's text element acts as the run content that it names, in its place
 # between the pieces of text; a tab is left out, and a nested text element gives its text.
@@ -2092,6 +2154,11 @@ value = "Signs"
 # styles part does not define, takes the default paragraph style.
 [quirks.ParagraphStyleReference]
 value = "ParagraphStyle"
+
+# A run or a paragraph mark whose `w:rStyle` names a paragraph, table or numbering style, or an
+# ID that the styles part does not define, takes nothing from it.
+[quirks.RunStyleReference]
+value = "CharacterStyle"
 
 # An inline VML shape without a picture, a line or a horizontal rule, with or without an anchor
 # lock, is drawn at its CSS size in the nearest twip and takes as its room the larger of that and its size in the nearest whole

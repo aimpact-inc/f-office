@@ -2264,5 +2264,6 @@ fn read_styles_and_theme(
         .settings
         .link_template_styles(settings.template_styles, &mut styles);
     reading.settings.refer_paragraphs(&mut styles);
+    reading.settings.refer_runs(&mut styles);
     Ok((styles, theme))
 }

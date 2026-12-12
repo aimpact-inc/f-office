@@ -7,7 +7,7 @@ use f_office_paint::testing::{
 use f_office_paint::{
     self as paint, Clip, DisplayList, Glyph, GlyphRun, GradientItem, GradientStop, Group,
     GroupClip, ImageFault, ImageFormat, Item, Orientation, Page, Painted, PathCommand, PathItem,
-    Rect, Rgb,
+    Rect, Rgb, TilingItem,
 };
 use f_office_units::Length;
 use hayro::hayro_interpret::font::GlyphRun as ShownRun;
@@ -189,11 +189,14 @@ struct Filled {
     even_odd: bool,
 }
 
-/// An area that the PDF fills with an axial shading.
+/// An area that the PDF fills with an axial or a radial shading.
 #[derive(Clone, Debug, PartialEq)]
 struct Shaded {
-    /// The ends of the axis in points from the top left corner of the page.
+    /// The ends of the axis, or the centres of the circles, in points from the top left corner
+    /// of the page.
     axis: (Point, Point),
+    /// The radii of the circles of a radial shading in points, or `None` for an axial one.
+    radii: Option<(f64, f64)>,
     extend: [bool; 2],
     /// The color of the shading's function at 21 places evenly apart along the axis, from its
     /// start to its end.
@@ -201,7 +204,7 @@ struct Shaded {
 }
 
 impl Shaded {
-    /// The axial shading of `paint`, or `None` for a color or another pattern.
+    /// The axial or radial shading of `paint`, or `None` for a color or another pattern.
     fn of(paint: &Paint<'_>) -> Option<Self> {
         let Paint::Pattern(pattern) = paint else {
             return None;
@@ -214,12 +217,21 @@ impl Shaded {
             domain,
             function,
             extend,
-            axial: true,
+            axial,
         } = &*shading.shading.shading_type
         else {
             return None;
         };
-        let [x0, y0, x1, y1, ..] = coords.map(f64::from);
+        let coords = coords.map(f64::from);
+        let ([x0, y0, x1, y1], radii) = if *axial {
+            ([coords[0], coords[1], coords[2], coords[3]], None)
+        } else {
+            let scale = shading.matrix.determinant().abs().sqrt();
+            (
+                [coords[0], coords[1], coords[3], coords[4]],
+                Some((coords[2] * scale, coords[5] * scale)),
+            )
+        };
         let axis = (
             shading.matrix * Point::new(x0, y0),
             shading.matrix * Point::new(x1, y1),
@@ -235,8 +247,44 @@ impl Shaded {
             .collect();
         Some(Self {
             axis,
+            radii,
             extend: *extend,
             colors,
+        })
+    }
+}
+
+/// An area that the PDF fills with a tiling pattern.
+#[derive(Clone, Debug, PartialEq)]
+struct Tiled {
+    /// The box of the cell and its steps across and down, in the pattern's own space.
+    bbox: [f64; 4],
+    steps: (f64, f64),
+    /// Where the pattern's matrix places the points (0, 0), (1, 0) and (0, 1) of the pattern's
+    /// space, in points from the top left corner of the page.
+    corners: [Point; 3],
+    /// The bounds of each image that the first cell draws, in points from the top left corner
+    /// of the page.
+    images: Vec<[f64; 4]>,
+}
+
+impl Tiled {
+    /// The tiling pattern of `paint`, or `None` for a color or another pattern.
+    fn of(paint: &Paint<'_>) -> Option<Self> {
+        let Paint::Pattern(pattern) = paint else {
+            return None;
+        };
+        let Pattern::Tiling(tiling) = &**pattern else {
+            return None;
+        };
+        let mut cell = Reader::default();
+        tiling.interpret(&mut cell, tiling.matrix, false)?;
+        Some(Self {
+            bbox: corners(tiling.bbox),
+            steps: (f64::from(tiling.x_step), f64::from(tiling.y_step)),
+            corners: [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]
+                .map(|(x, y)| tiling.matrix * Point::new(x, y)),
+            images: cell.drawn.iter().map(|drawn| drawn.bounds).collect(),
         })
     }
 }
@@ -253,6 +301,7 @@ struct Reader {
     stroked: Vec<([u8; 4], f32, Join)>,
     filled: Vec<Filled>,
     shaded: Vec<Shaded>,
+    tiled: Vec<Tiled>,
     drawn: Vec<Drawn>,
     /// The bounds of each clip path on the clip stack.
     clips: Vec<Area>,
@@ -330,6 +379,7 @@ impl<'a> Device<'a> for Reader {
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
         let area = (props.transform * path.clone()).bounding_box();
         self.shaded.extend(Shaded::of(&props.paint));
+        self.tiled.extend(Tiled::of(&props.paint));
         self.filled.push(Filled {
             bounds: [area.x0, area.y0, area.x1, area.y1],
             color: color_of(&props.paint),
@@ -447,6 +497,7 @@ fn expected(page: &Page) -> Vec<Shown> {
         Painted::Rect(_)
         | Painted::Path(_)
         | Painted::Gradient(_)
+        | Painted::Tiling(_)
         | Painted::Image(_)
         | Painted::ClipStart(_)
         | Painted::ClipEnd => None,
@@ -816,9 +867,12 @@ fn keeps_the_text_and_color_of_each_glyph() {
         .iter()
         .filter_map(|item| match item {
             Item::Glyphs(run) => Some(run.text.as_str()),
-            Item::Rect(_) | Item::Path(_) | Item::Gradient(_) | Item::Image(_) | Item::Group(_) => {
-                None
-            }
+            Item::Rect(_)
+            | Item::Path(_)
+            | Item::Gradient(_)
+            | Item::Tiling(_)
+            | Item::Image(_)
+            | Item::Group(_) => None,
         })
         .collect();
     assert_eq!(runs, "Hello, PDF world!Justified text, with spaces.x2y3");
@@ -1072,6 +1126,122 @@ fn fills_a_path_with_an_axial_shading_that_gives_the_colors_of_its_gradient() {
     assert!(same_place(shaded.axis.0.x, 300.0) && same_place(shaded.axis.0.y, 100.0));
     assert!(same_place(shaded.axis.1.x, -100.0) && same_place(shaded.axis.1.y, 100.0));
     assert_eq!(shaded.extend, [true, true]);
+    assert_colors_of(shaded, &gradient);
+    // An axis without length fills the shape with the color of its start.
+    assert_eq!(page.filled.len(), 2);
+    assert_eq!(page.filled[1].color, [255, 255, 255, 255]);
+    assert_eq!(shaded.radii, None);
+}
+
+#[test]
+fn fills_a_path_with_a_radial_shading_of_the_circles_of_its_gradient() {
+    let at = |x, y| paint::Point { x: pt(x), y: pt(y) };
+    let commands = vec![
+        PathCommand::MoveTo(at(100, 100)),
+        PathCommand::LineTo(at(300, 100)),
+        PathCommand::LineTo(at(300, 150)),
+        PathCommand::LineTo(at(100, 150)),
+        PathCommand::Close,
+    ];
+    let stops = vec![
+        GradientStop::new(GradientStop::START, Rgb::WHITE),
+        GradientStop::new(GradientStop::END, TEAL),
+    ];
+    let gradient = GradientItem::radial(
+        commands,
+        paint::FillRule::NonZero,
+        (at(200, 125), pt(0)),
+        (at(210, 120), pt(150)),
+        stops,
+    );
+    // Two circles that are one fill the shape with the color of the start.
+    let flat = GradientItem::radial(
+        gradient.commands.clone(),
+        paint::FillRule::NonZero,
+        (at(200, 125), pt(20)),
+        (at(200, 125), pt(20)),
+        gradient.stops.clone(),
+    );
+    let list = DisplayList::new(vec![Page::new(
+        pt(400),
+        pt(400),
+        Orientation::Portrait,
+        vec![Item::Gradient(gradient.clone()), Item::Gradient(flat)],
+    )]);
+    let page = &read(&write_pdf(&list, &FontDb::new()).unwrap())[0];
+    let [shaded] = page.shaded.as_slice() else {
+        panic!("not one shading: {:?}", page.shaded);
+    };
+    assert!(same_place(shaded.axis.0.x, 200.0) && same_place(shaded.axis.0.y, 125.0));
+    assert!(same_place(shaded.axis.1.x, 210.0) && same_place(shaded.axis.1.y, 120.0));
+    let (start_radius, end_radius) = shaded.radii.expect("a radial shading");
+    assert!(same_place(start_radius, 0.0) && same_place(end_radius, 150.0));
+    assert_eq!(shaded.extend, [true, true]);
+    assert_colors_of(shaded, &gradient);
+    assert_eq!(page.filled.len(), 2);
+    assert_eq!(page.filled[1].color, [255, 255, 255, 255]);
+}
+
+#[test]
+fn fills_a_path_with_a_tiling_pattern_whose_cell_is_one_copy_of_the_picture() {
+    let at = |x, y| paint::Point { x: pt(x), y: pt(y) };
+    let commands = vec![
+        PathCommand::MoveTo(at(0, 0)),
+        PathCommand::LineTo(at(50, 0)),
+        PathCommand::LineTo(at(50, 50)),
+        PathCommand::LineTo(at(0, 50)),
+        PathCommand::Close,
+    ];
+    let picture = encoded(gray(2, 2), image::ImageFormat::Png).unwrap();
+    // Copies of 6 by 4 points, the first with its top left corner at (10, 20).
+    let tiling = TilingItem::new(
+        commands,
+        paint::FillRule::NonZero,
+        at(10, 20),
+        (pt(6), pt(4)),
+        None,
+        picture,
+    );
+    let list = DisplayList::new(vec![Page::new(
+        pt(100),
+        pt(100),
+        Orientation::Portrait,
+        vec![Item::Tiling(tiling)],
+    )]);
+    let page = &read(&write_pdf(&list, &FontDb::new()).unwrap())[0];
+    let [tiled] = page.tiled.as_slice() else {
+        panic!("not one tiling pattern: {:?}", page.tiled);
+    };
+    assert_eq!(
+        (tiled.bbox, tiled.steps),
+        ([0.0, 0.0, 1.0, 1.0], (1.0, 1.0))
+    );
+    // The unit square of the pattern lies on the first copy, with its first corner at the
+    // copy's bottom left.
+    let [origin, across, up] = tiled.corners;
+    for (point, (x, y)) in
+        [origin, across, up]
+            .iter()
+            .zip([(10.0, 24.0), (16.0, 24.0), (10.0, 20.0)])
+    {
+        assert!(
+            same_place(point.x, x) && same_place(point.y, y),
+            "{point:?}"
+        );
+    }
+    // The cell draws the picture over the whole copy, and the path is filled once.
+    let [image] = tiled.images.as_slice() else {
+        panic!("not one picture in the cell: {:?}", tiled.images);
+    };
+    for (side, wanted) in image.iter().zip([10.0, 20.0, 16.0, 24.0]) {
+        assert!(same_place(*side, wanted), "{image:?}");
+    }
+    assert_eq!(page.filled.len(), 1);
+}
+
+/// Checks that the colors of a shading's function at 21 places from its start to its end lie
+/// within 1 of the colors of `gradient` there.
+fn assert_colors_of(shaded: &Shaded, gradient: &GradientItem) {
     for (step, color) in (0..=20_u32).zip(&shaded.colors) {
         let wanted = gradient.color_at(i64::from(step * 50_000));
         let close = |a: u8, b: u8| a.abs_diff(b) <= 1;
@@ -1080,9 +1250,6 @@ fn fills_a_path_with_an_axial_shading_that_gives_the_colors_of_its_gradient() {
             "{step}: {color:?} against {wanted:?}"
         );
     }
-    // An axis without length fills the shape with the color of its start.
-    assert_eq!(page.filled.len(), 2);
-    assert_eq!(page.filled[1].color, [255, 255, 255, 255]);
 }
 
 /// Paths and rectangles that reach from near the left edge of the page to more than 512 points

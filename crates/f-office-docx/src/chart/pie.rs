@@ -5,6 +5,7 @@
 //! of it.
 
 use f_office_drawingml::color::DrawColor;
+use f_office_drawingml::effect::OuterShadow;
 use f_office_drawingml::gradient::LinearGradient;
 use f_office_drawingml::shape::{Geometry, ShapeLook};
 use f_office_units::scale::{DEGREE, FULL_TURN, PERCENT, QUARTER_TURN};
@@ -179,6 +180,28 @@ pub(super) struct PointFill {
     written: bool,
     /// Whether its properties explicitly set `a:noFill`.
     no_fill: bool,
+    /// The outer shadow that its properties give it.
+    shadow: PointShadow,
+}
+
+/// The outer shadow that a point's properties (`c:dPt/c:spPr`) give it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PointShadow {
+    /// The properties write no effect list (`a:effectLst`): the point casts its series' shadow.
+    Series,
+    /// The properties write an effect list: its outer shadow that is not skewed, or `None` for a
+    /// list without one.
+    Own(Option<OuterShadow>),
+}
+
+impl PointFill {
+    /// The point's index and its own shadow, when its properties write an effect list.
+    pub(super) fn own_shadow(&self) -> Option<(usize, Option<OuterShadow>)> {
+        match &self.shadow {
+            PointShadow::Series => None,
+            PointShadow::Own(own) => Some((self.index, own.clone())),
+        }
+    }
 }
 
 /// The largest first slice angle in degrees (`ST_FirstSliceAng`, ECMA-376 Part 1, 21.2.3.15):
@@ -474,6 +497,15 @@ fn point_fill(doc: &f_office_xml::Document, point: NodeId, index: usize) -> Poin
         .and_then(|props| doc.child(props, A, "pattFill"))
         .and_then(|patt| PatternFill::read(doc, patt, &mut warnings));
     let no_fill = props.is_some_and(|props| doc.child(props, A, "noFill").is_some());
+    let shadow = props
+        .filter(|&props| doc.child(props, A, "effectLst").is_some())
+        .map_or(PointShadow::Series, |props| {
+            PointShadow::Own(f_office_drawingml::effect::effects(
+                doc,
+                props,
+                &mut Warnings::new(),
+            ))
+        });
     PointFill {
         index,
         fill: Warned::new(fill, warnings),
@@ -481,6 +513,7 @@ fn point_fill(doc: &f_office_xml::Document, point: NodeId, index: usize) -> Poin
         pattern,
         written,
         no_fill,
+        shadow,
     }
 }
 
@@ -543,6 +576,10 @@ pub(super) fn part(chart: ChartModel, rules: PlotRules) -> Result<Look<Part>, Ch
     let values = first.values.drawn((true, blanks), rules)?;
     let slices = slice_explosions(values.len(), pie.series_explosion, &pie.point_explosions);
     let explosion = rules.pie_explosion(pie.series_explosion, slices)?;
+    let shadows = super::series_shadows(vec![super::SeriesShadows::of(
+        first.shadow.clone(),
+        &pie.point_fills,
+    )]);
     let fills = pie_slice_fills(
         (first.fill, first.gradient),
         pie.point_fills,
@@ -587,7 +624,7 @@ pub(super) fn part(chart: ChartModel, rules: PlotRules) -> Result<Look<Part>, Ch
             area,
             text,
         },
-        (series, Some(first.categories), group),
+        (series, shadows, Some(first.categories), group),
         (style_look, rules),
         warnings,
     )
@@ -627,7 +664,7 @@ pub(super) fn doughnut_part(
         .flatten();
     let style_look = palette.is_some();
     let mut warnings = Warnings::new();
-    let (series, first_categories) =
+    let (series, shadows, first_categories) =
         doughnut_series(doughnut, (blanks, palette, rules), &text, &mut warnings)?;
     radial_part(
         RadialFrame {
@@ -638,7 +675,7 @@ pub(super) fn doughnut_part(
             area,
             text,
         },
-        (series, first_categories, group),
+        (series, shadows, first_categories, group),
         (style_look, rules),
         warnings,
     )
@@ -648,17 +685,19 @@ pub(super) fn doughnut_part(
 type CategoryTexts = Option<super::CategoryCache>;
 
 /// Resolves every ring series of `doughnut` into drawn [`Series`] with per-point fills, returning
-/// the first series' category names alongside them.
+/// the shadows of the rings ([`super::series_shadows`]) and the first series' category names
+/// alongside them.
 fn doughnut_series(
     doughnut: DoughnutGroup,
     (blanks, palette, rules): (super::BlankPoints, Option<StylePalette>, PlotRules),
     text: &super::ChartText,
     warnings: &mut Warnings<DrawingMlWarning>,
-) -> Result<(Vec<Series>, CategoryTexts), ChartReason> {
+) -> Result<(Vec<Series>, Vec<super::SeriesShadows>, CategoryTexts), ChartReason> {
     let count = doughnut.series.len();
     let uniform = doughnut.uniform_colors;
     let mut first_categories = None;
     let mut drawn = Vec::with_capacity(count);
+    let mut shadows = Vec::with_capacity(count);
     for (index, ring) in doughnut.series.into_iter().enumerate() {
         if ring.points.series_explosion > 0
             || ring.points.point_explosions.iter().any(|&(_, e)| e > 0)
@@ -672,6 +711,10 @@ fn doughnut_series(
         }
         let values = ring.series.values.drawn((true, blanks), rules)?;
         let style = doughnut_slice_style(palette, ring.series.fill_written, uniform, index, count);
+        shadows.push(super::SeriesShadows::of(
+            ring.series.shadow.clone(),
+            &ring.points.fills,
+        ));
         let fills = slice_fills(
             ring.series.fill,
             ring.points.fills,
@@ -693,7 +736,7 @@ fn doughnut_series(
             labels,
         });
     }
-    Ok((drawn, first_categories))
+    Ok((drawn, super::series_shadows(shadows), first_categories))
 }
 
 /// Style-color assignment for one ring of a doughnut group.
@@ -730,7 +773,12 @@ struct RadialFrame {
 /// have been resolved.
 fn radial_part(
     frame: RadialFrame,
-    (series, first_categories, group): (Vec<Series>, CategoryTexts, ChartGroup),
+    (series, series_shadows, first_categories, group): (
+        Vec<Series>,
+        Vec<super::SeriesShadows>,
+        CategoryTexts,
+        ChartGroup,
+    ),
     (style_look, rules): (bool, PlotRules),
     mut warnings: Warnings<DrawingMlWarning>,
 ) -> Result<Look<Part>, ChartReason> {
@@ -805,6 +853,7 @@ fn radial_part(
                 .flatten()
                 .map(Box::new),
             series_outlines: Vec::new(),
+            series_shadows,
             series_error_bars: Vec::new(),
             empty_date_slots: Vec::new(),
         },

@@ -3,9 +3,9 @@
 //! output that must hold its state open across a group's items, such as a PDF writer that
 //! draws the group in a form of its own, walks [`Page::painted`] itself.
 
-use crate::{GlyphRun, GradientItem, GroupClip, ImageItem, Item, Page, PathItem, Rect};
+use crate::{GlyphRun, GradientItem, GroupClip, ImageItem, Item, Page, PathItem, Rect, TilingItem};
 
-/// An item that output paints, borrowed from its page: one of the five kinds of item that draw,
+/// An item that output paints, borrowed from its page: one of the six kinds of item that draw,
 /// or the start or the end of a group's clip. A group is never one, because its items paint in
 /// its place, between the start and the end of its clip when it has one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,8 +16,10 @@ pub enum Painted<'a> {
     Rect(&'a Rect),
     /// A filled path.
     Path(&'a PathItem),
-    /// A path filled with an axial gradient.
+    /// A path filled with an axial or a radial gradient.
     Gradient(&'a GradientItem),
+    /// A path filled with copies of a picture laid edge to edge.
+    Tiling(&'a TilingItem),
     /// An image scaled to fill a rectangle.
     Image(&'a ImageItem),
     /// The start of a group's clip, which has area: the items up to the matching
@@ -55,12 +57,19 @@ pub trait PageSink {
     /// Returns an error when the output cannot fill it.
     fn path(&mut self, path: &PathItem) -> Result<(), Self::Error>;
 
-    /// Fills a path with an axial gradient.
+    /// Fills a path with an axial or a radial gradient.
     ///
     /// # Errors
     ///
     /// Returns an error when the output cannot fill it.
     fn gradient(&mut self, gradient: &GradientItem) -> Result<(), Self::Error>;
+
+    /// Fills a path with copies of a picture laid edge to edge.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the output cannot fill it.
+    fn tiling(&mut self, tiling: &TilingItem) -> Result<(), Self::Error>;
 
     /// Draws an image scaled to fill its rectangle.
     ///
@@ -110,6 +119,7 @@ impl Page {
             Painted::Rect(rect) => sink.rect(rect),
             Painted::Path(path) => sink.path(path),
             Painted::Gradient(gradient) => sink.gradient(gradient),
+            Painted::Tiling(tiling) => sink.tiling(tiling),
             Painted::Image(image) => sink.image(image),
             Painted::ClipStart(clip) => sink.clip_start(clip),
             Painted::ClipEnd => sink.clip_end(),
@@ -127,6 +137,7 @@ impl Item {
             Self::Rect(rect) => painted.push(Painted::Rect(rect)),
             Self::Path(path) => painted.push(Painted::Path(path)),
             Self::Gradient(gradient) => painted.push(Painted::Gradient(gradient)),
+            Self::Tiling(tiling) => painted.push(Painted::Tiling(tiling)),
             Self::Image(image) => painted.push(Painted::Image(image)),
             Self::Group(group) => {
                 if group.shows_nothing() {
@@ -152,7 +163,7 @@ mod tests {
     use super::PageSink;
     use crate::{
         FillRule, GlyphRun, GradientItem, Group, GroupClip, GroupPlaces, ImageItem, Item, Page,
-        PathItem, Rect, Rgb,
+        PathItem, Rect, Rgb, TilingItem,
     };
     use f_office_units::Length;
 
@@ -188,6 +199,10 @@ mod tests {
         fn gradient(&mut self, _: &GradientItem) -> Result<(), i64> {
             self.made.push(9);
             Ok(())
+        }
+
+        fn tiling(&mut self, _: &TilingItem) -> Result<(), i64> {
+            Err(-3)
         }
 
         fn image(&mut self, _: &ImageItem) -> Result<(), i64> {

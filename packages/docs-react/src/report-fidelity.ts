@@ -1,10 +1,11 @@
 import type { FidelityReport, FontMode } from "@f-office/docs";
+import { DOCX_TYPE } from "./use-docs-exports.js";
 
 /** Default public Fidelity Check submission endpoint. */
 export const DEFAULT_FIDELITY_ENDPOINT = "https://f-office.org/api/checks";
 
 /** Default F-Office version reported alongside in-app submissions. */
-export const DEFAULT_F_OFFICE_VERSION = "0.8.0";
+export const DEFAULT_F_OFFICE_VERSION = "0.9.0";
 
 /** Visibility mode for a Fidelity Check submission. */
 export type FidelityAccessMode = "private" | "public_link";
@@ -128,9 +129,7 @@ export async function submitFidelityCheck(
   fetchFn: typeof fetch = fetch,
 ): Promise<ReportFidelityResult> {
   const bytes = new Uint8Array(context.bytes);
-  const docx = new File([bytes], context.name, {
-    type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  });
+  const docx = new File([bytes], context.name, { type: DOCX_TYPE });
   const form = new FormData();
   form.set("document", docx, context.name);
   form.set("f_office_version", config.fOfficeVersion);

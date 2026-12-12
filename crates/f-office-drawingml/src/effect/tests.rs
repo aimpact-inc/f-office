@@ -2,7 +2,7 @@ use f_office_units::Length;
 use f_office_warnings::{Name, Warnings};
 use f_office_xml::{Document, Limits};
 
-use super::{ShadowOffset, effects, picture_effects};
+use super::{RectAlignment, ShadowOffset, ShadowScale, effects, picture_effects};
 use crate::{A, Feature, Warning};
 
 /// The features that the effects of the properties `props` warn of, in their order.
@@ -229,15 +229,45 @@ fn moves_a_shadow_along_its_direction_clockwise_from_the_right() {
 }
 
 #[test]
-fn warns_of_a_scaled_or_skewed_shadow_or_one_without_a_color() {
+fn reads_a_scaled_shadow_and_warns_of_a_skewed_one_or_one_without_a_color() {
+    let (scaled, features) = shadow_of(
+        r#"<a:effectLst><a:outerShdw sx="90000" sy="120000" algn="ctr"><a:prstClr val="black"/></a:outerShdw></a:effectLst>"#,
+    );
+    let scale = scaled.unwrap().scale;
+    assert_eq!(
+        (scale, scale.is_whole(), features),
+        (
+            ShadowScale::new(90_000, 120_000, RectAlignment::Center),
+            false,
+            vec![]
+        )
+    );
+    let (plain, _) = shadow_of(
+        r#"<a:effectLst><a:outerShdw algn="tl"><a:prstClr val="black"/></a:outerShdw></a:effectLst>"#,
+    );
+    let plain = plain.unwrap().scale;
+    assert!(plain.is_whole());
+    assert_eq!(plain.align, RectAlignment::TopLeft);
     for shadow in [
-        r#"<a:outerShdw sx="90000"><a:prstClr val="black"/></a:outerShdw>"#,
         r#"<a:outerShdw kx="600000"><a:prstClr val="black"/></a:outerShdw>"#,
         r#"<a:outerShdw blurRad="40000"/>"#,
     ] {
         let (found, features) = shadow_of(&format!("<a:effectLst>{shadow}</a:effectLst>"));
         assert_eq!((found, features), (None, vec![Feature::Shadow]), "{shadow}");
     }
+}
+
+#[test]
+fn leaves_out_a_scaled_shadow_of_a_shape_with_a_warning() {
+    let props = r#"<a:effectLst><a:outerShdw sx="90000"><a:prstClr val="black"/></a:outerShdw></a:effectLst>"#;
+    let read = |doc: &Document, node, warnings: &mut Warnings<Warning>| {
+        assert!(
+            super::shape_effects_of(doc, node, warnings)
+                .outer_shadow
+                .is_none()
+        );
+    };
+    assert_eq!(features_of(props, read), [Feature::Shadow]);
 }
 
 fn parse_shape_reflection(props: &str) -> (Option<super::Reflection>, Vec<Feature>) {

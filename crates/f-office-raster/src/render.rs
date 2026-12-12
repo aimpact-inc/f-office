@@ -8,13 +8,13 @@ use std::sync::Arc;
 use f_office_fonts::{FontDb, FontId, OutlineError, PathCommand, Point};
 use f_office_paint::{
     self as paint, GlyphRun, GradientItem, GradientStop, Image, ImageFault, ImageFormat, ImageItem,
-    Join, Page, PageSink, PathItem, Rect, Rgb,
+    Join, Page, PageSink, PathItem, Rect, Rgb, TilingItem,
 };
 use f_office_units::Length;
 use vello_cpu::color::palette::css::WHITE;
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::{self, Affine, BezPath, Shape as _};
-use vello_cpu::peniko::{Fill, ImageAlphaType, ImageQuality, ImageSampler};
+use vello_cpu::peniko::{Extend, Fill, ImageAlphaType, ImageQuality, ImageSampler};
 use vello_cpu::{ImageSource, RasterizerSettings, RenderContext, Resources, TargetInit};
 
 use crate::cache::{DEFAULT_IMAGE_CACHE_BYTES, ImageCache, ImageKey};
@@ -546,7 +546,7 @@ impl<'a> Painter<'a> {
         if area.is_zero_area() {
             return;
         }
-        if !self.set_image_paint(&item.image, bounds, None) {
+        if !self.set_image_paint(&item.image, bounds, None, ImageSampler::default()) {
             return;
         }
         self.context.fill_rect(&area);
@@ -574,7 +574,7 @@ impl<'a> Painter<'a> {
         {
             return;
         }
-        if !self.set_image_paint(&item.image, bounds, Some(turn)) {
+        if !self.set_image_paint(&item.image, bounds, Some(turn), ImageSampler::default()) {
             return;
         }
         self.context.set_fill_rule(Fill::NonZero);
@@ -590,13 +590,15 @@ impl<'a> Painter<'a> {
     }
 
     /// Makes `image` the paint, decoded and scaled down to about the size of its upright
-    /// rectangle in pixels, `bounds`, and placed on it, under `turn` when it has one. Gives
-    /// false, with the warning of [`Self::pixmap`], when the image is left out.
+    /// rectangle in pixels, `bounds`, and placed on it, under `turn` when it has one, sampled by
+    /// `sampler`, which says what the paint shows outside the rectangle. Gives false, with the
+    /// warning of [`Self::pixmap`], when the image is left out.
     fn set_image_paint(
         &mut self,
         image: &Image,
         bounds: kurbo::Rect,
         turn: Option<Affine>,
+        sampler: ImageSampler,
     ) -> bool {
         let Some(pixmap) = self.pixmap(image, bounds) else {
             return false;
@@ -609,7 +611,7 @@ impl<'a> Painter<'a> {
             .set_paint_transform(turn.map_or(place, |turn| turn * place));
         self.context.set_paint(vello_cpu::Image {
             image: ImageSource::Pixmap(pixmap),
-            sampler: ImageSampler::default(),
+            sampler,
         });
         true
     }
@@ -693,11 +695,11 @@ impl<'a> Painter<'a> {
         self.context.fill_path(&path);
     }
 
-    /// Fills a path with an axial gradient, cut as a filled path is ([`Self::fill_path`]). The
-    /// color of each pixel that the path's box covers on the page is the gradient's color at
-    /// the pixel's centre ([`gradient_pixels`]), and the path is filled with those pixels as an
-    /// image placed on them, so that a pixel inside the path takes its own color and a pixel on
-    /// the path's edge its color with the coverage of the edge.
+    /// Fills a path with an axial or a radial gradient, cut as a filled path is
+    /// ([`Self::fill_path`]). The color of each pixel that the path's box covers on the page is
+    /// the gradient's color at the pixel's centre ([`gradient_pixels`]), and the path is filled
+    /// with those pixels as an image placed on them, so that a pixel inside the path takes its
+    /// own color and a pixel on the path's edge its color with the coverage of the edge.
     fn fill_gradient(&mut self, item: &GradientItem) {
         if !paint::path_shows(&item.commands) {
             return;
@@ -720,7 +722,7 @@ impl<'a> Painter<'a> {
             return;
         }
         let covered = covered.expand();
-        let axis = (
+        let (start, end) = (
             kurbo::Point::new(
                 self.pixels(item.start.x) - self.origin.0,
                 self.pixels(item.start.y) - self.origin.1,
@@ -730,7 +732,20 @@ impl<'a> Painter<'a> {
                 self.pixels(item.end.y) - self.origin.1,
             ),
         );
-        let Some(pixmap) = gradient_pixels(item, axis, covered) else {
+        let shape = match item.shape {
+            paint::GradientShape::Radial {
+                start_radius,
+                end_radius,
+            } if (start, start_radius) != (end, end_radius) => PixelShape::Radial {
+                start: (start, self.pixels(start_radius)),
+                end: (end, self.pixels(end_radius)),
+            },
+            // A radial gradient whose two circles are one has no direction, as an axis of no
+            // length has none: each pixel takes the color at its start.
+            paint::GradientShape::Radial { .. } => PixelShape::Axial(start, start),
+            _ => PixelShape::Axial(start, end),
+        };
+        let Some(pixmap) = gradient_pixels(item, shape, covered) else {
             return;
         };
         self.context.set_transform(Affine::IDENTITY);
@@ -743,6 +758,41 @@ impl<'a> Painter<'a> {
                 ..ImageSampler::default()
             },
         });
+        self.context.set_fill_rule(fill_rule(item.fill_rule));
+        self.context.fill_path(&path);
+        self.context.reset_paint_transform();
+    }
+
+    /// Fills a path with copies of a picture laid edge to edge, cut as a filled path is
+    /// ([`Self::fill_path`]). The picture is decoded and scaled once to about the size of one
+    /// copy in pixels, as an image item's is ([`Self::set_image_paint`]), and the paint repeats
+    /// it in both directions, so that two copies side by side meet without a seam. A copy
+    /// without area paints nothing; a picture that does not decode is left out with a warning.
+    fn fill_tiling(&mut self, item: &TilingItem) {
+        if !paint::path_shows(&item.commands) || item.width.units() <= 0 || item.height.units() <= 0
+        {
+            return;
+        }
+        let path = page_path(&item.commands, self.origin, |length| self.pixels(length));
+        let path = match self.rect_clip() {
+            Some(rect) if !holds(rect, path.bounding_box(), self.pixels(CLIP_ROOM)) => {
+                rect_clip::cut_to_rect(&path, rect, self.context.render_settings().level)
+            }
+            _ => path,
+        };
+        if path.bounding_box().is_zero_area() {
+            return;
+        }
+        let bounds = self.pixel_rect(item.x, item.y, item.width, item.height);
+        let turn = item.turn.map(|turn| turned_about(turn, bounds.center()));
+        let repeat = ImageSampler {
+            x_extend: Extend::Repeat,
+            y_extend: Extend::Repeat,
+            ..ImageSampler::default()
+        };
+        if !self.set_image_paint(&item.image, bounds, turn, repeat) {
+            return;
+        }
         self.context.set_fill_rule(fill_rule(item.fill_rule));
         self.context.fill_path(&path);
         self.context.reset_paint_transform();
@@ -967,6 +1017,11 @@ impl PageSink for Painter<'_> {
         Ok(())
     }
 
+    fn tiling(&mut self, tiling: &TilingItem) -> Result<(), RasterError> {
+        self.fill_tiling(tiling);
+        Ok(())
+    }
+
     fn image(&mut self, image: &ImageItem) -> Result<(), RasterError> {
         self.draw_image(image);
         Ok(())
@@ -1020,37 +1075,99 @@ fn whole_pixels(length: f64) -> u32 {
     length.ceil().clamp(1.0, f64::from(u32::MAX)) as u32
 }
 
-/// The opaque pixels of `gradient` in the whole pixels of `covered`, a rectangle on the page in
-/// pixels whose sides lie on whole pixels: each takes the gradient's color at the place on the
-/// axis, which runs from `axis.0` to `axis.1` in pixels, of the projection of the pixel's
-/// centre, measured in millionths of the axis and rounded to the nearest one. An axis without
-/// length gives each pixel the color at the axis's start. `None` when `covered` has more pixels
-/// than an image of one side may have.
+/// The shape of a gradient in pixels on the page.
+#[derive(Clone, Copy, Debug)]
+enum PixelShape {
+    /// An axis from its start to its end.
+    Axial(kurbo::Point, kurbo::Point),
+    /// The circles at the start and at the end, each a centre and a radius.
+    Radial {
+        start: (kurbo::Point, f64),
+        end: (kurbo::Point, f64),
+    },
+}
+
+impl PixelShape {
+    /// The place of `point` from the start, 0, to the end, 1, or `None` where the gradient
+    /// shows nothing. On an axis it is the place of the point's projection, and the start's
+    /// place on an axis without length. Between two circles it is the last `t` at which the
+    /// circle whose centre and radius lie `t` of the way from the first circle's to the last
+    /// one's passes through the point with a radius that is not negative, and `None` when no
+    /// such circle does.
+    fn fraction(self, point: kurbo::Point) -> Option<f64> {
+        match self {
+            Self::Axial(start, end) => {
+                let along = end - start;
+                let length_squared = along.hypot2();
+                Some(if length_squared > 0.0 {
+                    (point - start).dot(along) / length_squared
+                } else {
+                    0.0
+                })
+            }
+            Self::Radial {
+                start: (start, start_radius),
+                end: (end, end_radius),
+            } => {
+                // The circle at t passes through the point where
+                // |point - start - t (end - start)| = start_radius + t (end_radius - start_radius),
+                // which squared is a t^2 - 2 b t + c = 0.
+                let centres = end - start;
+                let radii = end_radius - start_radius;
+                let from_start = point - start;
+                let a = centres.hypot2() - radii * radii;
+                let b = from_start.dot(centres) + start_radius * radii;
+                let c = from_start.hypot2() - start_radius * start_radius;
+                let roots = if a.abs() <= f64::EPSILON * (centres.hypot2() + radii * radii) {
+                    // The circles grow as fast as their centres move: one circle at most.
+                    [(b != 0.0).then(|| c / (2.0 * b)), None]
+                } else {
+                    let discriminant = b * b - a * c;
+                    if discriminant < 0.0 {
+                        return None;
+                    }
+                    let root = discriminant.sqrt();
+                    [Some((b + root) / a), Some((b - root) / a)]
+                };
+                roots
+                    .into_iter()
+                    .flatten()
+                    .filter(|t| start_radius + t * radii >= 0.0)
+                    .max_by(f64::total_cmp)
+            }
+        }
+    }
+}
+
+/// The pixels of `gradient` in the whole pixels of `covered`, a rectangle on the page in pixels
+/// whose sides lie on whole pixels: each takes the gradient's color at the place of the pixel's
+/// centre in `shape` ([`PixelShape::fraction`]), measured in millionths and rounded to the
+/// nearest one, and is opaque, or clear where the gradient shows nothing. `None` when
+/// `covered` has more pixels than an image of one side may have.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the sides lie on whole pixels inside the page, and the place is clamped"
 )]
 fn gradient_pixels(
     gradient: &GradientItem,
-    axis: (kurbo::Point, kurbo::Point),
+    shape: PixelShape,
     covered: kurbo::Rect,
 ) -> Option<vello_cpu::Pixmap> {
     let width = u16::try_from(covered.width() as i64).ok()?;
     let height = u16::try_from(covered.height() as i64).ok()?;
-    let along = axis.1 - axis.0;
-    let length_squared = along.hypot2();
     let end = f64::from(GradientStop::END);
     let mut data = Vec::with_capacity(usize::from(width) * usize::from(height) * 4);
+    let mut clear = false;
     for row in 0..height {
         for column in 0..width {
             let centre = kurbo::Point::new(
                 covered.x0 + f64::from(column) + 0.5,
                 covered.y0 + f64::from(row) + 0.5,
             );
-            let fraction = if length_squared > 0.0 {
-                (centre - axis.0).dot(along) / length_squared
-            } else {
-                0.0
+            let Some(fraction) = shape.fraction(centre) else {
+                data.extend_from_slice(&[0, 0, 0, 0]);
+                clear = true;
+                continue;
             };
             // Places far beyond the ends take the ends' colors, so the clamp changes nothing.
             let place = (fraction * end).round().clamp(-end, 2.0 * end) as i64;
@@ -1058,7 +1175,7 @@ fn gradient_pixels(
             data.extend_from_slice(&[color.r, color.g, color.b, u8::MAX]);
         }
     }
-    let metadata = vello_cpu::PixelMetadata::new(ImageAlphaType::AlphaPremultiplied, false);
+    let metadata = vello_cpu::PixelMetadata::new(ImageAlphaType::AlphaPremultiplied, clear);
     Some(vello_cpu::Pixmap::from_parts(data, width, height, metadata))
 }
 

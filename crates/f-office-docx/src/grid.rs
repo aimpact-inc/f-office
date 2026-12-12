@@ -177,6 +177,11 @@ pub enum LineRounding {
     /// Down to whole dots: a paragraph border's line, and a table's line under the quirk
     /// `TableLines::RoundsCenters`.
     Down,
+    /// To the nearest 1/64 of a dot, a half up, and then to the nearest dot, a half up, as
+    /// a value that a font scales in fixed point with six bits of fraction lands: the bar of a
+    /// radical or of a bar structure, whose thickness is a constant of the math font. A
+    /// thickness 0.4922 dots or more past a whole dot takes the dot above.
+    SixtyFourths,
 }
 
 /// The width and the height of a page, and the orientation that its section sets.
@@ -296,6 +301,32 @@ impl Device {
         match self.quirks.font_side_change {
             crate::quirks::FontSideChange::Joins => FontSide::Open,
             crate::quirks::FontSideChange::StartsObject => side,
+        }
+    }
+
+    /// The equation kind of a glyph of `ch` that the PDF writer counts for its text objects,
+    /// where `math` says that the glyph is of a math run of an equation: the character's
+    /// [`EquationKind::of`] under `EquationObjects::ByKind`, and [`EquationKind::Open`], which
+    /// starts nothing, outside a math run or under `EquationObjects::Joins`
+    /// ([`TextObjects::starts`]).
+    #[must_use]
+    pub fn writer_equation_kind(self, ch: char, math: bool) -> EquationKind {
+        match self.quirks.equation_objects {
+            crate::quirks::EquationObjects::ByKind if math => EquationKind::of(ch),
+            crate::quirks::EquationObjects::ByKind | crate::quirks::EquationObjects::Joins => {
+                EquationKind::Open
+            }
+        }
+    }
+
+    /// Tells `edge` where its next glyph goes when that glyph is the first glyph of an
+    /// equation's math text after spaces of the equation: one step after the glyph before, or
+    /// where the steps start again ([`EdgeSteps::restart`]).
+    pub(crate) fn after_equation_spaces(self, edge: &mut EdgeSteps) {
+        // quirk: EquationSpaceStarts (src/quirks.rs)
+        match self.quirks.equation_space_starts {
+            crate::quirks::EquationSpaceStarts::Stepped => {}
+            crate::quirks::EquationSpaceStarts::Restarted => edge.restart(),
         }
     }
 
@@ -837,6 +868,20 @@ impl Device {
         matches!(self.quirks.aligned_ends, crate::quirks::AlignedEnds::OnDots)
     }
 
+    /// Whether a centered or a right-aligned line of a paragraph that holds display equations
+    /// alone starts on a dot, by its written end, as a line of text does under
+    /// [`Self::aligns_on_dots`]: not under the quirk `DisplayStarts::Exact`, where it keeps its
+    /// exact place and its first glyph goes to the dot nearest to it.
+    #[must_use]
+    pub const fn aligns_display_on_dots(self) -> bool {
+        // quirk: DisplayStarts (src/quirks.rs)
+        self.aligns_on_dots()
+            && matches!(
+                self.quirks.display_starts,
+                crate::quirks::DisplayStarts::AsText
+            )
+    }
+
     /// How far right of the dot `start` of a centered or right-aligned line the text after a tab
     /// or a list label's gap counts its segment from, when the line's exact start at its indent is
     /// `exact`: the part of a dot that the start lost under the quirk `AlignedLineSegments`'s
@@ -1209,6 +1254,11 @@ impl Device {
         let dots = match rounding {
             LineRounding::Nearest => self.snap(thickness),
             LineRounding::Down => self.floor(thickness),
+            LineRounding::SixtyFourths => {
+                let one = 1_i64 << params::MATH_BAR_FRACTION_BITS;
+                let parts = self.count(thickness * one, Rounding::HalfUp);
+                self.dots((parts + one / 2).div_euclid(one))
+            }
         };
         dots.max(self.dots(1))
     }
@@ -1871,11 +1921,105 @@ impl AfterAlone {
     }
 }
 
+/// The kind of a character of a math run by which the PDF writer starts a text object, on a
+/// target with `EquationObjects::ByKind` ([`TextObjects::starts`],
+/// [`Device::writer_equation_kind`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EquationKind {
+    /// Outside a math run, or on a target whose writer keeps a math run in one object: no kind,
+    /// which starts nothing.
+    #[default]
+    Open,
+    /// A character of the mathematical alphanumeric symbols, U+1D400 to U+1D7FF: a letter of any
+    /// style of the Latin or the Greek alphabet, such as an italic letter, or a digit of one. It
+    /// keeps its object only after another such character.
+    MathAlphanumeric,
+    /// A Latin letter, such as an ASCII letter of the plain style, a Latin-1 letter or a modifier
+    /// letter.
+    Latin,
+    /// A letter of the Greek blocks, U+0370 to U+03FF and U+1F00 to U+1FFF.
+    Greek,
+    /// A letter of any other script, such as a Cyrillic letter.
+    OtherLetter,
+    /// An ordinary character that is no letter, such as a digit, a superscript digit or the
+    /// percent, degree, prime or infinity sign, or a letter of the letterlike symbols, such as
+    /// the script small l: it keeps the object of any kind before it but the mathematical
+    /// alphanumeric symbols, and leaves the kind of the object to the letters around it.
+    Neutral,
+    /// A character that is not ordinary in an equation, such as an operator, a fence, a comma or
+    /// a full stop, and the partial differential outside the mathematical alphanumeric symbols:
+    /// an object of its own, and the glyph after it starts an object too.
+    Alone,
+}
+
+impl EquationKind {
+    /// The kind of the character `ch` of a math run.
+    #[must_use]
+    pub fn of(ch: char) -> Self {
+        use crate::character_class::CharacterClass;
+        if CharacterClass::MathAlphanumeric.contains(ch) {
+            Self::MathAlphanumeric
+        } else if ch == '\u{2202}' || !crate::math::ordinary(ch) {
+            Self::Alone
+        } else if !ch.is_alphabetic() || CharacterClass::Letterlike.contains(ch) {
+            Self::Neutral
+        } else if CharacterClass::GreekScript.contains(ch) {
+            Self::Greek
+        } else if CharacterClass::LatinScript.contains(ch) {
+            Self::Latin
+        } else {
+            Self::OtherLetter
+        }
+    }
+}
+
+/// The equation kinds that [`TextObjects`] reads at the glyphs of a math run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct EquationKinds {
+    /// The kind of the glyph before.
+    before: EquationKind,
+    /// The kind of the letters of the object so far, or [`EquationKind::Open`] when it holds
+    /// none.
+    object: EquationKind,
+    /// The kind of the next glyph, as the caller tells it ([`TextObjects::equation_kind`]).
+    next: EquationKind,
+}
+
+impl EquationKinds {
+    /// Whether the next glyph starts a text object for its kind: when it or the glyph before
+    /// stands alone, when one of the two is of the mathematical alphanumeric symbols and the
+    /// other not, and when it is a letter whose kind differs from the kind of the object's
+    /// letters so far. A glyph or a glyph before without a kind starts nothing.
+    fn start(self) -> bool {
+        use EquationKind::{Alone, MathAlphanumeric, Neutral, Open};
+        match (self.before, self.next) {
+            (Open, _) | (_, Open) => false,
+            (Alone, _) | (_, Alone) => true,
+            (MathAlphanumeric, kind) | (kind, MathAlphanumeric) => kind != MathAlphanumeric,
+            (_, Neutral) => false,
+            (_, kind) => self.object != Open && self.object != kind,
+        }
+    }
+
+    /// Takes the next glyph as the glyph before, in a new object when `starts`.
+    fn take(&mut self, starts: bool) {
+        let kind = std::mem::take(&mut self.next);
+        if starts {
+            self.object = EquationKind::Open;
+        }
+        if kind != EquationKind::Neutral {
+            self.object = kind;
+        }
+        self.before = kind;
+    }
+}
+
 /// Where the PDF writer starts a text object, from whose first glyph [`TextObject`] draws
 /// again: at each run of the document, at a dash, a no-break/en/em/ideographic space, or a
 /// non-Latin-1 emoji character and at the glyph after it, after the spaces that start an object,
-/// after [`params::TEXT_OBJECT_GLYPHS`] glyphs, and on a target with
-/// `FontSideChange::StartsObject` at a change of font side.
+/// after [`params::TEXT_OBJECT_GLYPHS`] glyphs, on a target with
+/// `FontSideChange::StartsObject` at a change of font side, and on a target with
+/// `EquationObjects::ByKind` at a change of equation kind in a math run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TextObjects {
     /// Why the next glyph starts an object whatever it is: a piece of the line that is not a
@@ -1901,6 +2045,8 @@ pub struct TextObjects {
     side: FontSide,
     /// Why the last glyph started an object, or `None` when it did not.
     reason: Option<ObjectStart>,
+    /// The equation kinds of the glyph before, of the object and of the next glyph.
+    kinds: EquationKinds,
 }
 
 /// Why the PDF writer starts a text object at a glyph (`TextObjects::starts`). Only the trace of
@@ -1931,9 +2077,18 @@ pub enum ObjectStart {
     AfterSpaces,
     /// The glyph's font side differs from the side before.
     FontSide,
+    /// The glyph's equation kind differs from the kind of the object before it, or the glyph or
+    /// the glyph before stands alone (`EquationKind`).
+    EquationKind,
 }
 
 impl TextObjects {
+    /// Tells the tracker the equation kind of the next glyph that the target's writer counts
+    /// ([`Device::writer_equation_kind`]); the next [`Self::starts`] takes it.
+    pub const fn equation_kind(&mut self, kind: EquationKind) {
+        self.kinds.next = kind;
+    }
+
     /// Makes the next glyph start a text object, as after a piece of the line that is not a
     /// glyph.
     pub fn restart(&mut self) {
@@ -1989,6 +2144,7 @@ impl TextObjects {
         } else {
             self.spaces && !space
         };
+        let other_kind = self.kinds.start();
         let reasons = [
             (run, ObjectStart::Run),
             (self.forced == Some(ObjectStart::Fresh), ObjectStart::Fresh),
@@ -2000,12 +2156,14 @@ impl TextObjects {
             ),
             (after_spaces, ObjectStart::AfterSpaces),
             (other_side, ObjectStart::FontSide),
+            (other_kind, ObjectStart::EquationKind),
             (self.forced == Some(ObjectStart::Alone), ObjectStart::Alone),
         ];
         self.reason = reasons
             .into_iter()
             .find_map(|(holds, reason)| holds.then_some(reason));
         let starts = self.reason.is_some();
+        self.kinds.take(starts);
         self.spaces = space && (starts || self.spaces);
         self.after_alone = cur_alone;
         self.forced = None;
@@ -2340,6 +2498,23 @@ mod tests {
             dots(-2)
         );
         assert_eq!(device.snap_half_away(dots(-2)), dots(-2));
+    }
+
+    #[test]
+    fn rounds_a_math_bar_to_sixty_fourths_of_a_dot_before_the_dot() {
+        use super::LineRounding::{Nearest, SixtyFourths};
+        let device = Device::per_inch(300).unwrap();
+        let dots = |count: i64| Length::from_units(count * DOT);
+        // 6.4941 dots, the radical bar of Cambria Math at 12 pt on a device of 600 dpi, is
+        // 415.6 sixty-fourths, so 416, half a dot past 6: it is 7 dots, and 6 to the nearest
+        // dot. 19.4824 dots, the bar at 36 pt, is 1246.9 sixty-fourths, 1247, under the half,
+        // and 19 dots either way.
+        let thin = Length::from_units(DOT * 64_941 / 10_000);
+        assert_eq!(device.line_thickness(thin, SixtyFourths), dots(7));
+        assert_eq!(device.line_thickness(thin, Nearest), dots(6));
+        let thick = Length::from_units(DOT * 194_824 / 10_000);
+        assert_eq!(device.line_thickness(thick, SixtyFourths), dots(19));
+        assert_eq!(device.line_thickness(Length::ZERO, SixtyFourths), dots(1));
     }
 
     #[test]
@@ -3924,6 +4099,125 @@ mod tests {
             [true, false, false, false, false, false]
         );
         assert_eq!(starts('-'), [true, false, false, false, false, true]);
+    }
+
+    /// The glyphs that start a text object among `glyphs`, each a character and whether it lies
+    /// in a math run, on the base profile with the variant `variant` of `EquationObjects`.
+    fn equation_starts(
+        variant: crate::quirks::EquationObjects,
+        glyphs: impl IntoIterator<Item = (char, bool)>,
+    ) -> Vec<bool> {
+        let device = crate::profile::Profile::base()
+            .with_variant(variant)
+            .device();
+        let mut objects = super::TextObjects::default();
+        glyphs
+            .into_iter()
+            .enumerate()
+            .map(|(k, (ch, math))| {
+                objects.equation_kind(device.writer_equation_kind(ch, math));
+                objects.starts(ch, super::FontSide::Open, k == 0)
+            })
+            .collect()
+    }
+
+    /// Under `EquationObjects::ByKind` a glyph of a math run starts a text object where its
+    /// equation kind differs from the glyph before, and at a glyph that stands alone and the
+    /// glyph after it; the mathematical alphanumeric symbols among themselves, Latin text with
+    /// digits and the percent and degree signs, and the glyphs outside math runs keep their
+    /// object. Under `EquationObjects::Joins` only the run starts one.
+    #[test]
+    fn starts_text_objects_at_a_change_of_equation_kind_as_the_quirk_says() {
+        use crate::quirks::EquationObjects;
+        // The italic a and b, the Planck constant for the italic h, the italic alpha, two
+        // digits, a full stop, a digit, a percent sign, an equals sign, the plain letters a and
+        // e acute, a Greek beta, a bold digit, a digit and a degree sign, and two letters
+        // outside math runs.
+        let glyphs = [
+            ('\u{1D44E}', true),
+            ('\u{1D44F}', true),
+            ('\u{210E}', true),
+            ('\u{1D6FC}', true),
+            ('1', true),
+            ('2', true),
+            ('.', true),
+            ('5', true),
+            ('%', true),
+            ('=', true),
+            ('a', true),
+            ('\u{E9}', true),
+            ('\u{3B2}', true),
+            ('\u{1D7CF}', true),
+            ('3', true),
+            ('\u{B0}', true),
+            ('x', false),
+            ('y', false),
+        ];
+        let mut by_kind = vec![
+            true, false, true, true, true, false, true, true, false, true,
+        ];
+        by_kind.extend([true, false, true, true, true, false, false, false]);
+        assert_eq!(equation_starts(EquationObjects::ByKind, glyphs), by_kind);
+        let mut joins = vec![true];
+        joins.extend([false; 17]);
+        assert_eq!(equation_starts(EquationObjects::Joins, glyphs), joins);
+    }
+
+    /// Each character of a math run has its equation kind: the mathematical alphanumeric
+    /// symbols, Latin, Greek and other letters, the neutral characters (digits, ordinary signs
+    /// and the letters of the letterlike symbols) and the characters that stand alone.
+    #[test]
+    fn gives_each_character_of_a_math_run_its_equation_kind() {
+        use super::EquationKind;
+        let kinds = [
+            ('\u{1D6FC}', EquationKind::MathAlphanumeric),
+            ('\u{1D7CF}', EquationKind::MathAlphanumeric),
+            ('\u{2113}', EquationKind::Neutral),
+            ('\u{210F}', EquationKind::Neutral),
+            ('\u{211D}', EquationKind::Neutral),
+            ('\u{2B0}', EquationKind::Latin),
+            ('\u{3B1}', EquationKind::Greek),
+            ('\u{436}', EquationKind::OtherLetter),
+            ('\u{2030}', EquationKind::Neutral),
+            ('#', EquationKind::Neutral),
+            ('\u{221E}', EquationKind::Neutral),
+            ('\u{B2}', EquationKind::Neutral),
+            ('7', EquationKind::Neutral),
+            ('\u{2202}', EquationKind::Alone),
+            ('\u{1D715}', EquationKind::MathAlphanumeric),
+            ('\u{B1}', EquationKind::Alone),
+            (',', EquationKind::Alone),
+        ];
+        for (ch, kind) in kinds {
+            assert_eq!(EquationKind::of(ch), kind, "{ch:?}");
+        }
+    }
+
+    /// A digit, a sign or a letter of the letterlike symbols keeps the kind of the object before
+    /// it: after a Greek letter and such a character, a Latin letter starts an object; after
+    /// such a character alone, it does not. The partial differential stands alone.
+    #[test]
+    fn keeps_the_kind_of_a_math_run_s_object_across_neutral_characters() {
+        let cases: [(&str, &[bool]); 10] = [
+            ("\u{3B1}1a", &[true, false, true]),
+            ("1a\u{3B1}", &[true, false, true]),
+            ("1a2b%", &[true, false, false, false, false]),
+            ("a%\u{3B1}", &[true, false, true]),
+            ("%a\u{221E}b", &[true, false, false, false]),
+            ("\u{2202}\u{2202}", &[true, true]),
+            ("a\u{2202}1", &[true, true, true]),
+            ("\u{3B1}\u{2113}", &[true, false]),
+            ("\u{3B1}\u{2113}a", &[true, false, true]),
+            ("\u{2113}\u{436}", &[true, false]),
+        ];
+        for (text, starts) in cases {
+            let glyphs = text.chars().map(|ch| (ch, true));
+            assert_eq!(
+                equation_starts(crate::quirks::EquationObjects::ByKind, glyphs),
+                starts,
+                "{text:?}"
+            );
+        }
     }
 
     /// A glyph whose font side differs from the side of the last glyph before it that has one

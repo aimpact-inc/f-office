@@ -568,7 +568,11 @@ fn add_glyphs(items: &[Item], glyphs: &mut Vec<((Length, Length), String)>) {
                 }
             }
             Item::Group(group) => add_glyphs(&group.items, glyphs),
-            Item::Rect(_) | Item::Path(_) | Item::Gradient(_) | Item::Image(_) => {}
+            Item::Rect(_)
+            | Item::Path(_)
+            | Item::Gradient(_)
+            | Item::Tiling(_)
+            | Item::Image(_) => {}
         }
     }
 }

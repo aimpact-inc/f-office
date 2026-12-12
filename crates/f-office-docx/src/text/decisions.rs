@@ -35,8 +35,8 @@ use crate::quirks::{
     TextOutlineColor, TextShadows, ThemeEastAsian, WrittenWidths,
 };
 use crate::styles::{
-    EntrySet, FontClass, FontEntry, FullWidthSpacing, PunctuationKerning, Settings, SpaceBalance,
-    SuffixCharset,
+    EntrySet, FontClass, FontEntry, FullWidthSpacing, PunctuationKerning, SetSource, Settings,
+    SpaceBalance, SuffixCharset,
 };
 
 /// What the shaper does with a character of a text, from the target's
@@ -737,28 +737,39 @@ impl ShaperSettings {
         match self.quirks.charset_class_faces {
             CharsetClassFaces::OneFace => set_font,
             // quirk: CharsetClassFaces::RomanSerif (src/quirks.rs)
-            CharsetClassFaces::RomanSerif => match (entry(), charset_serif(set)) {
-                (FontEntry::Class(FontClass::Roman), Some(serif)) => serif,
-                _ => set_font,
-            },
+            CharsetClassFaces::RomanSerif => {
+                // A set that Word's knowledge of a name gives carries the class of its font.
+                let class = match set.source {
+                    SetSource::Name(class) => class,
+                    SetSource::CodePage | SetSource::BopomofoRange => entry(),
+                };
+                match (class, charset_serif(set)) {
+                    (FontEntry::Class(FontClass::Roman), Some(serif)) => serif,
+                    _ => set_font,
+                }
+            }
         }
     }
 
-    /// What a missing font's font table entry gives its text: the set that its character set
-    /// names (`charset`), or else, under `MissingFontSets::CharsetOrSignature`, the set that its
-    /// font signature names, which `signature` reads; without a set, `Microsoft YaHei` for its East
-    /// Asian text, or under `MissingFontSets::CharsetOrSignature` the fallback of a missing font.
+    /// What a missing font's font table entry or name gives its text: the set that its
+    /// character set names (`charset`), or else, under `MissingFontSets::CharsetSignatureOrName`,
+    /// the set that its font signature names, which `signature` reads, or else what Word knows of
+    /// its name, which `name` reads; without either, `Microsoft YaHei` for its East Asian text, or
+    /// under `MissingFontSets::CharsetSignatureOrName` the fallback of a missing font.
     pub(crate) fn missing_font_set(
         self,
         charset: Option<EntrySet>,
         signature: impl FnOnce() -> Option<EntrySet>,
+        name: impl FnOnce() -> Option<MissingFontSet>,
     ) -> MissingFontSet {
         match self.quirks.missing_font_sets {
             MissingFontSets::Charset => charset.map_or(MissingFontSet::YaHei, MissingFontSet::Set),
-            // quirk: MissingFontSets::CharsetOrSignature (src/quirks.rs)
-            MissingFontSets::CharsetOrSignature => charset
+            // quirk: MissingFontSets::CharsetSignatureOrName (src/quirks.rs)
+            MissingFontSets::CharsetSignatureOrName => charset
                 .or_else(signature)
-                .map_or(MissingFontSet::LatinFallback, MissingFontSet::Set),
+                .map(MissingFontSet::Set)
+                .or_else(name)
+                .unwrap_or(MissingFontSet::LatinFallback),
         }
     }
 

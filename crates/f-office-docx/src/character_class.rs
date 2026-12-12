@@ -10,6 +10,9 @@
 /// covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UnicodeBlock {
+    /// Basic Latin to Spacing Modifier Letters, U+0000 to U+02FF: Basic Latin, Latin-1
+    /// Supplement, Latin Extended-A and -B, IPA Extensions and Spacing Modifier Letters.
+    BasicLatinToSpacingModifierLetters,
     /// Latin Extended-A, U+0100 to U+017F.
     LatinExtendedA,
     /// Greek and Coptic, U+0370 to U+03FF.
@@ -20,10 +23,18 @@ enum UnicodeBlock {
     Thai,
     /// Hangul Jamo, U+1100 to U+11FF.
     HangulJamo,
+    /// Phonetic Extensions and Phonetic Extensions Supplement, U+1D00 to U+1DBF.
+    PhoneticExtensions,
+    /// Latin Extended Additional, U+1E00 to U+1EFF.
+    LatinExtendedAdditional,
+    /// Greek Extended, U+1F00 to U+1FFF.
+    GreekExtended,
     /// General Punctuation, U+2000 to U+206F.
     GeneralPunctuation,
     /// Letterlike Symbols, U+2100 to U+214F.
     LetterlikeSymbols,
+    /// Latin Extended-C, U+2C60 to U+2C7F.
+    LatinExtendedC,
     /// CJK Radicals Supplement and Kangxi Radicals, U+2E80 to U+2FDF.
     CjkAndKangxiRadicals,
     /// Ideographic Description Characters with the unassigned code points before them,
@@ -43,8 +54,12 @@ enum UnicodeBlock {
     YijingHexagramSymbols,
     /// CJK Unified Ideographs, U+4E00 to U+9FFF.
     CjkUnifiedIdeographs,
+    /// Latin Extended-D, U+A720 to U+A7FF.
+    LatinExtendedD,
     /// Hangul Jamo Extended-A, U+A960 to U+A97F.
     HangulJamoExtendedA,
+    /// Latin Extended-E, U+AB30 to U+AB6F.
+    LatinExtendedE,
     /// Hangul Syllables, U+AC00 to U+D7AF.
     HangulSyllables,
     /// CJK Compatibility Ideographs, U+F900 to U+FAFF.
@@ -59,6 +74,8 @@ enum UnicodeBlock {
     FullwidthSigns,
     /// The half-width signs of Halfwidth and Fullwidth Forms, U+FFE7 to U+FFEF.
     HalfwidthSigns,
+    /// Mathematical Alphanumeric Symbols, U+1D400 to U+1D7FF.
+    MathematicalAlphanumericSymbols,
     /// The Supplementary Ideographic Plane, U+20000 to U+2FFFF: CJK Unified Ideographs
     /// Extension B and later.
     SupplementaryIdeographicPlane,
@@ -68,13 +85,18 @@ impl UnicodeBlock {
     /// The first and the last code point of the range.
     const fn ends(self) -> (char, char) {
         match self {
+            Self::BasicLatinToSpacingModifierLetters => ('\u{0000}', '\u{02FF}'),
             Self::LatinExtendedA => ('\u{0100}', '\u{017F}'),
             Self::GreekAndCoptic => ('\u{0370}', '\u{03FF}'),
             Self::Cyrillic => ('\u{0400}', '\u{04FF}'),
             Self::Thai => ('\u{0E00}', '\u{0E7F}'),
             Self::HangulJamo => ('\u{1100}', '\u{11FF}'),
+            Self::PhoneticExtensions => ('\u{1D00}', '\u{1DBF}'),
+            Self::LatinExtendedAdditional => ('\u{1E00}', '\u{1EFF}'),
+            Self::GreekExtended => ('\u{1F00}', '\u{1FFF}'),
             Self::GeneralPunctuation => ('\u{2000}', '\u{206F}'),
             Self::LetterlikeSymbols => ('\u{2100}', '\u{214F}'),
+            Self::LatinExtendedC => ('\u{2C60}', '\u{2C7F}'),
             Self::CjkAndKangxiRadicals => ('\u{2E80}', '\u{2FDF}'),
             Self::IdeographicDescriptionCharacters => ('\u{2FE0}', '\u{2FFF}'),
             Self::CjkSymbolsAndPunctuation => ('\u{3000}', '\u{303F}'),
@@ -83,7 +105,9 @@ impl UnicodeBlock {
             Self::CjkUnifiedIdeographsExtensionA => ('\u{3400}', '\u{4DBF}'),
             Self::YijingHexagramSymbols => ('\u{4DC0}', '\u{4DFF}'),
             Self::CjkUnifiedIdeographs => ('\u{4E00}', '\u{9FFF}'),
+            Self::LatinExtendedD => ('\u{A720}', '\u{A7FF}'),
             Self::HangulJamoExtendedA => ('\u{A960}', '\u{A97F}'),
+            Self::LatinExtendedE => ('\u{AB30}', '\u{AB6F}'),
             Self::HangulSyllables => ('\u{AC00}', '\u{D7AF}'),
             Self::CjkCompatibilityIdeographs => ('\u{F900}', '\u{FAFF}'),
             Self::CjkCompatibilityForms => ('\u{FE30}', '\u{FE4F}'),
@@ -91,6 +115,7 @@ impl UnicodeBlock {
             Self::HalfwidthForms => ('\u{FF61}', '\u{FFDF}'),
             Self::FullwidthSigns => ('\u{FFE0}', '\u{FFE6}'),
             Self::HalfwidthSigns => ('\u{FFE7}', '\u{FFEF}'),
+            Self::MathematicalAlphanumericSymbols => ('\u{1D400}', '\u{1D7FF}'),
             Self::SupplementaryIdeographicPlane => ('\u{20000}', '\u{2FFFF}'),
         }
     }
@@ -125,6 +150,19 @@ pub(crate) enum CharacterClass {
     /// A character of the Thai block, whose line in a paragraph aligned `thaiDistribute` keeps
     /// its spaces from shrinking.
     Thai,
+    /// A character of the mathematical alphanumeric symbols, such as an italic letter or a bold
+    /// digit, which the PDF writer keeps in a text object of a math run only with other such
+    /// characters.
+    MathAlphanumeric,
+    /// A character of the blocks of the Latin script, whose letters are the Latin equation kind
+    /// of a math run.
+    LatinScript,
+    /// A character of the blocks of the Greek script, whose letters are the Greek equation kind
+    /// of a math run.
+    GreekScript,
+    /// A character of Letterlike Symbols, such as the script l, whose letters keep the text
+    /// object of a math run and its kind as a digit does.
+    Letterlike,
 }
 
 impl CharacterClass {
@@ -179,8 +217,18 @@ impl CharacterClass {
                 UnicodeBlock::Cyrillic,
             ],
             Self::SplitPunctuation => &[UnicodeBlock::GeneralPunctuation],
-            Self::SplitSymbol => &[UnicodeBlock::LetterlikeSymbols],
+            Self::SplitSymbol | Self::Letterlike => &[UnicodeBlock::LetterlikeSymbols],
             Self::Thai => &[UnicodeBlock::Thai],
+            Self::MathAlphanumeric => &[UnicodeBlock::MathematicalAlphanumericSymbols],
+            Self::LatinScript => &[
+                UnicodeBlock::BasicLatinToSpacingModifierLetters,
+                UnicodeBlock::PhoneticExtensions,
+                UnicodeBlock::LatinExtendedAdditional,
+                UnicodeBlock::LatinExtendedC,
+                UnicodeBlock::LatinExtendedD,
+                UnicodeBlock::LatinExtendedE,
+            ],
+            Self::GreekScript => &[UnicodeBlock::GreekAndCoptic, UnicodeBlock::GreekExtended],
         }
     }
 
@@ -510,13 +558,17 @@ mod tests {
         is_emoji_above_latin_1, is_unmapped_symbol,
     };
 
-    const CLASSES: [CharacterClass; 6] = [
+    const CLASSES: [CharacterClass; 10] = [
         CharacterClass::FullWidthCell,
         CharacterClass::EastAsianFont,
         CharacterClass::EastAsianSpacing,
         CharacterClass::SplitLetter,
         CharacterClass::SplitPunctuation,
         CharacterClass::SplitSymbol,
+        CharacterClass::MathAlphanumeric,
+        CharacterClass::LatinScript,
+        CharacterClass::GreekScript,
+        CharacterClass::Letterlike,
     ];
 
     #[test]

@@ -10,7 +10,7 @@ use crate::layout::floating::Size;
 use crate::grid::{Device, LineRounding, Rounding};
 use crate::layout::measure::bar_edges;
 use crate::layout::{Layout, decisions};
-use crate::lines::Piece;
+use crate::lines::{Piece, VinculumOf};
 use crate::params;
 use crate::props::{Strike, Underline};
 use crate::text::{Face, FaceIndex};
@@ -56,8 +56,9 @@ impl Layout<'_> {
                 width,
                 top,
                 thickness,
+                of,
                 ..
-            } => self.vinculum(face, (x, width), (top, thickness), baseline),
+            } => self.vinculum((face, of), (x, width), (top, thickness), baseline),
             Piece::Diagonal {
                 face,
                 width,
@@ -98,12 +99,13 @@ impl Layout<'_> {
         }));
     }
 
-    /// Draws the bar of a radical or of a bar structure from `x` with its width: its top lies
-    /// `top` above the baseline of its face, and it is `thickness` thick, to the nearest dot
-    /// and at least one dot, as a fraction's bar is.
+    /// Draws the bar of a radical or of a bar structure, or a line of a border box, from `x`
+    /// with its width: its top lies `top` above the baseline of its face, and it is
+    /// `thickness` thick in whole dots as the structure `of` and the target say
+    /// (`decisions::vinculum_rounding`), and at least one dot.
     fn vinculum(
         &mut self,
-        face: FaceIndex,
+        (face, of): (FaceIndex, VinculumOf),
         (x, width): (Length, Length),
         (top, thickness): (Length, Length),
         baseline: Length,
@@ -116,7 +118,10 @@ impl Layout<'_> {
             x,
             y: own - top,
             width,
-            height: self.device.line_thickness(thickness, LineRounding::Nearest),
+            height: self.device.line_thickness(
+                thickness,
+                decisions::vinculum_rounding(&self.context.quirks, of),
+            ),
             color: face.color,
         }));
     }

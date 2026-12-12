@@ -4,21 +4,22 @@ use super::{
     ChartUnits, GridTies, SliceStroke, TableRules, area_share, chart_unit_label, chart_units,
     end_space_fit, grid_single_parts, inline_picture_cut, kept_end_spaces, lowered_picture_ascent,
     own_size_share, play_emf, play_wmf, property_date, screen_form_share, share_size,
-    shrinks_marks_of_every_line, single_underline, slice_stroke, top_band_rows, vml_metafile_shift,
+    shrinks_marks_of_every_line, single_underline, slice_stroke, top_band_rows, vinculum_rounding,
+    vml_metafile_shift,
 };
 use crate::chart::{
     BarStacking, ChartGroup, Columns, Decimal, DisplayUnits, LineJoin, Series, SeriesFill,
     SeriesLabels, SliceOutline,
 };
 use crate::dates::DateTime;
-use crate::grid::Device;
-use crate::lines::EndSpaceFit;
+use crate::grid::{Device, LineRounding};
+use crate::lines::{EndSpaceFit, VinculumOf};
 use crate::mode::{CompatibilityMode, ModeRules};
 use crate::profile::Profile;
 use crate::quirks::{
     AreaShare, CellTopBand, ChartDisplayUnits, ChartSliceOutline, ChartUnitLabel,
     EastAsianUnderline, EmfFrameSpan, GridSingleLine, GridStepsTop, InlinePictureClip,
-    LoweredPictureAscent, MarkShrinkBefore15, PercentCellRounding, PropertyDateZone,
+    LoweredPictureAscent, MarkShrinkBefore15, MathBarDots, PercentCellRounding, PropertyDateZone,
     RightToLeftEndSpace, ShareSize, VmlPictureRoom, WmfForm,
 };
 use f_office_drawingml::shape::{CompoundLine, Geometry, ShapeLook};
@@ -748,5 +749,28 @@ fn lowered_picture_ascent_follows_its_variant() {
         let exact = profile.with_variant(LoweredPictureAscent::Exact).quirks();
         assert_eq!(lowered_picture_ascent(&whole, || 161), Some(161));
         assert_eq!(lowered_picture_ascent(&exact, || 161), None);
+    }
+}
+
+#[test]
+fn rounds_a_math_bar_by_its_variant_and_a_border_box_line_to_the_nearest_dot() {
+    for target in crate::Target::all() {
+        let profile = Profile::of(target).unwrap();
+        let sixty_fourths = profile.with_variant(MathBarDots::SixtyFourths).quirks();
+        let nearest = profile.with_variant(MathBarDots::Nearest).quirks();
+        assert_eq!(
+            vinculum_rounding(&sixty_fourths, VinculumOf::Bar),
+            LineRounding::SixtyFourths
+        );
+        assert_eq!(
+            vinculum_rounding(&nearest, VinculumOf::Bar),
+            LineRounding::Nearest
+        );
+        for quirks in [&sixty_fourths, &nearest] {
+            assert_eq!(
+                vinculum_rounding(quirks, VinculumOf::BorderBox),
+                LineRounding::Nearest
+            );
+        }
     }
 }

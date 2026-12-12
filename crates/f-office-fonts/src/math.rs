@@ -57,6 +57,9 @@ pub struct MathRadical {
     /// The space between the top of the element's ink and the bar over it, in a line of text
     /// (`RadicalVerticalGap`).
     pub vertical_gap: i32,
+    /// The space between the top of the element's ink and the bar over it, in a display
+    /// (`RadicalDisplayStyleVerticalGap`).
+    pub display_style_vertical_gap: i32,
     /// The thickness of the bar (`RadicalRuleThickness`).
     pub rule_thickness: i32,
     /// The white space above the bar (`RadicalExtraAscender`).
@@ -268,6 +271,8 @@ impl FontDb {
         let constants = math.math_constants().ok()?;
         Some(MathRadical {
             vertical_gap: constants.constant(MathConstant::RadicalVerticalGap),
+            display_style_vertical_gap: constants
+                .constant(MathConstant::RadicalDisplayStyleVerticalGap),
             rule_thickness: constants.constant(MathConstant::RadicalRuleThickness),
             extra_ascender: constants.constant(MathConstant::RadicalExtraAscender),
             kern_before_degree: constants.constant(MathConstant::RadicalKernBeforeDegree),

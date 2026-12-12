@@ -5,7 +5,9 @@
 
 #[cfg(doc)]
 use f_office_drawingml::effect::OuterShadow;
-use f_office_drawingml::effect::{Reflection as DrawingMlReflection, ShadowColor, ShadowOffset};
+use f_office_drawingml::effect::{
+    Reflection as DrawingMlReflection, ShadowColor, ShadowOffset, ShadowScale,
+};
 use f_office_drawingml::gradient::{ResolvedEffectGradient, ResolvedEffectGradientKind};
 use f_office_effects::{
     ColoredLayer, FillRule as ShadowRule, Gradient as EffectGradient,
@@ -16,14 +18,14 @@ use f_office_effects::{
 };
 use f_office_paint::{
     FillRule, Image, ImageColor, ImageFormat, ImageItem, InkConversion, Item, Opacity, PathCommand,
-    PathItem, Point, Rect, Rgb, Turn,
+    PathItem, Point, Rect, Rgb, Turn, stroke,
 };
 use f_office_units::scale::DRAWING_WHOLE;
 use f_office_units::{Edges, Length, div_round, div_round_i128};
 
 use crate::params::{
-    GRADIENT_MAX_SIDE, SHADOW_BLUR_PIXELS, SHADOW_BLUR_SPREAD, SHADOW_BOX_ROOM, SHADOW_BOX_STEP,
-    SHADOW_PIXELS_PER_INCH,
+    CHART_SHADOW_CLIP_ROOM, CHART_SHADOW_TRIM, GRADIENT_MAX_SIDE, SHADOW_BLUR_PIXELS,
+    SHADOW_BLUR_SPREAD, SHADOW_BOX_ROOM, SHADOW_BOX_STEP, SHADOW_PIXELS_PER_INCH,
 };
 
 /// One filled outline of a shape: its commands and its rule.
@@ -78,6 +80,201 @@ pub(super) fn items(
         blur,
         ShadowColor { rgb, opacity },
     )?])
+}
+
+/// The outer shadow of a chart's shape: its paths moved, or one picture ([`chart_items`]).
+pub(super) enum ChartShadow {
+    /// An opaque shadow without a blur: the shape's paths scaled, moved and in its color.
+    Paths(Vec<Item>),
+    /// Another shadow: one effect picture.
+    Picture(Item),
+}
+
+impl ChartShadow {
+    /// The items that draw the shadow.
+    pub(super) fn into_items(self) -> Vec<Item> {
+        match self {
+            Self::Paths(paths) => paths,
+            Self::Picture(picture) => vec![picture],
+        }
+    }
+}
+
+/// How a chart's shape casts its outer shadow: the shadow's blur radius, its offset, its scale
+/// and its color, and the clip that the chart draws its shadows in.
+pub(super) struct ChartCast {
+    /// The radius of its blur (`blurRad`).
+    pub(super) blur: Length,
+    /// How far right of and below the shape it lies.
+    pub(super) offset: ShadowOffset,
+    /// Its size against the shape's, about the point of the shape's box that stays.
+    pub(super) scale: ShadowScale,
+    /// Its color and opacity.
+    pub(super) color: ShadowColor,
+    /// The clip that the chart draws its shadows in, on the page.
+    pub(super) clip: Edges<Length>,
+}
+
+/// The outer shadow `cast` of a chart's shape whose items are `items`, which goes before all the
+/// shapes of its chart group. The shape casts its filled paths and rectangles, scaled by the
+/// shadow's scale about the point of their bounds that its alignment names and moved by its
+/// offset. An opaque shadow without a blur is those paths in the shadow's color
+/// ([`ChartShadow::Paths`]). Another is one effect picture ([`ChartShadow::Picture`]): its box
+/// is the cast outline's bounds, by the turning points of its curves rather than their control
+/// points, each edge rounded to the nearest [`SHADOW_BOX_STEP`], held [`CHART_SHADOW_CLIP_ROOM`]
+/// steps inside the clip and grown by the blur radius rounded up to whole steps and
+/// [`SHADOW_BOX_ROOM`] more; its pixels are the box's, as [`items`] counts them, drawn in the
+/// box with its right and bottom edges [`CHART_SHADOW_TRIM`] of one of its own pixels in, the
+/// box's width over its pixels across and its height over its pixels down. `None` when the
+/// items cast nothing, the picture's box lies outside the clip, or a place leaves the range of
+/// a length or of a picture.
+pub(super) fn chart_items(cast: &ChartCast, items: &[Item]) -> Option<ChartShadow> {
+    let outlines: Vec<Filled> = items.iter().filter_map(filled).collect();
+    let bounds = outlines
+        .iter()
+        .filter_map(|(commands, _)| bounds_of(commands, Curves::Turns))
+        .reduce(|a, b| Edges {
+            left: a.left.min(b.left),
+            top: a.top.min(b.top),
+            right: a.right.max(b.right),
+            bottom: a.bottom.max(b.bottom),
+        })?;
+    let scaled = scale_about(bounds, cast.scale);
+    let place = |point: Point| {
+        let point = scaled(point)?;
+        Some(Point {
+            x: point.x + cast.offset.across,
+            y: point.y + cast.offset.down,
+        })
+    };
+    if cast.blur <= Length::ZERO && cast.color.opacity == Opacity::FULL {
+        let paths = outlines
+            .into_iter()
+            .map(|(commands, fill_rule)| {
+                let commands = commands
+                    .iter()
+                    .map(|command| placed(*command, &place))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(Item::Path(PathItem {
+                    commands,
+                    color: cast.color.rgb,
+                    fill_rule,
+                }))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        return Some(ChartShadow::Paths(paths));
+    }
+    let corner = |x: Length, y: Length| place(Point { x, y });
+    let (first, last) = (
+        corner(bounds.left, bounds.top)?,
+        corner(bounds.right, bounds.bottom)?,
+    );
+    let frame = chart_picture_box(
+        Edges {
+            left: first.x.min(last.x),
+            top: first.y.min(last.y),
+            right: first.x.max(last.x),
+            bottom: first.y.max(last.y),
+        },
+        cast.clip,
+        cast.blur,
+    )?;
+    let refs: Vec<(&[PathCommand], FillRule, Length)> = outlines
+        .iter()
+        .map(|(commands, rule)| (commands.as_slice(), *rule, Length::ZERO))
+        .collect();
+    let picture = shadow_picture(
+        &refs,
+        None,
+        frame,
+        &place,
+        (Length::ZERO, cast.blur),
+        cast.color,
+    )?;
+    let (trim, whole) = CHART_SHADOW_TRIM;
+    let trimmed = |side: Length, pixels: u32| -> Option<Length> {
+        let units = div_round_i128(
+            i128::from(side.units()) * i128::from(trim),
+            i128::from(whole) * i128::from(pixels),
+        );
+        Some(Length::from_units(i64::try_from(units).ok()?))
+    };
+    let drawn = Edges {
+        right: frame.right - trimmed(frame.right - frame.left, picture.width)?,
+        bottom: frame.bottom - trimmed(frame.bottom - frame.top, picture.height)?,
+        ..frame
+    };
+    Some(ChartShadow::Picture(effect_image_item(drawn, &picture)))
+}
+
+/// The place of each point of a shape whose outline has the bounds `bounds` under the scale
+/// `scale`: its distance from the point of the bounds that the scale's alignment names, scaled
+/// across and down, each rounded to the nearest unit.
+fn scale_about(bounds: Edges<Length>, scale: ShadowScale) -> impl Fn(Point) -> Option<Point> {
+    let (across, down) = scale.align.halves();
+    let anchor = |first: Length, last: Length, halves: i64| {
+        Some(first + (last - first).checked_mul(halves)?.div_round(2))
+    };
+    let origin = anchor(bounds.left, bounds.right, across)
+        .zip(anchor(bounds.top, bounds.bottom, down))
+        .map(|(x, y)| Point { x, y });
+    move |point: Point| {
+        let origin = origin?;
+        let scaled = |value: Length, from: Length, by: i64| {
+            let units = div_round_i128(
+                i128::from((value - from).units()) * i128::from(by),
+                i128::from(ShadowScale::UNITS),
+            );
+            Some(from + Length::from_units(i64::try_from(units).ok()?))
+        };
+        Some(Point {
+            x: scaled(point.x, origin.x, scale.across)?,
+            y: scaled(point.y, origin.y, scale.down)?,
+        })
+    }
+}
+
+/// `command` with each of its points carried to `place`.
+fn placed(command: PathCommand, place: &impl Fn(Point) -> Option<Point>) -> Option<PathCommand> {
+    Some(match command {
+        PathCommand::MoveTo(point) => PathCommand::MoveTo(place(point)?),
+        PathCommand::LineTo(point) => PathCommand::LineTo(place(point)?),
+        PathCommand::QuadTo(control, point) => PathCommand::QuadTo(place(control)?, place(point)?),
+        PathCommand::CubicTo(first, second, point) => {
+            PathCommand::CubicTo(place(first)?, place(second)?, place(point)?)
+        }
+        PathCommand::Close => PathCommand::Close,
+    })
+}
+
+/// The box of a chart shadow's picture for a cast outline of `bounds` blurred by the radius
+/// `blur` inside the clip `clip`, as [`chart_items`] says, or `None` when it lies outside the
+/// clip.
+fn chart_picture_box(
+    bounds: Edges<Length>,
+    clip: Edges<Length>,
+    blur: Length,
+) -> Option<Edges<Length>> {
+    let step = SHADOW_BOX_STEP.units();
+    let grow = (blur.units().max(0) + step - 1) / step + SHADOW_BOX_ROOM;
+    let room = CHART_SHADOW_CLIP_ROOM * step;
+    let edge = |value: Length| div_round(value.units(), step) * step;
+    let held = Edges {
+        left: edge(bounds.left).max(clip.left.units() + room),
+        top: edge(bounds.top).max(clip.top.units() + room),
+        right: edge(bounds.right).min(clip.right.units() - room),
+        bottom: edge(bounds.bottom).min(clip.bottom.units() - room),
+    };
+    if held.right <= held.left || held.bottom <= held.top {
+        return None;
+    }
+    let out = grow * step;
+    Some(Edges {
+        left: Length::from_units(held.left - out),
+        top: Length::from_units(held.top - out),
+        right: Length::from_units(held.right + out),
+        bottom: Length::from_units(held.bottom + out),
+    })
 }
 
 /// The effect picture of a glow (`a:glow`) of radius `radius` in `color` around a shape whose
@@ -1034,7 +1231,9 @@ fn colored_filled(item: &Item) -> Option<(Filled, Rgb)> {
     match item {
         Item::Path(path) => Some(((path.commands.clone(), path.fill_rule), path.color)),
         Item::Rect(rect) => Some((filled(item)?, rect.color)),
-        Item::Gradient(_) | Item::Glyphs(_) | Item::Image(_) | Item::Group(_) => None,
+        Item::Gradient(_) | Item::Tiling(_) | Item::Glyphs(_) | Item::Image(_) | Item::Group(_) => {
+            None
+        }
     }
 }
 
@@ -1108,21 +1307,46 @@ fn picture_item(
     offset: ShadowOffset,
     dilate: Length,
     blur: Length,
-    ShadowColor { rgb, opacity }: ShadowColor,
+    color: ShadowColor,
 ) -> Option<Item> {
+    let moved = |point: Point| {
+        Some(Point {
+            x: point.x + offset.across,
+            y: point.y + offset.down,
+        })
+    };
+    let picture = shadow_picture(outlines, mask, frame, &moved, (dilate, blur), color)?;
+    Some(effect_image_item(frame, &picture))
+}
+
+/// The effect picture of a shadow whose box on the page is `frame`: the outlines `outlines`
+/// and the mask `mask`, each point carried to its place on the page by `cast`, dilated by
+/// `dilate` and blurred by the radius `blur`, in `color`; its pixels are the box's at
+/// [`SHADOW_PIXELS_PER_INCH`] over the least whole number that lets the larger of the two span
+/// at most [`SHADOW_BLUR_PIXELS`], rounded. `None` when a place leaves the range of a length or
+/// of a picture.
+fn shadow_picture(
+    outlines: &[(&[PathCommand], FillRule, Length)],
+    mask: Option<MaskPlacement>,
+    frame: Edges<Length>,
+    cast: &impl Fn(Point) -> Option<Point>,
+    (dilate, blur): (Length, Length),
+    ShadowColor { rgb, opacity }: ShadowColor,
+) -> Option<Picture> {
     let parts = blur_parts(blur.max(dilate));
     let size = (
         effect_pixels(frame.width(), parts)?,
         effect_pixels(frame.height(), parts)?,
     );
     let place = |point: Point| {
-        let at = |value: Length, moved: Length, first: Length, side: Length, count: u32| {
-            let from_first = value.units() + moved.units() - first.units();
+        let point = cast(point)?;
+        let at = |value: Length, first: Length, side: Length, count: u32| {
+            let from_first = value.units() - first.units();
             PixelLength::ratio(from_first.checked_mul(i64::from(count))?, side.units())
         };
         Some(Place {
-            x: at(point.x, offset.across, frame.left, frame.width(), size.0)?,
-            y: at(point.y, offset.down, frame.top, frame.height(), size.1)?,
+            x: at(point.x, frame.left, frame.width(), size.0)?,
+            y: at(point.y, frame.top, frame.height(), size.1)?,
         })
     };
     let inch_units = Length::UNITS_PER_INCH.checked_mul(i64::try_from(parts).ok()?)?;
@@ -1133,7 +1357,7 @@ fn picture_item(
         Some(mask) => Some(place_mask(mask, &place)?),
         None => None,
     };
-    let picture = Picture {
+    Some(Picture {
         width: size.0,
         height: size.1,
         scene: Scene::Shadow(Shadow {
@@ -1144,8 +1368,7 @@ fn picture_item(
             color: [rgb.r, rgb.g, rgb.b],
             opacity: Share::ratio(opacity.share(), DRAWING_WHOLE)?,
         }),
-    };
-    Some(effect_image_item(frame, &picture))
+    })
 }
 
 /// Converts a positive page length to effect-picture pixels at `SHADOW_PIXELS_PER_INCH / parts`.
@@ -1206,12 +1429,13 @@ fn place_mask(mask: MaskPlacement, place: &impl Fn(Point) -> Option<Place>) -> O
     })
 }
 
-/// The filled outline of a shape's item: a path's, a gradient's or a rectangle's; `None` for
-/// another item.
+/// The filled outline of a shape's item: a path's, a gradient's, a tiling's or a rectangle's;
+/// `None` for another item.
 fn filled(item: &Item) -> Option<Filled> {
     match item {
         Item::Path(path) => Some((path.commands.clone(), path.fill_rule)),
         Item::Gradient(gradient) => Some((gradient.commands.clone(), gradient.fill_rule)),
+        Item::Tiling(tiling) => Some((tiling.commands.clone(), tiling.fill_rule)),
         Item::Rect(Rect {
             x,
             y,
@@ -1292,60 +1516,106 @@ fn bounds(outlines: &[Filled]) -> Option<Edges<Length>> {
 /// The bounds of `commands`, taking the turning points of quadratic curves rather than their
 /// control points, or `None` when `commands` has no points.
 fn exact_bounds(commands: &[PathCommand]) -> Option<Edges<Length>> {
-    let mut box_ = None::<Edges<Length>>;
-    let mut take = |x: Length, y: Length| {
-        box_ = Some(match box_ {
-            None => Edges {
-                left: x,
-                top: y,
-                right: x,
-                bottom: y,
-            },
-            Some(edges) => Edges {
-                left: edges.left.min(x),
-                top: edges.top.min(y),
-                right: edges.right.max(x),
-                bottom: edges.bottom.max(y),
-            },
-        });
-    };
+    bounds_of(commands, Curves::ControlPoints)
+}
+
+/// What the bounds of a path take of a cubic curve.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Curves {
+    /// Its control points.
+    ControlPoints,
+    /// The points where it turns between its ends, as of a quadratic curve.
+    Turns,
+}
+
+/// The bounds of `commands`, taking the turning points of quadratic curves rather than their
+/// control points and of cubic curves as `cubics` says, or `None` when `commands` has no
+/// points.
+fn bounds_of(commands: &[PathCommand], cubics: Curves) -> Option<Edges<Length>> {
+    let mut bounds = None::<Edges<Length>>;
     let mut at = None;
     for command in commands {
-        match *command {
-            PathCommand::MoveTo(p) | PathCommand::LineTo(p) => {
-                take(p.x, p.y);
-                at = Some(p);
-            }
-            PathCommand::QuadTo(control, end) => {
-                if let Some(start) = at {
-                    if let Some(x) = super::text_path::curve_extreme([
-                        start.x.units(),
-                        control.x.units(),
-                        end.x.units(),
-                    ]) {
-                        take(Length::from_units(x), end.y);
-                    }
-                    if let Some(y) = super::text_path::curve_extreme([
-                        start.y.units(),
-                        control.y.units(),
-                        end.y.units(),
-                    ]) {
-                        take(end.x, Length::from_units(y));
-                    }
-                }
-                take(end.x, end.y);
-                at = Some(end);
-            }
-            PathCommand::CubicTo(first, second, end) => {
-                for p in [first, second, end] {
-                    take(p.x, p.y);
-                }
-                at = Some(end);
-            }
-            PathCommand::Close => {}
+        for (x, y) in command_points(*command, at, cubics) {
+            bounds = Some(bounds.map_or(
+                Edges {
+                    left: x,
+                    top: y,
+                    right: x,
+                    bottom: y,
+                },
+                |edges| Edges {
+                    left: edges.left.min(x),
+                    top: edges.top.min(y),
+                    right: edges.right.max(x),
+                    bottom: edges.bottom.max(y),
+                },
+            ));
         }
+        at = command_end(*command).or(at);
     }
-    box_
+    bounds
+}
+
+/// The point at which `command` ends, or `None` for a close, which leaves the pen where it is.
+const fn command_end(command: PathCommand) -> Option<Point> {
+    match command {
+        PathCommand::MoveTo(p) | PathCommand::LineTo(p) => Some(p),
+        PathCommand::QuadTo(_, end) | PathCommand::CubicTo(_, _, end) => Some(end),
+        PathCommand::Close => None,
+    }
+}
+
+/// The points of `command` that its bounds hold, from the pen at `at`: its end, and the turning
+/// points of a quadratic curve, and of a cubic curve the turning points or the control points
+/// as `cubics` says.
+fn command_points(
+    command: PathCommand,
+    at: Option<Point>,
+    cubics: Curves,
+) -> Vec<(Length, Length)> {
+    let (mut points, end) = match command {
+        PathCommand::MoveTo(p) | PathCommand::LineTo(p) => (Vec::new(), p),
+        PathCommand::QuadTo(control, end) => (
+            at.map_or_else(Vec::new, |start| quadratic_turns(start, control, end)),
+            end,
+        ),
+        PathCommand::CubicTo(first, second, end) => (
+            at.filter(|_| cubics == Curves::Turns).map_or_else(
+                || vec![(first.x, first.y), (second.x, second.y)],
+                |start| cubic_turn_points([start, first, second, end]),
+            ),
+            end,
+        ),
+        PathCommand::Close => return Vec::new(),
+    };
+    points.push((end.x, end.y));
+    points
+}
+
+/// The points at which the quadratic curve from `start` through `control` to `end` turns across
+/// and down, each paired with the end's other coordinate, as the bounds take them.
+fn quadratic_turns(start: Point, control: Point, end: Point) -> Vec<(Length, Length)> {
+    let across = super::text_path::curve_extreme([start.x, control.x, end.x].map(Length::units))
+        .map(|x| (Length::from_units(x), end.y));
+    let down = super::text_path::curve_extreme([start.y, control.y, end.y].map(Length::units))
+        .map(|y| (end.x, Length::from_units(y)));
+    across.into_iter().chain(down).collect()
+}
+
+/// The points at which the cubic curve of `points` turns across and down, each paired with the
+/// end's other coordinate, as the bounds take them; the control points' coordinates where the
+/// arithmetic of a turn leaves its range.
+fn cubic_turn_points(points: [Point; 4]) -> Vec<(Length, Length)> {
+    let [_, first, second, end] = points;
+    let turns = |coordinate: fn(Point) -> Length| {
+        stroke::cubic_turns(points.map(|point| coordinate(point).units())).map_or_else(
+            || vec![coordinate(first), coordinate(second)],
+            |turns| turns.into_iter().map(Length::from_units).collect(),
+        )
+    };
+    let across = turns(|p| p.x).into_iter().map(|x| (x, end.y));
+    let down = turns(|p| p.y).into_iter().map(|y| (end.x, y));
+    across.chain(down).collect()
 }
 
 /// The box of a shadow's picture for an outline of `bounds`, moved by `offset`, blurred by the

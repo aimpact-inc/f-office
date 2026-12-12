@@ -13,6 +13,7 @@ use f_office_xml::{Document, NodeId};
 
 use crate::body::{Block, Content, DrawingMut, Paragraph, Run, visit_drawings};
 use crate::floating::{BoxText, Floating, TextAnchor, body_insets};
+use crate::lengths::KernedSize;
 use crate::ns::{A, DGM, DSP, R};
 use crate::params::{DRAWING_FONT_SIZE, DRAWING_LINE_SCALE};
 use crate::props::{Alignment, Color, FontRef, LineSpacing, ParaProps, RunProps, Underline};
@@ -398,11 +399,11 @@ fn run_props(
     let size = reader.bounded_font_size(
         hundredths * base.scale / DRAWING_WHOLE / (PERCENT / HALF_POINTS_PER_POINT),
     );
-    // A `kern` of 0 kerns every size, as the standard says. A run without a `kern` that reads
-    // keeps the `w:kern` that the layout gives it from the styles part.
+    // A run without a `kern` that reads keeps the `w:kern` that the layout gives it from the
+    // styles part.
     let kern = rpr
         .and_then(|n| reader.kerned_size(n))
-        .map(|half_points| half_points.max(1));
+        .map(KernedSize::half_points);
     let on = |name: &str| attribute(name).is_some_and(f_office_drawingml::boolean);
     let font = rpr
         .and_then(|n| doc.child(n, A, "latin"))

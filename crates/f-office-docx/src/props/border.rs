@@ -27,7 +27,7 @@ pub struct Border {
     /// The lines and the gaps across the width.
     pub parts: BorderParts,
     /// The dashes of the side's style, which a target may draw the line with: `None` for a
-    /// solid style, and for a side that is read without its dashes, such as a page border's.
+    /// solid style, and for a side that is read without its dashes.
     pub dash: Option<DashStyle>,
     /// Whether the side carries a shadow (`w:shadow="1"`): doubles the side's vertical layout
     /// room and draws a solid black shadow beside the bottom and right sides.
@@ -1211,7 +1211,7 @@ pub(crate) fn read_table_border(reader: &mut PartReader, side: NodeId) -> Option
 
 /// The dashes of the style of the border side `side`, such as `w:top`: `None` for a style
 /// without dashes.
-pub(super) fn dash_of(doc: &Document, side: NodeId) -> Option<DashStyle> {
+pub(crate) fn dash_of(doc: &Document, side: NodeId) -> Option<DashStyle> {
     doc.attribute(side, Some(W), "val")
         .and_then(|name| BORDER_DASH.find(name))
         .map(|(dash, _, _)| *dash)

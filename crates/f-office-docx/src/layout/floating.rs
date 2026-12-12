@@ -2857,7 +2857,7 @@ fn is_box_clipped(item: &Item) -> bool {
     match item {
         Item::Glyphs(_) | Item::Rect(_) => true,
         Item::Group(group) => group.places == GroupPlaces::Cell,
-        Item::Path(_) | Item::Gradient(_) | Item::Image(_) => false,
+        Item::Path(_) | Item::Gradient(_) | Item::Tiling(_) | Item::Image(_) => false,
     }
 }
 

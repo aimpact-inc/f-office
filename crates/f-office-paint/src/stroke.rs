@@ -9,6 +9,7 @@
 
 use crate::{PathCommand, Point};
 use f_office_units::Length;
+use f_office_units::div_round_i128;
 use f_office_units::scale::DRAWING_WHOLE;
 
 /// The number of straight pieces that stand for one curve in a stroke.
@@ -60,6 +61,62 @@ pub fn quad_as_cubic(start: Point, control: Point, end: Point) -> [Point; 4] {
         y: from.y + ((control.y - from.y) * 2).div_round(3),
     };
     [start, third(start), third(end), end]
+}
+
+/// The values that one coordinate of the cubic Bézier curve of the values `p` takes where the
+/// curve turns strictly between its ends, each rounded to the nearest unit: none, one or two.
+/// The curve turns where its derivative, `a t^2 + b t + c` over 3, is zero, at `t` of the root
+/// rounded down to whole units, where the curve's value hardly changes. `None` when a number
+/// leaves the range of the arithmetic.
+#[must_use]
+pub fn cubic_turns([p0, p1, p2, p3]: [i64; 4]) -> Option<Vec<i64>> {
+    // Sums of a few `i64` values, far inside the range of an `i128`.
+    let [p0, p1, p2, p3] = [p0, p1, p2, p3].map(i128::from);
+    let a = p3 - 3 * p2 + 3 * p1 - p0;
+    let b = 2 * (p0 - 2 * p1 + p2);
+    let c = p1 - p0;
+    let mut roots = Vec::new();
+    if a == 0 {
+        if b != 0 {
+            roots.push((-c, b));
+        }
+    } else {
+        let disc = b
+            .checked_mul(b)?
+            .checked_sub(a.checked_mul(c)?.checked_mul(4)?)?;
+        if disc >= 0 {
+            let root = disc.isqrt();
+            roots.extend([(root - b, 2 * a), (-b - root, 2 * a)]);
+        }
+    }
+    roots
+        .into_iter()
+        .map(|(n, d)| if d < 0 { (-n, -d) } else { (n, d) })
+        .filter(|&(n, d)| 0 < n && n < d)
+        .map(|(n, d)| cubic_value([p0, p1, p2, p3], n, d))
+        .collect()
+}
+
+/// The value of the cubic curve of the values `values` at `t` of `n / d`, rounded to the nearest
+/// unit: the sum of each value times its weight, `(d - n)^3`, `3 (d - n)^2 n`, `3 (d - n) n^2`
+/// and `n^3`, over `d^3`. `None` when a number leaves the range of the arithmetic.
+fn cubic_value(values: [i128; 4], n: i128, d: i128) -> Option<i64> {
+    let m = d - n;
+    let weights = [[m, m, m, 1], [3, m, m, n], [3, m, n, n], [n, n, n, 1]];
+    let sum = weights
+        .into_iter()
+        .zip(values)
+        .try_fold(0_i128, |sum, (factors, value)| {
+            sum.checked_add(product(&factors)?.checked_mul(value)?)
+        })?;
+    i64::try_from(div_round_i128(sum, product(&[d, d, d])?)).ok()
+}
+
+/// The product of `factors`, or `None` when it leaves the range of an `i128`.
+fn product(factors: &[i128]) -> Option<i128> {
+    factors
+        .iter()
+        .try_fold(1_i128, |product, &factor| product.checked_mul(factor))
 }
 
 /// The outlines of a line through `points`, `half` thick on each side.
@@ -435,8 +492,8 @@ fn quadrilateral(start: Point, end: Point, (ux, uy): (Length, Length)) -> [PathC
 #[cfg(test)]
 mod tests {
     use super::{
-        CURVE_PIECES, cubic_points, flat_line, kappa, line_pieces, piece, quad_as_cubic,
-        round_dashes, round_line,
+        CURVE_PIECES, cubic_points, cubic_turns, flat_line, kappa, line_pieces, piece,
+        quad_as_cubic, round_dashes, round_line,
     };
     use crate::{PathCommand, Point};
     use f_office_units::Length;
@@ -529,6 +586,14 @@ mod tests {
         let points = cubic_points([at(0, 0), at(30, 0), at(60, 0), at(90, 0)]);
         assert!(points.iter().all(|p| p.y == Length::ZERO));
         assert!(points.windows(2).all(|pair| pair[0].x < pair[1].x));
+    }
+
+    #[test]
+    fn a_cubic_curve_turns_where_its_value_stops_growing() {
+        // From 0 through the controls 100 and 100 back to 0, the curve turns at its middle, 75.
+        assert_eq!(cubic_turns([0, 100, 100, 0]), Some(vec![75]));
+        assert_eq!(cubic_turns([0, 0, 100, 100]), Some(vec![]));
+        assert_eq!(cubic_turns([0, i64::MAX, i64::MIN, 0]), None);
     }
 
     #[test]

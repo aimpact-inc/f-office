@@ -291,6 +291,9 @@ pub enum RadicalMark {
     Start {
         /// Whether the degree shows.
         degree: bool,
+        /// Whether the radical stands in display style, at the outermost level of a display,
+        /// where its sign leaves the display's gap over the element.
+        display: bool,
     },
     /// The end of the degree and the start of the root sign ([`ROOT_SIGN`]), whose glyph comes
     /// next.

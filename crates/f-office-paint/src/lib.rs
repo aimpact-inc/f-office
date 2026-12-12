@@ -183,8 +183,10 @@ pub enum Item {
     Rect(Rect),
     /// A filled path, such as a shape or a border.
     Path(PathItem),
-    /// A path filled with an axial gradient, such as a bar of a chart.
+    /// A path filled with an axial or a radial gradient, such as a bar of a chart.
     Gradient(GradientItem),
+    /// A path filled with copies of a picture laid edge to edge, such as a pattern fill.
+    Tiling(TilingItem),
     /// An image scaled to fill a rectangle, such as a picture.
     Image(ImageItem),
     /// Items in painting order, such as the records of a metafile that a picture draws in its
@@ -294,8 +296,8 @@ impl Group {
         let clip = self.clip.iter_mut().flat_map(|clip| &mut clip.commands);
         let items = self.items.iter_mut().flat_map(|item| -> Vec<&mut Point> {
             match item {
-                Item::Path(path) => path
-                    .commands
+                Item::Path(PathItem { commands, .. })
+                | Item::Tiling(TilingItem { commands, .. }) => commands
                     .iter_mut()
                     .flat_map(PathCommand::points_mut)
                     .collect(),
@@ -367,10 +369,11 @@ impl GroupClip {
 impl Item {
     /// Maps the places and the lengths of this item, and of each item of a group, as a move
     /// or a scale of the whole item does. `place` maps each glyph's origin, each point of a
-    /// path and of a group's clip, and the top left corner of a rectangle, of an image and of
-    /// an image's clip. `length` maps the size of a glyph run (the length of one em) and the
-    /// width of its outline, and the width and the height of a rectangle, of an image and of
-    /// an image's clip. The colors, the turns, the text and the images stay.
+    /// path and of a group's clip, and the top left corner of a rectangle, of an image, of a
+    /// tiling's copy and of an image's clip. `length` maps the size of a glyph run (the length
+    /// of one em) and the width of its outline, and the width and the height of a rectangle, of
+    /// an image, of a tiling's copy and of an image's clip. The colors, the turns, the text and
+    /// the images stay.
     pub fn map_places(
         &mut self,
         mut place: impl FnMut(Point) -> Point,
@@ -380,9 +383,9 @@ impl Item {
     }
 
     /// The first place that [`Self::map_places`] maps, read without a copy: a glyph run's
-    /// first origin, a path's first point, the top left corner of a rectangle or of an image,
-    /// and in a group the first place of its items, else of its clip. `None` for an item with
-    /// no place, such as an empty group.
+    /// first origin, the first point of a path or of a tiling, the top left corner of a
+    /// rectangle or of an image, and in a group the first place of its items, else of its clip.
+    /// `None` for an item with no place, such as an empty group.
     #[must_use]
     pub fn first_place(&self) -> Option<Point> {
         let first_point =
@@ -398,6 +401,7 @@ impl Item {
             }),
             Self::Path(path) => first_point(&path.commands),
             Self::Gradient(gradient) => first_point(&gradient.commands),
+            Self::Tiling(tiling) => first_point(&tiling.commands),
             Self::Image(image) => Some(Point {
                 x: image.x,
                 y: image.y,
@@ -448,6 +452,26 @@ impl Item {
                 map_points(&mut gradient.commands, place);
                 gradient.start = place(gradient.start);
                 gradient.end = place(gradient.end);
+                if let GradientShape::Radial {
+                    start_radius,
+                    end_radius,
+                } = &mut gradient.shape
+                {
+                    *start_radius = length(*start_radius);
+                    *end_radius = length(*end_radius);
+                }
+            }
+            Self::Tiling(tiling) => {
+                map_points(&mut tiling.commands, place);
+                Point {
+                    x: tiling.x,
+                    y: tiling.y,
+                } = place(Point {
+                    x: tiling.x,
+                    y: tiling.y,
+                });
+                tiling.width = length(tiling.width);
+                tiling.height = length(tiling.height);
             }
             Self::Image(image) => {
                 Point {
@@ -613,10 +637,11 @@ pub struct PathItem {
     pub fill_rule: FillRule,
 }
 
-/// A path filled with an axial gradient: each point inside the path takes the color at the
-/// place of its projection on the axis from `start` to `end`, between the colors of the stops,
-/// and the color of the first stop before the start and of the last stop past the end, as an
-/// axial shading of a PDF that extends at both ends paints it (ISO 32000-2, 8.7.4.5.3).
+/// A path filled with a gradient: each point inside the path takes the color at its place
+/// between `start` and `end`, which the gradient's [`GradientShape`] gives, between the colors
+/// of the stops, and the color of the first stop before the start and of the last stop past the
+/// end, as an axial or a radial shading of a PDF that extends at both ends paints it
+/// (ISO 32000-2, 8.7.4.5.3 and 8.7.4.5.4).
 ///
 /// The path's outlines close and fill as those of a [`PathItem`] do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -626,13 +651,39 @@ pub struct GradientItem {
     pub commands: Vec<PathCommand>,
     /// The rule that decides which points lie inside the path.
     pub fill_rule: FillRule,
-    /// The start of the axis, the place of [`GradientStop::START`].
+    /// The start of the axis, or the centre of the first circle, the place of
+    /// [`GradientStop::START`].
     pub start: Point,
-    /// The end of the axis, the place of [`GradientStop::END`].
+    /// The end of the axis, or the centre of the last circle, the place of
+    /// [`GradientStop::END`].
     pub end: Point,
+    /// How a point's place between the start and the end follows from where it lies.
+    pub shape: GradientShape,
     /// The stops, in the order of their places. Two stops at one place change the color there
     /// at once.
     pub stops: Vec<GradientStop>,
+}
+
+/// How the place of a point of a [`GradientItem`] between its start and its end follows from
+/// where the point lies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GradientShape {
+    /// The place of the point's projection on the axis from the start to the end, as an axial
+    /// shading of a PDF gives it.
+    #[default]
+    Axial,
+    /// The place of the last of the circles through the point, as a radial shading of a PDF
+    /// gives it: the circle at place `t` has its centre `t` of the way from the start to the
+    /// end, and its radius `t` of the way from `start_radius` to `end_radius`, for any `t` at
+    /// which the radius is not negative, also before the start and past the end. A point that
+    /// no such circle passes through shows nothing of the gradient.
+    Radial {
+        /// The radius of the circle about the start.
+        start_radius: Length,
+        /// The radius of the circle about the end.
+        end_radius: Length,
+    },
 }
 
 impl GradientItem {
@@ -650,6 +701,30 @@ impl GradientItem {
             fill_rule,
             start: axis.0,
             end: axis.1,
+            shape: GradientShape::Axial,
+            stops,
+        }
+    }
+
+    /// A path filled with a radial gradient from the circle `start`, a centre and a radius, to
+    /// the circle `end`, through `stops`.
+    #[must_use]
+    pub fn radial(
+        commands: Vec<PathCommand>,
+        fill_rule: FillRule,
+        start: (Point, Length),
+        end: (Point, Length),
+        stops: Vec<GradientStop>,
+    ) -> Self {
+        Self {
+            commands,
+            fill_rule,
+            start: start.0,
+            end: end.0,
+            shape: GradientShape::Radial {
+                start_radius: start.1,
+                end_radius: end.1,
+            },
             stops,
         }
     }
@@ -691,7 +766,7 @@ impl GradientItem {
     }
 }
 
-/// One stop of a [`GradientItem`]: a place on the axis and its color.
+/// One stop of a [`GradientItem`]: a place between its start and its end and its color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct GradientStop {
@@ -712,6 +787,61 @@ impl GradientStop {
     #[must_use]
     pub const fn new(place: u32, color: Rgb) -> Self {
         Self { place, color }
+    }
+}
+
+/// A path filled with copies of a picture laid edge to edge: each point inside the path takes
+/// the color of the copy under it, as a tiling pattern of a PDF whose cell is one picture that
+/// covers the whole step paints it (ISO 32000-2, 8.7.3.1). One copy lies on the rectangle of
+/// `x`, `y`, `width` and `height`, turned by `turn` about the rectangle's centre as an
+/// [`ImageItem`] is, and the others lie whole widths and heights away along its turned sides,
+/// in every direction.
+///
+/// The path's outlines close and fill as those of a [`PathItem`] do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TilingItem {
+    /// The outlines, as a list of commands.
+    pub commands: Vec<PathCommand>,
+    /// The rule that decides which points lie inside the path.
+    pub fill_rule: FillRule,
+    /// Left edge of one copy.
+    pub x: Length,
+    /// Top edge of one copy.
+    pub y: Length,
+    /// Width of a copy, the step between two copies side by side.
+    pub width: Length,
+    /// Height of a copy, the step between two copies one above the other.
+    pub height: Length,
+    /// How the copies are turned about the centre of the first one's rectangle, or `None` for
+    /// upright copies.
+    pub turn: Option<Turn>,
+    /// The encoded picture.
+    pub image: Image,
+}
+
+impl TilingItem {
+    /// A path filled with copies of `image`, one of which lies on the rectangle whose top left
+    /// corner is `corner` and whose size is `size`, turned by `turn` about its centre.
+    #[must_use]
+    pub fn new(
+        commands: Vec<PathCommand>,
+        fill_rule: FillRule,
+        corner: Point,
+        size: (Length, Length),
+        turn: Option<Turn>,
+        image: Image,
+    ) -> Self {
+        Self {
+            commands,
+            fill_rule,
+            x: corner.x,
+            y: corner.y,
+            width: size.0,
+            height: size.1,
+            turn,
+            image,
+        }
     }
 }
 
@@ -2398,7 +2528,11 @@ impl Writer {
             Item::Group(group) if matches!(group.places, GroupPlaces::Stroked { .. }) => {
                 place_edges(&mut group.items, (across, down_offset), (width, height));
             }
-            Item::Path(_) | Item::Gradient(_) | Item::Image(_) | Item::Group(_) => {}
+            Item::Path(_)
+            | Item::Gradient(_)
+            | Item::Tiling(_)
+            | Item::Image(_)
+            | Item::Group(_) => {}
         });
     }
 
@@ -2433,7 +2567,7 @@ impl Writer {
                     self.write_digits(height, digits, item);
                 }
             }
-            Item::Path(_) | Item::Gradient(_) | Item::Image(_) => {}
+            Item::Path(_) | Item::Gradient(_) | Item::Tiling(_) | Item::Image(_) => {}
         }
     }
 }
@@ -2455,7 +2589,8 @@ fn place_page_pictures(height: Length, digits: (u32, u32), items: &mut [Item]) {
             | Item::Glyphs(_)
             | Item::Rect(_)
             | Item::Path(_)
-            | Item::Gradient(_) => {}
+            | Item::Gradient(_)
+            | Item::Tiling(_) => {}
         }
     }
 }
@@ -2970,8 +3105,9 @@ impl Stretch {
                 }
             }
             Item::Rect(rect) => (rect.y, rect.height) = self.stepped_span((rect.y, rect.height)),
-            Item::Path(path) => {
-                for point in path.commands.iter_mut().flat_map(PathCommand::points_mut) {
+            // The copies of a tiling keep their place and size, as a picture does.
+            Item::Path(PathItem { commands, .. }) | Item::Tiling(TilingItem { commands, .. }) => {
+                for point in commands.iter_mut().flat_map(PathCommand::points_mut) {
                     self.point(point);
                 }
             }

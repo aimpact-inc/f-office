@@ -9,7 +9,7 @@ use crate::props::LineSpacing;
 use crate::quirks::{
     AtLeastSpaceAfter, BorderRoomBaseline, CellSpaceAfter, DroppedSpaceBox, ExactBaseline,
     ExactBoxLength, ExactFifthHalves, ExactSpacedBottom, GridPitchUnit, LineHeightUnit,
-    LowMultipleBaseline, MultipleBaseline, SpaceBeforeAscent, TwipLengthUnit,
+    LowMultipleBaseline, LowSpaceAfter, MultipleBaseline, SpaceBeforeAscent, TwipLengthUnit,
 };
 
 /// Where the baseline of a line below single spacing goes, from a dot of its box
@@ -147,7 +147,8 @@ impl Device {
     /// holds as space after), that the box of a line of the spacing `rule` holds, when that space
     /// follows the line (`spaced`) and no taller object or document grid sizes the line: all of
     /// it at automatic spacing at or above single spacing under
-    /// `MultipleBaseline::DescentAboveExtra` or `DescentAboveExtraOneDot`, and at at-least spacing under
+    /// `MultipleBaseline::DescentAboveExtra` or `DescentAboveExtraOneDot`, at automatic spacing
+    /// below single spacing under `LowSpaceAfter::Held`, and at at-least spacing under
     /// `AtLeastSpaceAfter::Held`, whether the minimum sets the line's height or, at most the
     /// single line, leaves the line the box of single spacing; none otherwise. A line in a table
     /// cell (`in_cell`) holds it only under `CellSpaceAfter::Held`.
@@ -168,10 +169,13 @@ impl Device {
                 self.quirks.multiple_baseline,
                 MultipleBaseline::DescentAboveExtra | MultipleBaseline::DescentAboveExtraOneDot
             );
+        // quirk: LowSpaceAfter::Held (src/quirks.rs)
+        let low = matches!(rule, LineSpacing::Auto(n) if n < LINE)
+            && self.quirks.low_space_after == LowSpaceAfter::Held;
         // quirk: AtLeastSpaceAfter::Held (src/quirks.rs)
         let at_least = matches!(rule, LineSpacing::AtLeast(_))
             && self.quirks.at_least_space_after == AtLeastSpaceAfter::Held;
-        if spaced && (auto || at_least) {
+        if spaced && (auto || low || at_least) {
             after
         } else {
             Length::ZERO

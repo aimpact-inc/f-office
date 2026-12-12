@@ -231,9 +231,16 @@ impl Device {
 
     /// A side `border` of a page's borders as the device draws it: a side of a 3-D style as one
     /// line of its width, a `single` line, under `ThreeDBorders::OneLine`
-    /// ([`Border::as_one_line`]); every side as it is under `Bands`.
+    /// ([`Border::as_one_line`]); every side as it is under `Bands`. Under
+    /// `BorderWidthUnit::WholeTwips` its width is first cut to whole twips, as a paragraph's
+    /// borders are ([`Border::in_whole_twips`]).
     #[must_use]
     pub fn drawn_border(self, border: Border) -> Border {
+        // quirk: BorderWidthUnit::WholeTwips (src/quirks.rs)
+        let border = match self.quirks.border_width_unit {
+            BorderWidthUnit::WholeTwips => border.in_whole_twips(),
+            BorderWidthUnit::EighthPoints => border,
+        };
         // quirk: ThreeDBorders::OneLine (src/quirks.rs)
         match self.quirks.three_d_borders {
             ThreeDBorders::OneLine => border.as_one_line(),

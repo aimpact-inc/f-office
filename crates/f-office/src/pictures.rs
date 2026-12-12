@@ -875,7 +875,11 @@ fn page_images(items: &mut [Item]) -> Vec<&mut ImageItem> {
                 GroupPlaces::Own => found.extend(own_bmp_images(&mut group.items)),
                 GroupPlaces::Points | GroupPlaces::Stroked { .. } => {}
             },
-            Item::Glyphs(_) | Item::Rect(_) | Item::Path(_) | Item::Gradient(_) => {}
+            Item::Glyphs(_)
+            | Item::Rect(_)
+            | Item::Path(_)
+            | Item::Gradient(_)
+            | Item::Tiling(_) => {}
         }
     }
     found
@@ -901,6 +905,7 @@ fn own_bmp_images(items: &mut [Item]) -> Vec<&mut ImageItem> {
             | Item::Rect(_)
             | Item::Path(_)
             | Item::Gradient(_)
+            | Item::Tiling(_)
             | Item::Group(_) => {}
         }
     }

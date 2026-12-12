@@ -13,8 +13,8 @@ use f_office_effects::{
 };
 use f_office_paint::Rgb;
 use f_office_paint::{
-    FillRule, Image, ImageColor, ImageFormat, ImageItem, InkConversion, Item, Opacity, PathCommand,
-    Point, stroke,
+    FillRule, Group, GroupClip, GroupPlaces, Image, ImageColor, ImageFormat, ImageItem,
+    InkConversion, Item, Opacity, PathCommand, Point, stroke,
 };
 use f_office_units::binary::Binary64;
 use f_office_units::scale::{DEGREE, DRAWING_WHOLE, FULL_TURN, PERCENT, QUARTER_TURN, THOUSANDTHS};
@@ -33,11 +33,12 @@ use super::{
 use crate::chart::{
     Columns, DataLabelPosition, DataLabelTurn, Decimal, LabelFormat, LeaderLines, LegendPlace,
     PercentMode, PieExplosion, PieLabelPlace, PieView, PlotPlace, PointLabelLayout, Series,
-    SeriesFill, SeriesLabels, SliceFill, SliceOutline, Title,
+    SeriesFill, SeriesLabels, SeriesShadows, SliceFill, SliceOutline, Title,
 };
 use crate::configuration::NumberSeparators;
 use crate::layout::Layout;
 use crate::layout::decisions::{self, SliceStroke};
+use crate::layout::shadow::ChartShadow;
 use crate::params::{
     CHART_LEADER_BEND, CHART_LEADER_COLOR, CHART_LEADER_LEAST_GAPS, CHART_LEADER_SIDE_GAP,
     CHART_LEADER_WIDTH, CHART_LINES_UNTITLED_TOP, CHART_PIE_3D_MARGIN,
@@ -66,7 +67,8 @@ impl Layout<'_> {
     /// slice these rules do not place. Automatic layouts shrink the pie when `place.outside()`;
     /// manual layouts keep the full box (`PlotPlace::Manual`) for 2-D and 3-D pies alike. A 2-D
     /// pie joins each label that a manual layout moves to its slice with a leader line of
-    /// `leaders` where [`leader_points`] draws one.
+    /// `leaders` where [`leader_points`] draws one. A 2-D pie's slices cast their shadows before
+    /// the first slice ([`Self::slice_shadows`]).
     pub(super) fn pie(
         &mut self,
         chart: &Columns,
@@ -113,13 +115,15 @@ impl Layout<'_> {
         } else {
             let (center, base_radius) = circle_of(plot, shrinks)?;
             let radius = exploded_radius(base_radius, explosion.series)?;
-            items.extend(pie_slices(
+            let slices = pie_slices(
                 (center, radius),
                 &angles,
                 (&paints, &strokes),
                 &explosion.slices,
                 scheme,
-            )?);
+            )?;
+            items.extend(self.slice_shadows(chart.series_shadows.first(), &slices, frame));
+            items.extend(slices.into_iter().flat_map(|(_, drawn)| drawn));
             self.pie_labels(
                 chart,
                 series,
@@ -158,6 +162,61 @@ impl Layout<'_> {
         ))
     }
 
+    /// The outer shadows that the slices `slices` of a series of shadows `shadows` cast, in
+    /// the order of the slices, on a target that draws the shadows of a chart's shapes
+    /// ([`decisions::chart_shadows`]): each slice casts the shadow of its point
+    /// ([`SeriesShadows::of_point`]). The pictures lie inside the chart's frame `frame` drawn
+    /// inward to the layout device's dots, and the paths of opaque shadows without a blur are
+    /// not clipped. Empty on another target or for a series without shadows.
+    fn slice_shadows(
+        &self,
+        shadows: Option<&SeriesShadows>,
+        slices: &[(usize, Vec<Item>)],
+        frame: Edges<Length>,
+    ) -> Vec<Item> {
+        let Some(shadows) = shadows.filter(|_| decisions::chart_shadows(&self.context.quirks))
+        else {
+            return Vec::new();
+        };
+        let clip = Edges {
+            left: self.device.ceil(frame.left),
+            top: self.device.ceil(frame.top),
+            right: self.device.floor(frame.right),
+            bottom: self.device.floor(frame.bottom),
+        };
+        let mut drawn = Vec::new();
+        let mut pictures = Vec::new();
+        let close = |pictures: &mut Vec<Item>, drawn: &mut Vec<Item>| {
+            if !pictures.is_empty() {
+                drawn.push(Item::Group(Group {
+                    clip: Some(GroupClip::rect(
+                        clip.left,
+                        clip.top,
+                        clip.width(),
+                        clip.height(),
+                    )),
+                    items: std::mem::take(pictures),
+                    places: GroupPlaces::Own,
+                }));
+            }
+        };
+        for (index, items) in slices {
+            let Some(shadow) = shadows.of_point(*index) else {
+                continue;
+            };
+            match self.chart_shadow(shadow, clip, items) {
+                Some(ChartShadow::Picture(picture)) => pictures.push(picture),
+                Some(ChartShadow::Paths(paths)) => {
+                    close(&mut pictures, &mut drawn);
+                    drawn.extend(paths);
+                }
+                None => {}
+            }
+        }
+        close(&mut pictures, &mut drawn);
+        drawn
+    }
+
     /// How the target strokes the outline of each slice whose outline is in `outlines`
     /// ([`decisions::slice_stroke`]).
     fn slice_strokes(&self, outlines: &[Option<SliceOutline>]) -> Vec<SliceStroke> {
@@ -173,7 +232,8 @@ impl Layout<'_> {
     /// with one concentric ring per series from inside out and centered data labels at each
     /// ring's midpoint. Automatic layouts shrink the outer circle by
     /// [`CHART_PIE_OUTSIDE_LABEL_SHARE`] whenever any series shows data labels; manual layouts
-    /// keep their box size while the legend stays beside the automatic plot area.
+    /// keep their box size while the legend stays beside the automatic plot area. The shadows
+    /// of all rings' slices come before every ring ([`Self::slice_shadows`]).
     pub(super) fn doughnut(
         &mut self,
         chart: &Columns,
@@ -191,6 +251,7 @@ impl Layout<'_> {
         let band = outer - hole;
         let rings = i64::try_from(chart.series.len()).ok().filter(|&n| n > 0)?;
         let mut items = Vec::with_capacity(chart.categories * chart.series.len() * 2 + 2);
+        let mut shadows = Vec::new();
         let mut data_labels = true;
         for (index, series) in chart.series.iter().enumerate() {
             let idx = i64::try_from(index).ok()?;
@@ -201,7 +262,9 @@ impl Layout<'_> {
                 return None;
             };
             let colors = self.slice_colors(fills)?;
-            items.extend(doughnut_slices((center, r_in, r_out), &angles, &colors)?);
+            let slices = doughnut_slices((center, r_in, r_out), &angles, &colors)?;
+            shadows.extend(self.slice_shadows(chart.series_shadows.get(index), &slices, frame));
+            items.extend(slices.into_iter().flat_map(|(_, drawn)| drawn));
             let zeros = vec![0_u32; angles.len()];
             let r_mid = Length::from_units(r_in.units().midpoint(r_out.units()));
             let drawn = self.pie_labels(
@@ -222,8 +285,9 @@ impl Layout<'_> {
         }
         let (axes_and_legend, extra) = self.radial_chrome(chart, legend_plot, frame);
         items.extend(extra);
+        shadows.extend(items);
         Some((
-            items,
+            shadows,
             DrawnParts {
                 axes_and_legend,
                 data_labels,
@@ -1156,16 +1220,17 @@ fn slice_bounds(apex: Point, radius: Length, (start, swing): (i64, i64)) -> Opti
 }
 
 /// The paths of the slices of a 2-D pie around `center` of `radius`, whose starts and swings
-/// are `angles`, painted with `paints`, pulled out by `explosions` percent of `radius`; a slice
-/// of no swing has none. `None` when a slice's arc or gradient does not fit.
+/// are `angles`, painted with `paints`, pulled out by `explosions` percent of `radius`, each
+/// with the index of its point; a slice of no swing has none. `None` when a slice's arc or
+/// gradient does not fit.
 pub(super) fn pie_slices(
     (center, radius): (Point, Length),
     angles: &[(i64, i64)],
     (paints, strokes): (&[SlicePaint<'_>], &[SliceStroke]),
     explosions: &[u32],
     scheme: &SchemeColors,
-) -> Option<Vec<Item>> {
-    let mut items = Vec::with_capacity(angles.len() * 2);
+) -> Option<Vec<(usize, Vec<Item>)>> {
+    let mut slices = Vec::with_capacity(angles.len());
     for (index, ((&(start, swing), &paint), &explosion)) in
         angles.iter().zip(paints).zip(explosions).enumerate()
     {
@@ -1184,7 +1249,7 @@ pub(super) fn pie_slices(
                 Item::Gradient(gradient.fill_path(commands, FillRule::NonZero, bounds, scheme)?)
             }
         };
-        items.push(fill_item);
+        let mut items = vec![fill_item];
         // Each slice's outline follows its fill, before the next slice.
         // quirk: ChartSliceOutline::RoundJoins (src/quirks.rs)
         if let Some(&SliceStroke::Round { color, width }) = strokes.get(index) {
@@ -1194,8 +1259,9 @@ pub(super) fn pie_slices(
                 color,
             ));
         }
+        slices.push((index, items));
     }
-    Some(items)
+    Some(slices)
 }
 
 /// The outline of the slice around `apex` of radius `radius` whose start and swing are
@@ -1234,25 +1300,29 @@ fn round_slice_outline(
 }
 
 /// The annular slices of one ring of a doughnut around `center` between `inner` and `outer`
-/// radii, whose starts and swings are `angles`, in `colors`; a slice of no swing has none.
-/// When `inner` is zero, each slice is drawn as a solid wedge from `center`.
+/// radii, whose starts and swings are `angles`, in `colors`, each with the index of its point;
+/// a slice of no swing has none. When `inner` is zero, each slice is drawn as a solid wedge
+/// from `center`.
 fn doughnut_slices(
     (center, inner, outer): (Point, Length, Length),
     angles: &[(i64, i64)],
     colors: &[Rgb],
-) -> Option<Vec<Item>> {
-    let mut items = Vec::with_capacity(angles.len());
-    for (&(start, swing), &color) in angles.iter().zip(colors) {
+) -> Option<Vec<(usize, Vec<Item>)>> {
+    let mut slices = Vec::with_capacity(angles.len());
+    for (index, (&(start, swing), &color)) in angles.iter().zip(colors).enumerate() {
         if swing == 0 {
             continue;
         }
-        items.push(annular_wedge(
-            (center, inner, outer),
-            (start, swing),
-            color,
-        )?);
+        slices.push((
+            index,
+            vec![annular_wedge(
+                (center, inner, outer),
+                (start, swing),
+                color,
+            )?],
+        ));
     }
-    Some(items)
+    Some(slices)
 }
 
 /// One annular sector (or solid pie wedge when `inner == Length::ZERO`, or full-turn ring with

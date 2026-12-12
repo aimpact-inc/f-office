@@ -7,7 +7,7 @@ use super::gap_minimums;
 use super::structures::last_italic_correction;
 use crate::body::{BarMark, BarSide};
 use crate::grid::Device;
-use crate::lines::{Piece, advance};
+use crate::lines::{Piece, VinculumOf, advance};
 use crate::props::RunProps;
 use crate::text::{BarLengths, Shaper};
 
@@ -46,6 +46,7 @@ pub(in crate::layout) fn mark(
                         thickness: Length::ZERO,
                         beyond: (Length::ZERO, Length::ZERO),
                         clear: Length::ZERO,
+                        of: VinculumOf::Bar,
                     });
                     Some(pieces.len() - 1)
                 }
@@ -97,6 +98,7 @@ fn end(
             thickness: lengths.rule,
             beyond,
             clear: lengths.clear,
+            of: VinculumOf::Bar,
         };
     }
     pieces.push(Piece::Shift(correction));

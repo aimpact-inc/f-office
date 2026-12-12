@@ -5,10 +5,12 @@ use std::io::Write;
 
 use f_office_paint::{
     self as paint, GlyphRun, GradientItem, GradientStop, GroupClip, ImageItem, Page, Painted,
-    PathItem, Rect as PaintRect, Rgb,
+    PathItem, Rect as PaintRect, Rgb, TilingItem,
 };
 use f_office_units::Length;
-use pdf_writer::types::{ColorSpaceOperand, FunctionShadingType, LineJoinStyle, TextRenderingMode};
+use pdf_writer::types::{
+    ColorSpaceOperand, FunctionShadingType, LineJoinStyle, PaintType, TextRenderingMode, TilingType,
+};
 use pdf_writer::{Chunk, Content, Filter, Finish, Name, Rect, Ref, Str};
 
 use crate::fonts::UsedFonts;
@@ -227,6 +229,7 @@ fn write_items<W: Write>(
             Painted::Rect(rect) => fill_rect(ctx, rect),
             Painted::Path(path) => fill_path(ctx, path),
             Painted::Gradient(gradient) => fill_gradient(ctx, gradient, state)?,
+            Painted::Tiling(tiling) => fill_tiling(ctx, tiling, state)?,
             Painted::Image(image) => draw_image(ctx, image, state)?,
             Painted::ClipStart(clip) => draw_clipped(ctx, clip, painted, state)?,
             Painted::ClipEnd => return Ok(()),
@@ -333,7 +336,20 @@ fn fill_gradient<W: Write>(
     if !paint::path_shows(&item.commands) {
         return Ok(());
     }
-    if item.stops.len() < 2 || item.start == item.end {
+    let radii = match item.shape {
+        paint::GradientShape::Radial {
+            start_radius,
+            end_radius,
+        } => Some((start_radius, end_radius)),
+        _ => None,
+    };
+    // An axis of no length, or two circles that are one, has no direction: the path takes the
+    // color at the start.
+    let directionless = match radii {
+        Some((start_radius, end_radius)) => (item.start, start_radius) == (item.end, end_radius),
+        None => item.start == item.end,
+    };
+    if item.stops.len() < 2 || directionless {
         let path = PathItem {
             commands: item.commands.clone(),
             color: item.color_at(i64::from(GradientStop::START)),
@@ -354,7 +370,27 @@ fn fill_gradient<W: Write>(
         anchor.local(item.start.x, item.start.y),
         anchor.local(item.end.x, item.end.y),
     );
-    let shading_ref = emit_axial_shading([x1, y1, x2, y2], &item.stops, &mut state.pdf)?;
+    let shading_ref = match radii {
+        Some((start_radius, end_radius)) => emit_shading(
+            FunctionShadingType::Radial,
+            &[
+                x1,
+                y1,
+                anchor.length(start_radius),
+                x2,
+                y2,
+                anchor.length(end_radius),
+            ],
+            &item.stops,
+            &mut state.pdf,
+        )?,
+        None => emit_shading(
+            FunctionShadingType::Axial,
+            &[x1, y1, x2, y2],
+            &item.stops,
+            &mut state.pdf,
+        )?,
+    };
     let pattern_ref = state.pdf.alloc();
     let mut pattern_chunk = Chunk::new();
     pattern_chunk
@@ -377,9 +413,127 @@ fn fill_gradient<W: Write>(
     Ok(())
 }
 
-/// Emits a Type 2 axial shading object and its color interpolation function(s) straight to `pdf`.
-fn emit_axial_shading<W: Write>(
-    coords: [f32; 4],
+/// Fills a path with a colored tiling pattern (ISO 32000-2, 8.7.3.1) whose cell draws the
+/// item's picture on the unit square, which is the cell's box and its step across and up, and
+/// whose matrix places that square on the item's first copy, so that the copies repeat edge to
+/// edge. A copy without area paints nothing; a picture that the writer cannot embed is left
+/// out with a warning, as an image item's is.
+fn fill_tiling<W: Write>(
+    ctx: &mut PageCtx,
+    item: &TilingItem,
+    state: &mut DocState<'_, '_, W>,
+) -> Result<(), Error> {
+    if !paint::path_shows(&item.commands) || item.width.units() <= 0 || item.height.units() <= 0 {
+        return Ok(());
+    }
+    let filled = paint::fill_commands(&item.commands);
+    if filled.is_empty() {
+        return Ok(());
+    }
+    let xobj_ref = match state.images.get_or_emit(&item.image, &mut state.pdf)? {
+        Ok(id) => id,
+        Err(fault) => {
+            state.warnings.push(Warning::ImageSkipped {
+                format: item.image.format,
+                fault,
+            });
+            return Ok(());
+        }
+    };
+    let anchor = path_fill_anchor(ctx, &item.commands);
+    let [origin, right, top] = [(0, 0), (1, 0), (0, 1)].map(|(across, up)| {
+        let (x, y) = copy_corner(item, across, up);
+        anchor.local(x, y)
+    });
+    let square = [
+        right.0 - origin.0,
+        right.1 - origin.1,
+        top.0 - origin.0,
+        top.1 - origin.1,
+        origin.0,
+        origin.1,
+    ];
+    let pattern_ref = state.pdf.alloc();
+    let mut pattern_chunk = Chunk::new();
+    let mut pattern = pattern_chunk.tiling_pattern(pattern_ref, b"/Im0 Do");
+    pattern
+        .paint_type(PaintType::Colored)
+        .tiling_type(TilingType::ConstantSpacing)
+        .bbox(Rect::new(0.0, 0.0, 1.0, 1.0))
+        .x_step(1.0)
+        .y_step(1.0)
+        .matrix(then(square, anchor.matrix()));
+    pattern.resources().x_objects().pair(Name(b"Im0"), xobj_ref);
+    pattern.finish();
+    state.pdf.emit(pattern_ref, &pattern_chunk)?;
+    let pattern_name = ctx.resources.patterns.intern("P", pattern_ref);
+    let gstate_name = if item.image.opacity.share() < f_office_units::scale::DRAWING_WHOLE {
+        let gs_ref = state.opacity_gstate(item.image.opacity.share())?;
+        Some(ctx.resources.gstates.intern("Gs", gs_ref))
+    } else {
+        None
+    };
+    ctx.content.save_state();
+    if let Some(gs) = gstate_name {
+        ctx.content.set_parameters(Name(gs.as_bytes()));
+    }
+    ctx.content.transform(anchor.matrix());
+    ctx.content.set_fill_color_space(ColorSpaceOperand::Pattern);
+    ctx.content
+        .set_fill_pattern([], Name(pattern_name.as_bytes()));
+    emit_path_commands(&mut ctx.content, &filled, |p| anchor.local(p.x, p.y));
+    match item.fill_rule {
+        paint::FillRule::NonZero => ctx.content.fill_nonzero(),
+        paint::FillRule::EvenOdd => ctx.content.fill_even_odd(),
+    };
+    ctx.content.restore_state();
+    Ok(())
+}
+
+/// The corner of a tiling item's first copy at `across` and `up`, each 0 or 1: (0, 0) is its
+/// bottom left corner and (1, 1) its top right, turned about the copy's centre as the item
+/// says.
+fn copy_corner(item: &TilingItem, across: i64, up: i64) -> (Length, Length) {
+    let (width, height) = (
+        i128::from(item.width.units()),
+        i128::from(item.height.units()),
+    );
+    // Twice the corner's offsets from the centre, before and after the turn.
+    let (u, v) = (
+        (2 * i128::from(across) - 1) * width,
+        (1 - 2 * i128::from(up)) * height,
+    );
+    let (du, dv) = item.turn.map_or((u, v), |turn| {
+        let scale = i128::from(paint::Turn::SCALE);
+        let [xx, yx, xy, yy] = [turn.xx, turn.yx, turn.xy, turn.yy].map(i128::from);
+        ((xx * u + xy * v) / scale, (yx * u + yy * v) / scale)
+    });
+    let place = |start: Length, side: i128, offset: i128| {
+        let twice = 2 * i128::from(start.units()) + side + offset;
+        Length::from_units(i64::try_from(twice.div_euclid(2)).unwrap_or(i64::MAX))
+    };
+    (place(item.x, width, du), place(item.y, height, dv))
+}
+
+/// The matrix that maps by `first` and then by `second`.
+fn then(first: [f32; 6], second: [f32; 6]) -> [f32; 6] {
+    let [a1, b1, c1, d1, e1, f1] = first;
+    let [a2, b2, c2, d2, e2, f2] = second;
+    [
+        a1 * a2 + b1 * c2,
+        a1 * b2 + b1 * d2,
+        c1 * a2 + d1 * c2,
+        c1 * b2 + d1 * d2,
+        e1 * a2 + f1 * c2 + e2,
+        e1 * b2 + f1 * d2 + f2,
+    ]
+}
+
+/// Emits an axial (type 2) or a radial (type 3) shading object with the coordinates `coords`,
+/// extended at both ends, and its color interpolation function(s) straight to `pdf`.
+fn emit_shading<W: Write>(
+    kind: FunctionShadingType,
+    coords: &[f32],
     stops: &[GradientStop],
     pdf: &mut StreamPdf<'_, W>,
 ) -> Result<Ref, Error> {
@@ -417,8 +571,8 @@ fn emit_axial_shading<W: Write>(
     let mut chunk = Chunk::new();
     let mut shading = chunk.function_shading(shading_ref);
     shading
-        .shading_type(FunctionShadingType::Axial)
-        .coords(coords)
+        .shading_type(kind)
+        .coords(coords.iter().copied())
         .function(fn_ref)
         .extend([true, true]);
     shading.color_space().device_rgb();

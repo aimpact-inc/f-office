@@ -12,8 +12,8 @@ use crate::numbering::{Format, format_number, read_format};
 use crate::numbers;
 use crate::on_off;
 use crate::props::{
-    ArtStyle, BORDER_NAMES, Color, Gap, LineStyle, PieceStyle, Relief, parse_color, read_border_as,
-    read_line_style,
+    ArtStyle, BORDER_NAMES, Border, Color, Gap, LineStyle, PieceStyle, Relief, dash_of,
+    parse_color, read_border_as, read_line_style,
 };
 use crate::reader::PartReader;
 use crate::styles::SideMargins;
@@ -759,6 +759,7 @@ pub(super) const PAGE_BORDER_LINE: &Values<LineStyle> = &Values::with_others(
 /// Reads `w:pgBorders`, or gives `None` when it has no side that F-Office draws. A side of an
 /// art style is an art side on a target that draws them (`BorderStyles::draws_art`), and has no
 /// line on another, with a warning that its style is not supported.
+/// A side of lines keeps the dashes of its style, which a target may draw it with.
 fn read_page_borders(reader: &mut PartReader, node: NodeId) -> Option<PageBorders> {
     let doc = reader.doc;
     let side = |name: &str| {
@@ -774,7 +775,8 @@ fn read_page_borders(reader: &mut PartReader, node: NodeId) -> Option<PageBorder
             return Some(PageSide::Pieces(pieces));
         }
         let style = read_line_style(reader, side, PAGE_BORDER_LINE)?;
-        read_border_as(reader, side, style).map(PageSide::Line)
+        let dash = dash_of(doc, side);
+        read_border_as(reader, side, style).map(|border| PageSide::Line(Border { dash, ..border }))
     };
     let [top, left, bottom, right] = ["top", "left", "bottom", "right"].map(side);
     let sides = Edges {

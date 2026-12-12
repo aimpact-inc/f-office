@@ -9,7 +9,10 @@ use crate::props::{DisplayLineAlign, EastAsianLanguage, EastAsianScript};
 
 use crate::props::{TabKind, TabStop};
 use crate::tabs::Tabs;
-use crate::text::{AUTOMATIC_HYPHEN, FaceIndex, Glyph, LINE_END_HYPHEN, SOFT_HYPHEN, SpaceKind};
+use crate::text::{
+    AUTOMATIC_HYPHEN, FaceIndex, Glyph, LINE_END_HYPHEN, NON_BREAKING_HYPHEN, SOFT_HYPHEN,
+    SpaceKind,
+};
 
 pub(crate) mod joints;
 
@@ -119,6 +122,8 @@ pub enum Piece {
         /// The white space above its top that the box of its structure holds: a radical's
         /// `RadicalExtraAscender`, an overbar's `OverbarExtraAscender`; none for an underbar.
         clear: Length,
+        /// The structure whose line it draws, which decides how its thickness takes whole dots.
+        of: VinculumOf,
     },
     /// A diagonal strike across a border box (`m:borderBox`): zero advance, connecting the box's
     /// corners from `x` to `x + width` between `bottom` and `top` above the face's baseline.
@@ -168,6 +173,17 @@ pub enum Piece {
         /// and list label spacers.
         joins_before: bool,
     },
+}
+
+/// The structure whose line a `Piece::Vinculum` draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VinculumOf {
+    /// The bar of a radical or of a bar structure, whose thickness is a rule thickness of the
+    /// math font and takes whole dots as the target's `MathBarDots` says.
+    Bar,
+    /// A side or a strike of a border box (`m:borderBox`), whose thickness takes the nearest
+    /// dot.
+    BorderBox,
 }
 
 /// The index of an inline drawing among the drawings of a layout's pass output, which the
@@ -710,10 +726,10 @@ pub struct Frame {
     /// The characters that may not start or end a line of East Asian text, or `None` for text
     /// without an East Asian language, which breaks only where Latin text does.
     pub kinsoku: Option<Kinsoku>,
-    /// Whether a joined space run, a run of white space that holds a no-break space, keeps the
-    /// words on both of its sides on one line, as from compatibility mode
+    /// Which characters make a run of white space beside them a joined space run, which keeps
+    /// the words on both of its sides on one line, as from compatibility mode
     /// [`JOINED_SPACE_MODE`](crate::params::JOINED_SPACE_MODE).
-    pub joined_spaces: bool,
+    pub joined_spaces: JoinedSpaces,
     /// What the target's line breaking does with tabs and footnote references.
     pub breaking: LineBreaking,
     /// Whether the limit of [`LineBreaking::ends_aligned_text`] also holds for a stop at or past
@@ -3430,11 +3446,11 @@ fn word_end_with(pieces: &[Piece], i: usize, frame: &Frame, break_auto_hyphen: b
                     return j;
                 }
             }
-            // A joined space run (holding U+00A0) or a space run bounded by East Asian kinsoku
-            // (`no_end` before the spaces or `no_start` after them) keeps the word after it on
-            // the line of this one.
+            // A joined space run (beside U+00A0, or beside a non-breaking hyphen where the frame
+            // says so) or a space run bounded by East Asian kinsoku (`no_end` before the spaces
+            // or `no_start` after them) keeps the word after it on the line of this one.
             Some(_)
-                if (frame.joined_spaces && joins(pieces, (i, j)))
+                if joins(pieces, (i, j), frame.joined_spaces)
                     || kinsoku_joins_spaces(pieces, (i, j), frame.kinsoku) =>
             {
                 j = spaces_end(pieces, j);
@@ -3554,11 +3570,36 @@ fn spaces_end(pieces: &[Piece], mut j: usize) -> usize {
     j
 }
 
-/// Whether the spaces at `j`, of the word that starts at `i`, belong to a joined space run:
-/// the glyph of the word before them or the first glyph after them is a no-break space.
-fn joins(pieces: &[Piece], (i, j): (usize, usize)) -> bool {
+/// Which characters make a run of white space beside them a joined space run, which keeps the
+/// words on both of its sides on one line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JoinedSpaces {
+    /// None: a line may break after any run of plain spaces.
+    #[default]
+    None,
+    /// A no-break space right before or right after the run.
+    NoBreakSpace,
+    /// A no-break space or a non-breaking hyphen ([`NON_BREAKING_HYPHEN`]) right before or
+    /// right after the run.
+    NoBreakSpaceAndHyphen,
+}
+
+impl JoinedSpaces {
+    /// Whether `ch`, beside a run of white space, makes the run a joined space run.
+    fn joins_beside(self, ch: char) -> bool {
+        match self {
+            Self::None => false,
+            Self::NoBreakSpace => ch == NO_BREAK_SPACE,
+            Self::NoBreakSpaceAndHyphen => matches!(ch, NO_BREAK_SPACE | NON_BREAKING_HYPHEN),
+        }
+    }
+}
+
+/// Whether the spaces at `j`, of the word that starts at `i`, belong to a joined space run of
+/// `joined`: the glyph of the word before them or the first glyph after them joins them.
+fn joins(pieces: &[Piece], (i, j): (usize, usize), joined: JoinedSpaces) -> bool {
     let no_break =
-        |piece: Option<&Piece>| matches!(piece, Some(Piece::Glyph(g)) if g.ch == NO_BREAK_SPACE);
+        |piece: Option<&Piece>| matches!(piece, Some(Piece::Glyph(g)) if joined.joins_beside(g.ch));
     let before = j > i && no_break(j.checked_sub(1).and_then(|k| pieces.get(k)));
     pieces.get(j).is_some_and(is_space) && (before || no_break(pieces.get(spaces_end(pieces, j))))
 }
@@ -4385,14 +4426,14 @@ fn left_to_right(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        EndHyphen, EndSpaceFit, Frame, Hyphenation, JointCounts, JointGaps, LeadingBreaks, Line,
-        LineBreaking, LineEnd, NoteNumber, PastEndTabs, PastEndText, Piece, Shrink, break_lines,
-        following_width, is_space,
+        EndHyphen, EndSpaceFit, Frame, Hyphenation, JoinedSpaces, JointCounts, JointGaps,
+        LeadingBreaks, Line, LineBreaking, LineEnd, NoteNumber, PastEndTabs, PastEndText, Piece,
+        Shrink, break_lines, following_width, is_space,
     };
     use crate::props::{TabKind, TabStop};
     use crate::quirks::{AlignedTabOverrun, LeftStopPastEnd, NoteReferenceBreak};
     use crate::tabs::Tabs;
-    use crate::text::AUTOMATIC_HYPHEN;
+    use crate::text::{AUTOMATIC_HYPHEN, NON_BREAKING_HYPHEN};
     use crate::text::{FaceIndex, Glyph, SpaceKind};
     use f_office_units::Length;
 
@@ -4529,7 +4570,7 @@ mod tests {
             thai_keeps_spaces: false,
             end_space_fit: EndSpaceFit::WithoutSpaces,
             kinsoku: None,
-            joined_spaces: false,
+            joined_spaces: JoinedSpaces::None,
             breaking: LineBreaking::default(),
             limits_past_end: true,
             punctuation: None,
@@ -4693,8 +4734,61 @@ mod tests {
                 ["aa ", "bb\u{a0}cc"],
             ),
         ] {
-            assert_eq!(texts(&break_lines(&glyphs(text), &with(false))), apart);
-            assert_eq!(texts(&break_lines(&glyphs(text), &with(true))), together);
+            assert_eq!(
+                texts(&break_lines(&glyphs(text), &with(JoinedSpaces::None))),
+                apart
+            );
+            for joined in [
+                JoinedSpaces::NoBreakSpace,
+                JoinedSpaces::NoBreakSpaceAndHyphen,
+            ] {
+                assert_eq!(texts(&break_lines(&glyphs(text), &with(joined))), together);
+            }
+        }
+    }
+
+    #[test]
+    fn a_non_breaking_hyphen_joins_the_spaces_beside_it_where_the_frame_says_so() {
+        let with = |joined_spaces| Frame {
+            joined_spaces,
+            ..frame(70)
+        };
+        let hyphen = NON_BREAKING_HYPHEN;
+        // Spaces on both sides of the hyphen, before it only and after it only; U+2011 in the
+        // text joins nothing.
+        for (text, apart, together) in [
+            (
+                format!("aa b {hyphen} cc"),
+                vec![format!("aa b {hyphen} "), "cc".to_owned()],
+                vec!["aa ".to_owned(), format!("b {hyphen} cc")],
+            ),
+            (
+                format!("aa bb {hyphen}cc"),
+                vec!["aa bb ".to_owned(), format!("{hyphen}cc")],
+                vec!["aa ".to_owned(), format!("bb {hyphen}cc")],
+            ),
+            (
+                format!("aa bb{hyphen} cc"),
+                vec![format!("aa bb{hyphen} "), "cc".to_owned()],
+                vec!["aa ".to_owned(), format!("bb{hyphen} cc")],
+            ),
+            (
+                "aa b \u{2011} cc".to_owned(),
+                vec!["aa b \u{2011} ".to_owned(), "cc".to_owned()],
+                vec!["aa b \u{2011} ".to_owned(), "cc".to_owned()],
+            ),
+        ] {
+            for (joined, lines) in [
+                (JoinedSpaces::None, &apart),
+                (JoinedSpaces::NoBreakSpace, &apart),
+                (JoinedSpaces::NoBreakSpaceAndHyphen, &together),
+            ] {
+                assert_eq!(
+                    texts(&break_lines(&glyphs(&text), &with(joined))),
+                    *lines,
+                    "{text:?}, {joined:?}"
+                );
+            }
         }
     }
 
@@ -8158,12 +8252,12 @@ mod tests {
         };
         let cn = Frame {
             kinsoku: Some(Kinsoku::of(EastAsianScript::Simplified)),
-            joined_spaces: true,
+            joined_spaces: JoinedSpaces::NoBreakSpace,
             ..frame(660)
         };
         let free = Frame {
             kinsoku: Some(Kinsoku::FREE),
-            joined_spaces: true,
+            joined_spaces: JoinedSpaces::NoBreakSpace,
             ..frame(660)
         };
         assert_eq!(

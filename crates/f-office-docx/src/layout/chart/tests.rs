@@ -6258,6 +6258,11 @@ fn strokes_each_slice_after_its_fill_with_parts_that_all_turn_one_way() {
         &f_office_drawingml::color::SchemeColors::default(),
     )
     .unwrap();
+    assert_eq!(
+        items.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+        vec![0, 1]
+    );
+    let items: Vec<Item> = items.into_iter().flat_map(|(_, drawn)| drawn).collect();
     let colors: Vec<Rgb> = items
         .iter()
         .map(|item| match item {
@@ -6602,23 +6607,17 @@ fn lay_out_pie_labels(
     (drawn, glyph_starts)
 }
 
-/// Runs pie chart layout on `vals` with `labels` at `place` and the leader lines `leaders`, in a
-/// frame of 432 by 252 pt, and returns whether it draws the data labels, and its items.
-fn lay_out_pie(
+/// A pie of the values `vals` in black, without a legend or a title, with `labels` at `place`
+/// and the leader lines `leaders`.
+fn pie_columns(
     vals: &[i64],
     labels: DataLabelText,
     place: crate::chart::PieLabelPlace,
     leaders: Option<crate::chart::LeaderLines>,
-) -> (bool, Vec<Item>) {
+) -> Columns {
     use crate::chart::{ChartGroup, PieExplosion, SeriesFill, SeriesLabels};
     use f_office_drawingml::color::DrawColor;
 
-    let frame = Edges {
-        left: Length::ZERO,
-        top: Length::ZERO,
-        right: points(432),
-        bottom: points(252),
-    };
     let mut chart = drawn_text_columns();
     let n = vals.len();
     chart.categories = n;
@@ -6647,6 +6646,24 @@ fn lay_out_pie(
         outlines: vec![None; n],
         leaders: leaders.map(Box::new),
     };
+    chart
+}
+
+/// Runs pie chart layout on `vals` with `labels` at `place` and the leader lines `leaders`, in a
+/// frame of 432 by 252 pt, and returns whether it draws the data labels, and its items.
+fn lay_out_pie(
+    vals: &[i64],
+    labels: DataLabelText,
+    place: crate::chart::PieLabelPlace,
+    leaders: Option<crate::chart::LeaderLines>,
+) -> (bool, Vec<Item>) {
+    let frame = Edges {
+        left: Length::ZERO,
+        top: Length::ZERO,
+        right: points(432),
+        bottom: points(252),
+    };
+    let chart = pie_columns(vals, labels, place, leaders);
     let mut result = None;
     with_layout_on(
         |quirks| {
@@ -10439,4 +10456,131 @@ fn draws_horizontal_3d_bars_with_vertical_gridlines_and_legend_order() {
     // Stacked horizontal 3-D bars keep forward bottom legend (Alpha before Beta).
     let stacked = render(&make(BarStacking::Stacked));
     assert!(legend_x(&stacked, "Alpha") < legend_x(&stacked, "Beta"));
+}
+
+/// The outer shadow of the effect list of a shape's properties that holds `effects`.
+fn outer_shadow(effects: &str) -> f_office_drawingml::effect::OuterShadow {
+    let doc = Document::parse(
+        format!(
+            r#"<a:spPr xmlns:a="{}"><a:effectLst>{effects}</a:effectLst></a:spPr>"#,
+            crate::ns::A
+        )
+        .as_bytes(),
+        &Limits::default(),
+    )
+    .unwrap();
+    f_office_drawingml::effect::effects(&doc, doc.root().unwrap(), &mut Warnings::new()).unwrap()
+}
+
+/// The shadow of the chart styles of Word 2007: a blur of 3.15 pt, 1.81 pt down, black at 35%.
+const WORD_2007_SHADOW: &str = r#"<a:outerShdw blurRad="40000" dist="23000" dir="5400000" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="35000"/></a:srgbClr></a:outerShdw>"#;
+
+/// An opaque red shadow without a blur, 6 pt to the right.
+const SHARP_RED_SHADOW: &str = r#"<a:outerShdw dist="76200" algn="ctr" rotWithShape="0"><a:srgbClr val="FF0000"/></a:outerShdw>"#;
+
+/// Whether `item` is a picture.
+fn is_picture(item: &Item) -> bool {
+    matches!(item, Item::Image(_))
+}
+
+#[test]
+fn casts_the_shadows_of_bar_series_before_every_bar_inside_the_plot_area_s_clip() {
+    use crate::chart::SeriesShadows;
+    use crate::quirks::ChartShadows;
+    let frame = Edges {
+        left: Length::ZERO,
+        top: Length::ZERO,
+        right: points(432),
+        bottom: points(252),
+    };
+    let mut chart = drawn_text_columns();
+    chart.series_shadows = vec![
+        SeriesShadows {
+            series: Some(outer_shadow(WORD_2007_SHADOW)),
+            points: Vec::new(),
+        },
+        SeriesShadows::default(),
+    ];
+    for (shadows, groups) in [(ChartShadows::Picture, 1), (ChartShadows::Unknown, 0)] {
+        let mut painted = None;
+        with_layout_on(
+            |p| {
+                p.with_variant(ChartPlotArea::FontLines)
+                    .with_variant(shadows)
+            },
+            |layout| painted = layout.columns(&chart, frame),
+        );
+        let (items, _) = painted.unwrap();
+        let cast: Vec<usize> = (0..items.len())
+            .filter(|&at| {
+                matches!(&items[at], Item::Group(group)
+                    if group.clip.is_some() && group.items.iter().all(is_picture))
+            })
+            .collect();
+        assert_eq!(cast.len(), groups, "{shadows:?}");
+        assert!(!items.iter().any(is_picture), "{shadows:?}");
+        if let [at] = cast[..] {
+            // The first series' four bars cast one picture, and the first bar follows it.
+            let Item::Group(group) = &items[at] else {
+                unreachable!()
+            };
+            assert_eq!(group.items.len(), 1);
+            assert!(matches!(items[at + 1], Item::Rect(_)));
+        }
+    }
+}
+
+#[test]
+fn casts_the_shadow_of_each_slice_before_the_first_slice() {
+    use crate::chart::{PieLabelPlace, SeriesLabels, SeriesShadows};
+    use crate::quirks::ChartShadows;
+    let frame = Edges {
+        left: Length::ZERO,
+        top: Length::ZERO,
+        right: points(432),
+        bottom: points(252),
+    };
+    let mut chart = pie_columns(
+        &[40, 60, 80],
+        pie_value_label(crate::chart::DataLabelPosition::BestFit),
+        PieLabelPlace::BestFit,
+        None,
+    );
+    chart.series[0].labels = SeriesLabels::Hidden;
+    // The second point writes an effect list without a shadow, and the third its own shadow.
+    chart.series_shadows = vec![SeriesShadows {
+        series: Some(outer_shadow(WORD_2007_SHADOW)),
+        points: vec![(1, None), (2, Some(outer_shadow(SHARP_RED_SHADOW)))],
+    }];
+    let lay_out = |shadows: ChartShadows| {
+        let mut painted = None;
+        with_layout_on(
+            |p| {
+                p.with_variant(ChartPlotArea::FontLines)
+                    .with_variant(crate::quirks::ChartPies::Inscribed)
+                    .with_variant(shadows)
+            },
+            |layout| painted = layout.columns(&chart, frame),
+        );
+        painted.unwrap().0
+    };
+    let red = Rgb { r: 255, g: 0, b: 0 };
+    let cast = lay_out(ChartShadows::Picture);
+    // The first slice's picture inside the frame drawn inward to the dots, then the third
+    // slice's red path without a clip, then the three slices.
+    let Item::Group(group) = &cast[0] else {
+        panic!("not a group: {:?}", cast[0]);
+    };
+    assert_eq!(
+        (group.items.len(), group.items.iter().all(is_picture)),
+        (1, true)
+    );
+    assert!(matches!(&cast[1], Item::Path(path) if path.color == red));
+    assert!(
+        cast[2..5]
+            .iter()
+            .all(|item| matches!(item, Item::Path(path) if path.color != red))
+    );
+    let plain = lay_out(ChartShadows::Unknown);
+    assert_eq!(plain.len(), cast.len() - 2);
 }

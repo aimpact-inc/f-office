@@ -313,7 +313,7 @@ describe("DocsApp", () => {
     ).toBeDefined();
   });
 
-  it("restores kept file and view, downloads it, and forgets on Close", async () => {
+  it("restores kept file and view, downloads it, and keeps it on Close", async () => {
     const show = vi
       .spyOn(FOfficeDocsElement.prototype, "showView")
       .mockImplementation(() => undefined);
@@ -323,11 +323,11 @@ describe("DocsApp", () => {
       place: { page: 4, x: 1, y: 2 },
     };
     const slots = new MemorySlots();
-    const seed = new Keeper(Promise.resolve(slots), 0);
+    const seed = new Keeper(Promise.resolve(slots), { delay: 0 });
     await seed.keep("kept.docx", new Uint8Array([7]).buffer);
     seed.keepView(view);
     await seed.flush();
-    const keeper = new Keeper(Promise.resolve(slots), 0);
+    const keeper = new Keeper(Promise.resolve(slots), { delay: 0 });
     const { unmount, open, viewer, picker, user, menu } = shown(keeper);
     await waitFor(() => {
       expect(show).toHaveBeenCalledWith(view);
@@ -384,9 +384,13 @@ describe("DocsApp", () => {
     await user.click(screen.getByRole("menuitem", { name: "File" }));
     expect(await screen.findByText(KEEP_NOTES.kept)).toBeDefined();
     await user.click(await screen.findByRole("menuitem", { name: "Close" }));
-    await waitFor(() => {
-      expect(slots.data.size).toBe(0);
+    // Close closes the document in this tab, and the browser keeps it, as Word keeps the file.
+    await waitFor(async () => {
+      expect(await keeper.load()).toBeNull();
     });
+    expect((await keeper.recent()).map((kept) => kept.name)).toEqual([
+      "kept.docx",
+    ]);
     expect(screen.getByText(START)).toBeDefined();
     expect(viewer()).not.toBe(first);
     slots.blocked = true;

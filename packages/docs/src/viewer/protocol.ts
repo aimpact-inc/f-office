@@ -329,6 +329,7 @@ export type ToWorker =
   | { kind: "pdf"; reqId?: number }
   | { kind: "text"; reqId?: number }
   | { kind: "markdown"; reqId?: number }
+  | { kind: "new"; reqId?: number; name: string }
   | { kind: "markup-mode"; reqId?: number; mode: MarkupMode }
   | { kind: "revisions"; reqId?: number }
   | { kind: "comments"; reqId?: number }
@@ -365,6 +366,7 @@ export type FromWorker =
   | { kind: "pdf"; reqId?: number; bytes: ArrayBuffer }
   | { kind: "text"; reqId?: number; text: string }
   | { kind: "markdown"; reqId?: number; markdown: string }
+  | { kind: "new"; reqId?: number; bytes: ArrayBuffer }
   | { kind: "markup-mode"; reqId?: number; mode: MarkupMode }
   | { kind: "revisions"; reqId?: number; revisions: Revision[] }
   | { kind: "comments"; reqId?: number; comments: CommentInfo[] }

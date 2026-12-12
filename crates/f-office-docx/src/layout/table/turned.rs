@@ -213,7 +213,7 @@ fn write_across(item: &mut Item, object: &TextObject) {
                 write_across(item, object);
             }
         }
-        Item::Rect(_) | Item::Path(_) | Item::Gradient(_) | Item::Image(_) => {}
+        Item::Rect(_) | Item::Path(_) | Item::Gradient(_) | Item::Tiling(_) | Item::Image(_) => {}
     }
 }
 
@@ -326,6 +326,11 @@ pub(in crate::layout) fn turn_item(
                 .flat_map(PathCommand::points_mut);
             turn_points(outline.chain(axis), places, turn);
         }
+        Item::Tiling(tiling) => {
+            let outline = tiling.commands.iter_mut().flat_map(PathCommand::points_mut);
+            turn_points(outline, places, turn);
+            turn_copies(tiling, places, turn);
+        }
         Item::Image(image) => turn_image(image, places, turn, images),
         Item::Group(group) => {
             for child in &mut group.items {
@@ -410,6 +415,22 @@ fn turn_image(
     if images == TurnedImages::TurnWithFrame {
         image.turn = Some(image.turn.map_or(turn, |own| after(turn, own)));
     }
+}
+
+/// Moves the first copy of a tiling item's picture to the place of its centre in the frame,
+/// and turns the copies with the frame, as the path that they fill turns.
+fn turn_copies(tiling: &mut f_office_paint::TilingItem, places: Places, turn: Turn) {
+    let (half_width, half_height) = (
+        tiling.width.div_toward_zero(2),
+        tiling.height.div_toward_zero(2),
+    );
+    let centre = turn_point(
+        (tiling.x + half_width, tiling.y + half_height),
+        places,
+        turn,
+    );
+    (tiling.x, tiling.y) = (centre.0 - half_width, centre.1 - half_height);
+    tiling.turn = Some(tiling.turn.map_or(turn, |own| after(turn, own)));
 }
 
 #[cfg(test)]

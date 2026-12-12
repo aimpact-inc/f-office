@@ -11,6 +11,8 @@ export type UseDocsCommandsOptions = {
   hasFile: boolean;
   hasSelection: boolean;
   exportDocument: (format: ExportFormat) => void;
+  /** Makes and opens a new document. */
+  newDocument: () => void;
   closeFile: () => void;
   setDialog: (dialog: ShownDialog | null) => void;
   /** Turns the title's name into a text field, where the rename is on. */
@@ -24,6 +26,7 @@ export function useDocsCommands({
   hasFile,
   hasSelection,
   exportDocument,
+  newDocument,
   closeFile,
   setDialog,
   startRename,
@@ -32,6 +35,9 @@ export function useDocsCommands({
     (id: CommandId) => {
       const element = elementRef.current;
       switch (id) {
+        case "new":
+          newDocument();
+          return;
         case "open":
           pickerRef.current?.click();
           return;
@@ -91,7 +97,15 @@ export function useDocsCommands({
           return;
       }
     },
-    [elementRef, pickerRef, exportDocument, closeFile, setDialog, startRename],
+    [
+      elementRef,
+      pickerRef,
+      exportDocument,
+      newDocument,
+      closeFile,
+      setDialog,
+      startRename,
+    ],
   );
 
   const takes = (id: CommandId) => available(id, hasFile, hasSelection);

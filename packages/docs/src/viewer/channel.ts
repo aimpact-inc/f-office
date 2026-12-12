@@ -19,6 +19,7 @@ export type Answer = Extract<
       | "pdf"
       | "text"
       | "markdown"
+      | "new"
       | "markup-mode"
       | "revisions"
       | "comments";
@@ -37,6 +38,7 @@ export type AskMessage = Extract<
       | "pdf"
       | "text"
       | "markdown"
+      | "new"
       | "markup-mode"
       | "revisions"
       | "comments";
@@ -51,6 +53,7 @@ const ANSWER_KINDS: ReadonlySet<FromWorker["kind"]> = new Set<Answer["kind"]>([
   "pdf",
   "text",
   "markdown",
+  "new",
   "markup-mode",
   "revisions",
   "comments",

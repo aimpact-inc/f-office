@@ -5,6 +5,7 @@ export {
   useDocs,
   type DocsContextValue,
   type DocsProviderProps,
+  type NewDocumentCall,
 } from "./docs-provider.js";
 export {
   PageHud,
@@ -90,13 +91,19 @@ export {
   KEEP_LIMIT,
   KEEP_NOTES,
   Keeper,
+  KEPT_COUNT_LIMIT,
+  KEPT_SIZE_LIMIT,
   openDatabase,
+  sessionTabMemory,
   VIEW_DELAY,
   type Folder,
+  type KeeperOptions,
   type KeepResult,
   type Kept,
-  type Slot,
+  type KeptDocument,
+  type RecentDocument,
   type Slots,
+  type TabMemory,
 } from "./keep.js";
 export {
   DEFAULT_F_OFFICE_VERSION,

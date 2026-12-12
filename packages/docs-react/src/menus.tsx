@@ -114,6 +114,7 @@ function FileMenu({
   const { state } = props;
   return (
     <Menu title="File" calls={props.calls} choice={props.choice}>
+      <Item id="new" {...props} />
       <Item id="open" {...props} />
       {renameEnabled && <Item id="rename" {...props} />}
       <Item id="download" {...props} />

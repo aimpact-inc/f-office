@@ -1171,7 +1171,7 @@ fn missing_font_set_drawn(variant: crate::quirks::MissingFontSets, name: &str) -
 #[test]
 fn gives_a_missing_font_the_set_of_its_signature_where_the_target_reads_it() {
     let drawn =
-        |name| missing_font_set_drawn(crate::quirks::MissingFontSets::CharsetOrSignature, name);
+        |name| missing_font_set_drawn(crate::quirks::MissingFontSets::CharsetSignatureOrName, name);
     // Big5 comes before GB 2312 and Shift JIS before Wansung; Johab names no set. The range of
     // Bopomofo names Big5 after the code pages, and MingLiU for the class roman.
     assert_eq!(drawn("GbBig5"), [2, 2]);
@@ -1183,6 +1183,78 @@ fn gives_a_missing_font_the_set_of_its_signature_where_the_target_reads_it() {
     // from Microsoft YaHei.
     assert_eq!(drawn("Johab"), [0, 0]);
     assert_eq!(drawn("Zero"), [0, 0]);
+}
+
+/// The fonts of a run's Latin letter and ideograph in the missing font `name`, without an entry
+/// or with the entry `entry`, under the variant of `MissingFontSets`,
+/// `CharsetClassFaces::RomanSerif` and `MissingFontFallback::ByFontTable`.
+fn name_set_drawn(variant: crate::quirks::MissingFontSets, name: &str, entry: &str) -> Vec<u32> {
+    let fonts = Only(&[
+        "Cambria",
+        "Microsoft YaHei",
+        "Yu Gothic",
+        "SimSun",
+        "NSimSun",
+    ]);
+    let settings = super::ShaperSettings::base_with(|p| {
+        p.with_variant(variant)
+            .with_variant(crate::quirks::CharsetClassFaces::RomanSerif)
+            .with_variant(crate::quirks::MissingFontFallback::ByFontTable)
+    });
+    entry_font_drawn(&fonts, entry, name, &settings)
+}
+
+/// The fonts of a run's Latin letter and ideograph in the missing font `name` without an entry,
+/// where the target reads the name of such a font.
+fn name_drawn(name: &str) -> Vec<u32> {
+    name_set_drawn(
+        crate::quirks::MissingFontSets::CharsetSignatureOrName,
+        name,
+        "",
+    )
+}
+
+#[test]
+fn gives_a_known_name_of_a_missing_font_without_an_entry_the_set_of_its_font() {
+    // A known name of the set GB 2312 and the class roman takes SimSun, in any case.
+    assert_eq!(name_drawn("仿宋_GB2312"), [3, 3]);
+    assert_eq!(name_drawn("仿宋_gb2312"), [3, 3]);
+    assert_eq!(name_drawn("SimSun-18030"), [3, 3]);
+}
+
+#[test]
+fn gives_a_known_name_of_big5_its_font_and_a_name_that_stands_for_a_font_that_font() {
+    // The known name of Big5 takes the font that the name gives that set, and a known name that
+    // stands for a font of the machine takes that font.
+    assert_eq!(name_drawn("標楷體"), [1, 1]);
+    assert_eq!(name_drawn("新宋体-18030"), [4, 4]);
+}
+
+#[test]
+fn gives_another_name_with_an_east_asian_character_shift_jis_and_other_names_no_set() {
+    // Any other name with a character of the East Asian font takes Shift JIS, Yu Gothic.
+    assert_eq!(name_drawn("方正小标宋简体"), [2, 2]);
+    assert_eq!(name_drawn("ＰＬＡＩＮ"), [2, 2]);
+    // An English form of an old name, and accented Latin letters, give no set.
+    assert_eq!(name_drawn("FangSong_GB2312"), [0, 0]);
+    assert_eq!(name_drawn("Plàin"), [0, 0]);
+}
+
+#[test]
+fn reads_no_name_of_a_missing_font_with_an_entry_or_where_the_target_reads_only_the_charset() {
+    let entry =
+        r#"<w:font w:name="仿宋_GB2312"><w:charset w:val="00"/><w:family w:val="roman"/></w:font>"#;
+    assert_eq!(
+        name_set_drawn(
+            crate::quirks::MissingFontSets::CharsetSignatureOrName,
+            "仿宋_GB2312",
+            entry
+        ),
+        [0, 0]
+    );
+    let drawn = |name| name_set_drawn(crate::quirks::MissingFontSets::Charset, name, "");
+    assert_eq!(drawn("仿宋_GB2312"), [0, 1]);
+    assert_eq!(drawn("新宋体-18030"), [0, 1]);
 }
 
 #[test]

@@ -23,6 +23,9 @@ export type UseDocsPersistenceResult = {
   setNote: (note: string | null) => void;
   generation: number;
   openFile: (picked: File | undefined) => void;
+  /** Opens `file` as a new document of its own, such as a new blank document, also when it has
+   * the open doc's name. */
+  openNew: (file: File) => void;
   replaceBytes: (bytes: ArrayBuffer) => void;
   /**
    * Gives the open doc the file name `name`, and keeps its bytes, its view and its doc key.
@@ -76,18 +79,28 @@ export function useDocsPersistence({
     latest.current = file;
   }, [file]);
 
+  // A file that opens under the name of the tab's doc is a new version of it, such as one that a
+  // host loads after an edit or the same address after a reload, unless it opens as a new
+  // document: the keeper keeps it in place of the doc's earlier version, and the viewer keeps the
+  // doc's key. Any other file is a document of its own, which the keeper keeps beside the others.
   const take = useCallback(
-    ({ name, bytes }: urlFile.FetchedFile) => {
-      const fresh = ++docKeys.current;
-      setFile((current) => ({
+    ({ name, bytes }: urlFile.FetchedFile, asNew = false) => {
+      const current = latest.current;
+      const version = !asNew && current?.name === name;
+      const opened: OpenFile = {
         name,
         bytes,
         view: null,
-        docKey: current?.name === name ? current.docKey : fresh,
-      }));
+        docKey: version ? current.docKey : ++docKeys.current,
+      };
+      latest.current = opened;
+      setFile(opened);
       setNote(null);
       if (keeper) {
-        void keeper.keep(name, bytes).then((result) => {
+        const kept = asNew
+          ? keeper.keep(name, bytes)
+          : keeper.keepVersion(name, bytes);
+        void kept.then((result) => {
           setNote(KEEP_NOTES[result]);
         });
       }
@@ -115,7 +128,13 @@ export function useDocsPersistence({
     void keeper.load().then((kept) => {
       if (kept && readAsked()?.kind !== "address" && !initialFile) {
         const docKey = ++docKeys.current;
-        setFile((opened) => opened ?? { ...kept, docKey });
+        const restored = {
+          name: kept.name,
+          bytes: kept.bytes,
+          view: kept.view,
+          docKey,
+        };
+        setFile((opened) => opened ?? restored);
         setNote((before) => before ?? KEEP_NOTES.kept);
       }
     });
@@ -145,19 +164,33 @@ export function useDocsPersistence({
     [readUrlParams, take],
   );
 
+  const openNew = useCallback(
+    (made: File) => {
+      ++openFileSeqRef.current;
+      void made.arrayBuffer().then((bytes) => {
+        if (readUrlParams) {
+          urlFile.dropFileParameter();
+        }
+        take({ name: made.name, bytes }, true);
+      });
+    },
+    [readUrlParams, take],
+  );
+
   const replaceBytes = useCallback(
     (bytes: ArrayBuffer) => {
-      setFile((current) => {
-        if (!current) {
-          return current;
-        }
-        if (keeper) {
-          void keeper.keep(current.name, bytes).then((result) => {
-            setNote(KEEP_NOTES[result]);
-          });
-        }
-        return { ...current, bytes };
-      });
+      const current = latest.current;
+      if (!current) {
+        return;
+      }
+      const replaced = { ...current, bytes };
+      latest.current = replaced;
+      setFile(replaced);
+      if (keeper) {
+        void keeper.keepVersion(current.name, bytes).then((result) => {
+          setNote(KEEP_NOTES[result]);
+        });
+      }
     },
     [keeper],
   );
@@ -191,7 +224,8 @@ export function useDocsPersistence({
     if (readUrlParams) {
       urlFile.dropFileParameter();
     }
-    void keeper?.forget();
+    void keeper?.close();
+    latest.current = null;
     setFile(null);
     setNote(null);
     setGeneration((count) => count + 1);
@@ -203,6 +237,7 @@ export function useDocsPersistence({
     setNote,
     generation,
     openFile,
+    openNew,
     replaceBytes,
     rename,
     closeFile,

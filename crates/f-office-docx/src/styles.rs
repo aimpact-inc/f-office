@@ -295,13 +295,17 @@ pub struct Styles {
     /// Whether a paragraph whose `w:pStyle` names no paragraph style takes the default
     /// paragraph style, rather than the chain of the style that it names.
     paragraph_kind_only: bool,
+    /// Whether a run whose `w:rStyle` names no character style takes nothing from it, rather
+    /// than the run properties of the chain of the style that it names.
+    character_kind_only: bool,
     /// Whether the run defaults are Word's own template's, as the part has no `w:rPrDefault`.
     template_run_defaults: bool,
 }
 
 impl Default for Styles {
-    /// No styles and empty defaults, where a paragraph's style ID takes the chain of whatever
-    /// style it names, until [`Styles::refer_only_paragraph_styles`] says otherwise.
+    /// No styles and empty defaults, where a paragraph's or a run's style ID takes the chain of
+    /// whatever style it names, until [`Styles::refer_only_paragraph_styles`] and
+    /// [`Styles::refer_runs_only_to_character_styles`] say otherwise.
     fn default() -> Self {
         Self {
             default_para: ParaProps::default(),
@@ -311,6 +315,7 @@ impl Default for Styles {
             default_paragraph_style: None,
             default_table_style: None,
             paragraph_kind_only: false,
+            character_kind_only: false,
             template_run_defaults: false,
         }
     }
@@ -575,6 +580,12 @@ impl Styles {
         self.paragraph_kind_only = true;
     }
 
+    /// Makes a run or a paragraph mark whose `w:rStyle` names no character style of the part
+    /// take nothing from it, as a target does that refers runs to character styles only.
+    pub fn refer_runs_only_to_character_styles(&mut self) {
+        self.character_kind_only = true;
+    }
+
     /// The style ID whose chain a paragraph of the style ID `style` takes: that ID, or the
     /// default paragraph style when the paragraph names none, or names an ID that is no
     /// paragraph style of the part where the styles refer to paragraph styles only.
@@ -721,11 +732,19 @@ impl Styles {
         para
     }
 
-    /// Returns the run properties of a character style chain, without the defaults.
+    /// Returns the run properties of a character style chain, without the defaults: none for
+    /// an ID that is no character style of the part where
+    /// [`Self::refer_runs_only_to_character_styles`] set that.
     #[must_use]
     pub fn character(&self, style: &str) -> RunProps {
         let mut run = RunProps::default();
-        for style in self.chain(Some(style)) {
+        let named = (!self.character_kind_only
+            || self
+                .by_id
+                .get(style)
+                .is_some_and(|s| s.kind == StyleKind::Character))
+        .then_some(style);
+        for style in self.chain(named) {
             run.apply(&style.run);
         }
         run
@@ -1089,7 +1108,8 @@ impl FontClass {
     }
 }
 
-/// The East Asian set of a font table entry, with what names it.
+/// The East Asian set of a missing font, from its font table entry or its name, with what names
+/// it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EntrySet {
     /// The set.
@@ -1105,6 +1125,9 @@ pub(crate) enum SetSource {
     CodePage,
     /// The Unicode range of Bopomofo of its font signature (`w:usb1`), which names Big5.
     BopomofoRange,
+    /// The name of a font without an entry, which Word knows as a name of a font of the set
+    /// with this font class, or which holds a character of the East Asian font.
+    Name(FontEntry),
 }
 
 /// An East Asian character set that a font table entry names in `w:charset` (ECMA-376
@@ -2578,6 +2601,34 @@ mod tests {
         let level = ParaProps::default();
         let props = styles.paragraph_with_level(Some("BigChar"), None, &level);
         assert_eq!(props.style.as_deref(), Some("Normal"));
+    }
+
+    #[test]
+    fn gives_a_run_reference_to_no_character_style_nothing() {
+        let doc = parse(&format!(
+            r#"<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="20"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="28"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Head"><w:basedOn w:val="Normal"/><w:link w:val="HeadChar"/><w:rPr><w:sz w:val="32"/></w:rPr></w:style><w:style w:type="character" w:styleId="HeadChar"><w:link w:val="Head"/><w:rPr><w:sz w:val="40"/></w:rPr></w:style><w:style w:type="table" w:styleId="BigTable"><w:rPr><w:sz w:val="36"/></w:rPr></w:style><w:style w:type="numbering" w:styleId="SmallList"><w:rPr><w:sz w:val="24"/></w:rPr></w:style></w:styles>"#
+        ));
+        let mut styles = Styles::read(&mut PartReader::new(&doc), doc.root().unwrap());
+        let sizes = |styles: &Styles| {
+            ["HeadChar", "Head", "BigTable", "SmallList", "Absent"].map(|id| {
+                let (_, mut run) = styles.paragraph(None, None);
+                styles.apply_character(&mut run, id);
+                run.size
+            })
+        };
+        // Each ID adds the run properties of the chain of what it names; an undefined one adds
+        // nothing.
+        assert_eq!(
+            sizes(&styles),
+            [Some(40), Some(32), Some(36), Some(24), Some(28)]
+        );
+        styles.refer_runs_only_to_character_styles();
+        // A paragraph style, linked or not, a table style, a numbering style and an undefined
+        // ID add nothing to the paragraph's 14 pt; a character style keeps its own.
+        assert_eq!(
+            sizes(&styles),
+            [Some(40), Some(28), Some(28), Some(28), Some(28)]
+        );
     }
 
     #[test]

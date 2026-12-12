@@ -2817,6 +2817,7 @@ fn rect_sizes(list: &DisplayList) -> Vec<(i64, i64)> {
             f_office_paint::Item::Glyphs(_)
             | f_office_paint::Item::Path(_)
             | f_office_paint::Item::Gradient(_)
+            | f_office_paint::Item::Tiling(_)
             | f_office_paint::Item::Image(_)
             | f_office_paint::Item::Group(_) => None,
         })
@@ -3208,6 +3209,7 @@ fn a_right_to_left_paragraph_counts_its_fill_ends_from_the_column_right_edge() {
                         f_office_paint::Item::Glyphs(_)
                         | f_office_paint::Item::Path(_)
                         | f_office_paint::Item::Gradient(_)
+                        | f_office_paint::Item::Tiling(_)
                         | f_office_paint::Item::Image(_)
                         | f_office_paint::Item::Group(_) => None,
                     })
@@ -4918,6 +4920,25 @@ fn equation_list(equation: &str, fonts: &dyn crate::Fonts) -> DisplayList {
     .list
 }
 
+/// The display list of the equation `equation` as a display, with the fonts [`FakeMath`].
+fn display_equation_list(equation: &str) -> DisplayList {
+    let body = format!(
+        r#"<w:p><m:oMathPara xmlns:m="{MATH}"><m:oMath>{equation}</m:oMath></m:oMathPara></w:p>"#
+    );
+    let (device, quirks) = testing::on_base();
+    let target = (device, quirks, crate::layout::EarlierPass::default());
+    let fonts = (&FakeMath as &dyn crate::Fonts, ShaperSettings::base());
+    testing::pass_on(
+        &body,
+        ("", None),
+        None,
+        Numbering::default(),
+        target,
+        &fonts,
+    )
+    .list
+}
+
 /// The glyph ID of the first root sign of a display list.
 fn root_sign_glyph(list: &DisplayList) -> Option<u32> {
     list.pages()[0]
@@ -4967,6 +4988,71 @@ fn draws_a_root_sign_with_a_bar_over_its_element() {
     // the middle of the element's height, from 0 to 7 pt: the sign rises 1.5 pt.
     let rise = find(&list, 'A').2 - sign_line;
     assert!((rise - nearest_dots(points(3) / 2)).abs() <= 1, "{rise}");
+}
+
+#[test]
+fn picks_the_root_sign_with_the_display_gap_at_the_outermost_level_of_a_display() {
+    let root = format!("<m:rad><m:e>{}</m:e></m:rad>", math_run("x"));
+    // x's ink, from 0 to 7 pt, with the bar of 0.5 pt: inside a line of text, with the gap of
+    // 1 pt, it needs 8.5 pt and the sign's own glyph, 10 pt tall, draws; in a display, with the
+    // display's gap of 4 pt, it needs 11.5 pt and the variant 16 pt tall draws.
+    assert_eq!(
+        root_sign_glyph(&equation_list(&root, &FakeMath)),
+        Some(0x221A)
+    );
+    assert_eq!(root_sign_glyph(&display_equation_list(&root)), Some(8000));
+    // A root in a display fraction's numerator stands in text style and keeps the line's gap.
+    let x = math_run("x");
+    let fraction = format!("<m:f><m:num>{root}</m:num><m:den>{x}</m:den></m:f>");
+    assert_eq!(
+        root_sign_glyph(&display_equation_list(&fraction)),
+        Some(0x221A)
+    );
+}
+
+#[test]
+fn raises_a_display_root_sign_to_keep_the_display_gap_over_its_element() {
+    let root = format!("<m:rad><m:e>{}</m:e></m:rad>", math_run("("));
+    // The parenthesis's ink, from -2.5 to 7.5 pt, needs the variant 16 pt tall, with ink from
+    // -5 to 11 pt, inside a line of text and in a display. The sign's place puts the middle of
+    // its ink, 3 pt above its baseline, the bar's thickness above the element's middle, at 3 pt:
+    // the sign stays on the element's baseline, and the bar's bottom lies 3 pt over the
+    // element's top.
+    let inline = equation_list(&root, &FakeMath);
+    let rise = find(&inline, '(').2 - find(&inline, '\u{221A}').2;
+    assert!(rise.abs() <= 1, "{rise}");
+    // In a display that leaves less than the display's gap of 4 pt, so the sign rises 1 pt.
+    let display = display_equation_list(&root);
+    let rise = find(&display, '(').2 - find(&display, '\u{221A}').2;
+    assert!((rise - nearest_dots(points(1))).abs() <= 1, "{rise}");
+}
+
+#[test]
+fn keeps_the_gap_minimum_over_a_radical_in_a_denominator_from_the_room_over_its_bar() {
+    // A display fraction of 1 over the root of a parenthesis at 10 pt: the root draws the
+    // variant 16 pt tall, and at the denominator's shift its bar comes closer to the fraction's
+    // bar than the display's gap minimum, 260/2048 of 10 pt. The denominator moves down until
+    // the radical's box, its bar with the 0.5 pt of white space over it, keeps that gap, to the
+    // nearest dot.
+    let root = format!("<m:rad><m:e>{}</m:e></m:rad>", math_run("("));
+    let fraction = format!(
+        "<m:f><m:num>{}</m:num><m:den>{root}</m:den></m:f>",
+        math_run("1")
+    );
+    let list = display_equation_list(&fraction);
+    let [
+        (_, fraction_top, _, fraction_height),
+        (_, radical_top, _, _),
+    ] = testing::rects(&list, 0)[..]
+    else {
+        panic!("{:?}", testing::rects(&list, 0));
+    };
+    let minimum = f_office_units::div_round(points(10) * 260, 2048 * DOT);
+    let gap = radical_top - (fraction_top + fraction_height);
+    assert!(
+        (gap - minimum - nearest_dots(points(1) / 2)).abs() <= 1,
+        "{gap} {minimum}"
+    );
 }
 
 #[test]
@@ -5313,6 +5399,7 @@ fn draws_the_line_between_two_columns_that_hold_text_where_the_target_draws_it()
                 Item::Glyphs(_)
                 | Item::Path(_)
                 | Item::Gradient(_)
+                | Item::Tiling(_)
                 | Item::Image(_)
                 | Item::Group(_) => None,
             })

@@ -58,7 +58,7 @@ import {
 import { cn } from "./ui/utils.js";
 import { PortalThemeContext } from "./ui/portal-theme.js";
 import { useDocsCommands } from "./use-docs-commands.js";
-import { useDocsExports } from "./use-docs-exports.js";
+import { DOCX_TYPE, useDocsExports } from "./use-docs-exports.js";
 import { useDocsPersistence } from "./use-docs-persistence.js";
 import {
   useDocsReview,
@@ -121,6 +121,21 @@ const FILE_PROBLEM = "The file cannot be opened";
 /** The title of a rename whose `onRename` failed. */
 const RENAME_PROBLEM = "The new name was not saved";
 
+/** The title of a new document that the viewer could not make. */
+const NEW_PROBLEM = "The new document could not be made";
+
+/** What a host's own New (`newDocument` of the provider) gets. */
+export type NewDocumentCall = {
+  /** Whether a document is open in this viewer. */
+  readonly documentOpen: boolean;
+  /**
+   * Makes a blank document with the engine's `new` tool, named Document1.docx, Document2.docx
+   * and on as Word names them, and opens it in this viewer; the open doc stays kept in the
+   * browser. New does this by default.
+   */
+  readonly makeHere: () => void;
+};
+
 /** The target that the viewer draws for when the address names none. */
 const DEFAULT_TARGET = TARGETS[0].id;
 
@@ -165,6 +180,12 @@ export type DocsProviderProps = {
    * default), `false` for a doc that the user may only read, or options with `onRename`.
    */
   rename?: RenameProp;
+  /**
+   * What New does (File > New, and every New button that runs the command `new`). By default
+   * it calls `makeHere`. A host that opens new documents elsewhere, such as in a new tab while a
+   * document is open, passes its own.
+   */
+  newDocument?: (call: NewDocumentCall) => void;
   className?: string;
 };
 
@@ -251,6 +272,7 @@ export function DocsProvider({
   reportFidelity: reportFidelityProp,
   review: reviewProp,
   rename: renameProp,
+  newDocument: newDocumentProp,
   className,
 }: DocsProviderProps) {
   defineFOfficeDocsElement();
@@ -303,6 +325,7 @@ export function DocsProvider({
     setNote,
     generation,
     openFile,
+    openNew,
     replaceBytes,
     rename,
     closeFile,
@@ -582,12 +605,40 @@ export function DocsProvider({
     onError: showProblem,
   });
 
+  // Word names its new documents Document1, Document2 and on, in the order that it makes them.
+  const madeCount = useRef(0);
+  const makeDocument = useCallback(() => {
+    const element = elementRef.current;
+    if (!element) {
+      return;
+    }
+    madeCount.current += 1;
+    const name = `Document${String(madeCount.current)}.docx`;
+    element.newDocument(name).then(
+      (bytes) => {
+        openNew(new File([bytes], name, { type: DOCX_TYPE }));
+      },
+      (error: unknown) => {
+        setDialog({ title: NEW_PROBLEM, problem: reasonOf(error) });
+      },
+    );
+  }, [openNew]);
+  const documentOpen = file !== null;
+  const newDocument = useCallback(() => {
+    if (newDocumentProp) {
+      newDocumentProp({ documentOpen, makeHere: makeDocument });
+    } else {
+      makeDocument();
+    }
+  }, [newDocumentProp, documentOpen, makeDocument]);
+
   const run = useDocsCommands({
     elementRef,
     pickerRef: picker,
     hasFile: file !== null,
     hasSelection: shown.selected,
     exportDocument,
+    newDocument,
     closeFile,
     setDialog,
     startRename: () => {

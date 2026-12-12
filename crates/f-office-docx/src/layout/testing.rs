@@ -245,6 +245,7 @@ impl Fonts for FakeMath {
     fn math_radical(&self, _font: FontId) -> Option<MathRadical> {
         Some(MathRadical {
             vertical_gap: 100,
+            display_style_vertical_gap: 400,
             rule_thickness: 50,
             extra_ascender: 50,
             kern_before_degree: 50,
@@ -914,6 +915,7 @@ pub(super) fn rects(list: &DisplayList, page: usize) -> Vec<(i64, i64, i64, i64)
             Item::Glyphs(_)
             | Item::Path(_)
             | Item::Gradient(_)
+            | Item::Tiling(_)
             | Item::Image(_)
             | Item::Group(_) => None,
         })
@@ -935,7 +937,11 @@ pub(super) fn shape_top(list: &DisplayList) -> i64 {
                     _ => None,
                 })
                 .min(),
-            Item::Glyphs(_) | Item::Gradient(_) | Item::Image(_) | Item::Group(_) => None,
+            Item::Glyphs(_)
+            | Item::Gradient(_)
+            | Item::Tiling(_)
+            | Item::Image(_)
+            | Item::Group(_) => None,
         })
         .min()
         .unwrap()

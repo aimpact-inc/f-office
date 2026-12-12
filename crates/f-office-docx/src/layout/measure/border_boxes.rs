@@ -9,7 +9,7 @@ use super::gap_minimums;
 use super::structures::{close_italic_box, last_italic_correction};
 use crate::body::{BarSide, BorderBoxFlags, MathBoxMark};
 use crate::grid::{Device, LineRounding};
-use crate::lines::{Piece, advance};
+use crate::lines::{Piece, VinculumOf, advance};
 use crate::props::RunProps;
 use crate::text::{BarLengths, FaceIndex, Shaper};
 
@@ -165,6 +165,7 @@ fn vinculum(
         thickness,
         beyond: (above_room, Length::ZERO),
         clear: Length::ZERO,
+        of: VinculumOf::BorderBox,
     }
 }
 

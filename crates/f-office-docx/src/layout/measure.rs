@@ -91,7 +91,7 @@ use grown_delimiters::Grown;
 use horizontal_rules::RuleRoom;
 pub(super) use hyphen_points::HyphenRun;
 use hyphen_points::WordRules;
-use structures::{OpenStructures, last_italic_correction};
+use structures::{OpenStructures, close_equation_end, last_italic_correction};
 
 /// The most that each space of a justified line may shrink: a quarter of its width. To take one
 /// more word, each space also shrinks by at most half the stretch per gap that the line would
@@ -2337,7 +2337,10 @@ impl Layout<'_> {
             thai_keeps_spaces: props.alignment == Some(Alignment::ThaiDistribute),
             end_space_fit: decisions::end_space_fit(&self.context.quirks, props.flags().bidi),
             kinsoku,
-            joined_spaces: self.settings.mode_rules.joins_space_runs() || kinsoku.is_some(),
+            joined_spaces: decisions::joined_spaces(
+                &self.context.quirks,
+                self.settings.mode_rules.joins_space_runs() || kinsoku.is_some(),
+            ),
             breaking: crate::lines::LineBreaking {
                 page_break_mark: if self.settings.keeps_split_page_break_mark() {
                     crate::lines::PageBreakMark::Kept
@@ -3050,6 +3053,10 @@ impl Layout<'_> {
         equation_edges: &mut EquationEdges,
     ) {
         self.measure_pending(pending, &mut out.pieces);
+        let shaper = &self.shaper;
+        decisions::correct_equation_end(&self.context.quirks, || {
+            close_equation_end(shaper, &mut out.pieces);
+        });
         name_runs(&mut out.pieces, named, index);
         self.balance_spaces(&mut out.pieces, word_wrap_off_balance, &out.page_fields);
         self.adjust_turned_synthetic_bold(&mut out.pieces);

@@ -103,7 +103,7 @@ export type Session = {
 /** A message that changes the view of the open document. */
 export type ViewMessage = Exclude<
   ToWorker,
-  { kind: "init" | "needs" | "open" | "close" }
+  { kind: "init" | "needs" | "open" | "close" | "new" }
 >;
 
 /** What a view message gives besides a frame: a message to post with the buffers that it hands

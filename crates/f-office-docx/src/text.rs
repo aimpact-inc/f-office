@@ -213,6 +213,59 @@ impl SplitClass {
 /// the font of Big5.
 const BIG5_YAHEI_NAME: FamilyName = FamilyName::from_static("標楷體");
 
+/// The names of Chinese fonts that Word for Windows knows when the font table has no entry for
+/// them, with what Word's knowledge of each gives its text: the set and the font class of its
+/// font, as an entry that names them gives, or a font of the machine that the name stands for.
+/// Family names compare without regard to case.
+const KNOWN_NAMES: [(FamilyName, MissingFontSet); 9] = [
+    (FamilyName::from_static("仿宋_GB2312"), ROMAN_GB2312),
+    (FamilyName::from_static("楷体_GB2312"), ROMAN_GB2312),
+    (FamilyName::from_static("宋体-18030"), ROMAN_GB2312),
+    (FamilyName::from_static("SimSun-18030"), ROMAN_GB2312),
+    (FamilyName::from_static("宋体-方正超大字符集"), ROMAN_GB2312),
+    (
+        FamilyName::from_static("SimSun (Founder Extended)"),
+        ROMAN_GB2312,
+    ),
+    (FamilyName::from_static("宋体-PUA"), ROMAN_GB2312),
+    (
+        BIG5_YAHEI_NAME,
+        MissingFontSet::Set(EntrySet {
+            set: EastAsianCharset::Big5,
+            source: SetSource::Name(FontEntry::NoClass),
+        }),
+    ),
+    (
+        FamilyName::from_static("新宋体-18030"),
+        MissingFontSet::StandsFor(FamilyName::from_static("NSimSun")),
+    ),
+];
+
+/// A known name of a font of the set GB 2312 and the class `roman`.
+const ROMAN_GB2312: MissingFontSet = MissingFontSet::Set(EntrySet {
+    set: EastAsianCharset::Gb2312,
+    source: SetSource::Name(FontEntry::Class(FontClass::Roman)),
+});
+
+/// What the name of a missing font without an entry gives its text, where the target reads the
+/// name: a name in [`KNOWN_NAMES`] what Word knows of it; any other name with a character of the
+/// East Asian font, such as an ideograph, kana, Hangul or a full-width form, the set Shift JIS;
+/// any other name nothing.
+fn name_set(name: &FamilyName) -> Option<MissingFontSet> {
+    KNOWN_NAMES
+        .into_iter()
+        .find_map(|(known, set)| (known == *name).then_some(set))
+        .or_else(|| {
+            name.as_str()
+                .chars()
+                .any(|ch| CharacterClass::EastAsianFont.contains(ch))
+                .then_some(MissingFontSet::Set(EntrySet {
+                    set: EastAsianCharset::ShiftJis,
+                    source: SetSource::Name(FontEntry::NoClass),
+                }))
+        })
+}
+
 /// The font that Word draws both the East Asian and the Latin text of a missing font with
 /// when the font's entry in the font table names an East Asian character set: the font of the
 /// name, where the name has its own, or else the font that `of_set` gives for the one font of
@@ -240,16 +293,18 @@ const fn charset_serif(set: EntrySet) -> Option<FamilyName> {
         (EastAsianCharset::ShiftJis, _) => None,
         (EastAsianCharset::Hangul, _) => Some(FamilyName::from_static("Batang")),
         (EastAsianCharset::Gb2312, _) => Some(FamilyName::from_static("SimSun")),
-        (EastAsianCharset::Big5, SetSource::CodePage) => Some(FamilyName::from_static("PMingLiU")),
+        (EastAsianCharset::Big5, SetSource::CodePage | SetSource::Name(_)) => {
+            Some(FamilyName::from_static("PMingLiU"))
+        }
         (EastAsianCharset::Big5, SetSource::BopomofoRange) => {
             Some(FamilyName::from_static("MingLiU"))
         }
     }
 }
 
-/// What a missing font's font table entry gives its text, by the target's choice of the parts
-/// of the entry that name an East Asian set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a missing font's font table entry, or its name, gives its text, by the target's choice of
+/// the parts of the entry that name an East Asian set and of whether it reads the name.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MissingFontSet {
     /// The font of this set draws its Latin and its East Asian text.
     Set(EntrySet),
@@ -258,6 +313,9 @@ pub(crate) enum MissingFontSet {
     /// No set: its East Asian text starts from the Latin fallback, which has no East Asian
     /// glyphs, and takes the fonts that Word tries for missing glyphs.
     LatinFallback,
+    /// No set: its name stands for this font of the machine, which draws its text as the
+    /// font's own name does.
+    StandsFor(FamilyName),
 }
 
 /// The script of the text that a face is chosen for.
@@ -4904,9 +4962,12 @@ impl<'a> Shaper<'a> {
         // A missing font whose font table entry names an East Asian set gives way to that set's
         // font for East Asian and Latin text. The entry names it by its character set, or,
         // where the target reads the signature too, by the signature's code pages or range of
-        // Bopomofo, for a name that the target has no substitute of its own for. The East Asian
-        // text of any other missing font takes Microsoft YaHei, or, where the target reads the
-        // signature, starts from the target's substitute or the fallback of a missing font.
+        // Bopomofo, for a name that the target has no substitute of its own for. Where the
+        // target reads the name too, a name without an entry and without such a substitute
+        // gives what Word knows of it ([`name_set`]): a set, or a font that it stands for. The
+        // East Asian text of any other missing font takes Microsoft YaHei, or, where the target
+        // reads the signature, starts from the target's substitute or the fallback of a missing
+        // font.
         // A named complex script font that is missing gives way to Arial for complex script
         // text, or, where the target decides by the font table, to a font by its entry; text
         // that names no font keeps Word's default.
@@ -4919,16 +4980,23 @@ impl<'a> Shaper<'a> {
                 set,
                 source: SetSource::CodePage,
             });
-            self.settings.missing_font_set(charset, || {
-                self.fonts
-                    .family_substitute_name(family)
-                    .is_none()
-                    .then(|| self.table.signature_set(family))
-                    .flatten()
-            })
+            let no_substitute = || self.fonts.family_substitute_name(family).is_none();
+            self.settings.missing_font_set(
+                charset,
+                || {
+                    no_substitute()
+                        .then(|| self.table.signature_set(family))
+                        .flatten()
+                },
+                || {
+                    (self.table.entry(family) == FontEntry::Absent && no_substitute())
+                        .then(|| name_set(family))
+                        .flatten()
+                },
+            )
         });
-        let charset = family.zip(set).and_then(|(family, set)| {
-            let MissingFontSet::Set(set) = set else {
+        let charset = family.zip(set.as_ref()).and_then(|(family, set)| {
+            let MissingFontSet::Set(set) = *set else {
                 return None;
             };
             Some(charset_stand_in(family, set.set, |set_font| {
@@ -4936,8 +5004,17 @@ impl<'a> Shaper<'a> {
                     .charset_face(set_font, set, || self.table.entry(family))
             }))
         });
+        let stands_for = match &set {
+            Some(MissingFontSet::StandsFor(font)) => {
+                Some(FaceSource::StandIn(Cow::Owned(font.clone())))
+            }
+            Some(
+                MissingFontSet::LatinFallback | MissingFontSet::YaHei | MissingFontSet::Set(_),
+            )
+            | None => None,
+        };
         let unset = match set {
-            Some(MissingFontSet::LatinFallback) => None,
+            Some(MissingFontSet::LatinFallback | MissingFontSet::StandsFor(_)) => None,
             Some(MissingFontSet::YaHei | MissingFontSet::Set(_)) | None => Some(MISSING_EAST_ASIAN),
         };
         let of_script = match script {
@@ -4963,6 +5040,7 @@ impl<'a> Shaper<'a> {
         own.into_iter()
             .chain(alternate.map(|f| FaceSource::StandIn(Cow::Borrowed(f))))
             .chain(first.map(|f| FaceSource::StandIn(Cow::Owned(f))))
+            .chain(stands_for)
             .chain(substitute_first)
             .chain(
                 of_script

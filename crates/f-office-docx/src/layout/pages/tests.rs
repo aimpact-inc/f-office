@@ -414,6 +414,119 @@ fn takes_a_margin_on_a_half_dot_to_the_dot_of_its_fixed_point_points() {
     assert_eq!(least_left(&rects), 7836);
 }
 
+/// The rectangles of a page border of `dotDash` at 4.5 pt, 24 pt from the page, on a target
+/// whose page border dashes are `dashes` and which rounds page border lines down.
+fn dashed_page_rects(dashes: crate::quirks::PageBorderDashes) -> Vec<([i64; 4], u8)> {
+    let target = target_where(|quirks| {
+        quirks.page_border_dashes == dashes
+            && quirks.page_border_lines == crate::quirks::PageBorderLines::Down
+    });
+    page_border_rects(&page_sides("dotDash", 36), target)
+}
+
+#[test]
+fn draws_a_dashed_page_border_as_corner_squares_and_dashes_between_them() {
+    let rects = dashed_page_rects(crate::quirks::PageBorderDashes::CornerPieces);
+    // The line is 4.44 pt wide. The top draws the square of each corner, where the sides of one
+    // style and width meet, and its dashes start after the square: a dash of three widths, a
+    // gap, a dot of one width, a gap. The left side runs below the top's band, from a dash.
+    let count = |rect: [i64; 4]| rects.iter().filter(|r| r.0 == rect).count();
+    assert_eq!(count([2400, 2400, 444, 444]), 1, "{rects:?}");
+    assert_eq!(count([58356, 2400, 444, 444]), 1, "{rects:?}");
+    assert_eq!(count([2844, 2400, 1332, 444]), 1, "{rects:?}");
+    assert_eq!(count([4620, 2400, 444, 444]), 1, "{rects:?}");
+    assert_eq!(count([2400, 2844, 444, 1332]), 1, "{rects:?}");
+    // A target that draws the sides solid draws one rectangle for each side.
+    let solid_target = target_where(|quirks| {
+        quirks.page_border_dashes == crate::quirks::PageBorderDashes::DrawsSolid
+    });
+    let solid = page_border_rects(&page_sides("dotDash", 36), solid_target);
+    assert!(
+        solid.iter().any(|r| r.0[..3] == [2400, 2400, 56400]),
+        "{solid:?}"
+    );
+    assert_eq!(solid.len(), 4, "{solid:?}");
+}
+
+#[test]
+fn keeps_the_period_of_a_dashed_page_borders_dots_along_the_whole_side() {
+    let target = target_where(|quirks| {
+        quirks.page_border_dashes == crate::quirks::PageBorderDashes::CornerPieces
+            && quirks.page_border_lines == crate::quirks::PageBorderLines::Down
+    });
+    let rects = page_border_rects(&page_sides("dotted", 10), target);
+    // The line is 1.2 pt wide: dots of 1.2 pt every 2.4 pt from the end of the left corner
+    // square at 25.2 pt.
+    let mut tops: Vec<i64> = rects
+        .iter()
+        .filter(|([_, y, w, h], _)| *y == 2400 && *w == 120 && *h == 120)
+        .map(|([x, ..], _)| *x)
+        .filter(|x| (2520..58692).contains(x))
+        .collect();
+    // The square of the corner, drawn by both sides, counts once.
+    tops.sort_unstable();
+    tops.dedup();
+    let steps: Vec<i64> = tops.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(steps.len() > 200, "{tops:?}");
+    assert!(steps.iter().all(|step| *step == 240), "{tops:?}");
+}
+
+#[test]
+fn starts_the_dashes_of_a_top_beside_single_sides_at_the_box_edge() {
+    let target = target_where(|quirks| {
+        quirks.page_border_dashes == crate::quirks::PageBorderDashes::CornerPieces
+            && quirks.page_border_lines == crate::quirks::PageBorderLines::Down
+    });
+    let side = |name: &str, style: &str| {
+        format!(r#"<w:{name} w:val="{style}" w:sz="12" w:space="24" w:color="000000"/>"#)
+    };
+    let sides = [
+        side("top", "dashed"),
+        side("left", "single"),
+        side("bottom", "dashed"),
+        side("right", "single"),
+    ]
+    .concat();
+    let rects = page_border_rects(&sides, target);
+    // The line is 1.44 pt wide. The top's first dash, three widths long, starts at the box's
+    // left edge over the left side's band, and the left side runs below the top's band.
+    assert!(
+        rects.iter().any(|r| r.0 == [2400, 2400, 432, 144]),
+        "{rects:?}"
+    );
+    let left = rects
+        .iter()
+        .find(|([x, _, w, h], _)| *x == 2400 && *w == 144 && *h > 1000)
+        .unwrap();
+    assert_eq!(left.0[1], 2544, "{rects:?}");
+    // The top keeps the part in the right side's band as a piece of its own, a dash from its
+    // own start that covers it.
+    let right = rects
+        .iter()
+        .find(|([x, _, w, h], _)| *x > 50000 && *w == 144 && *h > 1000)
+        .unwrap();
+    assert!(
+        rects.iter().any(|r| r.0 == [right.0[0], 2400, 144, 144]),
+        "{rects:?}"
+    );
+}
+
+#[test]
+fn cuts_a_page_borders_width_to_whole_twips() {
+    let target = target_where(|quirks| {
+        quirks.border_width_unit == crate::quirks::BorderWidthUnit::WholeTwips
+            && quirks.page_border_lines == crate::quirks::PageBorderLines::Down
+    });
+    let rects = page_border_rects(&page_sides("single", 3), target);
+    // 3 eighths are 7.5 twips, cut to 7: 2.92 dots, down to 2 dots, 0.24 pt.
+    assert!(
+        rects
+            .iter()
+            .any(|r| r.0[..2] == [2400, 2400] && r.0[3] == 24),
+        "{rects:?}"
+    );
+}
+
 /// A target that joins the corners of a page border by the kind of its sides and rounds page
 /// border lines down.
 fn nesting_target() -> crate::Target {

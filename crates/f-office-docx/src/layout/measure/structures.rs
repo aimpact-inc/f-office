@@ -105,6 +105,22 @@ pub(super) fn last_italic_correction(shaper: &Shaper, span: &[Piece]) -> Length 
     }
 }
 
+/// Gives the glyph that ends a paragraph's `pieces` ([`ending_glyph`]), when it is a glyph of an
+/// equation, its italic correction, as [`close_italic_box`] does.
+pub(super) fn close_equation_end(shaper: &Shaper, pieces: &mut [Piece]) {
+    let math = ending_glyph(pieces)
+        .and_then(|at| pieces.get(at))
+        .is_some_and(|piece| {
+            matches!(piece, Piece::Glyph(glyph) if shaper
+                .faces()
+                .get(glyph.face)
+                .is_some_and(|face| face.math.is_equation()))
+        });
+    if math {
+        close_italic_box(shaper, pieces);
+    }
+}
+
 /// Applies the `MATH` italic correction of the glyph ending `pieces` (unless already applied)
 /// when entering or leaving a math structure box.
 pub(super) fn close_italic_box(shaper: &Shaper, pieces: &mut [Piece]) {

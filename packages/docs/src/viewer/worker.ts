@@ -5,6 +5,7 @@ import { CopyQueue } from "./print-copies.js";
 import type { Session } from "./session-calls.js";
 import type { FromWorker, ToWorker } from "./protocol.js";
 import type { ReadAt } from "./transfer.js";
+import type * as Core from "@f-office/core";
 
 /** Idle cooldown (ms) after scroll/zoom before background print-copy encoding resumes. */
 const PRINT_COPY_IDLE_MS = 800;
@@ -32,7 +33,18 @@ type CoreModule = {
   init: (source?: string | Response) => Promise<void>;
   wasmMemoryBytes?: () => number;
   Session: SessionCtor;
+  callTool: typeof Core.callTool;
 };
+
+/** The bytes of a new blank document named `name`, from the `new` tool of `core`. */
+async function newDocx(core: CoreModule, name: string): Promise<ArrayBuffer> {
+  const result = await core.callTool("new", { file: name });
+  const made = result.written[0];
+  if (result.failed || !made) {
+    throw new Error(result.text || "the engine made no document");
+  }
+  return made.bytes.slice().buffer;
+}
 
 /**
  * Fetches `wasmUrl` with a streaming byte counter that posts `"engine"` progress updates while
@@ -113,6 +125,7 @@ const host = new Host(
         progressiveDraft: true,
         stagedOpen: typeof core.Session.prototype?.stageDocx === "function",
         session: () => new core.Session(),
+        newDocx: (name) => newDocx(core, name),
       };
     }
     const module = (await import(/* @vite-ignore */ url)) as GlueModule;

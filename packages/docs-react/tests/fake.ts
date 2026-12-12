@@ -1,4 +1,4 @@
-import type { Slot, Slots } from "../src/keep.js";
+import type { Slots, TabMemory } from "../src/keep.js";
 
 /** Asserts that `value` is neither null nor undefined. */
 export function must<T>(value: T | null | undefined): T {
@@ -10,17 +10,17 @@ export function must<T>(value: T | null | undefined): T {
 
 /** In-memory storage slots for Keeper tests. */
 export class MemorySlots implements Slots {
-  readonly data = new Map<Slot, ArrayBuffer>();
+  readonly data = new Map<string, ArrayBuffer>();
   blocked = false;
 
-  read = (slot: Slot): Promise<ArrayBuffer | null> => {
+  read = (slot: string): Promise<ArrayBuffer | null> => {
     if (this.blocked) {
       return Promise.reject(new Error("blocked"));
     }
     return Promise.resolve(this.data.get(slot)?.slice(0) ?? null);
   };
 
-  write = (slot: Slot, data: ArrayBuffer): Promise<void> => {
+  write = (slot: string, data: ArrayBuffer): Promise<void> => {
     if (this.blocked) {
       return Promise.reject(new Error("blocked"));
     }
@@ -28,11 +28,29 @@ export class MemorySlots implements Slots {
     return Promise.resolve();
   };
 
-  remove = (slot: Slot): Promise<void> => {
+  remove = (slot: string): Promise<void> => {
     if (this.blocked) {
       return Promise.reject(new Error("blocked"));
     }
     this.data.delete(slot);
     return Promise.resolve();
+  };
+
+  names = (): Promise<string[]> => {
+    if (this.blocked) {
+      return Promise.reject(new Error("blocked"));
+    }
+    return Promise.resolve([...this.data.keys()]);
+  };
+}
+
+/** The memory of one browser tab, which a reload keeps, for Keeper tests. */
+export class MemoryTab implements TabMemory {
+  value: string | null = null;
+
+  read = (): string | null => this.value;
+
+  write = (value: string): void => {
+    this.value = value;
   };
 }

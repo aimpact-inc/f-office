@@ -26,10 +26,10 @@ function serve(status = 200, bytes = new Uint8Array([1, 2, 3])) {
 
 async function keeperWithAFile(): Promise<Keeper> {
   const slots = new MemorySlots();
-  const seed = new Keeper(Promise.resolve(slots), 0);
+  const seed = new Keeper(Promise.resolve(slots), { delay: 0 });
   await seed.keep("kept.docx", new Uint8Array([7]).buffer);
   await seed.flush();
-  return new Keeper(Promise.resolve(slots), 0);
+  return new Keeper(Promise.resolve(slots), { delay: 0 });
 }
 
 describe("URL ?file= loading", () => {

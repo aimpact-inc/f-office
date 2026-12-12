@@ -1165,7 +1165,10 @@ fn marks_a_radical_around_its_degree_sign_and_element() {
     assert_eq!(
         radical_marks(&read),
         [
-            RadicalMark::Start { degree: true },
+            RadicalMark::Start {
+                degree: true,
+                display: false
+            },
             RadicalMark::Sign,
             RadicalMark::Element,
             RadicalMark::End,
@@ -1196,6 +1199,37 @@ fn marks_a_radical_around_its_degree_sign_and_element() {
 }
 
 #[test]
+fn marks_a_radical_of_a_display_in_display_style_only_at_the_outermost_level() {
+    let root = "<m:rad><m:radPr><m:degHide m:val=\"1\"/></m:radPr><m:deg/><m:e><m:r><m:t>x</m:t></m:r></m:e></m:rad>";
+    let start = |read: &[Run]| radical_marks(read).first().copied();
+    // In a display the radical is in display style; in a line of text it is not.
+    assert_eq!(
+        start(&display_runs(root)),
+        Some(RadicalMark::Start {
+            degree: false,
+            display: true
+        })
+    );
+    assert_eq!(
+        start(&runs(root)),
+        Some(RadicalMark::Start {
+            degree: false,
+            display: false
+        })
+    );
+    // A display fraction's numerator is in text style.
+    let fraction =
+        format!("<m:f><m:num>{root}</m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f>");
+    assert_eq!(
+        start(&display_runs(&fraction)),
+        Some(RadicalMark::Start {
+            degree: false,
+            display: false
+        })
+    );
+}
+
+#[test]
 fn hides_degree_only_when_deg_hide_is_set_and_reserves_placeholder_when_empty() {
     let x = "<m:e><m:r><m:t>x</m:t></m:r></m:e>";
     let three = "<m:deg><m:r><m:t>3</m:t></m:r></m:deg>";
@@ -1203,7 +1237,10 @@ fn hides_degree_only_when_deg_hide_is_set_and_reserves_placeholder_when_empty() 
     let read = runs(&hidden);
     assert_eq!(
         radical_marks(&read).first(),
-        Some(&RadicalMark::Start { degree: false }),
+        Some(&RadicalMark::Start {
+            degree: false,
+            display: false
+        }),
         "{hidden}"
     );
     assert!(!text(&read).contains('3'), "{hidden}");
@@ -1218,7 +1255,10 @@ fn hides_degree_only_when_deg_hide_is_set_and_reserves_placeholder_when_empty() 
         let read = runs(&math);
         assert_eq!(
             radical_marks(&read).first(),
-            Some(&RadicalMark::Start { degree: true }),
+            Some(&RadicalMark::Start {
+                degree: true,
+                display: false
+            }),
             "{math}"
         );
         let placeholder = read

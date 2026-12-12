@@ -65,16 +65,21 @@ impl PartReader<'_> {
         n.clamp(-MAX_LINE_MULTIPLE, MAX_LINE_MULTIPLE)
     }
 
-    /// The smallest kerned size, in half points, of the DrawingML run properties `node`: their
-    /// `kern` (ECMA-376 Part 1, 21.1.2.3.9), the smallest size in hundredths of a point at
-    /// which the run's characters are kerned, as the smallest whole half point at or above it.
-    /// A value below 0 or not a number does not read, with a warning.
-    pub(crate) fn kerned_size(&mut self, node: NodeId) -> Option<i64> {
+    /// The smallest kerned size of the DrawingML run properties `node`: their `kern`
+    /// (ECMA-376 Part 1, 21.1.2.3.9), the smallest size in hundredths of a point at which the
+    /// run's characters are kerned, as the smallest whole half point at or above it, and 0 as
+    /// [`KernedSize::Never`]. A value below 0 or not a number does not read, with a warning.
+    pub(crate) fn kerned_size(&mut self, node: NodeId) -> Option<KernedSize> {
         let per_half_point = PERCENT / HALF_POINTS_PER_POINT;
         self.or_missing_in(node, (None, "kern"), |value| {
             f_office_drawingml::integer(value).filter(|hundredths| *hundredths >= 0)
         })
-        .map(|hundredths| (hundredths + per_half_point - 1) / per_half_point)
+        .map(
+            |hundredths| match (hundredths + per_half_point - 1) / per_half_point {
+                0 => KernedSize::Never,
+                half_points => KernedSize::From(half_points),
+            },
+        )
     }
 
     /// The whole number of the attribute `name` of `node`, as [`whole`] reads it, such as a
@@ -82,6 +87,26 @@ impl PartReader<'_> {
     /// read counts as missing: Word refuses a document with one, so no page of Word decides it.
     pub(crate) fn whole_number(&mut self, node: NodeId, name: &str) -> Option<i64> {
         self.or_missing(node, name, whole)
+    }
+}
+
+/// The smallest kerned size of a run of DrawingML text, which its `kern` gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KernedSize {
+    /// Kerned from this size, in half points, 1 or more.
+    From(i64),
+    /// Kerned at no size: a `kern` of 0. The standard kerns such a run at every size, and Word
+    /// kerns it at none.
+    Never,
+}
+
+impl KernedSize {
+    /// The `w:kern` that kerns a run as this size does: the size in half points, or 0 for none.
+    pub(crate) fn half_points(self) -> i64 {
+        match self {
+            Self::From(half_points) => half_points,
+            Self::Never => 0,
+        }
     }
 }
 

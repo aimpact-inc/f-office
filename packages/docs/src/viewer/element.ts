@@ -417,6 +417,20 @@ export class FOfficeViewer extends BaseElement {
     return answer.kind === "markdown" ? answer.markdown : "";
   }
 
+  /**
+   * Makes a new blank document named `name` with the engine's `new` tool in the viewer's worker,
+   * and resolves with its bytes. The open document stays open; open the bytes to show the new
+   * one. Rejects when the viewer's module has no tools.
+   */
+  async newDocument(name: string): Promise<ArrayBuffer> {
+    await this.#ready;
+    const answer = await this.#channel.ask("new", { kind: "new", name });
+    if (answer.kind !== "new") {
+      throw new Error("the viewer made no document");
+    }
+    return answer.bytes;
+  }
+
   /** Switches the markup display mode in the active worker, preserving scroll position. */
   async setMarkupMode(mode: MarkupMode): Promise<void> {
     if (!this.#opened) {

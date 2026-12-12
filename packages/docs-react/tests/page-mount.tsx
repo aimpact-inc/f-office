@@ -56,6 +56,7 @@ export function leavePage(): void {
   vi.unstubAllGlobals();
   window.history.replaceState(null, "", "/");
   window.localStorage.clear();
+  window.sessionStorage.clear();
   delete document.documentElement.dataset["theme"];
   document.title = "";
 }

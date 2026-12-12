@@ -14,7 +14,7 @@ use crate::body::{Content, Run};
 use crate::chart::{Columns, LineJoin, PlotRule, SliceOutline};
 use crate::dates::{DateTime, PROPERTY_DATE_PICTURE};
 use crate::grid::{Device, LineRounding, Rounding, in_fixed_points};
-use crate::lines::{EndSpaceFit, LeadingBreaks, LineBreaking, Piece};
+use crate::lines::{EndSpaceFit, JoinedSpaces, LeadingBreaks, LineBreaking, Piece, VinculumOf};
 use crate::mode::ModeRules;
 use crate::params;
 use crate::props::{
@@ -24,6 +24,7 @@ use crate::props::{
 use crate::quirks::CellShadingOverride;
 use crate::quirks::ClosingDashStart;
 use crate::quirks::EndnoteSeparatorKeep;
+use crate::quirks::EquationEndItalic;
 use crate::quirks::GridMultipleLine;
 use crate::quirks::GridSingleLine;
 use crate::quirks::GridStepsTop;
@@ -35,6 +36,7 @@ use crate::quirks::SmallGapBorders;
 use crate::quirks::StoryMarginArea;
 use crate::quirks::{BalloonShape, CommentBracket, CommentLabel, FormatBalloons};
 
+use super::line::height::WholeDots;
 use super::output::BodyArea;
 use crate::quirks::CellBoxLines;
 use crate::quirks::DepthShades;
@@ -67,22 +69,23 @@ use crate::quirks::{
     BorderWidthUnit, CarriedMergeMove, CellBreak, CellClip, CellDrawingBounds, CellEndListSpace,
     CellFillRows, CellFillSides, CellFrames, CellLineFills, CellTextRoom, CellTopBand,
     CenteredLine, CenteredMultiple, ChartAxisOrder, ChartAxisRoom, ChartDataLabels,
-    ChartDisplayUnits, ChartLabelWrap, ChartLineClip, ChartSliceOutline, ChartUnitLabel,
-    CheckBoxSide, ColumnEdgeHalves, CommentFill, ComputedFieldDecorations, ComputedFieldFormat,
-    ControlObjects, EastAsianUnderline, EdgeShares, EmfFrameSpan, ExactRowMargin, FaceRoomSpacing,
-    FitRoomPlace, FixedAutoSpacing, FloatingBreakTop, FloatingTableBreaks, FloatingTableLeft,
-    FloatingTableTop, GrownDelimiters, HalfLineText, HeaderFooterBreak, HorizontalRuleRoom,
-    HyperlinkObjects, IndentLineRoom, InlineShapeBaseline, LabelAloneRise, LaterPartWidows,
-    LeaderEnds, LeaderSteps, LeadingPageBreak, LeftStopPastEnd, ListLabelDescent,
-    LoweredPictureAscent, MarkFace, MergedCellFill, MergedCellLines, MergedTopRoom,
-    MetafileTopAscent, MixedRunNumbers, NestedRowMinimum, NoBreakSpaceShare, NoteReferenceBreak,
-    ObjectAscent, ObjectLineMultiple, PageBorderCorners, PageBorderGaps, PagePartJunctions,
-    ParagraphBorderDashes, ParagraphPartFrames, PictureLinePlace, PictureShadows, Quirks,
-    RaisedRunSpacing, RemovedTextObjects, RowBelowHeaders, RowEndBorders, RowLineRoom,
-    ShapeShadows, SoftBreakLine, SpacedColumns, SpacedTableBreaks, SplitMergeAlign,
-    SplitPartBelowHeaders, SplitRowFills, StretchedSpaceShare, StyleRegionBorders,
-    TallObjectBaseline, TurnedLineRoom, TurnedPicture, UnderlinedObjectRoom, VmlObjectSize,
-    VmlPictureRoom, WmfForm, WrapEdgeDot, ZeroRevision,
+    ChartDisplayUnits, ChartLabelWrap, ChartLineClip, ChartShadows, ChartSliceOutline,
+    ChartUnitLabel, CheckBoxSide, ColumnEdgeHalves, CommentFill, ComputedFieldDecorations,
+    ComputedFieldFormat, ControlObjects, EastAsianUnderline, EdgeShares, EmfFrameSpan,
+    ExactRowMargin, FaceRoomSpacing, FitRoomPlace, FixedAutoSpacing, FloatingBreakTop,
+    FloatingTableBreaks, FloatingTableLeft, FloatingTableTop, GrownDelimiters, HalfLineText,
+    HeaderFooterBreak, HorizontalRuleRoom, HyperlinkObjects, IndentLineRoom, InlineShapeBaseline,
+    LabelAloneRise, LaterPartWidows, LeaderEnds, LeaderSteps, LeadingPageBreak, LeftStopPastEnd,
+    ListLabelDescent, LoweredPictureAscent, MarkFace, MathBarDots, MergedCellFill, MergedCellLines,
+    MergedTopRoom, MetafileTopAscent, MixedRunNumbers, NestedRowMinimum, NoBreakSpaceShare,
+    NonBreakingHyphenSpaces, NoteReferenceBreak, ObjectAscent, ObjectLineMultiple,
+    PageBorderCorners, PageBorderDashes, PageBorderGaps, PagePartJunctions, ParagraphBorderDashes,
+    ParagraphPartFrames, PictureLinePlace, PictureShadows, Quirks, RaisedRunSpacing,
+    RemovedTextObjects, RowBelowHeaders, RowEndBorders, RowLineRoom, ShapeShadows, SoftBreakLine,
+    SpacedColumns, SpacedTableBreaks, SplitMergeAlign, SplitPartBelowHeaders, SplitRowFills,
+    StretchedSpaceShare, StyleRegionBorders, TallObjectAscent, TallObjectBaseline, TurnedLineRoom,
+    TurnedPicture, UnderlinedObjectRoom, VmlObjectSize, VmlPictureRoom, WmfForm, WrapEdgeDot,
+    ZeroRevision,
 };
 use crate::reader::settings::PlotRules;
 use crate::styles::{Justification, Settings, SoftBreakLines};
@@ -561,6 +564,21 @@ pub(in crate::layout) fn line_breaking(
     }
 }
 
+/// Which characters make a run of white space beside them a joined space run, in a paragraph
+/// where such runs `hold` (from `JOINED_SPACE_MODE`, or with East Asian line breaking): a
+/// no-break space on every target, and a non-breaking hyphen too where the target's quirk says
+/// so (`NonBreakingHyphenSpaces::Join`).
+pub(in crate::layout) fn joined_spaces(quirks: &Quirks, hold: bool) -> JoinedSpaces {
+    if !hold {
+        return JoinedSpaces::None;
+    }
+    // quirk: NonBreakingHyphenSpaces::Join (src/quirks.rs)
+    match quirks.non_breaking_hyphen_spaces {
+        NonBreakingHyphenSpaces::Break => JoinedSpaces::NoBreakSpace,
+        NonBreakingHyphenSpaces::Join => JoinedSpaces::NoBreakSpaceAndHyphen,
+    }
+}
+
 /// What a line does with text at an aligned stop at or past its end that would end past it,
 /// when a tab follows the text: from mode 15, the line breaks in the text where the target's
 /// quirk says so.
@@ -701,6 +719,38 @@ pub(in crate::layout) fn tall_object_box(
     }
 }
 
+/// How the page puts the text of a line beside an inline object of the height `height` taller
+/// than its text, which the rules of a single line's box do not place, where `applies` says
+/// that the line is such a line: whole dots below the rounded top of its box, from the object's
+/// height in whole dots of its nearest whole part of `params::HEIGHT_PARTS_PER_POINT`, as the
+/// target's `TallObjectAscent` says. `None` where the line's exact baseline rounds once
+/// (`TallObjectAscent::Rounded`), the line is not such a line, or the dots do not fit in an
+/// `i64`.
+pub(in crate::layout) fn tall_object_ascent(
+    quirks: &Quirks,
+    device: &Device,
+    height: Length,
+    applies: impl FnOnce() -> bool,
+) -> Option<WholeDots> {
+    match quirks.tall_object_ascent {
+        TallObjectAscent::Rounded => return None,
+        // quirk: TallObjectAscent::HeldSpaces (src/quirks.rs)
+        TallObjectAscent::HeldSpaces => {}
+    }
+    if !applies() {
+        return None;
+    }
+    // The height in parts, as the fraction `exact / point`, to the nearest whole part, a half up.
+    let exact = i128::from(height.units()) * i128::from(params::HEIGHT_PARTS_PER_POINT);
+    let point = i128::from(Length::UNITS_PER_POINT);
+    let parts = (exact * 2 + point).div_euclid(point * 2);
+    let dots = device.dots(device.count_exact(
+        parts * i128::from(Length::UNITS_PER_POINT),
+        i128::from(params::HEIGHT_PARTS_PER_POINT),
+    )?);
+    Some(WholeDots::Held(dots))
+}
+
 /// Takes the page and column breaks out of the pieces of a paragraph in a table cell, on a
 /// target where such a break does nothing (`CellBreak::Ignored`). When a leading page or column
 /// break precedes the paragraph's content (at `offset`) and `on_leading` is `Some`, drops the
@@ -744,6 +794,16 @@ pub(in crate::layout) fn shape_shadow<T>(quirks: &Quirks, shadow: impl FnOnce() 
         ShapeShadows::Unknown => None,
         // quirk: ShapeShadows::Picture (src/quirks.rs)
         ShapeShadows::Picture => Some(shadow()),
+    }
+}
+
+/// Whether the target draws the outer shadows of a chart's columns, bars and slices
+/// (`ChartShadows::Picture`); where it does not, they are left out.
+pub(in crate::layout) const fn chart_shadows(quirks: &Quirks) -> bool {
+    match quirks.chart_shadows {
+        ChartShadows::Unknown => false,
+        // quirk: ChartShadows::Picture (src/quirks.rs)
+        ChartShadows::Picture => true,
     }
 }
 
@@ -909,6 +969,19 @@ pub(in crate::layout) fn check_box_side(
         CheckBoxSide::ThreeStrokes => three_strokes,
         // quirk: CheckBoxSide::ThreeStrokesAndDot (src/quirks.rs)
         CheckBoxSide::ThreeStrokesAndDot => three_strokes - dot,
+    }
+}
+
+/// How a vinculum takes whole dots of its thickness: a border box's line the nearest dot, and
+/// the bar of a radical or of a bar structure as its target's `MathBarDots` says, the nearest
+/// dot or the nearest 1/64 of a dot and then the nearest dot.
+pub(in crate::layout) const fn vinculum_rounding(quirks: &Quirks, of: VinculumOf) -> LineRounding {
+    match (of, quirks.math_bar_dots) {
+        (VinculumOf::BorderBox, _) | (VinculumOf::Bar, MathBarDots::Nearest) => {
+            LineRounding::Nearest
+        }
+        // quirk: MathBarDots::SixtyFourths (src/quirks.rs)
+        (VinculumOf::Bar, MathBarDots::SixtyFourths) => LineRounding::SixtyFourths,
     }
 }
 
@@ -1686,6 +1759,22 @@ pub(in crate::layout) fn nested_page_corners(quirks: &Quirks) -> bool {
         PageBorderCorners::Crossed => false,
         // quirk: PageBorderCorners::Nested (src/quirks.rs)
         PageBorderCorners::Nested => true,
+    }
+}
+
+/// The dashes `dash` of a page border's side, which the target draws in pieces where it draws
+/// the sides of the dash styles `dotted`, `dashed`, `dotDash` and `dotDotDash` as their dashes,
+/// with the part of each end that lies in the band of the side that it meets drawn whole
+/// (`PageBorderDashes::CornerPieces`). `None` where it draws them solid, and for
+/// `dashSmallGap`, whose page borders no target draws as dashes.
+pub(in crate::layout) fn page_border_dash(
+    quirks: &Quirks,
+    dash: Option<DashStyle>,
+) -> Option<DashStyle> {
+    match quirks.page_border_dashes {
+        PageBorderDashes::DrawsSolid => None,
+        // quirk: PageBorderDashes::CornerPieces (src/quirks.rs)
+        PageBorderDashes::CornerPieces => dash.filter(|dash| *dash != DashStyle::SmallGap),
     }
 }
 
@@ -3158,6 +3247,17 @@ pub(in crate::layout) fn multiple_bottom_from_text_edge(
 pub(in crate::layout) fn bottom_border_space_after_joined(quirks: &Quirks) -> bool {
     // quirk: BottomBorderSpaceAfter::Joined (src/quirks.rs)
     quirks.bottom_border_space_after == BottomBorderSpaceAfter::Joined
+}
+
+/// Gives the last glyph of an equation that ends its paragraph its italic correction, by
+/// `correct`, where the target adds it also when no glyph follows (`EquationEndItalic::Always`);
+/// under `Followed` the glyph keeps its advance.
+pub(crate) fn correct_equation_end(quirks: &Quirks, correct: impl FnOnce()) {
+    // quirk: EquationEndItalic (src/quirks.rs)
+    match quirks.equation_end_italic {
+        EquationEndItalic::Followed => {}
+        EquationEndItalic::Always => correct(),
+    }
 }
 
 /// Gives a paragraph's resolved properties `props` the borders that it takes side by side, each

@@ -11,7 +11,7 @@ use super::gap_minimums;
 use super::structures::last_italic_correction;
 use crate::body::{ROOT_SIGN, RadicalMark};
 use crate::grid::Device;
-use crate::lines::{Piece, advance};
+use crate::lines::{Piece, VinculumOf, advance};
 use crate::props::RunProps;
 use crate::text::{RadicalLengths, Shaper};
 
@@ -41,8 +41,8 @@ pub(in crate::layout) fn mark(
     props: &RunProps,
 ) {
     match mark {
-        RadicalMark::Start { degree } => {
-            let lengths = shaper.radical_lengths(props);
+        RadicalMark::Start { degree, display } => {
+            let lengths = shaper.radical_lengths(props, display);
             let degree = degree.then(|| {
                 let before = lengths.map_or(Length::ZERO, |l| l.kern_before_degree);
                 pieces.push(Piece::Shift(before));
@@ -84,6 +84,7 @@ pub(in crate::layout) fn mark(
                     thickness: Length::ZERO,
                     beyond: (Length::ZERO, Length::ZERO),
                     clear: Length::ZERO,
+                    of: VinculumOf::Bar,
                 });
             }
         }
@@ -122,6 +123,7 @@ fn end((shaper, device): (&mut Shaper, Device), pieces: &mut Vec<Piece>, radical
             thickness: lengths.rule,
             beyond: (Length::ZERO, Length::ZERO),
             clear: lengths.extra_ascender,
+            of: VinculumOf::Bar,
         };
     }
     let Some(degree) = radical.degree.clone() else {

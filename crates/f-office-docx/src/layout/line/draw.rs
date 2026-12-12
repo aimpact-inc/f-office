@@ -148,16 +148,37 @@ impl Layout<'_> {
         (drawn, end)
     }
 
-    /// Snaps the next glyph to the nearest exact device dot when entering a `w:fitText` span.
-    fn step_fit_text_start(
-        edge_steps: &mut EdgeGlyphs,
-        prev: &mut Option<std::num::NonZeroU16>,
-        current: Option<std::num::NonZeroU16>,
-    ) {
-        if current != *prev && current.is_some() {
+    /// Tells the device's steps where `glyph` goes where they start again before it: when it
+    /// enters a `w:fitText` span ([`Self::step_fit_text_start`]), and when it is the first glyph
+    /// of an equation's math text after spaces of the equation ([`Self::step_equation_space`]).
+    fn step_glyph_start(&self, edge_steps: &mut EdgeGlyphs, glyph: &crate::text::Glyph) {
+        Self::step_fit_text_start(edge_steps, glyph.fit_text);
+        self.step_equation_space(edge_steps, glyph);
+    }
+
+    /// Snaps the next glyph to the nearest exact device dot when entering a `w:fitText` span
+    /// `current`, and keeps the span in `edge_steps`.
+    fn step_fit_text_start(edge_steps: &mut EdgeGlyphs, current: Option<std::num::NonZeroU16>) {
+        if current != edge_steps.fit_text && current.is_some() {
             edge_steps.edge.at_nearest_exact();
         }
-        *prev = current;
+        edge_steps.fit_text = current;
+    }
+
+    /// Tells the device's steps where `glyph` goes when it is the first glyph of an equation's
+    /// math text after spaces of the equation (`Device::after_equation_spaces`), and keeps in
+    /// `edge_steps` whether the glyphs drawn since the last other glyph are such spaces.
+    fn step_equation_space(&self, edge_steps: &mut EdgeGlyphs, glyph: &crate::text::Glyph) {
+        let math = self
+            .shaper
+            .faces()
+            .get(glyph.face)
+            .is_some_and(|face| face.math.is_equation());
+        if glyph.ch.is_whitespace() {
+            edge_steps.after_equation_space = math;
+        } else if std::mem::take(&mut edge_steps.after_equation_space) && math {
+            self.device.after_equation_spaces(&mut edge_steps.edge);
+        }
     }
 
     /// Draws the pieces of a line as [`Self::emit`] does, where `tabs` finds or places the
@@ -190,7 +211,6 @@ impl Layout<'_> {
         // Whether the glyph before lies in right-to-left text, and whether it starts a run or
         // a piece of the text.
         let mut before: Option<(bool, bool)> = None;
-        let mut prev_fit_text: Option<std::num::NonZeroU16> = None;
         for (index, (placed, &(x, stretch))) in line.placed.iter().zip(&exact).enumerate() {
             let adjusted = origin.space_extra != Length::ZERO
                 && order.is_adjusted(&placed.piece, index, origin.space_extra < Length::ZERO);
@@ -240,7 +260,7 @@ impl Layout<'_> {
             }
             edge_steps.last_glyph = steps.trailing(&glyph, index, trailing);
             self.set_scaled_glyph(&mut edge_steps, &glyph, size);
-            Self::step_fit_text_start(&mut edge_steps, &mut prev_fit_text, glyph.fit_text);
+            self.step_glyph_start(&mut edge_steps, &glyph);
             let at = edge_steps
                 .place(
                     &self.device,
@@ -708,6 +728,7 @@ impl Layout<'_> {
                             side: self.device.writer_side(glyph.side),
                             right_to_left,
                             text_start: self.starts_text(&glyph, origin.text_from),
+                            equation: self.writer_equation_kind(&glyph),
                             off: (self.device).object_per_glyph(
                                 glyph.offset.1,
                                 size,
@@ -727,9 +748,16 @@ impl Layout<'_> {
             })
             .collect();
         let off_baseline = off_baseline_marks(&pieces, &rtl_marks);
+        let kinds = (pieces.iter())
+            .map(|piece| match *piece {
+                ObjectPiece::Glyph(glyph) | ObjectPiece::Part { glyph, .. } => glyph.equation,
+                ObjectPiece::Tab | ObjectPiece::Gap => grid::EquationKind::Open,
+            })
+            .collect();
         ObjectMarks {
             rtl: rtl_marks,
             off_baseline,
+            kinds,
         }
     }
 
@@ -818,11 +846,17 @@ impl Layout<'_> {
         stretches
     }
 
-    /// The glyph of a piece, when the line draws it. The text of a phantom of an equation that
-    /// is not shown takes its room and draws nothing.
-    /// Whether the writer starts a text object at `glyph`, where `starts` says that the glyph
-    /// starts a run of the document or of the line and `glyph_run` a run of the line's glyphs;
-    /// `steps` records why.
+    /// The equation kind that `TextObjects` reads for `glyph`, of a math run when its face is
+    /// one of an equation's math text (`Device::writer_equation_kind`).
+    fn writer_equation_kind(&self, glyph: &crate::text::Glyph) -> grid::EquationKind {
+        let math = self
+            .shaper
+            .faces()
+            .get(glyph.face)
+            .is_some_and(|face| face.math.is_equation());
+        self.device.writer_equation_kind(glyph.ch, math)
+    }
+
     /// The character that `TextObjects` reads for `glyph`: in a run with an active character
     /// border (`w:rPr/w:bdr` visible or `w:frame="1"`) or word-only underline
     /// (`w:u w:val="words"`), Word writes each space as its own text object, like a no-break
@@ -841,6 +875,9 @@ impl Layout<'_> {
         }
     }
 
+    /// Whether the writer starts a text object at `glyph`, where `starts` says that the glyph
+    /// starts a run of the document or of the line and `glyph_run` a run of the line's glyphs;
+    /// `steps` records why.
     fn starts_object(
         &self,
         objects: &mut crate::grid::TextObjects,
@@ -859,6 +896,8 @@ impl Layout<'_> {
         started
     }
 
+    /// The glyph of a piece, when the line draws it. The text of a phantom of an equation that
+    /// is not shown takes its room and draws nothing.
     fn drawn_glyph(&self, piece: Piece) -> Option<crate::text::Glyph> {
         let Piece::Glyph(glyph) = piece else {
             return None;
@@ -3153,6 +3192,11 @@ struct EdgeGlyphs {
     rtl_end_excess: i64,
     /// Word-start snapping state for script-justified lines.
     word_steps: WordSteps,
+    /// The `w:fitText` span of the glyph before ([`Layout::step_fit_text_start`]).
+    fit_text: Option<std::num::NonZeroU16>,
+    /// Whether the glyphs drawn since the last other glyph are spaces of an equation
+    /// ([`Layout::step_equation_space`]).
+    after_equation_space: bool,
 }
 
 impl EdgeGlyphs {
@@ -3732,6 +3776,9 @@ struct ObjectMarks {
     rtl: RtlObjectMarks,
     /// The glyphs of the objects that the writer writes glyph by glyph.
     off_baseline: Vec<bool>,
+    /// The equation kind of each piece's glyph ([`Device::writer_equation_kind`]), `Open` for a
+    /// piece without a glyph.
+    kinds: Vec<grid::EquationKind>,
 }
 
 impl ObjectMarks {
@@ -3743,11 +3790,15 @@ impl ObjectMarks {
 
     /// Tells the trace's object tracker (`trace`) and the line's object tracker (`drawn`) what
     /// the marks say of piece `index`: both learn the reading-order object starts
-    /// ([`RtlObjectMarks::tell`]), and `trace` records each glyph of an off-baseline
+    /// ([`RtlObjectMarks::tell`]) and the equation kind of the piece's glyph
+    /// ([`grid::TextObjects::equation_kind`]), and `trace` records each glyph of an off-baseline
     /// right-to-left object as its own `TD` start ([`grid::TextObjects::alone_off_baseline`]).
     fn tell(&self, index: usize, trace: &mut grid::TextObjects, drawn: &mut grid::TextObjects) {
         self.rtl.tell(index, trace);
         self.rtl.tell(index, drawn);
+        let kind = (self.kinds.get(index).copied()).unwrap_or(grid::EquationKind::Open);
+        trace.equation_kind(kind);
+        drawn.equation_kind(kind);
         if self.is_off_baseline(index) {
             trace.alone_off_baseline();
         }
@@ -3782,6 +3833,8 @@ struct ObjectGlyph {
     right_to_left: bool,
     /// Whether the glyph starts a run of the document or a text piece.
     text_start: bool,
+    /// The glyph's equation kind ([`Device::writer_equation_kind`]).
+    equation: grid::EquationKind,
     /// Whether the writer writes the glyph's object glyph by glyph because of it
     /// ([`Device::object_per_glyph`]).
     off: bool,
@@ -3824,6 +3877,7 @@ fn off_baseline_marks(pieces: &[ObjectPiece], rtl_marks: &RtlObjectMarks) -> Vec
         let starts = face.is_none() || visual_start(glyph.text_start, glyph.right_to_left, before);
         before = Some((glyph.right_to_left, glyph.text_start));
         rtl_marks.tell(index, &mut objects);
+        objects.equation_kind(glyph.equation);
         if objects.starts(glyph.ch, glyph.side, starts) {
             mark_object(&mut marks, &mut object, std::mem::take(&mut off));
         }
@@ -4540,6 +4594,7 @@ mod tests {
                 side: crate::text::FontSide::Open,
                 right_to_left: true,
                 text_start,
+                equation: crate::grid::EquationKind::Open,
                 off,
             })
         };
