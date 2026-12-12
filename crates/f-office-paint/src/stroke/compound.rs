@@ -28,16 +28,14 @@ pub fn compound_round_line(points: &[Point], half: Length, edges: &[Length]) -> 
     };
     let (before_last, second) = (*before_last, *second);
     let mut commands = Vec::new();
-    for pair in edges.chunks_exact(2) {
-        if let [low, high] = *pair {
-            let (start, forward) = edge(&points, high);
-            let (back_start, back) = reversed(edge(&points, low));
-            commands.push(PathCommand::MoveTo(start));
-            commands.extend(forward);
-            commands.push(PathCommand::LineTo(back_start));
-            commands.extend(back);
-            commands.push(PathCommand::Close);
-        }
+    for &[low, high] in edges.as_chunks::<2>().0 {
+        let (start, forward) = edge(&points, high);
+        let (back_start, back) = reversed(edge(&points, low));
+        commands.push(PathCommand::MoveTo(start));
+        commands.extend(forward);
+        commands.push(PathCommand::LineTo(back_start));
+        commands.extend(back);
+        commands.push(PathCommand::Close);
     }
     commands.extend(start_cap(first, second, half));
     commands.extend(end_cap(before_last, last, half));
@@ -164,17 +162,25 @@ fn arc_piece((from, u): (Point, Step), (to, v): (Point, Step), radius: Length) -
 
 /// Where the pieces `first` and `second` of an edge cross, and how far along `second` as a share
 /// of its length, when they cross within both and past `from` along `first`.
-fn crossing((a, b): (Point, Point), (c, d): (Point, Point), from: Share) -> Option<(Point, Share)> {
-    let r = Step::between(a, b);
-    let q = Step::between(c, d);
-    let w = Step::between(a, c);
-    let det = r.cross(q);
+fn crossing(
+    (first_start, first_end): (Point, Point),
+    (second_start, second_end): (Point, Point),
+    from: Share,
+) -> Option<(Point, Share)> {
+    let first = Step::between(first_start, first_end);
+    let second = Step::between(second_start, second_end);
+    let between = Step::between(first_start, second_start);
+    let det = first.cross(second);
     if det == 0 {
         return None;
     }
-    let (t, s) = (Share::of(w.cross(q), det), Share::of(w.cross(r), det));
+    let along_first = Share::of(between.cross(second), det);
+    let along_second = Share::of(between.cross(first), det);
     let within = |share: Share| share.at_least(Share::ZERO) && Share::ONE.at_least(share);
-    (within(t) && within(s) && t.at_least(from)).then(|| (r.share(t.0, t.1).from(a), s))
+    (within(along_first) && within(along_second) && along_first.at_least(from)).then(|| {
+        let point = first.share(along_first.0, along_first.1).from(first_start);
+        (point, along_second)
+    })
 }
 
 /// The half disc of radius `half` beyond the start `a` of the line's first piece `a` to `b`.
@@ -323,9 +329,23 @@ mod tests {
             .collect()
     }
 
+    /// The points at which the commands of an outline end.
+    fn corners(commands: &[PathCommand]) -> Vec<Point> {
+        commands.iter().filter_map(super::end_of).collect()
+    }
+
+    /// Whether every outline turns, and all turn the same way, as the pieces of a round line
+    /// do.
+    fn turn_alike(outlines: &[&[PathCommand]]) -> bool {
+        let turns: Vec<i128> = outlines.iter().map(|outline| turn(outline)).collect();
+        turns
+            .iter()
+            .all(|t| *t != 0 && t.signum() == turns[0].signum())
+    }
+
     /// Twice the signed area of an outline's corners, which gives the way it turns.
     fn turn(commands: &[PathCommand]) -> i128 {
-        let corners: Vec<Point> = commands.iter().filter_map(super::end_of).collect();
+        let corners = corners(commands);
         corners
             .iter()
             .zip(corners.iter().cycle().skip(1))
@@ -356,16 +376,12 @@ mod tests {
             ]
         );
         // The caps span the full width, from one outer edge to the other, beyond the ends.
-        assert_eq!(outlines[2][0], PathCommand::MoveTo(at(0, -30)));
-        assert!(matches!(outlines[2][1], PathCommand::CubicTo(_, _, p) if p == at(-30, 0)));
-        assert!(matches!(outlines[3][2], PathCommand::CubicTo(_, _, p) if p == at(1000, -30)));
-        // Every outline turns the same way, as the pieces of a round line do.
-        let turns: Vec<i128> = outlines.iter().map(|outline| turn(outline)).collect();
-        assert!(
-            turns
-                .iter()
-                .all(|t| *t != 0 && t.signum() == turns[0].signum())
+        assert_eq!(corners(outlines[2]), [at(0, -30), at(-30, 0), at(0, 30)]);
+        assert_eq!(
+            corners(outlines[3]),
+            [at(1000, 30), at(1030, 0), at(1000, -30)]
         );
+        assert!(turn_alike(&outlines));
     }
 
     #[test]
@@ -397,12 +413,7 @@ mod tests {
         assert!(curve_to(at(1010, 0)));
         assert!(outer.contains(&PathCommand::LineTo(at(1030, 0))));
         assert!(curve_to(at(1000, -30)));
-        let turns: Vec<i128> = outlines.iter().map(|outline| turn(outline)).collect();
-        assert!(
-            turns
-                .iter()
-                .all(|t| *t != 0 && t.signum() == turns[0].signum())
-        );
+        assert!(turn_alike(&outlines));
     }
 
     #[test]
