@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Empty section ends at the foot of a full page on Word for Windows (`f-office-docx`)**: An empty paragraph that ends a section before a continuous section, and keeps its line there (the only paragraph of its section, or one right after a table in compatibility mode 15), now stays at the foot of its page when its line has no room, as Word for Windows does and as F-Office already did before a section that starts a new page. F-Office had moved it to the next page, which made a page with nothing on it when a section that starts a new page followed, and moved every later page.
 - **Pattern fills of charts on Word for Windows (`f-office-docx`)**: A chart's bars, area series, legend keys, plot area and legend box with a pattern fill now take the same picture as a shape, for all 54 presets. F-Office had drawn 18 presets as rectangles and did not draw a chart whose series used any other preset, such as `pct75`.
 - **The first glyph of an equation after text on Word for Windows (`f-office-docx`)**: The first glyph of an inline equation that follows text on its line now goes to the device dot nearest to its exact place, and the glyphs after it count from it, as Word for Windows draws them. Before, it stepped from the text before it and often lay one dot off.
 
