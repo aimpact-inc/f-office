@@ -541,9 +541,10 @@ pub enum LineFitUnit {
     /// enters a length of whole twips down the page. A word that ends at the width so counted
     /// fits. A tab's stop enters at its nearest part as the width does, and the text after it
     /// counts from there; text that a tab aligns at a right, center or decimal stop, or at its
-    /// limit, ends there in these parts too. A length that is not whole twips and the parts of an
-    /// advance that kerning, character spacing, a synthetic bold or a scaled face add count as
-    /// F-Office keeps them.
+    /// limit, ends there in these parts too, and a line that a tab lets run on to the end of its
+    /// text may run on to that end in these parts. A length that is not whole twips and the
+    /// parts of an advance that kerning, character spacing, a synthetic bold or a scaled face
+    /// add count as F-Office keeps them.
     ///
     /// - class: undocumented
     /// - status: measured

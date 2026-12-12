@@ -380,7 +380,8 @@ pub struct Fit {
     /// target whose fit counts in those parts of a point, what the glyphs' own advances cut down
     /// to whole parts add to their advances in half-EMUs ([`Glyph::fit_rounding`]), from the
     /// place of the line's last tab and with what that place adds ([`FitWidth`]), less what the
-    /// nearest whole part of the width with that room adds to it; else zero.
+    /// fit counts for the line's limit: the width's nearest whole part, or the end of the room
+    /// that a tab gives, where the text that the tab lets the line run on to ends; else zero.
     pub rounding: i64,
 }
 
@@ -1801,6 +1802,7 @@ fn break_pieces(pieces: &[Piece], frame: &Frame) -> Vec<Line> {
         counted: Length::ZERO,
         tab_rounding: 0,
         room: Length::ZERO,
+        room_rounding: 0,
         blank: Halves::default(),
         auto_space: Length::ZERO,
         auto_space_count: 0,
@@ -1874,6 +1876,9 @@ struct Breaker<'a> {
     tab_rounding: i64,
     /// How far an aligned tab stop past the line end lets the line run on.
     room: Length,
+    /// What the line fit counts for the end of `room` beside its length
+    /// ([`Breaker::limit_rounding`]).
+    room_rounding: i64,
     /// The blank halves of the punctuation marks placed on the line.
     blank: Halves,
     /// Summed East Asian automatic spaces (`w:autoSpaceDE` / `w:autoSpaceDN`) placed after the
@@ -1985,6 +1990,7 @@ impl Breaker<'_> {
         self.counted = Length::ZERO;
         self.tab_rounding = 0;
         self.room = Length::ZERO;
+        self.room_rounding = 0;
         self.blank = Halves::default();
         self.auto_space = Length::ZERO;
         self.auto_space_count = 0;
@@ -2185,14 +2191,12 @@ impl Breaker<'_> {
         if advance <= Length::ZERO {
             return;
         }
-        let rounding = self.tab_rounding(stop, absolute, advance, after);
-        self.room = room;
-        self.push(Piece::Tab(None), advance);
-        self.tab_rounding = rounding;
-        if let Some(placed) = self.line.placed.last_mut() {
-            placed.leader = None;
-            placed.tab = Some(TabKind::Decimal);
-        }
+        self.push_tab(
+            Piece::Tab(None),
+            (stop, None),
+            (absolute, advance, room),
+            after,
+        );
         self.implicit_decimal = ImplicitDecimal::Active;
     }
 
@@ -2372,13 +2376,46 @@ impl Breaker<'_> {
         let end = self.start() + self.width();
         let stop = self.stop_of(&piece, absolute, at_implicit, end);
         let (advance, room) = self.tab_advance(stop, absolute, end, after);
+        self.push_tab(piece, (stop, stop.leader), (absolute, advance, room), after);
+    }
+
+    /// Places the tab `piece` of `advance` from `absolute` to `stop`, with `leader` filling its
+    /// space, which lets the line run `room` past its width before the text `after` it, and keeps
+    /// what the line fit counts for its place ([`Self::tab_rounding`]) and for the room's end
+    /// ([`Self::limit_rounding`]).
+    fn push_tab(
+        &mut self,
+        piece: Piece,
+        (stop, leader): (TabStop, Option<char>),
+        (absolute, advance, room): (Length, Length, Length),
+        after: &[Piece],
+    ) {
         let rounding = self.tab_rounding(stop, absolute, advance, after);
+        self.room_rounding = self.limit_rounding(room, absolute + advance, rounding, after);
         self.room = room;
         self.push(piece, advance);
         self.tab_rounding = rounding;
         if let Some(placed) = self.line.placed.last_mut() {
-            placed.leader = stop.leader;
+            placed.leader = leader;
             placed.tab = Some(stop.kind);
+        }
+    }
+
+    /// What the line fit counts for the end of `room` past the line's width, which a tab gives
+    /// whose text `after` starts at `start` from the column's edge, where the fit counts
+    /// `rounding` for the tab's place: where the line runs on to the end of that text, the
+    /// rounding at that end, so that the text ends at its limit in the fit too; where it runs on
+    /// to a stop or another limit, that length's nearest part ([`Self::twips_rounding`]); and
+    /// where the room stays, what the fit counted for it.
+    fn limit_rounding(&self, room: Length, start: Length, rounding: i64, after: &[Piece]) -> i64 {
+        if room == self.room {
+            return self.room_rounding;
+        }
+        let (width, text) = following_measure(after, None);
+        if start + width == self.start() + self.width() + room {
+            rounding + text
+        } else {
+            self.twips_rounding(self.width() + room)
         }
     }
 
@@ -3217,10 +3254,14 @@ impl Breaker<'_> {
                 .sum::<i64>()
     }
 
-    /// What the line fit adds to the line's limit, its width with the room that an aligned tab's
-    /// stop past it gives ([`Self::twips_rounding`]).
+    /// What the line fit adds to the line's limit: to its width ([`Self::twips_rounding`]), or,
+    /// where a tab lets the line run past it, to the room's end ([`Self::limit_rounding`]).
     fn width_rounding(&self) -> i64 {
-        self.twips_rounding(self.width() + self.room)
+        if self.room == Length::ZERO {
+            self.twips_rounding(self.width())
+        } else {
+            self.room_rounding
+        }
     }
 
     /// What a `length` from the line's start gains in the line fit ([`FitWidth`]), as a numerator
@@ -4827,7 +4868,8 @@ mod tests {
 
     /// The lines of "a", a tab to a stop of `kind` at `position` and "b", whose glyphs have the
     /// advances `a` and `b` in half-EMUs and of which `b` counts `rounding` in the line fit, on
-    /// a line of `width` half-EMUs whose fit takes its lengths at their nearest whole parts.
+    /// a line of `width` half-EMUs whose fit takes its lengths at their nearest whole parts and
+    /// that runs on to where the text at an aligned stop at or past its end ends.
     fn parts_after_tab(
         (kind, position): (TabKind, i64),
         (a, b, rounding): (i64, i64, i64),
@@ -4835,6 +4877,8 @@ mod tests {
     ) -> Vec<String> {
         let mut f = frame(width);
         f.breaking.fit_width = FitWidth::NearestPart;
+        f.breaking.ends_aligned_text = true;
+        f.limits_past_end = false;
         let stop = TabStop {
             position: Length::from_units(position),
             kind,
@@ -4852,6 +4896,12 @@ mod tests {
         // glyphs' advances round: the tab takes their rounding back.
         assert_eq!(
             parts_after_tab((TabKind::Right, 8_890), (100, 500, 3 * 4_096), 8_890),
+            ["a|b"]
+        );
+        // Text too wide for the gap before a stop at the line's end starts at the tab, and the
+        // line runs on to where it ends, in the fit's parts too.
+        assert_eq!(
+            parts_after_tab((TabKind::Right, 8_890), (8_000, 2_000, 3 * 4_096), 8_890),
             ["a|b"]
         );
         // After a left stop of 7 twips, 0.4 part past it in the fit, on a line of 14 twips, 0.2
