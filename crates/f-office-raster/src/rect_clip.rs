@@ -7,11 +7,19 @@
 //! lines that the rasterizer's own flattener makes of the path, so each line inside the
 //! rectangle stays the line that the scan of the whole path sees, and a pixel away from the
 //! rectangle's sides keeps its coverage.
+//!
+//! The rasterizer sums the signed area of each outline in a pixel and applies the fill rule to
+//! the sum, which gives the coverage of the filled area only where the path winds at most once
+//! in the pixel, and one way. In a pixel that a side of the rectangle crosses, the part outside
+//! the rectangle has no winding, so where the path winds twice or more inside it, or both ways,
+//! the cut fills the pixels along the rectangle's sides with the pieces of the area that the
+//! fill rule fills, each wound once.
 
 use vello_common::flatten::{self, FlattenCtx};
 use vello_common::geometry::RectU16;
 use vello_cpu::Level;
 use vello_cpu::kurbo::{Affine, BezPath, PathEl, Point, Rect};
+use vello_cpu::peniko::Fill;
 
 /// Two coordinates in pixels closer than this are the same line of a rectangle.
 const SAME_PIXELS: f64 = 1e-9;
@@ -58,12 +66,41 @@ fn same(a: Point, b: Point) -> bool {
     (a.x - b.x).abs() < SAME_PIXELS && (a.y - b.y).abs() < SAME_PIXELS
 }
 
-/// The part of a filled path inside `rect`: the lines that the rasterizer's flattener makes of
-/// the path at the SIMD `level` of the context, joined into closed polygons, and each polygon cut
-/// by the four sides of the rectangle in turn. A point inside the rectangle and the picture keeps
-/// its winding number, so either fill rule fills the same area there as it does in the whole
-/// path.
-pub(crate) fn cut_to_rect(path: &BezPath, rect: Rect, level: Level) -> BezPath {
+/// The part of a path inside `rect` that `fill` fills: the lines that the rasterizer's
+/// flattener makes of the path at the SIMD `level` of the context, joined into closed polygons,
+/// and each polygon cut by the four sides of the rectangle in turn. A point inside the rectangle
+/// and the picture keeps its winding number, so either fill rule fills the same area there as it
+/// does in the whole path.
+///
+/// Where a pixel that a side of the rectangle crosses holds a part inside the rectangle that the
+/// path winds twice or more, or parts that it winds both ways, the polygons are cut by the
+/// rectangle of the whole pixels inside the rectangle instead, and the pixels along the sides
+/// get the pieces of the area that `fill` fills there ([`Band::sweep`]), so that the rasterizer
+/// gives each of them the coverage of that area.
+pub(crate) fn cut_to_rect(path: &BezPath, rect: Rect, level: Level, fill: Fill) -> BezPath {
+    let polygons = polygons(path, level);
+    let (bands, whole) = edge_bands(rect);
+    let sweeps = bands.map(|band| band.sweep(&polygons, fill));
+    let mut cut = BezPath::new();
+    if !sweeps.iter().any(|sweep| sweep.mixed) {
+        for polygon in &polygons {
+            add_closed(&cut_polygon(polygon, rect), &mut cut);
+        }
+        return cut;
+    }
+    if whole.area() > 0.0 {
+        for polygon in &polygons {
+            add_closed(&cut_polygon(polygon, whole), &mut cut);
+        }
+    }
+    for piece in sweeps.iter().flat_map(|sweep| &sweep.pieces) {
+        add_closed(piece, &mut cut);
+    }
+    cut
+}
+
+/// The closed polygons of the lines that the rasterizer's flattener makes of `path`.
+fn polygons(path: &BezPath, level: Level) -> Vec<Vec<Point>> {
     let mut lines = Vec::new();
     // Each curve that the flattener would leave out goes in as the line between its ends, so
     // that every subpath stays closed; the scan of the cut path culls as the scan of the whole
@@ -76,21 +113,20 @@ pub(crate) fn cut_to_rect(path: &BezPath, rect: Rect, level: Level) -> BezPath {
         &mut FlattenCtx::default(),
         FLATTENED,
     );
-    let mut cut = BezPath::new();
-    let mut polygon: Vec<Point> = Vec::new();
+    let mut polygons: Vec<Vec<Point>> = Vec::new();
     let mut end = None;
     for line in &lines {
         // The flattener writes the lines of a subpath one after the other, each starting where
         // the one before it ends.
         if end != Some(line.p0) {
-            add_polygon(&mut polygon, rect, &mut cut);
-            polygon.push(pixel_point(line.p0));
+            polygons.push(vec![pixel_point(line.p0)]);
         }
-        polygon.push(pixel_point(line.p1));
+        if let Some(polygon) = polygons.last_mut() {
+            polygon.push(pixel_point(line.p1));
+        }
         end = Some(line.p1);
     }
-    add_polygon(&mut polygon, rect, &mut cut);
-    cut
+    polygons
 }
 
 /// The elements of `path`, with each curve that the flattener leaves out given as a line from
@@ -137,10 +173,10 @@ fn pixel_point(p: flatten::Point) -> Point {
     Point::new(f64::from(p.x), f64::from(p.y))
 }
 
-/// Cuts `polygon` by `rect`, adds what is left to `cut` as a closed subpath, and empties
-/// `polygon`. A polygon with fewer than three points left adds nothing.
-fn add_polygon(polygon: &mut Vec<Point>, rect: Rect, cut: &mut BezPath) {
-    let mut points = std::mem::take(polygon);
+/// The part of `polygon` inside `rect`: the polygon cut by the four sides of the rectangle in
+/// turn.
+fn cut_polygon(polygon: &[Point], rect: Rect) -> Vec<Point> {
+    let mut points = polygon.to_vec();
     // The signed distance inside each side: from the left, the right, the top and the bottom.
     let sides = [
         (true, rect.x0, 1.0),
@@ -154,7 +190,12 @@ fn add_polygon(polygon: &mut Vec<Point>, rect: Rect, cut: &mut BezPath) {
             sign * (coordinate - limit)
         });
     }
-    if let [first, second, third, rest @ ..] = points.as_slice() {
+    points
+}
+
+/// Adds `points` to `cut` as a closed subpath. Fewer than three points add nothing.
+fn add_closed(points: &[Point], cut: &mut BezPath) {
+    if let [first, second, third, rest @ ..] = points {
         cut.move_to(*first);
         for p in [second, third].into_iter().chain(rest) {
             cut.line_to(*p);
@@ -188,12 +229,353 @@ fn cut_by(points: &[Point], inside: impl Fn(Point) -> f64) -> Vec<Point> {
     kept
 }
 
+/// The pixels that the sides of `rect` cross, as four bands of the rectangle, and the rectangle
+/// of the whole pixels inside them: a band along the top and one along the bottom, each the
+/// rectangle's width and the part of one row of pixels inside it, and a band along each side
+/// between them, the part of one column of pixels inside it. The bands and the rectangle of
+/// whole pixels make the rectangle up; a side that lies between two rows or columns of pixels
+/// has a band of no area.
+fn edge_bands(rect: Rect) -> ([Band; 4], Rect) {
+    let (left, right) = whole_pixels(rect.x0, rect.x1);
+    let (top, bottom) = whole_pixels(rect.y0, rect.y1);
+    let bands = [
+        Band {
+            along: (rect.x0, rect.x1),
+            across: (rect.y0, top),
+            upright: false,
+        },
+        Band {
+            along: (rect.x0, rect.x1),
+            across: (bottom, rect.y1),
+            upright: false,
+        },
+        Band {
+            along: (top, bottom),
+            across: (rect.x0, left),
+            upright: true,
+        },
+        Band {
+            along: (top, bottom),
+            across: (right, rect.x1),
+            upright: true,
+        },
+    ];
+    (bands, Rect::new(left, top, right, bottom))
+}
+
+/// The part of the span from `start` to `end` that whole pixels cover: from the first whole
+/// pixel's start to the last one's end, or an empty part at `end` when no pixel lies wholly
+/// inside the span.
+fn whole_pixels(start: f64, end: f64) -> (f64, f64) {
+    let first = start.ceil().min(end);
+    (first, end.floor().max(first))
+}
+
+/// A part of the rectangle along one of its sides, inside one row or column of pixels. Its
+/// frame gives each point as how far it lies along the band (`x`) and across it (`y`).
+#[derive(Clone, Copy, Debug)]
+struct Band {
+    /// Where the band starts and ends along its length, in pixels.
+    along: (f64, f64),
+    /// Where it starts and ends across, in pixels, within one row or column of pixels.
+    across: (f64, f64),
+    /// Whether the band runs down the picture, along a side of the rectangle, so that its
+    /// length lies along the picture's y and its width along x.
+    upright: bool,
+}
+
+/// What [`Band::sweep`] finds in a band.
+#[derive(Debug, Default)]
+struct Sweep {
+    /// Whether one pixel of the band holds a part that the path winds twice or more, or parts
+    /// that it winds both ways.
+    mixed: bool,
+    /// The pieces of the band that the fill rule fills, each a polygon of the picture wound
+    /// once, the same way as the others.
+    pieces: Vec<Vec<Point>>,
+}
+
+/// A line of the path in a band's frame, from its end nearer the band's start across to the
+/// other.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    start: Point,
+    end: Point,
+    /// What the winding number gains past the line, along the band: 1 when the path runs from
+    /// `start` to `end`, and -1 when it runs back.
+    turn: i32,
+}
+
+impl Span {
+    /// The line from `from` to `to`, in a band's frame, or `None` when it runs along the band.
+    fn of(from: Point, to: Point) -> Option<Self> {
+        if from.y < to.y {
+            Some(Self {
+                start: from,
+                end: to,
+                turn: 1,
+            })
+        } else if to.y < from.y {
+            Some(Self {
+                start: to,
+                end: from,
+                turn: -1,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Where the line lies along the band at `across`.
+    fn along_at(self, across: f64) -> f64 {
+        let share = (across - self.start.y) / (self.end.y - self.start.y);
+        self.start.x + (self.end.x - self.start.x) * share
+    }
+
+    /// Where across the band, between `low` and `high`, this line and `other` cross, or `None`
+    /// when they do not cross there.
+    fn crossing(self, other: Self, (low, high): (f64, f64)) -> Option<f64> {
+        let from = self.start.y.max(other.start.y).max(low);
+        let to = self.end.y.min(other.end.y).min(high);
+        if to <= from {
+            return None;
+        }
+        let gap = |across: f64| self.along_at(across) - other.along_at(across);
+        let (before, after) = (gap(from), gap(to));
+        ((before < 0.0 && after > 0.0) || (before > 0.0 && after < 0.0))
+            .then(|| from + (to - from) * (before / (before - after)))
+    }
+}
+
+/// A line of the path across one slab of a band: where it lies along the band at the slab's two
+/// sides and at its middle.
+#[derive(Clone, Copy, Debug)]
+struct SlabLine {
+    low: f64,
+    high: f64,
+    middle: f64,
+    turn: i32,
+}
+
+/// The pixels along a band in which the path winds one way, and those in which it winds the
+/// other, each as the start and the end of a run of whole pixels.
+#[derive(Debug, Default)]
+struct WindingPixels {
+    positive: Vec<(f64, f64)>,
+    negative: Vec<(f64, f64)>,
+}
+
+impl WindingPixels {
+    /// Whether one pixel holds parts of both.
+    fn meet(self) -> bool {
+        let (positive, negative) = (joined(self.positive), joined(self.negative));
+        let (mut one, mut other) = (positive.iter().peekable(), negative.iter().peekable());
+        while let (Some(&&a), Some(&&b)) = (one.peek(), other.peek()) {
+            if a.0 < b.1 && b.0 < a.1 {
+                return true;
+            }
+            if a.1 <= b.1 {
+                one.next();
+            } else {
+                other.next();
+            }
+        }
+        false
+    }
+}
+
+/// The runs `runs` in order, each run that meets the one before it joined to it.
+fn joined(mut runs: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut joined: Vec<(f64, f64)> = Vec::with_capacity(runs.len());
+    for run in runs {
+        match joined.last_mut() {
+            Some(last) if run.0 <= last.1 => last.1 = last.1.max(run.1),
+            _ => joined.push(run),
+        }
+    }
+    joined
+}
+
+impl Band {
+    /// A point of the picture in the band's frame, or a point of the frame in the picture.
+    fn turned(self, p: Point) -> Point {
+        if self.upright {
+            Point::new(p.y, p.x)
+        } else {
+            p
+        }
+    }
+
+    /// The winding of the polygons in the band, and the pieces of it that `fill` fills. The
+    /// band is cut across at each end of a line of the polygons and at each crossing of two of
+    /// them inside it, into slabs in which no two lines cross; in each slab, the lines are
+    /// taken along the band in order, the winding number of each part between two of them is
+    /// counted from the start, and each run of parts that the rule fills becomes one piece.
+    fn sweep(self, polygons: &[Vec<Point>], fill: Fill) -> Sweep {
+        let mut sweep = Sweep::default();
+        if !(self.along.0 < self.along.1 && self.across.0 < self.across.1) {
+            return sweep;
+        }
+        let spans = self.spans(polygons);
+        let mut winding = WindingPixels::default();
+        for slab in self.cuts(&spans).windows(2) {
+            if let &[low, high] = slab {
+                self.slab(&spans, (low, high), fill, &mut sweep, &mut winding);
+            }
+        }
+        sweep.mixed |= winding.meet();
+        sweep
+    }
+
+    /// The lines of the polygons, in the band's frame, that reach into the band.
+    fn spans(self, polygons: &[Vec<Point>]) -> Vec<Span> {
+        let (low, high) = self.across;
+        polygons
+            .iter()
+            .flat_map(|polygon| polygon.iter().zip(polygon.iter().cycle().skip(1)))
+            .filter_map(|(&from, &to)| Span::of(self.turned(from), self.turned(to)))
+            .filter(|span| span.end.y > low && span.start.y < high)
+            .collect()
+    }
+
+    /// Where the band is cut across, in order: its two sides, each end of a line inside it,
+    /// and each crossing of two lines inside it.
+    fn cuts(self, spans: &[Span]) -> Vec<f64> {
+        let (low, high) = self.across;
+        let inside = |across: f64| low < across && across < high;
+        let mut cuts = vec![low, high];
+        cuts.extend(
+            spans
+                .iter()
+                .flat_map(|span| [span.start.y, span.end.y])
+                .filter(|&across| inside(across)),
+        );
+        // Two lines can cross only where their places along the band overlap.
+        let mut reach: Vec<(f64, f64, Span)> = spans
+            .iter()
+            .map(|&span| {
+                let from = span.along_at(span.start.y.max(low));
+                let to = span.along_at(span.end.y.min(high));
+                (from.min(to), from.max(to), span)
+            })
+            .collect();
+        reach.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (index, &(_, last, span)) in reach.iter().enumerate() {
+            for &(first, _, other) in reach.iter().skip(index + 1) {
+                if first > last {
+                    break;
+                }
+                cuts.extend(
+                    span.crossing(other, self.across)
+                        .filter(|&across| inside(across)),
+                );
+            }
+        }
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup();
+        cuts
+    }
+
+    /// Sweeps the slab of the band from `low` to `high` across it: adds the pieces that `fill`
+    /// fills to `sweep`, and notes the winding of each part.
+    fn slab(
+        self,
+        spans: &[Span],
+        (low, high): (f64, f64),
+        fill: Fill,
+        sweep: &mut Sweep,
+        winding: &mut WindingPixels,
+    ) {
+        let middle = f64::midpoint(low, high);
+        let mut lines: Vec<SlabLine> = spans
+            .iter()
+            .filter(|span| span.start.y < high && span.end.y > low)
+            .map(|span| SlabLine {
+                low: span.along_at(low),
+                high: span.along_at(high),
+                middle: span.along_at(middle),
+                turn: span.turn,
+            })
+            .collect();
+        lines.sort_by(|a, b| a.middle.total_cmp(&b.middle));
+        let mut number = 0;
+        let mut filled_from = None;
+        for (index, &line) in lines.iter().enumerate() {
+            number += line.turn;
+            let fills = match fill {
+                Fill::NonZero => number != 0,
+                Fill::EvenOdd => number % 2 != 0,
+            };
+            match filled_from {
+                None if fills => filled_from = Some(line),
+                Some(first) if !fills => {
+                    sweep.pieces.push(self.piece(first, line, (low, high)));
+                    filled_from = None;
+                }
+                _ => {}
+            }
+            if let Some(&next) = lines.get(index + 1) {
+                self.note(line, next, number, sweep, winding);
+            }
+        }
+    }
+
+    /// Notes that the part of a slab between the lines `left` and `right` has the winding
+    /// number `number`: a part with area inside the band that the path winds twice or more
+    /// makes the band mixed, and one that it winds once adds its pixels to `winding`.
+    fn note(
+        self,
+        left: SlabLine,
+        right: SlabLine,
+        number: i32,
+        sweep: &mut Sweep,
+        winding: &mut WindingPixels,
+    ) {
+        let width = (right.low - left.low) + (right.high - left.high);
+        let from = left.low.min(left.high).max(self.along.0);
+        let to = right.low.max(right.high).min(self.along.1);
+        if number == 0 || width <= 0.0 || to <= from {
+            return;
+        }
+        let pixels = (from.floor(), to.ceil());
+        match number {
+            1 => winding.positive.push(pixels),
+            -1 => winding.negative.push(pixels),
+            _ => sweep.mixed = true,
+        }
+    }
+
+    /// The part of a slab from `low` to `high` across the band between the lines `left` and
+    /// `right`, inside the band, as a polygon of the picture.
+    fn piece(self, left: SlabLine, right: SlabLine, (low, high): (f64, f64)) -> Vec<Point> {
+        let corners = [
+            Point::new(left.low, low),
+            Point::new(right.low, low),
+            Point::new(right.high, high),
+            Point::new(left.high, high),
+        ];
+        let after_start = cut_by(&corners, |p| p.x - self.along.0);
+        let inside = cut_by(&after_start, |p| self.along.1 - p.x);
+        let mut piece: Vec<Point> = inside.into_iter().map(|p| self.turned(p)).collect();
+        // Turning the frame turns the polygon the other way round; this turns it back, so that
+        // every piece winds the same way.
+        if self.upright {
+            piece.reverse();
+        }
+        piece
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use vello_cpu::Level;
-    use vello_cpu::kurbo::{self, BezPath, Join, Point, Rect, Shape as _, Stroke, StrokeOpts};
+    use vello_cpu::kurbo::{
+        self, BezPath, Join, PathEl, Point, Rect, Shape as _, Stroke, StrokeOpts,
+    };
 
     use super::{axis_rect, cut_to_rect};
+    use vello_cpu::peniko::Fill;
 
     fn polygon(points: &[(f64, f64)]) -> BezPath {
         let mut path = BezPath::new();
@@ -231,15 +613,89 @@ mod tests {
     #[test]
     fn keeps_the_area_of_the_path_inside_the_rectangle() {
         let triangle = polygon(&[(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)]);
-        let cut = cut_to_rect(&triangle, Rect::new(0.0, 0.0, 5.0, 10.0), Level::baseline());
+        let cut = cut_to_rect(
+            &triangle,
+            Rect::new(0.0, 0.0, 5.0, 10.0),
+            Level::baseline(),
+            Fill::NonZero,
+        );
         // Of the triangle's 50, the part left of x = 5 holds 50 - 12.5.
         assert!((cut.area().abs() - 37.5).abs() < 1e-9, "{}", cut.area());
         let away = cut_to_rect(
             &triangle,
             Rect::new(20.0, 20.0, 30.0, 30.0),
             Level::baseline(),
+            Fill::NonZero,
         );
         assert_eq!(away.elements(), []);
+    }
+
+    /// Two squares drawn the same way round, the inner one from (2, 2) to (8, 8) inside the
+    /// outer one from (0, 0) to (10, 10).
+    fn nested_squares() -> BezPath {
+        let mut path = polygon(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        path.extend(
+            polygon(&[(2.0, 2.0), (8.0, 2.0), (8.0, 8.0), (2.0, 8.0)])
+                .elements()
+                .iter()
+                .copied(),
+        );
+        path
+    }
+
+    #[test]
+    fn fills_the_pixels_on_the_rectangles_sides_with_the_area_that_the_rule_fills() {
+        // The rectangle's sides cross the pixels at 2.5 and at 8.5 across and down. Its edge
+        // pixels along the top and the left hold parts that the squares wind twice, beside the
+        // parts outside the rectangle that they do not wind: there the cut winds once wherever
+        // the rule fills, and nowhere else. Inside the whole pixels, from 3 to 8, it keeps the
+        // squares' winding.
+        let rect = Rect::new(2.5, 2.5, 8.5, 8.5);
+        for (fill, twice) in [(Fill::EvenOdd, 0), (Fill::NonZero, 1)] {
+            let cut = cut_to_rect(&nested_squares(), rect, Level::baseline(), fill);
+            let windings = [
+                ((5.0, 2.75), twice),
+                ((2.75, 5.0), twice),
+                ((2.75, 2.75), twice),
+                ((7.9, 2.75), twice),
+                ((8.25, 2.75), 1),
+                ((8.25, 5.0), 1),
+                ((5.0, 8.4), 1),
+                ((8.25, 8.25), 1),
+                ((5.0, 5.0), 2),
+                ((5.0, 2.4), 0),
+                ((8.6, 5.0), 0),
+            ];
+            for ((x, y), expected) in windings {
+                let winding = cut.winding(Point::new(x, y)).abs();
+                assert_eq!(winding, expected, "{fill:?} at ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn cuts_each_outline_on_its_own_where_no_edge_pixel_holds_two_windings() {
+        // A square with a square hole drawn the other way round: inside the rectangle, the path
+        // winds once or not at all, so the cut gives one polygon for each outline.
+        let mut path = polygon(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        path.extend(
+            polygon(&[(2.0, 2.0), (2.0, 8.0), (8.0, 8.0), (8.0, 2.0)])
+                .elements()
+                .iter()
+                .copied(),
+        );
+        let rect = Rect::new(2.5, 2.5, 8.5, 8.5);
+        for fill in [Fill::EvenOdd, Fill::NonZero] {
+            let cut = cut_to_rect(&path, rect, Level::baseline(), fill);
+            let outlines = cut
+                .elements()
+                .iter()
+                .filter(|element| matches!(element, PathEl::MoveTo(_)))
+                .count();
+            assert_eq!(outlines, 2, "{fill:?}");
+            assert_eq!(cut.winding(Point::new(8.25, 5.0)).abs(), 1, "{fill:?}");
+            assert_eq!(cut.winding(Point::new(5.0, 2.75)), 0, "{fill:?}");
+        }
     }
 
     #[test]
@@ -254,7 +710,12 @@ mod tests {
                 .iter()
                 .copied(),
         );
-        let cut = cut_to_rect(&path, Rect::new(5.0, 0.0, 10.0, 10.0), Level::baseline());
+        let cut = cut_to_rect(
+            &path,
+            Rect::new(5.0, 0.0, 10.0, 10.0),
+            Level::baseline(),
+            Fill::NonZero,
+        );
         assert_eq!(cut.winding(Point::new(6.0, 5.0)).abs(), 2);
         assert_eq!(cut.winding(Point::new(9.0, 5.0)).abs(), 1);
         assert_eq!(cut.winding(Point::new(4.0, 5.0)), 0);
@@ -274,7 +735,12 @@ mod tests {
         frame.close_path();
         let line = Stroke::new(12.0).with_join(Join::Round);
         let ring = kurbo::stroke(frame, &line, &StrokeOpts::default(), 0.01);
-        let cut = cut_to_rect(&ring, Rect::new(0.0, 10.0, 400.0, 400.0), Level::baseline());
+        let cut = cut_to_rect(
+            &ring,
+            Rect::new(0.0, 10.0, 400.0, 400.0),
+            Level::baseline(),
+            Fill::NonZero,
+        );
         for (x, y) in [(30.0, 20.0), (100.0, 50.0), (60.0, 250.0), (190.0, 290.0)] {
             assert_eq!(
                 cut.winding(Point::new(x, y)),

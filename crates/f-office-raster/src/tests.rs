@@ -460,6 +460,83 @@ fn gives_a_pixel_at_a_rectangle_clips_edge_the_coverage_of_the_overlap() {
 }
 
 #[test]
+fn gives_a_pixel_at_a_rectangle_clips_edge_the_coverage_of_the_overlap_of_nested_outlines() {
+    // Two squares drawn the same way round, the smaller inside the larger, both reaching past a
+    // clip's top at 2.5 pt and its left side at 20.5 pt, at 72 dpi: the clip keeps half of
+    // each pixel of row 2 and of column 20. The even-odd path fills the ring between the squares
+    // and leaves the inner square open; the nonzero path fills the outer square once. So a pixel
+    // of row 2 or column 20 over the inner square gets nothing from the even-odd path and half
+    // from the nonzero path, and a pixel there over the ring half from both.
+    let fonts = FontDb::new();
+    let half = |halves: i32| Length::from_units(i64::from(halves) * Length::UNITS_PER_POINT / 2);
+    let nested = || [square(0, 0, 10, true), square(3, 1, 4, true)].concat();
+    let below = |rule| path(nested(), RED, rule);
+    let beside = |rule| {
+        let turned = |p: Point| Point {
+            x: p.y + pt(18),
+            y: p.x + pt(20),
+        };
+        let commands = nested().into_iter().map(|command| match command {
+            PathCommand::MoveTo(p) => PathCommand::MoveTo(turned(p)),
+            PathCommand::LineTo(p) => PathCommand::LineTo(turned(p)),
+            other => other,
+        });
+        path(commands.collect(), RED, rule)
+    };
+    let clipped = |item| {
+        Item::Group(f_office_paint::Group {
+            items: vec![item],
+            clip: Some(f_office_paint::GroupClip::rect(
+                pt(0),
+                half(5),
+                pt(40),
+                pt(40),
+            )),
+            places: f_office_paint::GroupPlaces::Own,
+            opacity: f_office_paint::Opacity::FULL,
+        })
+    };
+    let left_cut = |item| {
+        Item::Group(f_office_paint::Group {
+            items: vec![item],
+            clip: Some(f_office_paint::GroupClip::rect(
+                half(41),
+                pt(0),
+                pt(20),
+                pt(40),
+            )),
+            places: f_office_paint::GroupPlaces::Own,
+            opacity: f_office_paint::Opacity::FULL,
+        })
+    };
+    let half_red = |[red, green, blue, alpha]: [u8; 4]| {
+        red == 255 && (126..=129).contains(&green) && green == blue && alpha == 255
+    };
+    for (rule, inner) in [(FillRule::EvenOdd, false), (FillRule::NonZero, true)] {
+        let items = vec![clipped(below(rule)), left_cut(beside(rule))];
+        let pixmap = render_page(&page(40, 40, items), &fonts, 72).unwrap();
+        for (ring, over_inner, whole) in [((1, 2), (5, 2), (5, 3)), ((20, 21), (20, 25), (21, 25))]
+        {
+            assert!(
+                half_red(pixel(&pixmap, ring.0, ring.1)),
+                "{rule:?} ring {ring:?}"
+            );
+            let over = pixel(&pixmap, over_inner.0, over_inner.1);
+            assert!(
+                if inner { half_red(over) } else { over == WHITE },
+                "{rule:?} over the inner square {over_inner:?}: {over:?}"
+            );
+            let full = pixel(&pixmap, whole.0, whole.1);
+            assert_eq!(
+                full,
+                if inner { [255, 0, 0, 255] } else { WHITE },
+                "{rule:?} {whole:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn keeps_each_pixel_away_from_a_rectangle_clips_edge_as_the_whole_path_draws_it() {
     // A circle of curves, cut at y = 25.5 by a rectangle clip: below row 25 every pixel is the
     // pixel of the circle without the clip, because the cut keeps the rasterizer's own lines.

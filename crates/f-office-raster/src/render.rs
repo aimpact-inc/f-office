@@ -685,7 +685,12 @@ impl<'a> Painter<'a> {
         let path = page_path(&item.commands, self.origin, |length| self.pixels(length));
         let path = match self.rect_clip() {
             Some(rect) if !holds(rect, path.bounding_box(), self.pixels(CLIP_ROOM)) => {
-                rect_clip::cut_to_rect(&path, rect, self.context.render_settings().level)
+                rect_clip::cut_to_rect(
+                    &path,
+                    rect,
+                    self.context.render_settings().level,
+                    fill_rule(item.fill_rule),
+                )
             }
             _ => path,
         };
@@ -707,7 +712,12 @@ impl<'a> Painter<'a> {
         let path = page_path(&item.commands, self.origin, |length| self.pixels(length));
         let path = match self.rect_clip() {
             Some(rect) if !holds(rect, path.bounding_box(), self.pixels(CLIP_ROOM)) => {
-                rect_clip::cut_to_rect(&path, rect, self.context.render_settings().level)
+                rect_clip::cut_to_rect(
+                    &path,
+                    rect,
+                    self.context.render_settings().level,
+                    fill_rule(item.fill_rule),
+                )
             }
             _ => path,
         };
@@ -776,7 +786,12 @@ impl<'a> Painter<'a> {
         let path = page_path(&item.commands, self.origin, |length| self.pixels(length));
         let path = match self.rect_clip() {
             Some(rect) if !holds(rect, path.bounding_box(), self.pixels(CLIP_ROOM)) => {
-                rect_clip::cut_to_rect(&path, rect, self.context.render_settings().level)
+                rect_clip::cut_to_rect(
+                    &path,
+                    rect,
+                    self.context.render_settings().level,
+                    fill_rule(item.fill_rule),
+                )
             }
             _ => path,
         };
@@ -870,7 +885,12 @@ impl<'a> Painter<'a> {
                     held = false;
                     if !rect.intersect(bounds).is_zero_area() {
                         context.set_transform(Affine::IDENTITY);
-                        context.fill_path(&rect_clip::cut_to_rect(&path, rect, level));
+                        context.fill_path(&rect_clip::cut_to_rect(
+                            &path,
+                            rect,
+                            level,
+                            Fill::NonZero,
+                        ));
                     }
                 },
             )?;
