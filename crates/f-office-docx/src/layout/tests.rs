@@ -3939,6 +3939,114 @@ fn cuts_a_picture_in_a_frame_by_a_clip_of_the_page_where_word_cuts_it() {
     assert_eq!(shown("Unknown"), Some((false, picture, None)));
 }
 
+/// A chart part of clustered columns of two series, the first filled 4472C4, whose area has a
+/// white fill and a line of 6 pt in 1F4E79.
+fn lined_chart_part() -> String {
+    use crate::ns::{A, C};
+    let line = r#"<c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr>"#;
+    let text = r#"<c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="900"/></a:pPr></a:p></c:txPr>"#;
+    let series = |fill: &str, (first, second): (&str, &str)| {
+        format!(
+            r#"<c:ser><c:spPr><a:solidFill><a:srgbClr val="{fill}"/></a:solidFill></c:spPr><c:val><c:numRef><c:numCache><c:ptCount val="2"/><c:pt idx="0"><c:v>{first}</c:v></c:pt><c:pt idx="1"><c:v>{second}</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser>"#
+        )
+    };
+    format!(
+        r#"<c:chartSpace xmlns:c="{C}" xmlns:a="{A}"><c:chart><c:title><c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1400"/></a:pPr></a:p></c:txPr></c:title><c:autoTitleDeleted val="0"/><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{}{}<c:gapWidth val="219"/><c:overlap val="-27"/></c:barChart><c:catAx><c:delete val="0"/>{line}{text}</c:catAx><c:valAx><c:delete val="0"/><c:majorGridlines>{line}</c:majorGridlines>{text}</c:valAx></c:plotArea><c:legend><c:legendPos val="b"/>{text}</c:legend></c:chart><c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="76200"><a:solidFill><a:srgbClr val="1F4E79"/></a:solidFill></a:ln></c:spPr></c:chartSpace>"#,
+        series("4472C4", ("4.3", "2.5")),
+        series("ED7D31", ("2.4", "4.4")),
+    )
+}
+
+/// The colors of the paths and rectangles of `items` in the order of painting, those of a
+/// group's items in the group's place.
+fn painted_colors(items: &[f_office_paint::Item]) -> Vec<f_office_paint::Rgb> {
+    use f_office_paint::Item;
+    items
+        .iter()
+        .flat_map(|item| match item {
+            Item::Path(path) => vec![path.color],
+            Item::Rect(rect) => vec![rect.color],
+            Item::Group(group) => painted_colors(&group.items),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// The top of the clip of `group`, or `None` for a group without a clip.
+fn clip_top(group: &f_office_paint::Group) -> Option<Length> {
+    group
+        .clip
+        .as_ref()?
+        .commands
+        .iter()
+        .flat_map(f_office_paint::PathCommand::points)
+        .map(|point| point.y)
+        .min()
+}
+
+#[test]
+fn cuts_an_inline_chart_to_its_line_and_paints_its_area_line_last_where_word_does() {
+    use crate::ns::{A, C, WP};
+    use f_office_paint::{GroupPlaces, Item, Rgb};
+    // An inline chart of 216 by 144 pt in a paragraph of lines exactly 18 pt high, at the top
+    // of the body, 72 pt down the page, reaches above the page. Where Word cuts an inline chart
+    // to its line's box and paints its area's line last, the chart's items lie in one group of
+    // the page's items under a clip from the line's top, the area's line last. Where it does
+    // not, the chart's items lie on the page, whole, the area's line before the columns.
+    let body = format!(
+        r#"<w:p><w:pPr><w:spacing w:line="360" w:lineRule="exact"/></w:pPr><w:r><w:drawing xmlns:wp="{WP}" xmlns:a="{A}" xmlns:c="{C}"><wp:inline><wp:extent cx="2743200" cy="1828800"/><a:graphic><a:graphicData><c:chart r:id="c1"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+    );
+    let bytes = crate::testing::docx(&body)
+        .relationship(crate::testing::DOCUMENT, "c1", "chart", "charts/chart1.xml")
+        .part("word/charts/chart1.xml", lined_chart_part())
+        .zip()
+        .unwrap();
+    let package = f_office_opc::Package::open(&bytes, &f_office_opc::Limits::default()).unwrap();
+    let items = |line: &str, clip: &str| {
+        let options = crate::Options {
+            overrides: crate::profile::Overrides::default()
+                .with_quirk("ChartAreaLine", line)
+                .with_quirk("InlineChartClip", clip),
+            ..crate::Options::default()
+        };
+        let list = crate::layout(
+            &package,
+            (&super::testing::Fake, &crate::ArtPictures::new()),
+            &options,
+        )
+        .unwrap()
+        .value;
+        list.pages()[0].items().to_vec()
+    };
+    let page_group = |items: &[Item]| {
+        items.iter().find_map(|item| match item {
+            Item::Group(group) if group.places == GroupPlaces::Page => Some(group.clone()),
+            _ => None,
+        })
+    };
+    let area_line = Rgb {
+        r: 0x1F,
+        g: 0x4E,
+        b: 0x79,
+    };
+    let column = Rgb {
+        r: 0x44,
+        g: 0x72,
+        b: 0xC4,
+    };
+    let cut = page_group(&items("Last", "LineBox")).expect("the chart in a group of the page");
+    assert_eq!(clip_top(&cut), Length::from_points(72), "{:?}", cut.clip);
+    let colors = painted_colors(&cut.items);
+    assert!(colors.contains(&column), "{colors:?}");
+    assert_eq!(colors.last(), Some(&area_line));
+    let whole = items("WithFill", "Whole");
+    assert_eq!(page_group(&whole), None);
+    let colors = painted_colors(&whole);
+    let first = |color: Rgb| colors.iter().position(|painted| *painted == color);
+    assert!(first(area_line) < first(column), "{colors:?}");
+    assert!(first(column).is_some(), "{colors:?}");
+}
+
 #[test]
 fn clips_an_inline_picture_at_the_neighboring_column_gutter_midpoint() {
     use f_office_paint::{GroupPlaces, Item};

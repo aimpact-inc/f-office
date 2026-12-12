@@ -1337,21 +1337,35 @@ impl Layout<'_> {
         self.draw_placed((drawing, size), (x, y), false)
     }
 
-    /// [`Self::draw_sized`] with the line of a chart's area apart, where the target paints it
-    /// after the rest of the chart ([`decisions::chart_area_line_last`]): the drawing's items,
-    /// and then that line. A chart in a drawing group keeps its line among its items.
-    pub(super) fn draw_sized_parts(
-        &mut self,
+    /// The box that the items of `drawing`, of `size` with its top left corner at `x` and `y`,
+    /// lie in when it is a chart that F-Office draws, outside a drawing group: its frame, grown
+    /// on each side by the width of its area's line or by its effect extent, the larger. `None`
+    /// for another drawing.
+    pub(super) fn chart_drawn_bounds(
+        &self,
         (drawing, size): (&Floating, Size),
         x: Length,
         y: Length,
-    ) -> (Vec<Item>, Option<AreaLine>) {
-        match drawing.chart.as_ref().and_then(|c| c.columns.as_deref()) {
-            Some(chart) if drawing.parts.is_empty() => {
-                self.chart_items((drawing, size), chart, (x, y))
-            }
-            _ => (self.draw_sized((drawing, size), x, y), None),
-        }
+    ) -> Option<Edges<Length>> {
+        drawing
+            .chart
+            .as_ref()
+            .and_then(|chart| chart.columns.as_deref())
+            .filter(|_| drawing.parts.is_empty())?;
+        let frame = Edges::placed(x, y, size.width, size.height)?;
+        let theme = &self.shaper.theme().shapes;
+        let line = drawing
+            .look
+            .as_ref()
+            .and_then(|look| shape_paints(look, theme, &self.context.quirks).1)
+            .map_or(Length::ZERO, |(_, width)| width);
+        let effect = drawing.effect;
+        Some(Edges {
+            left: frame.left - line.max(effect.left),
+            top: frame.top - line.max(effect.top),
+            right: frame.right + line.max(effect.right),
+            bottom: frame.bottom + line.max(effect.bottom),
+        })
     }
 
     /// [`Self::draw_sized`] for a drawing that is a part of a drawing group when `in_group`.
@@ -1367,9 +1381,7 @@ impl Layout<'_> {
             items.extend(self.draw_placed((part, Size::of(part)), (x + left, y + top), true));
         }
         if let Some(chart) = drawing.chart.as_ref().and_then(|c| c.columns.as_deref()) {
-            let (chart_items, line) = self.chart_items((drawing, size), chart, (x, y));
-            items.extend(chart_items);
-            items.extend(line.into_iter().flat_map(|line| line.items));
+            items.extend(self.chart_items((drawing, size), chart, (x, y)));
             return items;
         }
         if let Some(path) = &drawing.text_path {
@@ -1394,14 +1406,14 @@ impl Layout<'_> {
 
     /// The items of the chart `chart` of `drawing` with its box of `size` at `x` and `y`: its
     /// area, then the chart in it. Where the target paints the area's line after the rest of
-    /// the chart ([`decisions::chart_area_line_last`]), the line comes apart; else it follows the
+    /// the chart ([`decisions::chart_area_line_last`]), the line comes last; else it follows the
     /// area's fill. The picture counts in half-EMUs.
     fn chart_items(
         &mut self,
         (drawing, size): (&Floating, Size),
         chart: &crate::chart::Columns,
         (x, y): (Length, Length),
-    ) -> (Vec<Item>, Option<AreaLine>) {
+    ) -> Vec<Item> {
         let parts = self.shape_parts(drawing, (x, y), size);
         let (mut items, line) = if decisions::chart_area_line_last(&self.context.quirks) {
             let mut line = parts.line;
@@ -1414,7 +1426,8 @@ impl Layout<'_> {
         // `show_floating` leaves out a box, and so do columns that their layout gives no place.
         let Some(frame) = Edges::placed(x, y, size.width, size.height) else {
             self.skip_out_of_range(crate::Drawing::Chart, drawing);
-            return (items, None);
+            items.extend(line);
+            return items;
         };
         match self.columns(chart, frame) {
             Some((columns, drawn)) => {
@@ -1425,28 +1438,8 @@ impl Layout<'_> {
             }
             None => self.skip(crate::Drawing::Chart, drawing, crate::Reason::NotPlaced),
         }
-        if line.is_empty() {
-            return (items, None);
-        }
-        let theme = &self.shaper.theme().shapes;
-        let width = drawing
-            .look
-            .as_ref()
-            .and_then(|look| shape_paints(look, theme, &self.context.quirks).1)
-            .map_or(Length::ZERO, |(_, width)| width);
-        let bounds = Edges {
-            left: frame.left - width,
-            top: frame.top - width,
-            right: frame.right + width,
-            bottom: frame.bottom + width,
-        };
-        (
-            items,
-            Some(AreaLine {
-                items: line,
-                bounds,
-            }),
-        )
+        items.extend(line);
+        items
     }
 
     /// The shape and the text of a text box with its box of `size`, whose top left corner is at
@@ -1990,27 +1983,8 @@ impl Layout<'_> {
         {
             *first = picture;
         }
-        let mut items = layered_solids(items, fill_items, (fill_paint, line_paint));
-        let under = if has_fill && inner_shadow.is_some() {
-            1
-        } else {
-            fill_items
-        };
-        let line = items.split_off(under.min(items.len()));
-        drawn.extend(items);
-        // An inner shadow lies over a shape's fill and under its line; without a fill, over
-        // its line.
-        let over = if has_fill {
-            drawn.extend(inner_shadow);
-            None
-        } else {
-            inner_shadow
-        };
-        ShapeParts {
-            under: drawn,
-            line,
-            over,
-        }
+        let items = layered_solids(items, fill_items, (fill_paint, line_paint));
+        ShapeParts::of(drawn, (items, fill_items), (has_fill, inner_shadow))
     }
 
     /// Draws a shape's own `a:glow` into `drawn`, or warns with [`DrawingMlFeature::Glow`].
@@ -2996,10 +2970,6 @@ fn shape_paint(
     if index < fill_items { fill } else { line }
 }
 
-/// A shape's `items`, whose first `fill_items` fill its area and the rest draw its line, each
-/// solid one (a path or a rectangle in its paint's color) laid over what is under it at the
-/// opacity of its paint ([`SolidPaint::layered_item`]). Gradients, patterns and pictures keep
-/// their own opacity.
 /// The items of a drawing's shape in the order of painting, in three parts: those under its
 /// line (its outer shadow, glow and reflection, its fill and an inner shadow over the fill), the
 /// line's own, and an inner shadow of a shape without a fill, which lies over the line.
@@ -3011,6 +2981,37 @@ struct ShapeParts {
 }
 
 impl ShapeParts {
+    /// The parts of a shape whose effects `under` lie under its `items`, the first
+    /// `fill_items` of which fill its area and the rest draw its line. An inner shadow lies over
+    /// the shape's fill and under its line where the shape `has_fill`; without a fill, over its
+    /// line.
+    fn of(
+        mut under: Vec<Item>,
+        (mut items, fill_items): (Vec<Item>, usize),
+        (has_fill, inner_shadow): (bool, Option<Item>),
+    ) -> Self {
+        let filled = if has_fill && inner_shadow.is_some() {
+            1
+        } else {
+            fill_items
+        };
+        let line = items.split_off(filled.min(items.len()));
+        under.extend(items);
+        if has_fill {
+            under.extend(inner_shadow);
+            return Self {
+                under,
+                line,
+                over: None,
+            };
+        }
+        Self {
+            under,
+            line,
+            over: inner_shadow,
+        }
+    }
+
     /// All the items, in the order of painting.
     fn into_items(self) -> Vec<Item> {
         let mut items = self.under;
@@ -3020,15 +3021,10 @@ impl ShapeParts {
     }
 }
 
-/// The line of a chart's area that the chart paints after the rest of the chart
-/// ([`decisions::chart_area_line_last`]): its items, an inner shadow over it, and a box that
-/// holds them, the chart's frame grown by the line's width on each side.
-#[derive(Debug)]
-pub(super) struct AreaLine {
-    pub(super) items: Vec<Item>,
-    pub(super) bounds: Edges<Length>,
-}
-
+/// A shape's `items`, whose first `fill_items` fill its area and the rest draw its line, each
+/// solid one (a path or a rectangle in its paint's color) laid over what is under it at the
+/// opacity of its paint ([`SolidPaint::layered_item`]). Gradients, patterns and pictures keep
+/// their own opacity.
 fn layered_solids(
     items: Vec<Item>,
     fill_items: usize,

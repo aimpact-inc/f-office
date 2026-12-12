@@ -1457,10 +1457,14 @@ value = "SwappedBox"
 [quirks.InlinePictureClip]
 value = "LineBox"
 
-# A chart paints the line of its area after the rest of the chart, and an inline chart's line
-# shows nothing above or below the box of its line, the box that cuts an inline picture.
+# A chart paints the line of its area after the rest of the chart.
 [quirks.ChartAreaLine]
-value = "LastInLineBox"
+value = "Last"
+
+# An inline chart, its area's line too, shows nothing above or below the box of its line, the
+# box that cuts an inline picture, outside a text box, a frame and a table cell.
+[quirks.InlineChartClip]
+value = "LineBox"
 
 # A chart of lines or of scatter points paints the line of its axis across the bottom before
 # its series' lines and markers, so that a line at the axis' lowest value covers it.

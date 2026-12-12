@@ -41,6 +41,7 @@ use super::output::BodyArea;
 use crate::quirks::CellBoxLines;
 use crate::quirks::ChartAreaLine;
 use crate::quirks::DepthShades;
+use crate::quirks::InlineChartClip;
 use crate::quirks::InlinePictureClip;
 use crate::quirks::MarkShrinkBefore15;
 use crate::quirks::OverfullLineSide;
@@ -2051,14 +2052,24 @@ pub(in crate::layout) fn inline_picture_cut<T>(
     }
 }
 
-/// Whether a chart paints the line of its area after the rest of the chart, and cuts an inline
-/// chart's line to the box of its line (`ChartAreaLine::LastInLineBox`); else the line follows
-/// the area's fill and shows whole.
+/// Whether a chart paints the line of its area after the rest of the chart
+/// (`ChartAreaLine::Last`); else the line follows the area's fill.
 pub(in crate::layout) fn chart_area_line_last(quirks: &Quirks) -> bool {
     match quirks.chart_area_line {
         ChartAreaLine::WithFill => false,
-        // quirk: ChartAreaLine::LastInLineBox (src/quirks.rs)
-        ChartAreaLine::LastInLineBox => true,
+        // quirk: ChartAreaLine::Last (src/quirks.rs)
+        ChartAreaLine::Last => true,
+    }
+}
+
+/// Whether an inline chart outside a text box, a frame and a table cell shows nothing above or
+/// below the box of its line, the box that cuts an inline picture
+/// (`InlineChartClip::LineBox`); else it shows whole.
+pub(in crate::layout) fn inline_chart_cut(quirks: &Quirks) -> bool {
+    match quirks.inline_chart_clip {
+        InlineChartClip::Whole => false,
+        // quirk: InlineChartClip::LineBox (src/quirks.rs)
+        InlineChartClip::LineBox => true,
     }
 }
 

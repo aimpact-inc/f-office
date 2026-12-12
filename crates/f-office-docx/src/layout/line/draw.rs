@@ -15,7 +15,7 @@ use super::shadow_path::{self, DevicePlace};
 use super::shift::{inner_mark_shrink_leading, inner_mark_shrink_trailing};
 use crate::character_class::CharacterClass;
 use crate::grid::{self, Device, Rounding};
-use crate::layout::floating::{AreaLine, Size};
+use crate::layout::floating::Size;
 use crate::layout::metafile::PictureCut;
 use crate::layout::table::after;
 use crate::layout::{Layout, TurnedGlyphs, Within, decisions};
@@ -1355,29 +1355,31 @@ impl Layout<'_> {
                 size,
             )
         };
-        let (items, line) = self.draw_sized_parts((&drawing.shape, size), left, top);
-        self.items.extend(items);
-        if let Some(line) = line {
-            self.inline_chart_line(line);
+        let items = self.draw_sized((&drawing.shape, size), left, top);
+        match self.chart_drawn_bounds((&drawing.shape, size), left, top) {
+            Some(bounds) if self.cuts_inline_chart() => self.inline_chart(items, bounds),
+            _ => self.items.extend(items),
         }
     }
 
-    /// Paints the line of an inline chart's area, which comes after the rest of the chart
-    /// (`ChartAreaLine::LastInLineBox`). Outside a text box, a frame and a table cell, the line
-    /// lies in a group of the page's items that waits, as an inline picture does, for the band
-    /// of its paragraph on this page and column, which cuts it above and below.
-    fn inline_chart_line(&mut self, line: AreaLine) {
+    /// Whether an inline chart on this line shows nothing above or below the box of its line
+    /// ([`decisions::inline_chart_cut`]): on a target that cuts such a chart, outside a text box,
+    /// a frame and a table cell.
+    fn cuts_inline_chart(&self) -> bool {
         let in_box = matches!(
             self.story.as_ref().map(|story| &story.kind),
             Some(crate::layout::StoryKind::TextBox { .. } | crate::layout::StoryKind::Frame { .. })
         );
-        if in_box || self.column.cell.is_some() {
-            self.items.extend(line.items);
-            return;
-        }
+        decisions::inline_chart_cut(&self.context.quirks) && !in_box && self.column.cell.is_none()
+    }
+
+    /// Paints the `items` of an inline chart, which lie in `bounds`, in one group of the page's
+    /// items that waits, as an inline picture does, for the band of its paragraph on this page
+    /// and column, which cuts the whole chart above and below.
+    fn inline_chart(&mut self, items: Vec<Item>, bounds: f_office_units::Edges<Length>) {
         let at = self.items.len();
         self.items.push(Item::Group(Group {
-            items: line.items,
+            items,
             clip: None,
             places: GroupPlaces::Page,
             opacity: f_office_paint::Opacity::FULL,
@@ -1385,7 +1387,7 @@ impl Layout<'_> {
         self.items
             .push_paragraph_picture(crate::layout::page_items::ParagraphPictureClip {
                 entries: at..at + 1,
-                bounds: line.bounds,
+                bounds,
                 dot_shift: None,
                 column: None,
             });
