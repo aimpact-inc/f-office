@@ -1150,6 +1150,9 @@ pub enum EmfFrameSpan {
     /// DrawingML pictures with text, a palette or an `EMF+` dual) has on each axis a box of the
     /// frame's span f and one device pixel, in which the span fills its nearest whole number of
     /// pixels, a half rounded down, and one: the span alone when f is a whole number of pixels.
+    /// The GDI records of an `EMF+` dual whose `EMF+` records draw, outside the sections of its
+    /// `EMF+` `GetDC` records, stand in for the `EMF+` records, which the target draws in their
+    /// place; when F-Office plays them, they keep the span alone.
     ///
     /// - class: undocumented
     /// - status: measured

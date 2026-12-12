@@ -45,6 +45,7 @@ const MAX_DRAW_COUNT: usize = 65_536;
 const REC_HEADER: u16 = 0x4001;
 const REC_EOF: u16 = 0x4002;
 const REC_COMMENT: u16 = 0x4003;
+const REC_GET_DC: u16 = 0x4004;
 const REC_OBJECT: u16 = 0x4008;
 const REC_CLEAR: u16 = 0x4009;
 const REC_FILL_RECTS: u16 = 0x400A;
@@ -58,6 +59,7 @@ const REC_DRAW_PATH: u16 = 0x4015;
 const REC_DRAW_IMAGE_POINTS: u16 = 0x401B;
 const REC_DRAW_STRING: u16 = 0x401C;
 const REC_DRAW_DRIVER_STRING: u16 = 0x4036;
+const REC_STROKE_FILL_PATH: u16 = 0x4037;
 /// `DrawDriverString`'s option of the character map lookup (MS-EMFPLUS 2.1.2.3): the record
 /// holds characters, which the font's character map turns into glyphs, and not glyph indices.
 const DRIVER_CMAP_LOOKUP: u32 = 0x0000_0001;
@@ -91,6 +93,41 @@ const FLAG_EFFECT: u16 = 0x2000;
 const COMBINE_REPLACE: u16 = 0;
 const COMBINE_INTERSECT: u16 = 1;
 const COMBINE_UNION: u16 = 2;
+
+/// Whether an EMF+ record of type `kind` draws (MS-EMFPLUS 2.3.4): the records from `Clear` to
+/// `DrawString`, `DrawDriverString` and `StrokeFillPath`, whether or not this player plays them.
+fn draws(kind: u16) -> bool {
+    (REC_CLEAR..=REC_DRAW_STRING).contains(&kind)
+        || matches!(kind, REC_DRAW_DRIVER_STRING | REC_STROKE_FILL_PATH)
+}
+
+/// Whether the GDI records of the EMF file `file` stand in for EMF+ records that draw: an EMF+
+/// record of the file draws, and a GDI record lies outside the sections that EMF+ `GetDC` records
+/// open (each from the EMF+ comment that holds the `GetDC` record to the next EMF+ comment). Word
+/// draws such a file's EMF+ records and the GDI records of its `GetDC` sections, and leaves out
+/// the GDI records that stand in for the EMF+ records; the GDI player plays them only when
+/// [`try_play`] does not take the file.
+pub(crate) fn gdi_stands_in(file: &[u8]) -> bool {
+    let (mut drawing, mut outside, mut section) = (false, false, false);
+    for record in records(file).skip(1) {
+        let kind = record.kind();
+        if kind == codes::EMR_EOF {
+            break;
+        }
+        if kind == codes::EMR_COMMENT && record.bytes.get(12..16) == Some(b"EMF+") {
+            let plus = record
+                .bytes
+                .get(16..)
+                .and_then(parse_comment_records)
+                .unwrap_or_default();
+            section = plus.iter().any(|ep| ep.kind == REC_GET_DC);
+            drawing |= plus.iter().any(|ep| draws(ep.kind));
+        } else if kind != codes::EMR_COMMENT && !section {
+            outside = true;
+        }
+    }
+    drawing && outside
+}
 
 /// Attempts to play an EMF file's EMF+ stream into `frame`.
 ///

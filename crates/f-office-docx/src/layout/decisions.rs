@@ -2117,7 +2117,8 @@ fn emf_span(quirks: &Quirks, from_vml: bool) -> f_office_emf::FrameSpan {
 /// without text, palette creation or realization, or an `EMF+` dual comment map `rclFrame`
 /// plus one reference-device pixel on both axes; in VML pictures and all other EMF pictures, a
 /// box of the frame's span and one pixel holds the span on its nearest whole number of pixels,
-/// a half rounded down, and one.
+/// a half rounded down, and one, except for GDI records that stand in for `EMF+` records that
+/// draw, which keep the span alone.
 pub(in crate::layout) fn play_emf(
     quirks: &Quirks,
     from_vml: bool,

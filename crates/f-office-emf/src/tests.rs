@@ -1035,24 +1035,46 @@ fn file_with_frame(right: i32, bottom: i32, records: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
+/// The records of a filled rectangle from device pixel 50 to 100 on both axes.
+fn rectangle_records() -> Vec<Vec<u8>> {
+    vec![
+        record(codes::EMR_CREATEBRUSHINDIRECT, &le(&[1, 0, 0, 0])),
+        record(codes::EMR_SELECTOBJECT, &le(&[1])),
+        record(codes::EMR_RECTANGLE, &le(&[50, 50, 100, 100])),
+    ]
+}
+
+/// The place in points of the corner of the first filled path that `file` draws with `span`.
+fn corner(file: &[u8], span: crate::FrameSpan) -> (f64, f64) {
+    let drawings = crate::play_with_span(file, frame(), span).unwrap().value;
+    for d in drawings {
+        if let Drawing::Item(Item::Path(path)) = d
+            && let Some(PathCommand::MoveTo(p)) = path.commands.first()
+        {
+            return (p.x.points_f64(), p.y.points_f64());
+        }
+    }
+    panic!("expected filled rectangle path");
+}
+
+/// An EMF+ comment record holding the EMF+ records `plus`, each a type, its flags and its data.
+fn plus_comment(plus: &[(u16, u16, &[u8])]) -> Vec<u8> {
+    let mut payload = b"EMF+".to_vec();
+    for (kind, flags, data) in plus {
+        payload.extend_from_slice(&kind.to_le_bytes());
+        payload.extend_from_slice(&flags.to_le_bytes());
+        payload.extend_from_slice(&u32::try_from(12 + data.len()).unwrap().to_le_bytes());
+        payload.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+        payload.extend_from_slice(data);
+    }
+    let mut fields = le(&[i32::try_from(payload.len()).unwrap()]);
+    fields.extend(payload);
+    record(codes::EMR_COMMENT, &fields)
+}
+
 #[test]
 fn whole_pixels_put_the_span_on_its_nearest_whole_pixels_and_one_of_a_box_of_the_span_and_one() {
-    let rect = record(codes::EMR_RECTANGLE, &le(&[50, 50, 100, 100]));
-    let brush = record(codes::EMR_CREATEBRUSHINDIRECT, &le(&[1, 0, 0, 0]));
-    let select_brush = record(codes::EMR_SELECTOBJECT, &le(&[1]));
-    let records = vec![brush, select_brush, rect];
-    // The places of the rectangle's left (device pixel 50) and top (device pixel 50).
-    let corner = |file: &[u8], span: crate::FrameSpan| -> (f64, f64) {
-        let drawings = crate::play_with_span(file, frame(), span).unwrap().value;
-        for d in drawings {
-            if let Drawing::Item(Item::Path(path)) = d
-                && let Some(PathCommand::MoveTo(p)) = path.commands.first()
-            {
-                return (p.x.points_f64(), p.y.points_f64());
-            }
-        }
-        panic!("expected filled rectangle path");
-    };
+    let records = rectangle_records();
     // The frame of 100 by 200 pt at (10 pt, 20 pt) holds a span f that fills n + 1 pixels of
     // f + 1: device pixel 50 lies at 50 (n + 1) / (f (f + 1)) of the box.
     let place =
@@ -1091,6 +1113,46 @@ fn whole_pixels_put_the_span_on_its_nearest_whole_pixels_and_one_of_a_box_of_the
         corner(&text, crate::FrameSpan::InclusivePlain),
         corner(&text, crate::FrameSpan::WholePixels)
     );
+}
+
+#[test]
+fn gdi_records_that_stand_in_for_drawing_emf_plus_records_keep_the_span_alone() {
+    // An EMF+ `FillRects` record of one rectangle of a solid color, and a `GetDC` record. The
+    // files hold no EMF+ header, so the EMF+ player does not take them.
+    let mut fill = le(&[0xFF00_8000_u32.cast_signed(), 1]);
+    for side in [0.0_f32, 0.0, 4.0, 4.0] {
+        fill.extend_from_slice(&side.to_le_bytes());
+    }
+    let fill_rects = (0x400A, 0x8000, fill.as_slice());
+    let get_dc = (0x4004, 0, [].as_slice());
+    let with = |plus: &[(u16, u16, &[u8])]| {
+        let mut out = vec![plus_comment(plus)];
+        out.extend(rectangle_records());
+        file_with_frame(1005, 1006, &out)
+    };
+    let whole = corner(
+        &file_with_frame(1005, 1006, &rectangle_records()),
+        crate::FrameSpan::WholePixels,
+    );
+    // The GDI records after EMF+ records that draw stand in for them: the span alone.
+    let standing_in = with(&[fill_rects]);
+    for span in [
+        crate::FrameSpan::WholePixels,
+        crate::FrameSpan::InclusivePlain,
+    ] {
+        assert_eq!(
+            corner(&standing_in, span),
+            corner(&standing_in, crate::FrameSpan::Frame)
+        );
+    }
+    assert_ne!(corner(&standing_in, crate::FrameSpan::Frame), whole);
+    // The same GDI records in the section of a GetDC record: the whole pixels.
+    let section = with(&[fill_rects, get_dc]);
+    assert_eq!(corner(&section, crate::FrameSpan::WholePixels), whole);
+    assert_eq!(corner(&section, crate::FrameSpan::InclusivePlain), whole);
+    // EMF+ records that draw nothing: the whole pixels.
+    let state = with(&[get_dc]);
+    assert_eq!(corner(&state, crate::FrameSpan::WholePixels), whole);
 }
 
 #[test]

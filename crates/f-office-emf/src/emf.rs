@@ -123,10 +123,11 @@ pub enum FrameSpan {
     Frame,
     /// On each axis, a box of the frame's span and one device pixel, in which the span fills its
     /// nearest whole number of device pixels, a half rounded down, and one: the span alone when
-    /// it is a whole number of pixels.
+    /// it is a whole number of pixels. A file whose GDI records stand in for EMF+ records that
+    /// draw, outside the sections of EMF+ `GetDC` records, keeps the span alone.
     WholePixels,
     /// The frame's span plus one device pixel on both axes when the file holds plain GDI records
-    /// without text, palette creation/realization, or an `EMF+` dual comment; otherwise as
+    /// without text, palette creation or realization, or an `EMF+` comment; otherwise as
     /// [`FrameSpan::WholePixels`].
     InclusivePlain,
 }
@@ -150,14 +151,17 @@ pub fn play_with_span(file: &[u8], frame: Frame, span: FrameSpan) -> Option<Warn
     let first = list.next()?;
     let mut header = header(&first)?;
     match span {
-        FrameSpan::Frame => {}
         FrameSpan::InclusivePlain if is_plain_gdi(file) => {
             header.frame.right += 1.0;
             header.frame.bottom += 1.0;
         }
-        FrameSpan::WholePixels | FrameSpan::InclusivePlain => {
+        FrameSpan::WholePixels | FrameSpan::InclusivePlain
+            if !crate::emfplus::gdi_stands_in(file) =>
+        {
             fill_whole_pixels(&first, &mut header);
         }
+        // The span alone, also for GDI records that stand in for EMF+ records that draw.
+        FrameSpan::Frame | FrameSpan::WholePixels | FrameSpan::InclusivePlain => {}
     }
     let mut player = Player::new(header, frame, Mapping::default());
     // A device without a size in millimeters counts one pixel to a millimeter.

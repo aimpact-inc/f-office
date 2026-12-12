@@ -485,6 +485,25 @@ fn fails_closed_to_gdi_for_get_dc_draw_image_and_unsupported_records() {
 }
 
 #[test]
+fn gdi_records_stand_in_only_beside_emf_plus_records_that_draw_outside_get_dc_sections() {
+    // EMF+ records that draw, and a GDI rectangle after them: the rectangle stands in.
+    let mut drawing = EpBuf::default();
+    drawing.fill_rect_inline(GREEN_ARGB, [10.0, 10.0, 20.0, 20.0]);
+    assert!(super::gdi_stands_in(&wrap_dual(&drawing)));
+    // The same rectangle in the section that a GetDC record opens: Word draws it.
+    let mut section = EpBuf::default();
+    section.fill_rect_inline(GREEN_ARGB, [10.0, 10.0, 20.0, 20.0]);
+    section.rec(0x4004, 0, &[]);
+    assert!(!super::gdi_stands_in(&wrap_dual(&section)));
+    // EMF+ records that draw nothing: Word draws the GDI records.
+    assert!(!super::gdi_stands_in(&wrap_dual(&EpBuf::default())));
+    // A drawing record that this player does not play counts too.
+    let mut unplayed = EpBuf::default();
+    unplayed.rec(0x4019, 0, &[0; 8]);
+    assert!(super::gdi_stands_in(&wrap_dual(&unplayed)));
+}
+
+#[test]
 fn empty_region_clip_suppresses_drawings_without_empty_group_clip() {
     let mut ep = EpBuf::default();
     let mut reg = Vec::new();
