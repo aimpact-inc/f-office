@@ -1662,14 +1662,29 @@ impl<'a> Shaper<'a> {
     /// Kerning, character spacing and a synthetic bold add to the kept advance in whole
     /// half-EMUs and take nothing here.
     pub(crate) fn advance_rounding(&self, glyph: &Glyph) -> Option<(i64, i64)> {
+        let (advance, kept) = self.exact_own_advance(glyph)?;
+        let (exact, per) = self.settings.counted_advance(advance);
+        Some((exact - per * kept, per))
+    }
+
+    /// What line breaking counts beside the advance of `glyph` for its own advance
+    /// ([`Glyph::fit_rounding`]), as the target's line fit counts it
+    /// ([`ShaperSettings::fit_rounding`]).
+    fn fit_rounding(&self, glyph: &Glyph) -> i64 {
+        self.settings.fit_rounding(|| self.exact_own_advance(glyph))
+    }
+
+    /// The own advance of `glyph` at its face's size, the font's advance in font units at the
+    /// size, as a numerator over the face's units per em in half-EMUs, and that advance rounded
+    /// to whole half-EMUs, which the glyph keeps. Nothing for a later part of a ligature, which
+    /// has no advance, or for a glyph whose font gives none.
+    fn exact_own_advance(&self, glyph: &Glyph) -> Option<((i64, i64), i64)> {
         let face = self.faces().get(glyph.face).filter(|_| !glyph.part)?;
         let units = i64::from(self.fonts.advance(face.font, self.width_glyph(glyph))?);
         let units = self.design_scaled_units(face, units).unwrap_or(units);
         let em = i64::from(face.metrics.units_per_em.max(1));
         let scaled = units * face.size.units();
-        let kept = f_office_units::div_round(scaled, em);
-        let (exact, per) = self.settings.counted_advance((scaled, em));
-        Some((exact - per * kept, per))
+        Some(((scaled, em), f_office_units::div_round(scaled, em)))
     }
 
     /// The pair kerning in the advance of `glyph` that the device steps in whole dots on its
@@ -2895,6 +2910,9 @@ impl<'a> Shaper<'a> {
         spread(measured, props.spacing, &self.settings, |glyph| {
             self.is_full_width_cell(glyph)
         });
+        for glyph in measured.iter_mut() {
+            glyph.fit_rounding = self.fit_rounding(glyph);
+        }
     }
 
     /// Scales glyph advances by `percent` (`w:w`): under `ScaledSteps::NominalSum`, scales each
@@ -3293,6 +3311,7 @@ impl<'a> Shaper<'a> {
             grid_pitch: Length::ZERO,
             counted: Length::ZERO,
             fit_difference: Length::ZERO,
+            fit_rounding: 0,
             fit_face: None,
             written: self.written_width(f, shaped.glyph),
             part: false,
@@ -4440,7 +4459,7 @@ impl<'a> Shaper<'a> {
             .unwrap_or(id);
         let advance = f.scale(i64::from(self.advance_units(f.font, ch, id)));
         let written = self.written_width(f, id);
-        Some(Glyph {
+        let mut glyph = Glyph {
             face,
             ch,
             id,
@@ -4455,6 +4474,7 @@ impl<'a> Shaper<'a> {
             grid_pitch: Length::ZERO,
             counted: Length::ZERO,
             fit_difference: Length::ZERO,
+            fit_rounding: 0,
             fit_face: None,
             written,
             part: false,
@@ -4478,7 +4498,9 @@ impl<'a> Shaper<'a> {
             symbol_source: None,
             unsticky_ea_face: None,
             source: face::GlyphSource::Text,
-        })
+        };
+        glyph.fit_rounding = self.fit_rounding(&glyph);
+        Some(glyph)
     }
 
     /// The italic correction of the glyph that a display draws for the n-ary operator

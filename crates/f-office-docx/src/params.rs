@@ -1769,7 +1769,9 @@ pub const SHARE_PARTS_PER_POINT: i64 = 4_096;
 
 /// The parts of a point down to which the edge check `GlyphEdgeCheck::Exact` cuts each glyph's
 /// exact advance, the font's advance at the size, before it counts the advance in the exact
-/// places. The advance that the glyph keeps, in whole half-EMUs, does not change.
+/// places, and in which the line fit `LineFitUnit::Whole4096ths` counts: each glyph's exact
+/// advance cut down to whole parts and the line's width at its nearest whole part. The advance
+/// that the glyph keeps, in whole half-EMUs, does not change.
 ///
 /// - unit: parts of a point
 /// - status: measured

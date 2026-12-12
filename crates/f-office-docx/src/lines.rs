@@ -375,6 +375,24 @@ pub struct Fit {
     pub over: Length,
     /// Whether the spaces of the line may shrink.
     pub shrinks: bool,
+    /// What the target's line fit counts past `end`, less what it counts past `width`, as a
+    /// numerator over `params::ADVANCE_PARTS_PER_POINT` in half-EMUs: on a target whose fit
+    /// counts in those parts of a point, what the glyphs' own advances cut down to whole parts
+    /// add to their advances in half-EMUs ([`Glyph::fit_rounding`]), from the line's last tab,
+    /// less what the width's nearest whole part adds to it ([`FitWidth`]); else zero.
+    pub rounding: i64,
+}
+
+impl Fit {
+    /// Whether the word fits: it ends at most `over` past the line's width, as the target's
+    /// line fit counts both, with `rounding`.
+    #[must_use]
+    pub fn fits(&self) -> bool {
+        i128::from((self.end - self.width - self.over).units())
+            * i128::from(crate::params::ADVANCE_PARTS_PER_POINT)
+            + i128::from(self.rounding)
+            <= 0
+    }
 }
 
 impl Line {
@@ -820,6 +838,8 @@ impl EndSpaceFit {
 #[derive(Clone, Copy, Debug, Default)]
 struct EndSpaces {
     width: Length,
+    /// What the line fit counts beside `width` ([`fit_rounding`]).
+    rounding: i64,
     count: usize,
     shrink: Length,
     /// Whether the word starts with a right-to-left letter.
@@ -870,6 +890,20 @@ pub struct LineBreaking {
     /// What a line does with text at a right, center or decimal stop at or past its end that
     /// would end past its end, when a tab follows the text.
     pub past_end_text: PastEndText,
+    /// How the line fit takes the line's width.
+    pub fit_width: FitWidth,
+}
+
+/// How the line fit takes the width of a line, which it compares with where the text that it
+/// tests ends, with what the glyphs count beside their advances ([`Glyph::fit_rounding`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FitWidth {
+    /// The width as F-Office keeps it, in half-EMUs.
+    #[default]
+    Exact,
+    /// A width of whole twips at its nearest whole part of `params::ADVANCE_PARTS_PER_POINT` of
+    /// a point, a half up; another width as F-Office keeps it.
+    NearestPart,
 }
 
 /// What a line does with the text after a tab to a right, center or decimal stop at or past the
@@ -2338,6 +2372,11 @@ impl Breaker<'_> {
         } else {
             visible + ends.width
         } + border_pad;
+        let rounding = if wrapping_extra_space {
+            full_rounding(word)
+        } else {
+            visible_rounding(word) + ends.rounding
+        };
         if self.thai != ThaiText::OnLine {
             self.thai = if word.iter().any(is_thai) {
                 ThaiText::InWord
@@ -2351,7 +2390,7 @@ impl Breaker<'_> {
             .iter()
             .all(is_trailing_space);
         let place = WordPlace::of(ends_paragraph, self.frame.overflow_punct);
-        let fit = self.fit_ending(visible, self.punctuation_over(word, place), ends);
+        let fit = self.fit_ending(visible, rounding, self.punctuation_over(word, place), ends);
         // Spaces that follow a word stay on its line, even one that runs past its width
         // because its spaces shrink (or, from compatibility mode 15, because an inline object
         // overflowed the line), so that no wrapped line starts with them.
@@ -2374,8 +2413,11 @@ impl Breaker<'_> {
             && !wrapping_extra_space
             && word.iter().all(is_trailing_space)
             && (self.x <= self.width() + room || after_overflowing_object);
-        let overflows = self.line.hung || fit.end > fit.width + fit.over;
-        if overflows && !spaces && self.place_hanging_word(word, visible, ends_paragraph) {
+        let overflows = self.line.hung || !fit.fits();
+        if overflows
+            && !spaces
+            && self.place_hanging_word(word, (visible, rounding), ends_paragraph)
+        {
             return end;
         }
         if overflows
@@ -2402,7 +2444,7 @@ impl Breaker<'_> {
         {
             return i + self.place_split(word);
         }
-        self.line.kept = Some(self.fit(visible));
+        self.line.kept = Some(self.fit(visible, rounding));
         for piece in word {
             self.push(*piece, advance(piece));
         }
@@ -2455,6 +2497,7 @@ impl Breaker<'_> {
             .take_while(|piece| is_space(piece) && (between || run_rtl(piece) == Some(true)))
             .fold(start, |ends, piece| EndSpaces {
                 width: ends.width + advance(piece) + counted(piece),
+                rounding: ends.rounding + fit_rounding(piece),
                 count: ends.count + 1,
                 shrink: ends.shrink + self.frame.shrink.of(advance(piece) + fit_difference(piece)),
                 ..ends
@@ -2483,8 +2526,13 @@ impl Breaker<'_> {
                 return false;
             };
             let (_, visible) = widths(part);
-            let fit = self.fit_with(visible, self.punctuation_over(part, WordPlace::Inside));
-            fit.end <= fit.width + fit.over
+            let rounding = visible_rounding(part);
+            self.fit_with(
+                visible,
+                rounding,
+                self.punctuation_over(part, WordPlace::Inside),
+            )
+            .fits()
         })
     }
 
@@ -2494,8 +2542,11 @@ impl Breaker<'_> {
     fn place_to_point(&mut self, word: &[Piece], point: usize, wrapped: Fit) -> usize {
         let part = word.get(..=point).unwrap_or(&[]);
         let (_, visible) = widths(part);
-        self.line.kept =
-            Some(self.fit_with(visible, self.punctuation_over(part, WordPlace::Inside)));
+        self.line.kept = Some(self.fit_with(
+            visible,
+            visible_rounding(part),
+            self.punctuation_over(part, WordPlace::Inside),
+        ));
         for piece in part {
             self.push(*piece, advance(piece));
         }
@@ -2515,7 +2566,7 @@ impl Breaker<'_> {
     fn place_hanging_word(
         &mut self,
         word: &[Piece],
-        visible: Length,
+        (visible, rounding): (Length, i64),
         ends_paragraph: bool,
     ) -> bool {
         if self.frame.overflow_punct != OverflowPunct::Hang
@@ -2530,7 +2581,7 @@ impl Breaker<'_> {
             .filter(|c| c.cap == ShrinkCap::EachHalf)
         {
             let Some(within) =
-                self.fits_each_half_hanging(compression, word, visible, ends_paragraph)
+                self.fits_each_half_hanging(compression, word, (visible, rounding), ends_paragraph)
             else {
                 return false;
             };
@@ -2539,9 +2590,9 @@ impl Breaker<'_> {
             if !self.fits_before_hang(word, ends_paragraph) {
                 return false;
             }
-            self.stays_within(word, visible)
+            self.stays_within(word, (visible, rounding))
         };
-        self.line.kept = Some(self.fit(visible));
+        self.line.kept = Some(self.fit(visible, rounding));
         for piece in word {
             self.push(*piece, advance(piece));
         }
@@ -2564,7 +2615,7 @@ impl Breaker<'_> {
         &self,
         compression: Compression,
         word: &[Piece],
-        visible: Length,
+        (visible, rounding): (Length, i64),
         ends_paragraph: bool,
     ) -> Option<bool> {
         let rest = self.hanging_prefix(word, ends_paragraph)?;
@@ -2573,7 +2624,7 @@ impl Breaker<'_> {
             return None;
         };
         let (prefix_full, _) = widths(rest);
-        let natural_prefix = self.fit_with(prefix_full, Length::ZERO);
+        let natural_prefix = self.fit_with(prefix_full, full_rounding(rest), Length::ZERO);
         let mark_em = mark
             .punctuation_half
             .full_em(mark.advance - mark.trailing_auto_space);
@@ -2601,9 +2652,8 @@ impl Breaker<'_> {
         let auto_cap = (self.auto_space + word_auto).div_toward_zero(2);
         let inner_punct_cap = inner_halves.total_em.div_toward_zero(2);
         let inside_cap = inner_punct_cap + auto_cap + mark_blank_half;
-        if natural_prefix.end <= natural_prefix.width + natural_prefix.over {
-            let inside = self.fit_with(visible, inside_cap);
-            return Some(inside.end <= inside.width + inside.over);
+        if natural_prefix.fits() {
+            return Some(self.fit_with(visible, rounding, inside_cap).fits());
         }
         let stretch = self.stretch();
         let em = if inner_halves.em > Length::ZERO {
@@ -2624,15 +2674,14 @@ impl Breaker<'_> {
         if self.x + self.counted + visible > self.width() + self.room + allowed_hang {
             return None;
         }
-        let inside = self.fit_with(visible, inside_cap);
-        Some(inside.end <= inside.width + inside.over)
+        Some(self.fit_with(visible, rounding, inside_cap).fits())
     }
 
     /// Whether the trailing mark of `word`, which would hang, stays within the line instead: a
     /// Traditional Chinese mark that stands in the middle of its em under [`ShrinkCap::Line`]
     /// ([`Self::shrinks_instead_of_hanging`]) where the line's marks, the mark's own blank
     /// quarters among them, can take the overrun ([`WordPlace::Hanging`]).
-    fn stays_within(&self, word: &[Piece], visible: Length) -> bool {
+    fn stays_within(&self, word: &[Piece], (visible, rounding): (Length, i64)) -> bool {
         let Some(Piece::Glyph(mark)) = word.iter().rev().find(|piece| !is_trailing_space(piece))
         else {
             return false;
@@ -2640,8 +2689,12 @@ impl Breaker<'_> {
         if !self.shrinks_instead_of_hanging(mark) {
             return false;
         }
-        let fit = self.fit_with(visible, self.punctuation_over(word, WordPlace::Hanging));
-        fit.end <= fit.width + fit.over
+        self.fit_with(
+            visible,
+            rounding,
+            self.punctuation_over(word, WordPlace::Hanging),
+        )
+        .fits()
     }
 
     /// The pieces of `word` before a trailing mark matched by `Kinsoku::hangs`, or `None`.
@@ -2689,8 +2742,7 @@ impl Breaker<'_> {
         // punctuation kerning between `rest` and that hanging mark stay active.
         let (prefix_full, _) = widths(rest);
         let over = self.punctuation_over(rest, WordPlace::BeforeHang);
-        let fit = self.fit_with(prefix_full, over);
-        fit.end <= fit.width + fit.over
+        self.fit_with(prefix_full, full_rounding(rest), over).fits()
     }
 
     /// Whether a trailing tab sits at the end of the line after at least one earlier piece.
@@ -2702,10 +2754,10 @@ impl Breaker<'_> {
             )
     }
 
-    /// The numbers of the decision whether a word of visible width `word` fits after the
-    /// pieces placed so far.
-    fn fit(&self, word: Length) -> Fit {
-        self.fit_with(word, Length::ZERO)
+    /// The numbers of the decision whether a word of visible width `word`, beside which the
+    /// line fit counts `rounding`, fits after the pieces placed so far.
+    fn fit(&self, word: Length, rounding: i64) -> Fit {
+        self.fit_with(word, rounding, Length::ZERO)
     }
 
     /// How far the line may run past its width for `word` because a trailing full-width closing
@@ -2847,8 +2899,13 @@ impl Breaker<'_> {
         let (_, visible) = widths_with_end(word, self.restores_closed_punct_kern());
         let ends = self.fitted_end_spaces(word, pieces.get(base_end));
         let border_pad = border_extra(self.active_border, word);
-        let natural = self.fit_ending(visible + ends.width + border_pad, Length::ZERO, ends);
-        if natural.end <= natural.width + natural.over {
+        let natural = self.fit_ending(
+            visible + ends.width + border_pad,
+            visible_rounding(word) + ends.rounding,
+            Length::ZERO,
+            ends,
+        );
+        if natural.fits() {
             return base_end;
         }
         let mut ext = base_end;
@@ -3034,12 +3091,13 @@ impl Breaker<'_> {
 
     /// [`Breaker::fit`] for a word whose line may run `punctuation` past its width because
     /// its punctuation shrinks.
-    fn fit_with(&self, word: Length, punctuation: Length) -> Fit {
-        self.fit_ending(word, punctuation, EndSpaces::default())
+    fn fit_with(&self, word: Length, rounding: i64, punctuation: Length) -> Fit {
+        self.fit_ending(word, rounding, punctuation, EndSpaces::default())
     }
 
-    /// [`Breaker::fit_with`] for a word whose fit counts the spaces `ends` at its end.
-    fn fit_ending(&self, word: Length, punctuation: Length, ends: EndSpaces) -> Fit {
+    /// [`Breaker::fit_with`] for a word whose fit counts the spaces `ends` at its end, which
+    /// `word` and `rounding` hold.
+    fn fit_ending(&self, word: Length, rounding: i64, punctuation: Length, ends: EndSpaces) -> Fit {
         // A word holds no space before its end, so only the spaces placed so far may shrink,
         // and the spaces right before it only when they stretch. The space of an operator
         // right before a term of an equation hangs where the line would end without the term,
@@ -3074,7 +3132,41 @@ impl Breaker<'_> {
             room: self.room,
             over: over + self.room + punctuation,
             shrinks: !kept && (self.frame.shrink.permille > 0 || self.frame.shrink.natural.1 > 0),
+            rounding: self.placed_rounding() + rounding - self.width_rounding(),
         }
+    }
+
+    /// What the line fit counts beside the advances of the pieces placed after the line's last
+    /// tab ([`fit_rounding`]): a tab goes to its stop, from which the place counts again.
+    fn placed_rounding(&self) -> i64 {
+        self.line
+            .placed
+            .iter()
+            .rev()
+            .take_while(|placed| {
+                !matches!(
+                    placed.piece,
+                    Piece::Tab(_) | Piece::LabelTab(_) | Piece::PositionTab(..)
+                )
+            })
+            .map(|placed| fit_rounding(&placed.piece))
+            .sum()
+    }
+
+    /// What the line fit adds to the line's width ([`FitWidth`]), as a numerator over
+    /// `params::ADVANCE_PARTS_PER_POINT` in half-EMUs: under [`FitWidth::NearestPart`], what
+    /// a width of whole twips gains at its nearest whole part of a point, a half up, and
+    /// nothing for another width or under [`FitWidth::Exact`].
+    fn width_rounding(&self) -> i64 {
+        let width = self.width().units();
+        if self.frame.breaking.fit_width == FitWidth::Exact || width % Length::UNITS_PER_TWIP != 0 {
+            return 0;
+        }
+        let parts = crate::params::ADVANCE_PARTS_PER_POINT;
+        let twips_per_point = Length::UNITS_PER_POINT / Length::UNITS_PER_TWIP;
+        let nearest =
+            f_office_units::div_round(width / Length::UNITS_PER_TWIP * parts, twips_per_point);
+        nearest * Length::UNITS_PER_POINT - width * parts
     }
 
     /// How far the line may run past its width because its spaces shrink ([`Shrink::over`]),
@@ -4087,6 +4179,36 @@ const fn fit_difference(piece: &Piece) -> Length {
     }
 }
 
+/// What the line fit counts beside the advance of `piece` ([`Glyph::fit_rounding`]), as a
+/// numerator over `params::ADVANCE_PARTS_PER_POINT` in half-EMUs: a glyph's own, and nothing for
+/// a hyphenation point, which takes no room inside its word, or for another piece.
+const fn fit_rounding(piece: &Piece) -> i64 {
+    match piece {
+        Piece::Glyph(g) if !is_hyphen_point(g.ch) => g.fit_rounding,
+        _ => 0,
+    }
+}
+
+/// What the line fit counts beside the full width of `word` ([`widths`]).
+fn full_rounding(word: &[Piece]) -> i64 {
+    word.iter().map(fit_rounding).sum()
+}
+
+/// What the line fit counts beside the visible width of `word` ([`widths`]): that of its pieces
+/// without the spaces at its end, and of a hyphenation point that ends it.
+fn visible_rounding(word: &[Piece]) -> i64 {
+    let trailing = word
+        .iter()
+        .rev()
+        .take_while(|p| is_trailing_space(p) || is_operator_space(p))
+        .count();
+    let hyphen = match word.last() {
+        Some(Piece::Glyph(g)) if is_hyphen_point(g.ch) => g.fit_rounding,
+        _ => 0,
+    };
+    full_rounding(word.get(..word.len() - trailing).unwrap_or(&[])) + hyphen
+}
+
 pub(crate) const fn advance(piece: &Piece) -> Length {
     match piece {
         Piece::Glyph(g) if is_hyphen_point(g.ch) => Length::ZERO,
@@ -4426,7 +4548,7 @@ fn left_to_right(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        EndHyphen, EndSpaceFit, Frame, Hyphenation, JoinedSpaces, JointCounts, JointGaps,
+        EndHyphen, EndSpaceFit, FitWidth, Frame, Hyphenation, JoinedSpaces, JointCounts, JointGaps,
         LeadingBreaks, Line, LineBreaking, LineEnd, NoteNumber, PastEndTabs, PastEndText, Piece,
         Shrink, break_lines, following_width, is_space,
     };
@@ -4556,6 +4678,70 @@ mod tests {
                 "{width}"
             );
         }
+    }
+
+    /// The pieces of "a b" whose glyphs `a` and `b` have the advances `a` and `b` in half-EMUs,
+    /// the space 10, and of which `b` counts `rounding` in the line fit, over 4,096 half-EMUs.
+    fn measured_words(a: i64, b: i64, rounding: i64) -> Vec<Piece> {
+        let mut pieces = glyphs("a b");
+        for (piece, (advance, counted)) in pieces.iter_mut().zip([(a, 0), (10, 0), (b, rounding)]) {
+            if let Piece::Glyph(glyph) = piece {
+                glyph.advance = Length::from_units(advance);
+                glyph.fit_rounding = counted;
+            }
+        }
+        pieces
+    }
+
+    #[test]
+    fn fits_a_word_by_the_parts_that_its_glyphs_and_the_width_count() {
+        // A line of 7 twips is 8,890 half-EMUs; its nearest whole 1/4096 pt, 1,434 parts, lies
+        // 10,160/4,096 of a half-EMU, about 2.48, past it.
+        let exact = frame(8_890);
+        let nearest = Frame {
+            breaking: LineBreaking {
+                fit_width: FitWidth::NearestPart,
+                ..LineBreaking::default()
+            },
+            ..frame(8_890)
+        };
+        // "b" ends 1 half-EMU past the line: it wraps at the exact width, and fits at the width's
+        // nearest part, but not 3 half-EMUs past it.
+        assert_eq!(
+            texts(&break_lines(&measured_words(8_000, 881, 0), &exact)),
+            ["a ", "b"]
+        );
+        assert_eq!(
+            texts(&break_lines(&measured_words(8_000, 881, 0), &nearest)),
+            ["a b"]
+        );
+        assert_eq!(
+            texts(&break_lines(&measured_words(8_000, 883, 0), &nearest)),
+            ["a ", "b"]
+        );
+        // What its glyph counts beside its advance moves where it ends, to a part of a half-EMU.
+        assert_eq!(
+            texts(&break_lines(&measured_words(8_000, 881, -4_096), &exact)),
+            ["a b"]
+        );
+        assert_eq!(
+            texts(&break_lines(&measured_words(8_000, 880, 1), &exact)),
+            ["a ", "b"]
+        );
+        assert_eq!(
+            texts(&break_lines(
+                &measured_words(8_000, 882, 10_160 - 4_096 * 2),
+                &nearest
+            )),
+            ["a b"]
+        );
+        assert_eq!(
+            texts(&break_lines(
+                &measured_words(8_000, 882, 10_160 - 4_096 * 2 + 1),
+                &nearest
+            )),
+            ["a ", "b"]
+        );
     }
 
     fn frame(width: i64) -> Frame {

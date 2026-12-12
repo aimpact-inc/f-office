@@ -4543,6 +4543,7 @@ mod tests {
             grid_pitch: Length::ZERO,
             counted: Length::ZERO,
             fit_difference: Length::ZERO,
+            fit_rounding: 0,
             fit_face: None,
             written: None,
             part: false,

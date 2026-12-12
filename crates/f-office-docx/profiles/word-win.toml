@@ -314,6 +314,11 @@ value = "FromRestart"
 [quirks.GlyphEdgeCheck]
 value = "Exact"
 
+# Line breaking compares a line's room with the next word in whole 1/4096 pt: each glyph's own
+# advance cut down to whole parts, the line's width of whole twips to the nearest part.
+[quirks.LineFitUnit]
+value = "Whole4096ths"
+
 # The last visible glyph of a filled justified line that stretched spaces come right before moves
 # left by whole dots until it lies no more than the edge check's limit right of its exact place.
 [quirks.SpacedLastGlyph]

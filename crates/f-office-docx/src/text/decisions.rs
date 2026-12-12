@@ -28,11 +28,11 @@ use crate::props::{
 use crate::quirks::{
     CharsetClassFaces, ComplexItalicFace, DeviceAdvance, DisplayFractionRoom, FixedSpaceWidths,
     GlyphEdgeCheck, GridAdvances, HelveticaLine, HighlightColors, HintedFontSide, HintedSlot,
-    InvisibleCharacters, KernedDeviceWidths, LigatureSteps, LineHeight, MirroredBracketText,
-    MissingComplexFont, MissingComplexOthers, MissingFontFallback, MissingFontSets,
-    MissingWhiteSpaceGlyph, NonBreakingHyphen, ScriptPlacement, ScriptRoom, ScriptSize,
-    ShapedGlyphText, SubstituteFaces, SuffixedFontNames, SymbolText, SyntheticBoldWidth,
-    TextOutlineColor, TextShadows, ThemeEastAsian, WrittenWidths,
+    InvisibleCharacters, KernedDeviceWidths, LigatureSteps, LineFitUnit, LineHeight,
+    MirroredBracketText, MissingComplexFont, MissingComplexOthers, MissingFontFallback,
+    MissingFontSets, MissingWhiteSpaceGlyph, NonBreakingHyphen, ScriptPlacement, ScriptRoom,
+    ScriptSize, ShapedGlyphText, SubstituteFaces, SuffixedFontNames, SymbolText,
+    SyntheticBoldWidth, TextOutlineColor, TextShadows, ThemeEastAsian, WrittenWidths,
 };
 use crate::styles::{
     EntrySet, FontClass, FontEntry, FullWidthSpacing, PunctuationKerning, SetSource, Settings,
@@ -581,16 +581,30 @@ impl ShaperSettings {
     /// `params::ADVANCE_PARTS_PER_POINT` under `GlyphEdgeCheck::Exact`, and the advance itself
     /// under `RoundedWithTie`, which counts the advances as the glyphs keep them.
     pub(crate) fn counted_advance(self, advance: (i64, i64)) -> (i64, i64) {
-        let (scaled, per) = advance;
         match self.quirks.glyph_edge_check {
             // quirk: GlyphEdgeCheck::RoundedWithTie (src/quirks.rs)
             GlyphEdgeCheck::RoundedWithTie => advance,
             // quirk: GlyphEdgeCheck::Exact (src/quirks.rs)
-            GlyphEdgeCheck::Exact => {
-                let point = Length::UNITS_PER_POINT;
-                let parts = (scaled * ADVANCE_PARTS_PER_POINT).div_euclid(per.max(1) * point);
-                (parts * point, ADVANCE_PARTS_PER_POINT)
-            }
+            GlyphEdgeCheck::Exact => (
+                advance_parts(advance) * Length::UNITS_PER_POINT,
+                ADVANCE_PARTS_PER_POINT,
+            ),
+        }
+    }
+
+    /// What the line fit counts for a glyph's own advance beside the advance in whole
+    /// half-EMUs that the glyph keeps for it, from `own`, which gives the own advance at the
+    /// size, a numerator over a positive denominator in half-EMUs, and that kept advance, as a
+    /// numerator over `params::ADVANCE_PARTS_PER_POINT` in half-EMUs: the own advance cut down
+    /// to whole parts of a point less the kept advance under `LineFitUnit::Whole4096ths`, and
+    /// nothing under `HalfEmus`, or where `own` gives no advance.
+    pub(crate) fn fit_rounding(self, own: impl FnOnce() -> Option<((i64, i64), i64)>) -> i64 {
+        match self.quirks.line_fit_unit {
+            LineFitUnit::HalfEmus => 0,
+            // quirk: LineFitUnit::Whole4096ths (src/quirks.rs)
+            LineFitUnit::Whole4096ths => own().map_or(0, |(advance, kept)| {
+                advance_parts(advance) * Length::UNITS_PER_POINT - kept * ADVANCE_PARTS_PER_POINT
+            }),
         }
     }
 
@@ -1103,4 +1117,11 @@ fn by_font_table_fallback(
             }
         }
     }
+}
+
+/// A glyph's advance at its size, a numerator over a positive denominator in half-EMUs, cut
+/// down to whole parts of `params::ADVANCE_PARTS_PER_POINT` of a point: the advance that Word
+/// for Windows counts for the glyph in the edge check and in the line fit.
+fn advance_parts((scaled, per): (i64, i64)) -> i64 {
+    (scaled * ADVANCE_PARTS_PER_POINT).div_euclid(per.max(1) * Length::UNITS_PER_POINT)
 }

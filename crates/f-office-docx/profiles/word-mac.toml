@@ -667,6 +667,10 @@ value = "FromLineStart"
 [quirks.GlyphEdgeCheck]
 value = "RoundedWithTie"
 
+# Line breaking compares a line's room with the next word in F-Office's half-EMUs, exactly.
+[quirks.LineFitUnit]
+value = "HalfEmus"
+
 # The last visible glyph of a filled justified line after stretched spaces stays at the place of
 # the device's steps. Word for Mac does not use these steps.
 [quirks.SpacedLastGlyph]

@@ -525,6 +525,30 @@ pub enum GlyphEdgeCheck {
 }
 quirk!(GlyphEdgeCheck: RoundedWithTie, Exact);
 
+/// The unit in which line breaking compares the room of a line with the text that it tests:
+/// whether the next word fits (`lines::Fit`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineFitUnit {
+    /// F-Office's half-EMUs: each glyph's advance as F-Office keeps it, rounded to whole
+    /// half-EMUs, and the line's width, compared exactly.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    HalfEmus,
+    /// Whole parts of `params::ADVANCE_PARTS_PER_POINT` of a point: each glyph's own advance,
+    /// the font's advance at the size, cut down to whole parts, and the line's width, a length
+    /// of whole twips, to the nearest whole part, a half up, as `TwipLengthUnit::Nearest4096ths`
+    /// enters a length of whole twips down the page. A word that ends at the width so counted
+    /// fits. A width that is not whole twips, the parts of an advance that kerning, character
+    /// spacing, a synthetic bold or a scaled face add, and a tab's place count as F-Office
+    /// keeps them.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    Whole4096ths,
+}
+quirk!(LineFitUnit: HalfEmus, Whole4096ths);
+
 /// Where the device draws the last visible glyph of a filled justified line when stretched
 /// spaces, not a glyph, come right before it, such as a word of one character at the line's
 /// end, with a space after it (`layout::line`).
@@ -9842,6 +9866,8 @@ pub struct Quirks {
     pub(crate) comment_bracket: CommentBracket,
     /// See [`HighlightColors`].
     pub(crate) highlight_colors: HighlightColors,
+    /// See [`LineFitUnit`].
+    pub(crate) line_fit_unit: LineFitUnit,
 }
 
 /// The names of all quirks, as profiles name them. The list keeps no count of its own, so that
@@ -10231,6 +10257,7 @@ pub const NAMES: &[&str] = &[
     CommentLabel::NAME,
     CommentBracket::NAME,
     HighlightColors::NAME,
+    LineFitUnit::NAME,
 ];
 
 /// A quirk that a profile does not name, or names with a variant that the registry lacks. It
@@ -10660,6 +10687,7 @@ impl Quirks {
             comment_label: one(variant)?,
             comment_bracket: one(variant)?,
             highlight_colors: one(variant)?,
+            line_fit_unit: one(variant)?,
         })
     }
 }
@@ -11057,6 +11085,7 @@ impl Quirks {
             chosen(self.comment_label),
             chosen(self.comment_bracket),
             chosen(self.highlight_colors),
+            chosen(self.line_fit_unit),
         ]
     }
 }

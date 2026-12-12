@@ -690,6 +690,7 @@ impl Glyph {
             grid_pitch: Length::ZERO,
             counted: Length::ZERO,
             fit_difference: Length::ZERO,
+            fit_rounding: 0,
             fit_face: None,
             written: None,
             part: false,
@@ -914,6 +915,14 @@ pub struct Glyph {
     ///
     /// quirk: `MissingComplexOthers::LatinFallback` (src/quirks.rs)
     pub fit_difference: Length,
+    /// What line breaking counts beside `advance` for the glyph's own advance, the font's
+    /// advance at the size, when it tests whether the glyph fits, as a numerator over
+    /// `params::ADVANCE_PARTS_PER_POINT` in half-EMUs: on a target whose line fit counts in
+    /// those parts of a point, the own advance cut down to whole parts less the own advance
+    /// rounded to whole half-EMUs that `advance` holds; else zero.
+    ///
+    /// quirk: `LineFitUnit::Whole4096ths` (src/quirks.rs)
+    pub fit_rounding: i64,
     /// The face that the line's fit measures the glyph's line with, beside the faces that draw
     /// the line: for an other character of a missing complex script font that keeps the
     /// letters' face, the face of the missing font's Latin text; on the glyph after a direction

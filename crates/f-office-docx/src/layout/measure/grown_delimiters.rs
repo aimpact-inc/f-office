@@ -128,6 +128,7 @@ fn nest(
 pub(in crate::layout) fn hide(pieces: &mut [Piece], at: Option<usize>) {
     if let Some(Piece::Glyph(glyph)) = at.and_then(|at| pieces.get_mut(at)) {
         glyph.advance = Length::ZERO;
+        glyph.fit_rounding = 0;
     }
 }
 

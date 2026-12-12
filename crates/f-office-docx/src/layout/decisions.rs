@@ -78,16 +78,16 @@ use crate::quirks::{
     FloatingTableBreaks, FloatingTableLeft, FloatingTableTop, GrownDelimiters, HalfLineText,
     HeaderFooterBreak, HorizontalRuleRoom, HyperlinkObjects, IndentLineRoom, InlineShapeBaseline,
     LabelAloneRise, LaterPartWidows, LeaderEnds, LeaderSteps, LeadingPageBreak, LeftStopPastEnd,
-    ListLabelDescent, LoweredPictureAscent, MarkFace, MathBarDots, MergedCellFill, MergedCellLines,
-    MergedTopRoom, MetafileTopAscent, MixedRunNumbers, NestedRowMinimum, NoBreakSpaceShare,
-    NonBreakingHyphenSpaces, NoteReferenceBreak, ObjectAscent, ObjectLineMultiple,
-    PageBorderCorners, PageBorderDashes, PageBorderGaps, PagePartJunctions, ParagraphBorderDashes,
-    ParagraphPartFrames, PatternFills, PictureLinePlace, PictureShadows, Quirks, RaisedRunSpacing,
-    RemovedTextObjects, RowBelowHeaders, RowEndBorders, RowLineRoom, ShapeShadows, SoftBreakLine,
-    SpacedColumns, SpacedTableBreaks, SplitMergeAlign, SplitPartBelowHeaders, SplitRowFills,
-    StretchedSpaceShare, StyleRegionBorders, TallObjectAscent, TallObjectBaseline,
-    TranslucentPaint, TurnedLineRoom, TurnedPicture, UnderlinedObjectRoom, VmlObjectSize,
-    VmlPictureRoom, WmfForm, WrapEdgeDot, ZeroRevision,
+    LineFitUnit, ListLabelDescent, LoweredPictureAscent, MarkFace, MathBarDots, MergedCellFill,
+    MergedCellLines, MergedTopRoom, MetafileTopAscent, MixedRunNumbers, NestedRowMinimum,
+    NoBreakSpaceShare, NonBreakingHyphenSpaces, NoteReferenceBreak, ObjectAscent,
+    ObjectLineMultiple, PageBorderCorners, PageBorderDashes, PageBorderGaps, PagePartJunctions,
+    ParagraphBorderDashes, ParagraphPartFrames, PatternFills, PictureLinePlace, PictureShadows,
+    Quirks, RaisedRunSpacing, RemovedTextObjects, RowBelowHeaders, RowEndBorders, RowLineRoom,
+    ShapeShadows, SoftBreakLine, SpacedColumns, SpacedTableBreaks, SplitMergeAlign,
+    SplitPartBelowHeaders, SplitRowFills, StretchedSpaceShare, StyleRegionBorders,
+    TallObjectAscent, TallObjectBaseline, TranslucentPaint, TurnedLineRoom, TurnedPicture,
+    UnderlinedObjectRoom, VmlObjectSize, VmlPictureRoom, WmfForm, WrapEdgeDot, ZeroRevision,
 };
 use crate::reader::settings::PlotRules;
 use crate::styles::{Justification, Settings, SoftBreakLines};
@@ -563,6 +563,11 @@ pub(in crate::layout) fn line_breaking(
             }
         },
         past_end_text: past_end_text(quirks, past_end_mode),
+        fit_width: match quirks.line_fit_unit {
+            LineFitUnit::HalfEmus => crate::lines::FitWidth::Exact,
+            // quirk: LineFitUnit::Whole4096ths (src/quirks.rs)
+            LineFitUnit::Whole4096ths => crate::lines::FitWidth::NearestPart,
+        },
     }
 }
 

@@ -6083,6 +6083,7 @@ fn kern_test_glyph(ch: char, id: u32, side: super::FontSide) -> super::Glyph {
         grid_pitch: Length::ZERO,
         counted: Length::ZERO,
         fit_difference: Length::ZERO,
+        fit_rounding: 0,
         fit_face: None,
         written: None,
         part: false,
@@ -6855,6 +6856,37 @@ fn the_exact_edge_check_cuts_each_advance_to_whole_parts_of_a_point() {
         tied.counted_advance((556 * size, 1_000)),
         (556 * size, 1_000)
     );
+}
+
+#[test]
+fn the_line_fit_in_whole_parts_counts_each_own_advance_cut_down() {
+    let size = Length::from_points(11).unwrap().units();
+    let point = Length::UNITS_PER_POINT;
+    let parts = super::ShaperSettings::base_with(|p| {
+        p.with_variant(crate::quirks::LineFitUnit::Whole4096ths)
+    });
+    // 556 units of a face of 1,000 units per em at 11 pt are 25,051.136 4,096ths of a point,
+    // and 155,346.4 half-EMUs, which the glyph keeps as 155,346: the fit counts 25,051 parts.
+    let own = (556 * size, 1_000);
+    let kept = f_office_units::div_round(own.0, own.1);
+    assert_eq!(kept, 155_346);
+    assert_eq!(
+        parts.fit_rounding(|| Some((own, kept))),
+        25_051 * point - kept * 4_096
+    );
+    // 1,139 units of a face of 2,048 units per em at 11 pt are 25,058 parts exactly; the fit
+    // counts what the half-EMUs took from them.
+    let whole = (1_139 * size, 2_048);
+    let kept = f_office_units::div_round(whole.0, whole.1);
+    assert_eq!(
+        parts.fit_rounding(|| Some((whole, kept))),
+        25_058 * point - kept * 4_096
+    );
+    // A glyph without an advance of its font counts nothing, nor does a fit in half-EMUs.
+    assert_eq!(parts.fit_rounding(|| None), 0);
+    let half_emus =
+        super::ShaperSettings::base_with(|p| p.with_variant(crate::quirks::LineFitUnit::HalfEmus));
+    assert_eq!(half_emus.fit_rounding(|| Some((own, 155_346))), 0);
 }
 
 /// The fonts of [`Joining`] whose en space is 500 units wide and its en dash 498, whose em space
