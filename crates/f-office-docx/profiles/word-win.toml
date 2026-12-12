@@ -392,10 +392,15 @@ value = "Exact"
 value = "Always"
 
 # The device's steps start again at the first glyph of an equation's math text after other text,
-# which goes to the dot nearest to its exact place, on every line; the text after the equation
-# steps from the glyph before.
+# which goes to the dot nearest to its exact place, on every line.
 [quirks.EquationTextStarts]
 value = "AtEquation"
+
+# The device's steps start again at the first glyph of text after an equation's math text, which
+# goes to the dot of the equation's first glyph and the exact distance from that glyph, to the
+# nearest dot; the glyphs after it step from it, and the edge check counts from its dot.
+[quirks.EquationTextEnds]
+value = "FromEquationStart"
 
 # The PDF writer counts the glyphs of a text object of right-to-left text in reading order, from
 # the right end of the text and from each run or text piece, and starts the next object, left
