@@ -301,16 +301,12 @@ impl Device {
 
     /// The shift rest of a script that a gap rule of scripts moves, from its rest `rest` before
     /// the move, by the device's `ScriptMoveRest`: the rule moves its glyphs by `by`, whole
-    /// dots, and its exact place by `exact`. A script whose glyphs the rule does not move keeps
-    /// its rest under `Kept` and `Dropped`.
+    /// dots, and its exact place by `exact`.
     #[must_use]
     pub fn script_move_rest(self, rest: Length, (by, exact): (Length, Length)) -> Length {
         match self.quirks.script_move_rest {
             // quirk: ScriptMoveRest::Kept (src/quirks.rs)
             crate::quirks::ScriptMoveRest::Kept => rest,
-            // quirk: ScriptMoveRest::Dropped (src/quirks.rs)
-            crate::quirks::ScriptMoveRest::Dropped if by == Length::ZERO => rest,
-            crate::quirks::ScriptMoveRest::Dropped => Length::ZERO,
             // quirk: ScriptMoveRest::Exact (src/quirks.rs)
             crate::quirks::ScriptMoveRest::Exact => rest + exact - by,
         }

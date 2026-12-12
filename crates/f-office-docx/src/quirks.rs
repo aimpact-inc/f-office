@@ -2955,7 +2955,8 @@ pub enum DisplayFractionRoom {
 quirk!(DisplayFractionRoom: FontLines, Ink);
 
 /// Where the line of an equation takes the ink of a run that has the room of its ink
-/// (`MathRoom::Ink`): the parts of a stacked fraction, a display's n-ary operator and its limits.
+/// (`MathRoom::Ink` and `MathRoom::LinesAndInk`): the parts of a stacked fraction, the scripts of
+/// an equation, a display's n-ary operator and its limits.
 /// A grown delimiter and a radical's sign stand at their own place in whole dots and take the
 /// room of their ink as drawn under both variants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2970,7 +2971,7 @@ pub enum InkRoomShift {
     /// only the glyphs.
     ///
     /// - class: undocumented
-    /// - status: unknown
+    /// - status: measured
     Exact,
 }
 quirk!(InkRoomShift: Drawn, Exact);
@@ -2988,21 +2989,15 @@ pub enum ScriptMoveRest {
     /// - class: undocumented
     /// - status: derived
     Kept,
-    /// The script keeps no rest once the rule moves its glyphs: its exact place is its drawn
-    /// place.
-    ///
-    /// - class: undocumented
-    /// - status: unknown
-    Dropped,
     /// The rule measures the script's ink and the base's baseline at their exact places as
     /// well, and moves the script's exact place by the shortfall that it finds there: the
     /// script's rest is its exact place less its drawn one.
     ///
     /// - class: undocumented
-    /// - status: unknown
+    /// - status: measured
     Exact,
 }
-quirk!(ScriptMoveRest: Kept, Dropped, Exact);
+quirk!(ScriptMoveRest: Kept, Exact);
 
 /// The glyph that a delimiter of an equation (`m:d`) that grows around content that is not line
 /// high draws, and the room that its line gives it.
