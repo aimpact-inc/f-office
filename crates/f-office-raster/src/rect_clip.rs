@@ -16,6 +16,11 @@ use vello_cpu::kurbo::{Affine, BezPath, PathEl, Point, Rect};
 /// Two coordinates in pixels closer than this are the same line of a rectangle.
 const SAME_PIXELS: f64 = 1e-9;
 
+/// The box in pixels that [`cut_to_rect`] gives the rasterizer's flattener: the largest that it
+/// takes. The flattener leaves out a curve whose points all lie above the box's top, right of
+/// its right side or below its bottom.
+const FLATTENED: RectU16 = RectU16::new(0, 0, u16::MAX, u16::MAX);
+
 /// The rectangle of a path that is one rectangle with horizontal and vertical sides, or `None`
 /// for any other path: four corners, each side horizontal or vertical in turn, closed or not.
 pub(crate) fn axis_rect(path: &BezPath) -> Option<Rect> {
@@ -55,19 +60,21 @@ fn same(a: Point, b: Point) -> bool {
 
 /// The part of a filled path inside `rect`: the lines that the rasterizer's flattener makes of
 /// the path at the SIMD `level` of the context, joined into closed polygons, and each polygon cut
-/// by the four sides of the rectangle in turn. A point inside the rectangle keeps its winding
-/// number, so either fill rule fills the same area there as it does in the whole path.
+/// by the four sides of the rectangle in turn. A point inside the rectangle and the picture keeps
+/// its winding number, so either fill rule fills the same area there as it does in the whole
+/// path.
 pub(crate) fn cut_to_rect(path: &BezPath, rect: Rect, level: Level) -> BezPath {
     let mut lines = Vec::new();
-    // No culling, so that every subpath stays closed; the scan of the cut path culls as the
-    // scan of the whole path does.
+    // Each curve that the flattener would leave out goes in as the line between its ends, so
+    // that every subpath stays closed; the scan of the cut path culls as the scan of the whole
+    // path does.
     flatten::fill(
         level,
-        path.elements().iter().copied(),
+        with_outside_curves_as_lines(path),
         Affine::IDENTITY,
         &mut lines,
         &mut FlattenCtx::default(),
-        RectU16::new(0, 0, u16::MAX, u16::MAX),
+        FLATTENED,
     );
     let mut cut = BezPath::new();
     let mut polygon: Vec<Point> = Vec::new();
@@ -84,6 +91,46 @@ pub(crate) fn cut_to_rect(path: &BezPath, rect: Rect, level: Level) -> BezPath {
     }
     add_polygon(&mut polygon, rect, &mut cut);
     cut
+}
+
+/// The elements of `path`, with each curve that the flattener leaves out given as a line from
+/// its start to its end: a curve whose start and control points and end all lie above the top of
+/// [`FLATTENED`], all right of its right side or all below its bottom, as the flattener tests
+/// them. The flattener makes no line of such a curve and starts its next line at the curve's
+/// end, so the lines of the curve's subpath would no longer join into one closed polygon, and
+/// [`cut_to_rect`] would close each piece on its own, across the picture. The line lies on the
+/// same side of the box as the curve's points, so it changes the winding number of no point in
+/// the box, and every other element keeps the lines that the flattener makes of it.
+fn with_outside_curves_as_lines(path: &BezPath) -> impl Iterator<Item = PathEl> + '_ {
+    let top = f64::from(FLATTENED.y0);
+    let right = f64::from(FLATTENED.x1);
+    let bottom = f64::from(FLATTENED.y1);
+    let outside = move |points: &[Point]| {
+        points.iter().all(|p| p.x > right)
+            || points.iter().all(|p| p.y < top)
+            || points.iter().all(|p| p.y > bottom)
+    };
+    // The current point and the start of the current subpath.
+    let ends = (Point::ZERO, Point::ZERO);
+    path.elements()
+        .iter()
+        .scan(ends, move |(current, start), &element| {
+            let element = match element {
+                PathEl::QuadTo(p1, p2) if outside(&[*current, p1, p2]) => PathEl::LineTo(p2),
+                PathEl::CurveTo(p1, p2, p3) if outside(&[*current, p1, p2, p3]) => {
+                    PathEl::LineTo(p3)
+                }
+                other => other,
+            };
+            match element {
+                PathEl::MoveTo(p) => (*current, *start) = (p, p),
+                PathEl::LineTo(p) | PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => {
+                    *current = p;
+                }
+                PathEl::ClosePath => *current = *start,
+            }
+            Some(element)
+        })
 }
 
 fn pixel_point(p: flatten::Point) -> Point {
@@ -144,7 +191,7 @@ fn cut_by(points: &[Point], inside: impl Fn(Point) -> f64) -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use vello_cpu::Level;
-    use vello_cpu::kurbo::{BezPath, Point, Rect, Shape as _};
+    use vello_cpu::kurbo::{self, BezPath, Join, Point, Rect, Shape as _, Stroke, StrokeOpts};
 
     use super::{axis_rect, cut_to_rect};
 
@@ -211,5 +258,36 @@ mod tests {
         assert_eq!(cut.winding(Point::new(6.0, 5.0)).abs(), 2);
         assert_eq!(cut.winding(Point::new(9.0, 5.0)).abs(), 1);
         assert_eq!(cut.winding(Point::new(4.0, 5.0)), 0);
+    }
+
+    #[test]
+    fn keeps_each_subpath_closed_when_its_curves_lie_above_the_picture() {
+        // The outline of a line 12 pixels wide with round corners along a rectangle drawn from
+        // its bottom left corner, as a PDF's `re` draws one: its outer outline turns at each
+        // corner along a curve, and the curves of the two top corners lie wholly above the
+        // picture's top, y = 0, between the outline's lines up the right side and down the left.
+        let mut frame = BezPath::new();
+        frame.move_to((20.0, 300.0));
+        frame.line_to((200.0, 300.0));
+        frame.line_to((200.0, -20.0));
+        frame.line_to((20.0, -20.0));
+        frame.close_path();
+        let line = Stroke::new(12.0).with_join(Join::Round);
+        let ring = kurbo::stroke(frame, &line, &StrokeOpts::default(), 0.01);
+        let cut = cut_to_rect(&ring, Rect::new(0.0, 10.0, 400.0, 400.0), Level::baseline());
+        for (x, y) in [(30.0, 20.0), (100.0, 50.0), (60.0, 250.0), (190.0, 290.0)] {
+            assert_eq!(
+                cut.winding(Point::new(x, y)),
+                0,
+                "inside the line at ({x}, {y})"
+            );
+        }
+        for (x, y) in [(17.0, 50.0), (203.0, 50.0), (100.0, 303.0), (17.0, 290.0)] {
+            assert_ne!(
+                cut.winding(Point::new(x, y)),
+                0,
+                "on the line at ({x}, {y})"
+            );
+        }
     }
 }

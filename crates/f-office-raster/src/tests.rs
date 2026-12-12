@@ -1397,6 +1397,84 @@ fn render_region_matches_full_page_slice_bit_for_bit() {
     }
 }
 
+/// The filled outline of the ink of a line `width` points wide with round corners along the
+/// rectangle from `left` and `top` to `right` and `bottom` points, drawn from its bottom left
+/// corner as a PDF's `re` draws it, in `color`.
+fn round_cornered_line(
+    (left, top, right, bottom): (f64, f64, f64, f64),
+    width: f64,
+    color: Rgb,
+) -> Item {
+    use vello_cpu::kurbo::{self, PathEl};
+    let mut frame = kurbo::BezPath::new();
+    frame.move_to((left, bottom));
+    frame.line_to((right, bottom));
+    frame.line_to((right, top));
+    frame.line_to((left, top));
+    frame.close_path();
+    let line = kurbo::Stroke::new(width).with_join(kurbo::Join::Round);
+    let outline = kurbo::stroke(frame, &line, &kurbo::StrokeOpts::default(), 0.001);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the test's points lie within a page of a few hundred points"
+    )]
+    let units = |points: f64| {
+        let unit = Length::from_units(1).points_f64();
+        Length::from_units((points / unit).round() as i64)
+    };
+    let at = |p: kurbo::Point| Point {
+        x: units(p.x),
+        y: units(p.y),
+    };
+    let commands = outline
+        .elements()
+        .iter()
+        .map(|element| match *element {
+            PathEl::MoveTo(p) => PathCommand::MoveTo(at(p)),
+            PathEl::LineTo(p) => PathCommand::LineTo(at(p)),
+            PathEl::QuadTo(c, p) => PathCommand::QuadTo(at(c), at(p)),
+            PathEl::CurveTo(c0, c1, p) => PathCommand::CubicTo(at(c0), at(c1), at(p)),
+            PathEl::ClosePath => PathCommand::Close,
+        })
+        .collect();
+    Item::Path(PathItem {
+        commands,
+        color,
+        fill_rule: FillRule::NonZero,
+    })
+}
+
+#[test]
+fn a_region_draws_a_cut_path_whose_corners_lie_above_it_as_the_page_does() {
+    let fonts = FontDb::new();
+    // A line 6 points wide along a rectangle whose top lies 20 points down, cut by a clip from
+    // 18 points down, so that the clip does not hold it. The region starts 30 points down,
+    // below the curves of the line's two top corners, which lie between 17 and 20 points down.
+    let line = round_cornered_line((10.0, 20.0, 50.0, 70.0), 6.0, RED);
+    let clipped = Item::Group(f_office_paint::Group::of_page(
+        vec![line],
+        f_office_paint::GroupClip::rect(pt(0), pt(18), pt(60), pt(62)),
+    ));
+    let p = page(60, 90, vec![clipped]);
+    let full = render_page(&p, &fonts, 144).unwrap();
+    let region = crate::PixelRegion {
+        x: 0,
+        y: 60,
+        width: 120,
+        height: 100,
+    };
+    let tile = crate::render_region(&p, &fonts, region, 144).unwrap().value;
+    for row in 0..region.height {
+        for col in 0..region.width {
+            assert_eq!(
+                pixel(&tile, col, row),
+                pixel(&full, region.x + col, region.y + row),
+                "mismatch at tile ({col}, {row})"
+            );
+        }
+    }
+}
+
 #[test]
 fn draws_an_image_whole_when_a_rectangle_clip_holds_it_within_clip_room() {
     let fonts = FontDb::new();
