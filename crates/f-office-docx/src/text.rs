@@ -4447,7 +4447,7 @@ impl<'a> Shaper<'a> {
         let (axis, axis_em) = crate::params::MATH_AXIS_HEIGHT;
         let axis = base_y + (base_face.size * axis).div_round(axis_em);
         let need = (high - axis).max(axis - low) * 2;
-        let variant = match self.settings.nary_least_height(base_face.size, need) {
+        let variant = match self.settings.nary_least_height(need) {
             None => self.covering_vertical_variant(&base_face, base, first, (low, high))?,
             Some(least) => self.reaching_vertical_variant(&base_face, base, first, least)?,
         };

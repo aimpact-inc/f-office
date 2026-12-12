@@ -3037,16 +3037,10 @@ pub enum NaryGrowth {
     /// need.
     ///
     /// - class: undocumented
-    /// - status: unknown
+    /// - status: measured
     AxisShare,
-    /// The first variant whose height reaches the element's need less
-    /// `params::MATH_NARY_GROWTH_SHORTFALL`.
-    ///
-    /// - class: undocumented
-    /// - status: unknown
-    AxisShortfall,
 }
-quirk!(NaryGrowth: Cover, AxisShare, AxisShortfall);
+quirk!(NaryGrowth: Cover, AxisShare);
 
 /// The room that the line of an inline equation or a display gives a run in a superscript or a
 /// subscript (`m:sup`, `m:sub`) outside a stacked fraction, in a font with a `MATH` table.

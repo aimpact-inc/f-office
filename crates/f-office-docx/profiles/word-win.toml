@@ -1173,10 +1173,10 @@ value = "Exact"
 [quirks.GrownDelimiters]
 value = "Variant"
 
-# An n-ary operator with m:grow on draws the first MATH variant whose ink on its baseline covers
-# its element's ink within the limit gaps of the font.
+# An n-ary operator with m:grow on draws the first MATH variant whose height reaches 0.9 of its
+# element's need, twice the larger of the element's ink above and below the math axis.
 [quirks.NaryGrowth]
-value = "Cover"
+value = "AxisShare"
 
 # A superscript or subscript of an inline equation takes the room of its font's lines and of its
 # ink as drawn, with MathLeading at the equation's size above it.

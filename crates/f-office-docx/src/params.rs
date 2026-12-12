@@ -4507,16 +4507,8 @@ pub const MATH_NESTED_DELIMITER_GROWTH: (i64, i64) = (4, 3);
 /// value.
 ///
 /// - unit: ratio
-/// - status: unknown
+/// - status: fitted
 pub const MATH_NARY_GROWTH_SHARE: (i64, i64) = (9, 10);
-
-/// How far short of its element's need the variant of a growing n-ary operator may fall under
-/// `NaryGrowth::AxisShortfall`, in font units of the math face's em of 2048 at the operator's
-/// size. The `MATH` table and ECMA-376 give no such value.
-///
-/// - unit: font units per em
-/// - status: unknown
-pub const MATH_NARY_GROWTH_SHORTFALL: (i64, i64) = (205, 2048);
 
 /// The thickness of a fraction's bar: the `FractionRuleThickness` of Cambria Math's `MATH`
 /// table, in font units of its em of 2048, at the size of the fraction.

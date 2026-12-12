@@ -5082,8 +5082,9 @@ fn steps_a_kerned_run_as_own_where_nearest_or_own_does_not_step_at_the_nearest_d
 /// A math font: [`Joining`] with a `MATH` table, whose sum (U+2211) has the display variant
 /// 9000, 1500 units wide, with ink from -700 to 1250 of its 1000 units per em and an italic
 /// correction of 400, and whose `x` has the script glyphs 7001 and 7002. Its opening parenthesis
-/// has ink from -250 to 750, and the vertical variants 8000 (1600 units tall, 200 wide, ink from
-/// -500 to 1100) and 8001 (2400 tall, 300 wide, ink from -900 to 1500).
+/// has ink from -250 to 750, its sum from -200 to 800, and both have the vertical variants 8000
+/// (1600 units tall, 200 wide, ink from -500 to 1100) and 8001 (2400 tall, 300 wide, ink from
+/// -900 to 1500) after their own glyph, 1000 units tall.
 struct Operators;
 
 impl crate::Fonts for Operators {
@@ -5112,6 +5113,7 @@ impl crate::Fonts for Operators {
         Ok(match glyph {
             9000 => Some((-700, 1250)),
             0x28 => Some((-250, 750)),
+            0x2211 => Some((-200, 800)),
             8000 => Some((-500, 1100)),
             8001 => Some((-900, 1500)),
             _ => None,
@@ -5140,8 +5142,8 @@ impl crate::Fonts for Operators {
         glyph: u32,
         least: i32,
     ) -> Option<(u32, bool)> {
-        let variants = [(0x28, 1000), (8000, 1600), (8001, 2400)];
-        if glyph != 0x28 {
+        let variants = [(glyph, 1000), (8000, 1600), (8001, 2400)];
+        if !matches!(glyph, 0x28 | 0x2211) {
             return None;
         }
         variants
@@ -5521,6 +5523,34 @@ fn moves_the_lower_limit_beside_a_display_operator_by_its_italic_correction() {
     // A glyph that the table does not list, and a font without the table, move nothing.
     assert_eq!(correction(&Operators, 'x'), Length::ZERO);
     assert_eq!(correction(&Joining, '\u{2211}'), Length::ZERO);
+}
+
+#[test]
+fn grows_a_sum_to_the_first_variant_that_reaches_nine_tenths_of_its_elements_need() {
+    let (theme, table) = (
+        crate::styles::Theme::default(),
+        crate::styles::FontTable::default(),
+    );
+    let settings =
+        super::ShaperSettings::base_with(|p| p.with_variant(crate::quirks::NaryGrowth::AxisShare));
+    // The glyph that a 12 pt inline sum draws over an element whose ink stands on the baseline
+    // and reaches `top` hundredths of a point above it.
+    let grown = |top: i64| {
+        let mut shaper = super::Shaper::new(&Operators, &theme, &table, &settings);
+        let run = math_run(MathScript::default());
+        let mut glyphs = Vec::new();
+        shaper.measure(&run, "\u{2211}", &mut glyphs);
+        let mut sum = glyphs[0];
+        shaper.grow_nary_operator(&mut sum, &run, (Length::ZERO, hundredths(top)), false);
+        sum.id
+    };
+    // The math axis stands 585/2048 of 12 pt, 3.43 pt, above the baseline, so the need is twice
+    // the ink above it. The sum's own glyph, 1000 units of 12 pt tall, reaches 0.9 of a need up
+    // to 13.33 pt, the variant 8000 (1600 units) up to 21.33 pt, and 8001 beyond.
+    assert_eq!(grown(950), 0x2211);
+    assert_eq!(grown(1080), 8000);
+    assert_eq!(grown(1340), 8000);
+    assert_eq!(grown(1490), 8001);
 }
 
 /// [`Joining`] fonts without pair kerning or ligatures: the family "Plain" is a second font,
