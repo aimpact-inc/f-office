@@ -118,7 +118,7 @@ impl PageBounds {
         self.include(x1, y_top);
     }
 
-    fn to_rect(&self) -> Rect {
+    fn to_rect(self) -> Rect {
         Rect::new(self.min_x, self.min_y, self.max_x, self.max_y)
     }
 }
