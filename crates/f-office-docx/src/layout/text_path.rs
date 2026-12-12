@@ -3,9 +3,10 @@
 use f_office_drawingml::shape::turned_clockwise;
 use f_office_paint::{FillRule, Item, PathCommand, PathItem, Point, Rgb};
 use f_office_units::scale::QUARTER_TURN;
-use f_office_units::{Edges, Length};
+use f_office_units::{Edges, Length, div_round};
 
 use crate::OutlineCommand;
+use crate::params::VML_TEXT_PATH_PIXELS_PER_INCH;
 
 /// One letter of the line: its advance and its outline, in whole font units.
 pub(super) struct Letter {
@@ -94,12 +95,11 @@ pub(super) fn letter_items(
 }
 
 /// How far the box that an alignment of the line aligns reaches past the shape's box `frame`
-/// on each side, in place of the shape's effect extent: the box that holds both the line's
-/// letters `items`, as [`letter_items`] turns them by `rotation`, and `frame` turned by the
-/// nearest whole quarter turn of `rotation`, a half to the next turn, so that its width and
-/// height swap from 45 degrees up to 135 and from 225 degrees up to 315. A side of that box
-/// inside the frame reaches a negative length. The letters count by their ink: a quadratic
-/// curve by its furthest point, and a cubic curve by its control points, which hold it.
+/// on each side, in place of the shape's effect extent: the box that holds both the box of the
+/// line's letters `items`, as [`letter_items`] turns them by `rotation` ([`letters_box`]), and
+/// `frame` turned by the nearest whole quarter turn of `rotation`, a half to the next turn, so
+/// that its width and height swap from 45 degrees up to 135 and from 225 degrees up to 315. A
+/// side of that box inside the frame reaches a negative length.
 pub(super) fn aligned_extents(
     items: &[Item],
     frame: Edges<Length>,
@@ -118,11 +118,34 @@ pub(super) fn aligned_extents(
     } else {
         (width, height)
     };
-    let mut ink = Ink {
+    let mut aligned = Ink {
         left: center[0] - across / 2,
         top: center[1] - down / 2,
         right: center[0] - across / 2 + across,
         bottom: center[1] - down / 2 + down,
+    };
+    if let Some(letters) = letters_box(items, frame) {
+        aligned.join(&letters);
+    }
+    Edges {
+        left: Length::from_units(left - aligned.left),
+        top: Length::from_units(top - aligned.top),
+        right: Length::from_units(aligned.right - right),
+        bottom: Length::from_units(aligned.bottom - bottom),
+    }
+}
+
+/// The box of the letters `items` that an alignment counts: the box of the points of their
+/// outlines, the control points off the curves too, with each quadratic curve first raised to
+/// the cubic curve that draws it ([`toward_control`]); each of its edges then goes outward to a
+/// whole pixel of [`VML_TEXT_PATH_PIXELS_PER_INCH`], counted from the top left corner of the
+/// shape's box `frame` before its turn. `None` when the letters have no point.
+fn letters_box(items: &[Item], frame: Edges<Length>) -> Option<Ink> {
+    let mut ink = Ink {
+        left: i64::MAX,
+        top: i64::MAX,
+        right: i64::MIN,
+        bottom: i64::MIN,
     };
     for item in items {
         let Item::Path(path) = item else {
@@ -130,11 +153,9 @@ pub(super) fn aligned_extents(
         };
         let mut at = None;
         for command in &path.commands {
-            if let PathCommand::QuadTo(control, end) = *command {
-                // A quadratic curve counts by its ends and its furthest point, not its control.
-                if let Some(start) = at {
-                    ink.take_curve(start, control, end);
-                }
+            if let (PathCommand::QuadTo(control, end), Some(start)) = (*command, at) {
+                ink.take(toward_control(start, control));
+                ink.take(toward_control(end, control));
                 ink.take(end);
                 at = Some(end);
                 continue;
@@ -145,11 +166,35 @@ pub(super) fn aligned_extents(
             }
         }
     }
-    Edges {
-        left: Length::from_units(left - ink.left),
-        top: Length::from_units(top - ink.top),
-        right: Length::from_units(ink.right - right),
-        bottom: Length::from_units(ink.bottom - bottom),
+    if ink.left > ink.right {
+        return None;
+    }
+    let pixel = Length::UNITS_PER_INCH / VML_TEXT_PATH_PIXELS_PER_INCH;
+    let (left, top) = (frame.left, frame.top);
+    let down = |value: i64, from: Length| {
+        (from + Length::from_units(value - from.units()).down_to_whole(pixel)).units()
+    };
+    let up = |value: i64, from: Length| {
+        (from + Length::from_units(value - from.units()).up_to_whole(pixel)).units()
+    };
+    Some(Ink {
+        left: down(ink.left, left),
+        top: down(ink.top, top),
+        right: up(ink.right, left),
+        bottom: up(ink.bottom, top),
+    })
+}
+
+/// The point two thirds of the way from `end` to `control`, to the nearest half-EMU: the
+/// control point next to `end` of the cubic curve that draws the same curve as the quadratic
+/// one with the control point `control`.
+fn toward_control(end: Point, control: Point) -> Point {
+    let step = |from: Length, to: Length| {
+        from + Length::from_units(div_round(2 * (to.units() - from.units()), 3))
+    };
+    Point {
+        x: step(end.x, control.x),
+        y: step(end.y, control.y),
     }
 }
 
@@ -159,7 +204,7 @@ const fn swaps_sides(rotation: i64) -> bool {
     (rotation.rem_euclid(2 * QUARTER_TURN) + QUARTER_TURN / 2) / QUARTER_TURN == 1
 }
 
-/// The box of the ink found so far, in half-EMUs.
+/// A box of points, in half-EMUs.
 struct Ink {
     left: i64,
     top: i64,
@@ -177,44 +222,18 @@ impl Ink {
         self.bottom = self.bottom.max(y);
     }
 
-    /// Takes the furthest point along each axis of the quadratic curve from `start` through
-    /// `control` to `end`, where it lies between the ends.
-    fn take_curve(&mut self, start: Point, control: Point, end: Point) {
-        if let Some(x) = curve_extreme([start.x.units(), control.x.units(), end.x.units()]) {
-            self.left = self.left.min(x);
-            self.right = self.right.max(x);
-        }
-        if let Some(y) = curve_extreme([start.y.units(), control.y.units(), end.y.units()]) {
-            self.top = self.top.min(y);
-            self.bottom = self.bottom.max(y);
-        }
+    /// Takes the box `other`.
+    fn join(&mut self, other: &Self) {
+        self.left = self.left.min(other.left);
+        self.top = self.top.min(other.top);
+        self.right = self.right.max(other.right);
+        self.bottom = self.bottom.max(other.bottom);
     }
-}
-
-/// The value at the turning point of the quadratic curve through `[p0, p1, p2]` along one axis,
-/// to the nearest half-EMU, where that point lies strictly between the ends; `None` where the
-/// curve turns at no point between them.
-pub(super) fn curve_extreme([p0, p1, p2]: [i64; 3]) -> Option<i64> {
-    let (p0, p1, p2) = (i128::from(p0), i128::from(p1), i128::from(p2));
-    let bend = p0 - 2 * p1 + p2;
-    let lead = p0 - p1;
-    // The curve turns at t = lead / bend, which lies strictly between 0 and 1.
-    let inside = (bend > 0 && 0 < lead && lead < bend) || (bend < 0 && bend < lead && lead < 0);
-    if !inside {
-        return None;
-    }
-    // There it reaches (p0 p2 - p1^2) / bend, rounded with a positive divisor.
-    let (reach, bend) = if bend < 0 {
-        (p1 * p1 - p0 * p2, -bend)
-    } else {
-        (p0 * p2 - p1 * p1, bend)
-    };
-    i64::try_from(f_office_units::div_round_i128(reach, bend)).ok()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Em, Letter, aligned_extents, curve_extreme, letter_items, swaps_sides};
+    use super::{Em, Letter, aligned_extents, letter_items, swaps_sides};
     use crate::OutlineCommand;
     use f_office_paint::{Item, PathCommand, Point, Rgb};
     use f_office_units::scale::QUARTER_TURN;
@@ -322,8 +341,10 @@ mod tests {
             in_points(aligned_extents(&items, frame(), 0)),
             [0, 30, 0, 0]
         );
-        // An arch whose control point lies 2,300 units up reaches 1,150 units, 135 pt above
-        // the box's bottom with the descent: 35 pt above the box, not the control's 150.
+        // An arch whose control point lies 2,300 units up counts by the control points of its
+        // cubic curve, two thirds of the way up, 1,533.3 units: 173.3 pt above the box's bottom
+        // with the descent, 73.3 pt above the box, and 98 pixels, 73.5 pt, on whole pixels;
+        // not the curve's top, 35 pt, or its control point, 150 pt.
         let arch = [Letter {
             advance: 200,
             outline: vec![
@@ -334,9 +355,45 @@ mod tests {
         }];
         let items = letter_items(&arch, em, frame(), (0, Rgb::BLACK)).unwrap_or_default();
         assert_eq!(
-            in_points(aligned_extents(&items, frame(), 0)),
-            [0, 35, 0, 0]
+            in_hundredths(aligned_extents(&items, frame(), 0)),
+            [0, 7_350, 0, 0]
         );
+    }
+
+    /// The extents of `edges` in hundredths of a point: left, top, right and bottom.
+    fn in_hundredths(edges: Edges<Length>) -> [i64; 4] {
+        [edges.left, edges.top, edges.right, edges.bottom].map(|side| side.units() / 254)
+    }
+
+    #[test]
+    fn grows_the_letters_box_to_whole_pixels_from_the_corner_of_the_box() {
+        let em = Em {
+            units_per_em: 1_000,
+            descent: 200,
+        };
+        // A bar 1,101 units tall reaches 30.1 pt above the box, whose top lies 200 pt down
+        // the page, and 41 whole pixels of 0.75 pt counted from that top: 30.75 pt. Pixels
+        // counted from the page's top would end 30.5 pt above it.
+        let bar = |reach: i32| {
+            [Letter {
+                advance: 200,
+                outline: vec![
+                    OutlineCommand::MoveTo([0, 0]),
+                    OutlineCommand::LineTo([0, reach]),
+                    OutlineCommand::LineTo([10, reach]),
+                    OutlineCommand::Close,
+                ],
+            }]
+        };
+        let extents = |reach| {
+            let items = letter_items(&bar(reach), em, frame(), (0, Rgb::BLACK));
+            in_hundredths(aligned_extents(&items.unwrap_or_default(), frame(), 0))
+        };
+        assert_eq!(extents(1_101), [0, 3_075, 0, 0]);
+        // A bar that ends on a whole pixel keeps its place.
+        assert_eq!(extents(1_100), [0, 3_000, 0, 0]);
+        // Letters inside the box leave it as it is.
+        assert_eq!(extents(700), [0, 0, 0, 0]);
     }
 
     #[test]
@@ -357,16 +414,5 @@ mod tests {
                 false, true, true, false, false, true, true, false, false, true
             ]
         );
-    }
-
-    #[test]
-    fn counts_a_quadratic_curve_by_its_furthest_point() {
-        assert_eq!(curve_extreme([0, 10, 0]), Some(5));
-        assert_eq!(curve_extreme([10, -10, 10]), Some(0));
-        // It reaches 120 / 9 at two thirds of the way.
-        assert_eq!(curve_extreme([0, 20, 10]), Some(13));
-        // A curve that turns at no point between its ends.
-        assert_eq!(curve_extreme([0, 5, 10]), None);
-        assert_eq!(curve_extreme([0, 8, 10]), None);
     }
 }

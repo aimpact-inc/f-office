@@ -1948,7 +1948,8 @@ impl VmlSizes {
 
     /// Whether a floating shape of the type 136 draws the line of its `v:textpath` in place of
     /// its look (the quirk `VmlTextPath`): under `InkAligned` it does, and the layout aligns
-    /// the box that holds its turned letters; under `ShapeLook` the reader reads no text path.
+    /// the box that holds its turned letters on whole pixels; under `ShapeLook` the reader
+    /// reads no text path.
     pub(crate) fn reads_text_paths(self) -> bool {
         match self.text_path {
             VmlTextPath::InkAligned => true,

@@ -14,7 +14,7 @@ use f_office_fonts::FamilyName;
 use f_office_paint::{ColorEffect, ImageColor, Opacity, Rgb};
 use f_office_units::fixed;
 use f_office_units::scale::{DRAWING_WHOLE, FULL_TURN, PERCENT, QUARTER_TURN};
-use f_office_units::{Edges, Length, div_round_i128};
+use f_office_units::{Edges, Length, div_round, div_round_i128};
 use f_office_vml::css::{self, Style};
 use f_office_vml::path as vml_path;
 use f_office_vml::shape_type::{self, COORDINATES, TextRect};
@@ -32,7 +32,7 @@ use crate::on_off::vml_true_false;
 use crate::params::{
     HORIZONTAL_RULE_WHOLE_SHARE, VML_ARC_SIZE, VML_ROOM_PIXELS_PER_INCH,
     VML_ROUND_RECT_TYPE_ADJUST, VML_SHADOW_COLOR, VML_SHADOW_OFFSET, VML_STROKE_WEIGHT,
-    VML_TEXT_BOX_INSETS, VML_WRAP_DISTANCE,
+    VML_TEXT_BOX_INSETS, VML_TEXT_PATH_ALPHA_STEPS, VML_WRAP_DISTANCE,
 };
 use crate::picture::{Picture, VML_IMAGE, any_turn, embedded_image, scale_to_original, turn};
 use crate::props::Align;
@@ -721,7 +721,8 @@ fn drawn(
 /// The line of text of a shape `shape` of the type 136 (plain text that fills the shape, as
 /// Word writes a watermark) with a `v:textpath` that gives its `string` and the
 /// `font-family` of its CSS style: the shape's `fillcolor` (white by default) mixed with white
-/// by the `opacity` of its `v:fill`, and the `rotation` of the shape's CSS `style`. The text
+/// by the `opacity` of its `v:fill` ([`fill_opacity`]), and the `rotation` of the shape's CSS
+/// `style`. The text
 /// path's own size, bold and italic, and the shape's line, are not read. Another shape gives
 /// `None`.
 fn text_path(reader: &mut PartReader, shape: NodeId, style: &Style) -> Option<TextPath> {
@@ -742,8 +743,8 @@ fn text_path(reader: &mut PartReader, shape: NodeId, style: &Style) -> Option<Te
         .unwrap_or(Rgb::WHITE);
     let opacity = doc
         .child(shape, V, "fill")
-        .and_then(|fill| reader.or_missing_in(fill, (None, "opacity"), css::fraction))
-        .map_or(Opacity::FULL, Opacity::clamped);
+        .and_then(|fill| reader.or_missing_in(fill, (None, "opacity"), css::fixed_fraction))
+        .map_or(Opacity::FULL, fill_opacity);
     let rotation = reader
         .style_value(shape, style, "rotation", css::angle)
         .unwrap_or(0);
@@ -753,6 +754,20 @@ fn text_path(reader: &mut PartReader, shape: NodeId, style: &Style) -> Option<Te
         color: on_white(color, opacity),
         rotation,
     })
+}
+
+/// The opacity with which a text path fills its letters for the `opacity` of its fill, `fixed`
+/// 65,536ths limited to none and a whole: the nearest whole step of
+/// [`VML_TEXT_PATH_ALPHA_STEPS`], a half up, so that half of a whole fills with 128 of 255 steps.
+fn fill_opacity(fixed: i64) -> Opacity {
+    let steps = div_round(
+        fixed.clamp(0, css::FIXED_WHOLE) * VML_TEXT_PATH_ALPHA_STEPS,
+        css::FIXED_WHOLE,
+    );
+    Opacity::clamped(div_round(
+        steps * DRAWING_WHOLE,
+        VML_TEXT_PATH_ALPHA_STEPS,
+    ))
 }
 
 /// Reads a shape `shape` that floats: its place, size, wrap, look and text box, or its picture

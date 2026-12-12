@@ -1,6 +1,6 @@
 use super::{
     ACROSS, ALIGN_ACROSS, ALIGN_DOWN, DOWN, FILL_TYPE, FLIP, LAYOUT_FLOW, POSITION,
-    RELATIVE_ACROSS, RELATIVE_DOWN, RULE_ALIGN, WRAP_SIDE, WRAP_TYPE, read,
+    RELATIVE_ACROSS, RELATIVE_DOWN, RULE_ALIGN, WRAP_SIDE, WRAP_TYPE, fill_opacity, read,
 };
 use crate::body::{Content, HorizontalRule, RuleAlign, RuleWidth};
 use crate::enumerations::assert_names;
@@ -12,6 +12,7 @@ use crate::quirks::{VmlPictureRoom, VmlPreviewRoom, VmlTextPath};
 use crate::reader::PartReader;
 use crate::reader::settings::VmlSizes;
 use crate::warnings::{Drawing, ReadAs, Reason};
+use f_office_drawingml::color::on_white;
 use f_office_drawingml::shape::Geometry;
 use f_office_drawingml::theme::ShapeTheme;
 use f_office_paint::{Opacity, Rgb};
@@ -1446,11 +1447,11 @@ fn reads_the_line_of_text_of_a_watermark_with_its_fill_and_rotation() {
     assert!(shape.text_path.is_none() && shape.look.is_some());
     let floating = with(VmlTextPath::InkAligned);
     let path = floating.text_path.unwrap();
-    // Silver at half its opacity on white.
+    // Silver at half its opacity on white: 128 of 255 steps.
     let gray = Rgb {
-        r: 224,
-        g: 224,
-        b: 224,
+        r: 223,
+        g: 223,
+        b: 223,
     };
     assert_eq!(
         (
@@ -1476,6 +1477,19 @@ fn reads_the_line_of_text_of_a_watermark_with_its_fill_and_rotation() {
             true
         )
     );
+}
+
+#[test]
+fn fills_a_text_path_in_whole_steps_of_255() {
+    // Black at 0.1, 0.3, 0.6 and 0.8 of a whole, in 65,536ths to the nearest, then in 255ths
+    // to the nearest, a half up: 26, 77, 153 and 204 steps.
+    let gray = |opacity: &str| {
+        let fixed = css::fixed_fraction(opacity).unwrap();
+        on_white(Rgb::BLACK, fill_opacity(fixed)).r
+    };
+    assert_eq!([".1", ".3", ".6", ".8"].map(gray), [229, 178, 102, 51]);
+    // A whole and more fill with the whole color, and none or less with white.
+    assert_eq!(["1", "65536f", "70000f", "0", "-1"].map(gray), [0, 0, 0, 255, 255]);
 }
 
 #[test]

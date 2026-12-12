@@ -66,7 +66,11 @@ pub fn length(text: &str) -> Option<Length> {
         .then(|| Length::from_units(units))
 }
 
-/// A VML fraction, such as `0.2` or the fixed-point `13107f` in 65,536ths, in 100,000ths.
+/// The parts of a whole in a VML fixed-point number, such as the fraction `13107f`: 65,536ths.
+pub const FIXED_WHOLE: i64 = 65_536;
+
+/// A VML fraction, such as `0.2` or the fixed-point `13107f` in [`FIXED_WHOLE`]ths, in
+/// 100,000ths.
 #[must_use]
 pub fn fraction(text: &str) -> Option<i64> {
     let text = text.trim();
@@ -76,9 +80,26 @@ pub fn fraction(text: &str) -> Option<i64> {
             .parse::<i64>()
             .ok()
             .and_then(|v| v.checked_mul(100_000))
-            .map(|v| v / 65_536);
+            .map(|v| v / FIXED_WHOLE);
     }
     thousandths(text).and_then(|milli| milli.checked_mul(100))
+}
+
+/// A VML fraction in [`FIXED_WHOLE`]ths, the unit of its fixed-point form: the fixed-point
+/// `13107f` as it stands, and a decimal such as `0.2` to the nearest 65,536th after its
+/// thousandths.
+#[must_use]
+pub fn fixed_fraction(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if let Some(fixed) = text.strip_suffix('f') {
+        return fixed.trim().parse::<i64>().ok();
+    }
+    let milli = thousandths(text)?;
+    i64::try_from(div_round_i128(
+        i128::from(milli) * i128::from(FIXED_WHOLE),
+        1_000,
+    ))
+    .ok()
 }
 
 /// A VML angle, such as a shape's `rotation` (ECMA-376 Part 4, 19.1.2.19), in DrawingML's unit,
@@ -93,7 +114,7 @@ pub fn angle(text: &str) -> Option<i64> {
     let units = match text.strip_suffix("fd").or_else(|| text.strip_suffix('f')) {
         Some(fixed) => {
             let fixed = i128::from(fixed.trim().parse::<i64>().ok()?);
-            div_round_i128(fixed * i128::from(DEGREE), 65_536)
+            div_round_i128(fixed * i128::from(DEGREE), i128::from(FIXED_WHOLE))
         }
         None => i128::from(thousandths(text)?) * i128::from(DEGREE / 1_000),
     };
@@ -267,6 +288,12 @@ mod tests {
         assert_eq!(super::fraction("0.2"), Some(20_000));
         assert_eq!(super::fraction("10923f"), Some(16_667));
         assert_eq!(super::fraction("half"), None);
+        // In 65,536ths: a decimal to the nearest, 0.1 is 6,553.6, and a fixed-point value as
+        // it stands.
+        assert_eq!(super::fixed_fraction(".1"), Some(6_554));
+        assert_eq!(super::fixed_fraction("0.5"), Some(32_768));
+        assert_eq!(super::fixed_fraction(" 10923f "), Some(10_923));
+        assert_eq!(super::fixed_fraction("half"), None);
     }
 
     #[test]

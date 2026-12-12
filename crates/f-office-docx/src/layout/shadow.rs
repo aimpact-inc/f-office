@@ -1595,11 +1595,32 @@ fn command_points(
 /// The points at which the quadratic curve from `start` through `control` to `end` turns across
 /// and down, each paired with the end's other coordinate, as the bounds take them.
 fn quadratic_turns(start: Point, control: Point, end: Point) -> Vec<(Length, Length)> {
-    let across = super::text_path::curve_extreme([start.x, control.x, end.x].map(Length::units))
+    let across = curve_extreme([start.x, control.x, end.x].map(Length::units))
         .map(|x| (Length::from_units(x), end.y));
-    let down = super::text_path::curve_extreme([start.y, control.y, end.y].map(Length::units))
+    let down = curve_extreme([start.y, control.y, end.y].map(Length::units))
         .map(|y| (end.x, Length::from_units(y)));
     across.into_iter().chain(down).collect()
+}
+
+/// The value at the turning point of the quadratic curve through `[p0, p1, p2]` along one axis,
+/// to the nearest half-EMU, where that point lies strictly between the ends; `None` where the
+/// curve turns at no point between them.
+fn curve_extreme([p0, p1, p2]: [i64; 3]) -> Option<i64> {
+    let (p0, p1, p2) = (i128::from(p0), i128::from(p1), i128::from(p2));
+    let bend = p0 - 2 * p1 + p2;
+    let lead = p0 - p1;
+    // The curve turns at t = lead / bend, which lies strictly between 0 and 1.
+    let inside = (bend > 0 && 0 < lead && lead < bend) || (bend < 0 && bend < lead && lead < 0);
+    if !inside {
+        return None;
+    }
+    // There it reaches (p0 p2 - p1^2) / bend, rounded with a positive divisor.
+    let (reach, bend) = if bend < 0 {
+        (p1 * p1 - p0 * p2, -bend)
+    } else {
+        (p0 * p2 - p1 * p1, bend)
+    };
+    i64::try_from(f_office_units::div_round_i128(reach, bend)).ok()
 }
 
 /// The points at which the cubic curve of `points` turns across and down, each paired with the

@@ -3702,6 +3702,23 @@ pub const VML_PICTURE_PIXELS_PER_INCH: i64 = 96;
 /// - status: measured
 pub const VML_PICTURE_SCALE_STEPS: i64 = 1_000;
 
+/// The pixels to which the box of a VML text path's turned letters grows under
+/// `VmlTextPath::InkAligned`, before an alignment aligns it: each edge of the box of the
+/// letters' outline points goes outward to a whole pixel counted from the top left corner of
+/// the shape's box before its turn.
+///
+/// - unit: pixels per inch
+/// - status: measured
+pub const VML_TEXT_PATH_PIXELS_PER_INCH: i64 = 96;
+
+/// The steps of a whole in which a VML text path under `VmlTextPath::InkAligned` fills its
+/// letters with the opacity of its fill: the opacity in 65,536ths goes to the nearest whole
+/// step, a half up, and the fill mixes with white by that many steps.
+///
+/// - unit: steps per whole
+/// - status: measured
+pub const VML_TEXT_PATH_ALPHA_STEPS: i64 = 255;
+
 /// The steps of a millimeter in which a target under `WmfForm::ScreenForm` holds the own size
 /// of the WMF file of a VML picture, inline or floating, rounded down, before it rounds that size
 /// to whole pixels of the screen, and the origin of the bounding box of the WMF file of a

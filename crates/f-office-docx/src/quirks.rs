@@ -4084,10 +4084,13 @@ pub enum VmlTextPath {
     /// letters' advances without kerning stretched across the box's width, with the em as tall
     /// as the box and the baseline the face's descent above the box's bottom, turned clockwise
     /// about the box's center by the shape's rotation, in the shape's fill color mixed with
-    /// white by its opacity. An alignment aligns the box that holds both the turned letters
-    /// and the shape's box turned by the nearest whole quarter turn, which swaps its width and
-    /// height from 45 to 135 and from 225 to 315 degrees; a shape placed by offsets keeps its
-    /// own box.
+    /// white by its opacity in whole steps of `VML_TEXT_PATH_ALPHA_STEPS`. An alignment aligns
+    /// the box that holds both the turned letters' box and the shape's box turned by the
+    /// nearest whole quarter turn, which swaps its width and height from 45 to 135 and from 225
+    /// to 315 degrees; a shape placed by offsets keeps its own box. The letters' box is the box
+    /// of their outlines' points, each quadratic curve raised to a cubic one, grown outward to
+    /// whole pixels of `VML_TEXT_PATH_PIXELS_PER_INCH` counted from the corner of the shape's
+    /// box before its turn.
     ///
     /// - class: undocumented
     /// - status: fitted

@@ -2003,8 +2003,8 @@ impl Layout<'_> {
 
     /// The extents around the box of `drawing`, of `size`, that an alignment of it takes: its
     /// effect extent, or for a line of text that fills its box, the extents of the box that
-    /// holds its turned letters and its box turned by the nearest quarter turn
-    /// ([`text_path::aligned_extents`]). A line without letters keeps the effect extent.
+    /// holds its turned letters' box on whole pixels and its box turned by the nearest quarter
+    /// turn ([`text_path::aligned_extents`]). A line without letters keeps the effect extent.
     fn aligned_effect(&self, drawing: &Floating, size: Size) -> Edges<Length> {
         // quirk: VmlTextPath::InkAligned (src/quirks.rs)
         let Some(path) = &drawing.text_path else {

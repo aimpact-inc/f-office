@@ -535,3 +535,14 @@ fn bounds_a_cubic_curve_by_its_turning_points_or_by_its_control_points() {
         Some(edges_of([0, 0, 10_000, 10_000]))
     );
 }
+
+#[test]
+fn counts_a_quadratic_curve_by_its_furthest_point() {
+    assert_eq!(curve_extreme([0, 10, 0]), Some(5));
+    assert_eq!(curve_extreme([10, -10, 10]), Some(0));
+    // It reaches 120 / 9 at two thirds of the way.
+    assert_eq!(curve_extreme([0, 20, 10]), Some(13));
+    // A curve that turns at no point between its ends.
+    assert_eq!(curve_extreme([0, 5, 10]), None);
+    assert_eq!(curve_extreme([0, 8, 10]), None);
+}
