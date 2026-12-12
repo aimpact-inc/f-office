@@ -5542,31 +5542,26 @@ fn grows_a_delimiter_beyond_its_tallest_variant_into_the_parts_of_its_assembly()
     // 0, 1100, 1791, 2482 and 3382 units above the first one's, and the stack's ink, 4582
     // units, has its middle on the axis, 3.43 pt above the baseline: the bottom's origin lies
     // 24.06 pt below the baseline, and each origin goes to the nearest dot of 0.24 pt.
-    let rise = |glyph: &super::Glyph| shaper.faces[glyph.face.0].rise;
-    assert_eq!(glyph.id, 8100);
-    assert_eq!(rise(&glyph), hundredths(-2400));
+    let placed = |glyph: &super::Glyph| (glyph.id, shaper.faces[glyph.face.0].rise);
+    assert_eq!(placed(&glyph), (8100, hundredths(-2400)));
     assert_eq!(
-        grown.parts.iter().map(|part| part.id).collect::<Vec<_>>(),
-        [8101, 8101, 8101, 8102]
-    );
-    assert_eq!(
-        grown.parts.iter().map(rise).collect::<Vec<_>>(),
+        grown.parts.iter().map(placed).collect::<Vec<_>>(),
         [
-            hundredths(-1080),
-            hundredths(-264),
-            hundredths(576),
-            hundredths(1656)
+            (8101, hundredths(-1080)),
+            (8101, hundredths(-264)),
+            (8101, hundredths(576)),
+            (8102, hundredths(1656))
         ]
     );
     // The parts after the first show a space, so that the text keeps one parenthesis, and each
     // takes the room of its ink.
-    for part in &grown.parts {
-        assert_eq!((part.ch, part.space), (' ', super::SpaceKind::Assembly));
-        assert_eq!(
-            shaper.faces[part.face.0].math.room,
-            MathRoom::Ink { leading }
-        );
-    }
+    let looks: Vec<_> = grown
+        .parts
+        .iter()
+        .map(|part| (part.ch, part.space, shaper.faces[part.face.0].math.room))
+        .collect();
+    let part_look = (' ', super::SpaceKind::Assembly, MathRoom::Ink { leading });
+    assert_eq!(looks, [part_look; 4]);
     assert!(grown.sub_formula);
 }
 

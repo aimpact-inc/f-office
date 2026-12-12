@@ -4696,7 +4696,7 @@ impl<'a> Shaper<'a> {
                 )
             });
         if let Some(stack) = stack {
-            grown.parts = self.draw_assembly(glyph, f, &stack, leading);
+            grown.parts = self.draw_assembly(glyph, &f, &stack, leading);
             return grown;
         }
         let id = if variant == base { glyph.id } else { variant };

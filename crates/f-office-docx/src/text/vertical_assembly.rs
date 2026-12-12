@@ -120,7 +120,7 @@ impl Shaper<'_> {
     pub(super) fn draw_assembly(
         &mut self,
         glyph: &mut Glyph,
-        f: Face,
+        f: &Face,
         stack: &Stack,
         leading: Length,
     ) -> Vec<Glyph> {
@@ -143,7 +143,7 @@ impl Shaper<'_> {
         let original = *glyph;
         let mut parts = Vec::with_capacity(stack.parts.len().saturating_sub(1));
         for (k, &(id, at)) in stack.parts.iter().enumerate() {
-            let mut drawn = f;
+            let mut drawn = *f;
             drawn.rise = self
                 .settings
                 .dot
@@ -152,16 +152,33 @@ impl Shaper<'_> {
             drawn.math.room = MathRoom::Ink { leading };
             drawn.math.shift_rest = Length::ZERO;
             if k == 0 {
-                self.draw_variant(glyph, (f, drawn), id);
+                self.draw_variant(glyph, (*f, drawn), id);
             } else {
                 let mut part = original;
                 part.ch = ' ';
                 part.space = SpaceKind::Assembly;
-                self.draw_variant(&mut part, (f, drawn), id);
+                self.draw_variant(&mut part, (*f, drawn), id);
                 parts.push(part);
             }
         }
         parts
+    }
+}
+
+/// A test part of `advance` font units whose connectors are `start` and `end` long.
+#[cfg(test)]
+const fn test_part(
+    glyph: u32,
+    advance: i32,
+    (start, end): (i32, i32),
+    extender: bool,
+) -> AssemblyPart {
+    AssemblyPart {
+        glyph,
+        start_connector_length: start,
+        end_connector_length: end,
+        full_advance: advance,
+        extender,
     }
 }
 
@@ -170,18 +187,11 @@ impl Shaper<'_> {
 /// 8101, 1000 long with connectors of 900, which overlap by at least 100.
 #[cfg(test)]
 pub(crate) fn fake_parentheses() -> f_office_fonts::GlyphConstruction {
-    let part = |glyph, full_advance, (start, end), extender| AssemblyPart {
-        glyph,
-        start_connector_length: start,
-        end_connector_length: end,
-        full_advance,
-        extender,
-    };
     let mut construction = f_office_fonts::GlyphConstruction::default();
     construction.assembly = vec![
-        part(8100, 1200, (0, 400), false),
-        part(8101, 1000, (900, 900), true),
-        part(8102, 1200, (400, 0), false),
+        test_part(8100, 1200, (0, 400), false),
+        test_part(8101, 1000, (900, 900), true),
+        test_part(8102, 1200, (400, 0), false),
     ];
     construction.min_connector_overlap = 100;
     construction
@@ -191,21 +201,7 @@ pub(crate) fn fake_parentheses() -> f_office_fonts::GlyphConstruction {
 mod tests {
     use super::*;
 
-    /// A part of `advance` font units whose connectors are `start` and `end` long.
-    const fn part(
-        glyph: u32,
-        advance: i32,
-        (start, end): (i32, i32),
-        extender: bool,
-    ) -> AssemblyPart {
-        AssemblyPart {
-            glyph,
-            start_connector_length: start,
-            end_connector_length: end,
-            full_advance: advance,
-            extender,
-        }
-    }
+    use super::test_part as part;
 
     /// Cambria Math's bracket: a bottom, an extender and a top.
     const BRACKET: [AssemblyPart; 3] = [
@@ -215,22 +211,25 @@ mod tests {
     ];
 
     /// The stack of the glyphs and places `parts`, in font units times `scale`.
-    fn stack(parts: &[(u32, i64)], scale: i64) -> Option<Stack> {
-        Some(Stack {
+    fn stack(parts: &[(u32, i64)], scale: i64) -> Stack {
+        Stack {
             parts: parts.to_vec(),
             scale,
-        })
+        }
     }
 
     #[test]
     fn stacks_the_fewest_repeats_whose_longest_length_reaches_the_height() {
         // The bottom and the top alone reach 2478 * 2 - 200 = 4756 at the least overlap of
         // 200, and overlap by 356 for 4600.
-        assert_eq!(stacked(&BRACKET, 4600, 200), stack(&[(1, 0), (3, 2122)], 1));
+        assert_eq!(
+            stacked(&BRACKET, 4600, 200),
+            Some(stack(&[(1, 0), (3, 2122)], 1))
+        );
         // One extender reaches 7457 - 400 = 7057; each join overlaps by 228.5 for 7000.
         assert_eq!(
             stacked(&BRACKET, 7000, 200),
-            stack(&[(1, 0), (2, 4499), (3, 9044)], 2)
+            Some(stack(&[(1, 0), (2, 4499), (3, 9044)], 2))
         );
         let glyphs = stacked(&BRACKET, 7100, 200).map(|s| s.parts.iter().map(|p| p.0).collect());
         assert_eq!(glyphs, Some(vec![1, 2, 2, 3]));
@@ -242,32 +241,38 @@ mod tests {
         // by 958 in all, each by its full overlap less (7100 - 958) / 3.
         assert_eq!(
             stacked(&BRACKET, 9000, 200),
-            stack(&[(1, 0), (2, 6676), (2, 12821), (3, 19566)], 3)
+            Some(stack(&[(1, 0), (2, 6676), (2, 12821), (3, 19566)], 3))
         );
         // For 9300 the joins of 2300 reach the least overlap, and the join of 2500 takes the
         // rest of the 658.
         assert_eq!(
             stacked(&BRACKET, 9300, 200),
-            stack(&[(1, 0), (2, 2278), (2, 4521), (3, 6822)], 1)
+            Some(stack(&[(1, 0), (2, 2278), (2, 4521), (3, 6822)], 1))
         );
         // The longest length overlaps every join by 200.
         assert_eq!(
             stacked(&BRACKET, 9358, 200),
-            stack(&[(1, 0), (2, 2278), (2, 4579), (3, 6880)], 1)
+            Some(stack(&[(1, 0), (2, 2278), (2, 4579), (3, 6880)], 1))
         );
     }
 
     #[test]
     fn holds_a_short_height_at_the_shortest_length() {
         // The bottom and the top at their full overlap of 2300 are 2656 long.
-        assert_eq!(stacked(&BRACKET, 1000, 200), stack(&[(1, 0), (3, 178)], 1));
+        assert_eq!(
+            stacked(&BRACKET, 1000, 200),
+            Some(stack(&[(1, 0), (3, 178)], 1))
+        );
     }
 
     #[test]
     fn repeats_an_assembly_of_extenders_at_least_once() {
         let bar = [part(7, 8756, (8500, 8500), true)];
-        assert_eq!(stacked(&bar, 100, 200), stack(&[(7, 0)], 1));
-        assert_eq!(stacked(&bar, 9000, 200), stack(&[(7, 0), (7, 256)], 1));
+        assert_eq!(stacked(&bar, 100, 200), Some(stack(&[(7, 0)], 1)));
+        assert_eq!(
+            stacked(&bar, 9000, 200),
+            Some(stack(&[(7, 0), (7, 256)], 1))
+        );
         assert_eq!(stacked(&[], 100, 200), None);
     }
 }

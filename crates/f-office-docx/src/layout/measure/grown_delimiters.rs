@@ -202,7 +202,8 @@ fn grow(
             placed.push(Piece::Glyph(part));
         }
         placed.push(Piece::Shift(widest - pen));
-        pieces.splice(character.at + 1..character.at + 1, placed);
+        let after = character.at + 1;
+        pieces.splice(after..after, placed);
     }
     sub_formula
 }
@@ -338,16 +339,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn stacks_the_parts_of_an_assembly_at_the_place_of_its_character() {
-        // Parentheses around an equation array of 6 rows of x, whose need is beyond the
-        // tallest variant's 2400 units.
-        let row = "<m:e><m:r><m:t>x</m:t></m:r></m:e>";
-        let math = format!("<m:d><m:e><m:eqArr>{}</m:eqArr></m:e></m:d>", row.repeat(6));
+    /// A piece from an opening parenthesis on: the ID, the character and the rise of a glyph,
+    /// or none for a move, and the width that it takes, in hundredths of a point.
+    #[derive(Debug)]
+    struct Drawn {
+        glyph: Option<(u32, char, i64)>,
+        width: i64,
+    }
+
+    /// The pieces of the equation `math`, alone in a paragraph, from its opening parenthesis to
+    /// the last move after the parts of its assembly, with the fonts [`FakeAssembly`].
+    fn drawn_after_opening(math: &str) -> Vec<Drawn> {
         let xml = format!(
             r#"<w:hdr xmlns:w="{W}" xmlns:m="{M}"><w:p><m:oMath>{math}</m:oMath></w:p></w:hdr>"#
         );
-        let pieces = super::super::tests::measured(
+        super::super::tests::measured(
             &xml,
             &FakeAssembly,
             |p| p.with_variant(GrownDelimiters::Variant),
@@ -355,50 +361,58 @@ mod tests {
                 let opening = pieces
                     .iter()
                     .position(|piece| matches!(piece, Piece::Glyph(g) if g.ch == '('));
-                let after: Vec<(Option<(u32, char, i64)>, i64)> = pieces
+                pieces
                     .get(opening.unwrap_or(pieces.len())..)
                     .unwrap_or(&[])
                     .iter()
-                    .take_while(|piece| match piece {
-                        Piece::Glyph(g) => g.ch == '(' || g.ch == ' ',
-                        Piece::Shift(_) => true,
-                        _ => false,
-                    })
-                    .map(|piece| match piece {
-                        Piece::Glyph(g) => {
-                            let rise = layout
-                                .shaper
-                                .faces()
-                                .get(g.face)
-                                .map_or(0, |f| f.rise.units());
-                            (Some((g.id, g.ch, rise)), g.advance.units())
+                    .map_while(|piece| match piece {
+                        Piece::Glyph(g) if matches!(g.ch, '(' | ' ') => {
+                            let face = layout.shaper.faces().get(g.face);
+                            Some(Drawn {
+                                glyph: Some((g.id, g.ch, face.map_or(0, |f| f.rise.units()))),
+                                width: g.advance.units(),
+                            })
                         }
-                        Piece::Shift(by) => (None, by.units()),
-                        _ => (None, 0),
+                        Piece::Shift(by) => Some(Drawn {
+                            glyph: None,
+                            width: by.units(),
+                        }),
+                        _ => None,
                     })
-                    .collect();
-                after
+                    .collect()
             },
-        );
-        // The parenthesis draws the bottom, and each other part follows it, moved back to its
-        // place, with a space's text; a last move goes to the end of the widest part.
-        let glyphs: Vec<(u32, char, i64)> = pieces.iter().filter_map(|p| p.0).collect();
-        assert!(glyphs.len() >= 3, "{pieces:?}");
-        assert_eq!(glyphs.first().map(|g| (g.0, g.1)), Some((8100, '(')));
-        assert_eq!(glyphs.last().map(|g| (g.0, g.1)), Some((8102, ' ')));
-        assert!(
-            glyphs
-                .get(1..glyphs.len() - 1)
-                .unwrap_or(&[])
-                .iter()
-                .all(|g| g.0 == 8101 && g.1 == ' ')
-        );
+        )
+    }
+
+    #[test]
+    fn stacks_the_parts_of_an_assembly_at_the_place_of_its_character() {
+        // Parentheses around an equation array of 6 rows of x, whose need is beyond the
+        // tallest variant's 2400 units.
+        let row = "<m:e><m:r><m:t>x</m:t></m:r></m:e>";
+        let pieces = drawn_after_opening(&format!(
+            "<m:d><m:e><m:eqArr>{}</m:eqArr></m:e></m:d>",
+            row.repeat(6)
+        ));
+        // The parenthesis draws the bottom, and each other part follows it from the bottom up,
+        // moved back to its place, with a space's text: at least one extender, then the top.
+        let glyphs: Vec<(u32, char, i64)> = pieces.iter().filter_map(|p| p.glyph).collect();
+        let extenders = glyphs.len().saturating_sub(2).max(1);
+        let mut expected = vec![(8100, '(')];
+        expected.extend(std::iter::repeat_n((8101, ' '), extenders));
+        expected.push((8102, ' '));
+        let drawn: Vec<(u32, char)> = glyphs.iter().map(|g| (g.0, g.1)).collect();
+        assert_eq!(drawn, expected);
         assert!(
             glyphs.windows(2).all(|pair| pair[0].2 < pair[1].2),
             "{glyphs:?}"
         );
-        assert!(matches!(pieces.last(), Some((None, _))), "{pieces:?}");
-        let width = pieces.first().map_or(0, |p| p.1);
-        assert_eq!(pieces.iter().map(|p| p.1).sum::<i64>(), width);
+        // A last move goes to the end of the widest part, so that the pieces take the width of
+        // the first one.
+        assert!(
+            pieces.last().is_some_and(|p| p.glyph.is_none()),
+            "{pieces:?}"
+        );
+        let width = pieces.first().map_or(0, |p| p.width);
+        assert_eq!(pieces.iter().map(|p| p.width).sum::<i64>(), width);
     }
 }
