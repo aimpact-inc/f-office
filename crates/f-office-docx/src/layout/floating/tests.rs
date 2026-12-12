@@ -2892,3 +2892,44 @@ fn lies_the_top_of_an_effect_extent_below_a_drawing_aligned_across_in_older_mode
         );
     }
 }
+
+#[test]
+fn cuts_the_dashes_of_a_line_at_a_text_box_clip_as_its_filled_rectangles() {
+    use f_office_paint::{FillRule, Group, GroupClip, GroupPlaces, Item, PathItem, Rect, Rgb};
+    let rect = |x: i64| Rect {
+        x: units(x),
+        y: units(0),
+        width: units(10),
+        height: units(5),
+        color: Rgb::BLACK,
+    };
+    let dashes = Item::Group(Group::of_dashes(
+        vec![Item::Rect(rect(100)), Item::Rect(rect(120))],
+        [units(100), units(0), units(40), units(5)],
+        true,
+    ));
+    let path = Item::Path(PathItem {
+        commands: Vec::new(),
+        color: Rgb::BLACK,
+        fill_rule: FillRule::NonZero,
+    });
+    let clip = GroupClip::rect(units(0), units(0), units(110), units(50));
+    let wrapped = super::wrap_box_clipped(
+        vec![Item::Rect(rect(0)), dashes.clone(), path.clone()],
+        clip.clone(),
+    );
+    // The line's dashes lie under the text box's clip with the filled rectangle before them,
+    // and the path stays uncut after them.
+    let Some(Item::Group(cut)) = wrapped.first() else {
+        panic!("no clip group first: {wrapped:?}");
+    };
+    assert_eq!(
+        (cut.places, cut.clip.as_ref(), cut.items.as_slice()),
+        (
+            GroupPlaces::Page,
+            Some(&clip),
+            [Item::Rect(rect(0)), dashes].as_slice()
+        )
+    );
+    assert_eq!(wrapped.get(1..), Some([path].as_slice()));
+}

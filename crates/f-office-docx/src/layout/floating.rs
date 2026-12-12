@@ -2877,12 +2877,14 @@ fn sized(
     (size, inset)
 }
 
-/// Whether `item` is cut by a text box's clip rectangle: glyph runs, filled rectangles and
-/// table-cell clip groups.
+/// Whether `item` is cut by a text box's clip rectangle: glyph runs, filled rectangles, the
+/// groups of a line's dashes, which are filled rectangles, and table-cell clip groups.
 fn is_box_clipped(item: &Item) -> bool {
     match item {
         Item::Glyphs(_) | Item::Rect(_) => true,
-        Item::Group(group) => group.places == GroupPlaces::Cell,
+        Item::Group(group) => {
+            matches!(group.places, GroupPlaces::Cell | GroupPlaces::Dashes { .. })
+        }
         Item::Path(_) | Item::Gradient(_) | Item::Tiling(_) | Item::Image(_) => false,
     }
 }
