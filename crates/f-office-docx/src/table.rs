@@ -37,6 +37,19 @@ pub struct Table {
 }
 
 impl Table {
+    /// The number of grid columns that the layout gives the table's style regions: those of its
+    /// grid (`w:tblGrid`), or, for a table without one, those of its first row before and in
+    /// its cells.
+    pub(crate) fn region_columns(&self) -> usize {
+        if self.grid.is_empty() {
+            self.rows.first().map_or(0, |row| {
+                row.grid_before + row.cells.iter().map(|c| c.span.get()).sum::<usize>()
+            })
+        } else {
+            self.grid.len()
+        }
+    }
+
     /// The number of the table's grid columns: those of its grid (`w:tblGrid`), or, for a
     /// table without one, those of its widest row with the columns before and after its cells.
     pub(crate) fn column_count(&self) -> usize {

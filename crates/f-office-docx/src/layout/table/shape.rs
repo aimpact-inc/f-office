@@ -205,13 +205,7 @@ pub(super) fn cell_styles_and_margins(
 ) -> Vec<Vec<CellMeasureStyle>> {
     let mut props = style.table.clone();
     props.apply(&table.props);
-    let columns = if table.grid.is_empty() {
-        table.rows.first().map_or(0, |row| {
-            row.grid_before + row.cells.iter().map(|c| c.span.get()).sum::<usize>()
-        })
-    } else {
-        table.grid.len()
-    };
+    let columns = table.region_columns();
     let grid = TableGrid {
         table,
         props,

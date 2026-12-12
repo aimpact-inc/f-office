@@ -1658,6 +1658,33 @@ fn warns_of_a_compound_line_on_an_outline_other_than_a_straight_line() {
 }
 
 #[test]
+fn the_scan_names_the_face_of_a_watermark_in_a_group_that_the_layout_does_not_draw() {
+    // A watermark in a group in a group of a header, in a face that the caller lacks.
+    let watermark = r##"<v:shape type="#_x0000_t136" style="position:absolute;width:400pt;height:100pt" fillcolor="silver" stroked="f"><v:textpath style="font-family:&quot;Lost Sans&quot;;font-size:1pt" string="A"/></v:shape>"##;
+    let group = |inner: &str| {
+        format!(
+            r#"<v:group style="position:absolute;width:400pt;height:100pt" coordsize="400,100">{inner}</v:group>"#
+        )
+    };
+    let header = pict(&group(&group(watermark)));
+    let package = package("", &header, &[], &[]);
+    let package = Package::open(&package, &f_office_opc::Limits::default()).unwrap();
+    let options = Options {
+        overrides: crate::profile::Overrides::default().with_quirk("VmlTextPath", "InkAligned"),
+        ..Options::base()
+    };
+    let prepared = crate::PreparedDocx::open(package, &options).unwrap();
+    let lost = || "Lost Sans".to_owned();
+    assert!(
+        prepared
+            .font_needs()
+            .contains(&(Some(lost()), vec![lost()], vec![FaceStyle::Regular])),
+        "{:?}",
+        prepared.font_needs()
+    );
+}
+
+#[test]
 fn draws_a_watermark_without_a_warning_of_its_geometry_or_rotation() {
     let watermark = |face: &str| {
         pict(&format!(

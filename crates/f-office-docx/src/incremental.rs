@@ -21,6 +21,7 @@ use crate::props::{ListLevel, ListRef, RunProps};
 use crate::quirks::Quirks;
 use crate::revisions::RevisionKind;
 use crate::styles::{Styles, TableStyle};
+use crate::table::Table;
 use crate::text::{ScannedNeed, Shaper, ShaperSettings};
 use crate::text_addresses::StoryParagraphs;
 use crate::text_blocks::{IncrementalTextBlocks, TextBlock};
@@ -275,14 +276,32 @@ fn scan_blocks(
             Block::Paragraph(paragraph) => {
                 scan_paragraph(paragraph, scan, table_style, numbering, out);
             }
-            Block::Table(table) => {
-                let resolved_table = scan.styles.table(table.props.style.as_deref());
-                for row in &table.rows {
-                    for cell in &row.cells {
-                        scan_blocks(&cell.blocks, scan, Some(&resolved_table), numbering, out);
-                    }
-                }
-            }
+            Block::Table(table) => scan_table(table, scan, numbering, out),
+        }
+    }
+}
+
+/// Scans the cells of `table`, each with the paragraph and run formatting that its table
+/// style gives it, with that of the style's regions that format the cell, such as the bold of
+/// a header row, as the layout gives them ([`crate::table::style_regions`]).
+fn scan_table(
+    table: &Table,
+    scan: &Scan<'_, '_>,
+    numbering: &mut Numbering,
+    out: &mut CollectedNeeds,
+) {
+    let style = scan.styles.table(table.props.style.as_deref());
+    let mut props = style.table.clone();
+    props.apply(&table.props);
+    let size = (table.rows.len(), table.region_columns());
+    for (index, row) in table.rows.iter().enumerate() {
+        let mut end = row.grid_before;
+        for cell in &row.cells {
+            let first = end;
+            end += cell.span.get();
+            let regions = crate::table::style_regions(&props, size, index, (first, end));
+            let cell_style = style.for_regions(&regions);
+            scan_blocks(&cell.blocks, scan, Some(&cell_style), numbering, out);
         }
     }
 }
@@ -367,6 +386,34 @@ fn scan_run(
     }
 }
 
+/// Scans the text of a drawing and of the parts of its group, at every depth: the text of its
+/// text box, and the line of its text path, which takes the regular face of its family, or of
+/// the family's substitute, when the caller has neither.
+fn scan_drawing(
+    drawing: &crate::floating::Floating,
+    scan: &Scan<'_, '_>,
+    numbering: &mut Numbering,
+    out: &mut CollectedNeeds,
+) {
+    scan_blocks(&drawing.blocks, scan, None, numbering, out);
+    let fonts = scan.shaper.fonts();
+    let lacking = (drawing.text_path.as_ref()).filter(|path| {
+        (fonts.face(&path.face, false, false))
+            .or_else(|| fonts.family_substitute(&path.face, false, false))
+            .is_none()
+    });
+    if let Some(path) = lacking {
+        let face = path.face.as_str().to_owned();
+        let need = (Some(face.clone()), vec![face], FaceStyle::Regular);
+        if !out.text.contains(&need) {
+            out.text.push(need);
+        }
+    }
+    for (_, _, part) in &drawing.parts {
+        scan_drawing(part, scan, numbering, out);
+    }
+}
+
 fn scan_run_item(
     item: &Content,
     scan: &Scan<'_, '_>,
@@ -396,17 +443,11 @@ fn scan_run_item(
         | Content::Tab
         | Content::PositionTab { .. } => (true, false),
         Content::Drawing(drawing) => {
-            scan_blocks(&drawing.shape.blocks, scan, None, numbering, out);
-            for (_, _, child) in &drawing.shape.parts {
-                scan_blocks(&child.blocks, scan, None, numbering, out);
-            }
+            scan_drawing(&drawing.shape, scan, numbering, out);
             (false, false)
         }
         Content::Floating(floating) => {
-            scan_blocks(&floating.blocks, scan, None, numbering, out);
-            for (_, _, child) in &floating.parts {
-                scan_blocks(&child.blocks, scan, None, numbering, out);
-            }
+            scan_drawing(floating, scan, numbering, out);
             (false, false)
         }
         Content::Stack(_)

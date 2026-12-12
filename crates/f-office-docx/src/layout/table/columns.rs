@@ -2069,13 +2069,7 @@ impl TableGrid<'_> {
         rules: ModeRules,
         cells: &[Vec<CellContent>],
     ) -> Vec<Length> {
-        let ncols = if self.table.grid.is_empty() {
-            self.table.rows.first().map_or(0, |row| {
-                row.grid_before + row.cells.iter().map(|c| c.span.get()).sum::<usize>()
-            })
-        } else {
-            self.table.grid.len()
-        };
+        let ncols = self.table.region_columns();
         self.columns = ncols;
         if ncols == 0 {
             return Vec::new();

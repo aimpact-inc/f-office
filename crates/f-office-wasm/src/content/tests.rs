@@ -109,6 +109,47 @@ fn says_the_styles_of_the_faces_that_the_text_asks_for_and_those_that_the_layout
 }
 
 #[test]
+fn says_the_face_that_a_table_style_gives_the_cells_of_a_region() {
+    use f_office_docx::testing::WordParts;
+    // A table style that bolds the header row, whose look the table turns on.
+    let styles = r#"<w:style w:type="table" w:styleId="Grid"><w:tblStylePr w:type="firstRow"><w:rPr><w:b/></w:rPr></w:tblStylePr></w:style>"#;
+    let cell = |text: &str| {
+        format!(
+            r#"<w:tc><w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/></w:rPr><w:t>{text}</w:t></w:r></w:p></w:tc>"#
+        )
+    };
+    let body = format!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="Grid"/><w:tblLook w:val="0020" w:firstRow="1"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{}</w:tr><w:tr>{}</w:tr></w:tbl>{TWO_PAGES}"#,
+        cell("Head"),
+        cell("Body")
+    );
+    let file = (f_office_docx::testing::docx(&body))
+        .word_part("styles", "styles", "styles.xml", "styles", styles)
+        .zip()
+        .unwrap();
+    let calibri = |needs: &[FontNeed]| {
+        let found = needs
+            .iter()
+            .find(|need| need.family.as_deref() == Some("Calibri"));
+        found.map(|need| need.faces.clone())
+    };
+    let needs = Renderer::fonts_needed(&file, &Options::default()).unwrap();
+    assert_eq!(
+        calibri(&needs),
+        Some(vec![FaceStyle::Regular, FaceStyle::Bold])
+    );
+    // The layout with the regular face alone draws the header row in a synthetic bold, and
+    // asks for the bold face that the scan named.
+    let document = with_carlito()
+        .open_docx(&file, &Options::default())
+        .unwrap();
+    assert_eq!(
+        calibri(&font_needs(document.warnings())),
+        Some(vec![FaceStyle::Bold])
+    );
+}
+
+#[test]
 fn names_with_the_fonts_the_font_in_which_the_layout_looks_for_a_character_that_the_face_lacks() {
     let body = format!("{}{TWO_PAGES}", paragraph("", "Thai \u{0E01}"));
     let prepared = f_office::PreparedDocument::open(&docx(&body), &Options::default()).unwrap();
