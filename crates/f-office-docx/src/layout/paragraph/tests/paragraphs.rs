@@ -1704,7 +1704,7 @@ fn an_empty_section_end_with_its_line_before_a_continuous_section_stays_at_a_ful
     // keeps its line, follows them before the continuous section of "N".
     let continuous = r#"<w:sectPr><w:type w:val="continuous"/></w:sectPr>"#;
     let body = format!(
-        r#"{}<w:p><w:pPr><w:sectPr/></w:pPr></w:p><w:p><w:pPr>{continuous}</w:pPr></w:p><w:p><w:r><w:t>N</w:t></w:r></w:p>{continuous}"#,
+        "{}<w:p><w:pPr><w:sectPr/></w:pPr></w:p><w:p><w:pPr>{continuous}</w:pPr></w:p><w:p><w:r><w:t>N</w:t></w:r></w:p>{continuous}",
         testing::filler(64)
     );
     let place = |ends, foot| {

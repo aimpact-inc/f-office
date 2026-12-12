@@ -1723,26 +1723,44 @@ fn keep_section_ends(
             }
             continue;
         }
-        let keeps_spaces = settings.keeps_end_spaces(part.section.columns.count);
-        let keeps_line = keeps_spaces && keeps_after_table;
-        if settings.keeps_end_spaces(1) && !keeps_after_table {
-            Rc::make_mut(&mut paragraph.props)
-                .internal
-                .set_continuous_page_break_end();
-        }
-        if keeps_spaces && !keeps_line {
-            Rc::make_mut(&mut paragraph.props)
-                .internal
-                .set_continuous_break_end();
-        }
-        // The only block of its section keeps its line.
-        // quirk: ContinuousSectionEnd::OnlyBlockKeepsLine (src/quirks.rs)
-        if !alone {
-            mark_continuous_end(paragraph, (keeps_spaces, after_paragraph), keeps_line);
-        }
-        if is_empty_paragraph(paragraph) && keeps_its_line(paragraph) {
-            settings.keep_end_on_page(&mut paragraph.props);
-        }
+        let columns = part.section.columns.count;
+        keep_end_before_continuous(
+            paragraph,
+            (settings, columns, keeps_after_table),
+            (alone, after_paragraph),
+        );
+    }
+}
+
+/// Marks the paragraph that ends a section of `columns` columns before a continuous section on
+/// the same page size, as [`keep_section_ends`] says: whether it drops a trailing page break
+/// or a trailing empty line, whether it is a continuous section end or shows nothing, unless it
+/// is the only block of its section (`alone`), and, when it is empty and keeps its line,
+/// whether it stays on its page where that line has no room.
+fn keep_end_before_continuous(
+    paragraph: &mut Paragraph,
+    (settings, columns, keeps_after_table): (ReaderSettings, usize, bool),
+    (alone, after_paragraph): (bool, bool),
+) {
+    let keeps_spaces = settings.keeps_end_spaces(columns);
+    let keeps_line = keeps_spaces && keeps_after_table;
+    if settings.keeps_end_spaces(1) && !keeps_after_table {
+        Rc::make_mut(&mut paragraph.props)
+            .internal
+            .set_continuous_page_break_end();
+    }
+    if keeps_spaces && !keeps_line {
+        Rc::make_mut(&mut paragraph.props)
+            .internal
+            .set_continuous_break_end();
+    }
+    // The only block of its section keeps its line.
+    // quirk: ContinuousSectionEnd::OnlyBlockKeepsLine (src/quirks.rs)
+    if !alone {
+        mark_continuous_end(paragraph, (keeps_spaces, after_paragraph), keeps_line);
+    }
+    if is_empty_paragraph(paragraph) && keeps_its_line(paragraph) {
+        settings.keep_end_on_page(&mut paragraph.props);
     }
 }
 
