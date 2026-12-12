@@ -7,7 +7,7 @@ use std::collections::hash_map::Entry;
 use std::num::NonZeroU16;
 use std::rc::Rc;
 
-use f_office_drawingml::shape::quarter_turns;
+use f_office_drawingml::shape::{CompoundLine, quarter_turns};
 use f_office_paint::InkConversion;
 use f_office_units::Length;
 use f_office_units::scale::{FULL_TURN, QUARTER_TURN};
@@ -36,15 +36,15 @@ use crate::props::{Gap, LineSpacing, LineStyle, ListLevel, ParaProps, Strike, Un
 use crate::quirks::{
     ArtPageBorders, AuthorColors, AutomaticHyphenation, BodyFieldResults, BuiltInList,
     ChartAutomaticTitle, ChartAxisCrossings, ChartAxisTitles, ChartBarVaryColors, ChartBlankPoints,
-    ChartColumns3D, ChartComboCharts, ChartDeletedAxis, ChartDoughnuts, ChartHorizontalBars,
-    ChartLabelFormats, ChartLabelKeys, ChartLineStrokes, ChartLowLabels, ChartMarkerLooks,
-    ChartMissingFlags, ChartPieExplosion, ChartPies, ChartPies3D, ChartPlotArea, ChartPointLabels,
-    ChartScatter, ChartSmoothLines, ChartStackedBars, ChartStyleLook, ChartTitlePlaceholder,
-    ChartTitleText, CommentBuffer, ContinuousSectionEnd, ElementsInText, FieldBuffer,
-    FourComponentInks, HeaderFieldResults, InlineVmlSize, InsertionRevision, LargeGapBorders,
-    LinkedStyles, ListLevelReading, Markup, MoveMarks, NumberForms, OwnSeparatorSpacing,
-    PageWithoutSection, ParagraphStyleReference, ParagraphsInText, PictureAspect,
-    PicturePageBorders, PictureTurns, Quirks, RepeatedNoteId, RunStyleReference,
+    ChartColumns3D, ChartComboCharts, ChartCompoundLines, ChartDeletedAxis, ChartDoughnuts,
+    ChartHorizontalBars, ChartLabelFormats, ChartLabelKeys, ChartLineStrokes, ChartLowLabels,
+    ChartMarkerLooks, ChartMissingFlags, ChartPieExplosion, ChartPies, ChartPies3D, ChartPlotArea,
+    ChartPointLabels, ChartScatter, ChartSmoothLines, ChartStackedBars, ChartStyleLook,
+    ChartTitlePlaceholder, ChartTitleText, CommentBuffer, ContinuousSectionEnd, ElementsInText,
+    FieldBuffer, FourComponentInks, HeaderFieldResults, InlineVmlSize, InsertionRevision,
+    LargeGapBorders, LinkedStyles, ListLevelReading, Markup, MoveMarks, NumberForms,
+    OwnSeparatorSpacing, PageWithoutSection, ParagraphStyleReference, ParagraphsInText,
+    PictureAspect, PicturePageBorders, PictureTurns, Quirks, RepeatedNoteId, RunStyleReference,
     SavedDateWithoutPicture, SectionEndFoot, SmallPageSides, TemplateTheme, TocLinkStyle,
     UnderlineForms, VmlPictureRoom, VmlPreviewRoom, VmlTextPath, ZeroFontSize,
 };
@@ -802,6 +802,7 @@ pub(crate) struct PlotRules {
     columns_3d: ChartColumns3D,
     smooth_lines: ChartSmoothLines,
     line_strokes: ChartLineStrokes,
+    compound_lines: ChartCompoundLines,
     marker_looks: ChartMarkerLooks,
     deleted_axis: ChartDeletedAxis,
     low_labels: ChartLowLabels,
@@ -841,6 +842,7 @@ impl PlotRules {
             columns_3d: quirks.chart_columns_3d,
             smooth_lines: quirks.chart_smooth_lines,
             line_strokes: quirks.chart_line_strokes,
+            compound_lines: quirks.chart_compound_lines,
             marker_looks: quirks.chart_marker_looks,
             deleted_axis: quirks.chart_deleted_axis,
             low_labels: quirks.chart_low_labels,
@@ -878,6 +880,7 @@ impl PlotRules {
             columns_3d: ChartColumns3D::Unknown,
             smooth_lines: ChartSmoothLines::Unknown,
             line_strokes: ChartLineStrokes::Unknown,
+            compound_lines: ChartCompoundLines::Unknown,
             marker_looks: ChartMarkerLooks::Unknown,
             deleted_axis: ChartDeletedAxis::Unknown,
             low_labels: ChartLowLabels::Unknown,
@@ -981,6 +984,16 @@ impl PlotRules {
     pub(crate) const fn with_line_strokes(self, line_strokes: ChartLineStrokes) -> Self {
         Self {
             line_strokes,
+            ..self
+        }
+    }
+
+    /// These rules with the quirk `ChartCompoundLines` at `compound_lines`, as the tests choose
+    /// it.
+    #[cfg(test)]
+    pub(crate) const fn with_compound_lines(self, compound_lines: ChartCompoundLines) -> Self {
+        Self {
+            compound_lines,
             ..self
         }
     }
@@ -1412,6 +1425,16 @@ impl PlotRules {
             ChartLineStrokes::Unknown => false,
             // quirk: ChartLineStrokes::StyleRound (src/quirks.rs)
             ChartLineStrokes::StyleRound => true,
+        }
+    }
+
+    /// The compound type with which the target draws a series line whose line has the compound
+    /// type `compound`: one line under `ChartCompoundLines::Unknown`, its own under `Bands`.
+    pub(crate) const fn compound_line(self, compound: CompoundLine) -> CompoundLine {
+        match self.compound_lines {
+            ChartCompoundLines::Unknown => CompoundLine::Single,
+            // quirk: ChartCompoundLines::Bands (src/quirks.rs)
+            ChartCompoundLines::Bands => compound,
         }
     }
 

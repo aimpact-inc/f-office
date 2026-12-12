@@ -1354,6 +1354,10 @@ value = "Unknown"
 [quirks.ChartLineStrokes]
 value = "Unknown"
 
+# A series line of a compound type is drawn as one line of its width.
+[quirks.ChartCompoundLines]
+value = "Unknown"
+
 # A chart with a marker that leaves out its symbol or a part of its look, or that has no fill
 # or no outline, gives no chart.
 [quirks.ChartMarkerLooks]

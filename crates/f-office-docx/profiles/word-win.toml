@@ -1500,6 +1500,14 @@ value = "Curves"
 [quirks.ChartLineStrokes]
 value = "StyleRound"
 
+# A series line whose a:ln has a compound type is drawn as the bands of that type across its
+# width, as a straight compound line has them, with each edge following the line at its
+# distance: on an arc round the outer side of a bend, to the crossing of its moved pieces on the
+# inner side. One half disc of the full width lies beyond each end, and each dash of a dashed
+# line is such a line. The legend key is a straight piece of it.
+[quirks.ChartCompoundLines]
+value = "Bands"
+
 # A marker part that the markup leaves out is the chart style's: the style's symbol of the
 # series, the series' color for a fill or an outline, the theme's first line style for an
 # outline's width. An outline of a:noFill is not painted.

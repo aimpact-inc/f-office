@@ -579,7 +579,7 @@ impl Layout<'_> {
 
     /// The items of a line key whose middle is `center`, in an area `area` wide of a legend
     /// whose text is `size`: a horizontal stroke in the line look `look` of the series whose
-    /// fill is `fill` (its width, round caps and dash), as long as [`CHART_LINE_KEY_STROKE`] is
+    /// fill is `fill` (its width, round caps, compound type and dash), as long as [`CHART_LINE_KEY_STROKE`] is
     /// of [`CHART_LINE_KEY_AREA`], none for a series without a line, then the series' marker at
     /// the middle, at its size up to [`CHART_LINE_KEY_MARKER_SHARE`] of `size`'s whole points,
     /// cut to a whole point ([`key_marker_cap`]). No items when
@@ -621,9 +621,7 @@ impl Layout<'_> {
                     y: center.y,
                 },
             ];
-            items.push(
-                paint.layered_item(path(line_commands(&ends, width, look.dash)?, paint.color)),
-            );
+            items.push(paint.layered_item(path(line_commands(&ends, width, look)?, paint.color)));
         }
         let size_cap = key_marker_cap(size)?;
         if let Some(marker) = &look.marker

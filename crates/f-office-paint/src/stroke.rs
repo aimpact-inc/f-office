@@ -12,6 +12,10 @@ use f_office_units::Length;
 use f_office_units::div_round_i128;
 use f_office_units::scale::DRAWING_WHOLE;
 
+mod compound;
+
+pub use compound::compound_round_line;
+
 /// The number of straight pieces that stand for one curve in a stroke.
 pub const CURVE_PIECES: i64 = 16;
 
@@ -193,6 +197,21 @@ pub fn round_dashes(
     dashes(points, half, pattern, StrokeCap::Round, limit)
 }
 
+/// The outlines of a dashed compound line through `points`, `half` thick on each side, as
+/// [`round_dashes`] cuts its dashes: each dash is a [`compound_round_line`] of the bands between
+/// the pairs of `edges` through its start, the points inside it and its end. `None` as for
+/// [`round_dashes`].
+#[must_use]
+pub fn compound_round_dashes(
+    points: &[Point],
+    half: Length,
+    edges: &[Length],
+    pattern: &[Length],
+    limit: usize,
+) -> Option<Vec<PathCommand>> {
+    walk_dashes(points, half, pattern, (StrokeCap::Round, edges), limit)
+}
+
 /// Like [`round_dashes`], shaping each dash's ends with `cap` (`Flat`, `Round`, or `Square`) and
 /// rounding any interior bends inside a dash.
 #[must_use]
@@ -201,6 +220,18 @@ pub fn dashes(
     half: Length,
     pattern: &[Length],
     cap: StrokeCap,
+    limit: usize,
+) -> Option<Vec<PathCommand>> {
+    walk_dashes(points, half, pattern, (cap, &[]), limit)
+}
+
+/// The dashes of [`dashes`], each with its ends shaped by `cap`, and of the bands between the
+/// pairs of `edges` when there are any ([`compound_round_dashes`]).
+fn walk_dashes(
+    points: &[Point],
+    half: Length,
+    pattern: &[Length],
+    (cap, edges): (StrokeCap, &[Length]),
     limit: usize,
 ) -> Option<Vec<PathCommand>> {
     let period: i64 = pattern.iter().map(|length| length.units()).sum();
@@ -215,6 +246,7 @@ pub fn dashes(
         left: *pattern.first()?,
         dashes: 0,
         cap,
+        edges,
         last_dir: None,
     };
     for pair in points.windows(2) {
@@ -229,7 +261,7 @@ pub fn dashes(
 }
 
 /// The state of [`dashes`] along its line.
-struct DashWalk {
+struct DashWalk<'a> {
     /// The outlines of the dashes so far.
     commands: Vec<PathCommand>,
     /// The points of the dash that is on, from its start.
@@ -244,16 +276,24 @@ struct DashWalk {
     dashes: usize,
     /// End-cap shape for each dash.
     cap: StrokeCap,
+    /// The signed distances of the edges of a compound line's bands, or none for one line.
+    edges: &'a [Length],
     /// Half-width tangent step of the most recent non-degenerate segment (used for 0-length
     /// square-capped dots).
     last_dir: Option<(Length, Length)>,
 }
 
-impl DashWalk {
+impl DashWalk<'_> {
     /// Appends the filled outline of the current dash (`self.dash`) using `self.cap`.
     fn flush(&mut self, half: Length) {
         match self.cap {
-            StrokeCap::Round => self.commands.extend(round_line(&self.dash, half)),
+            StrokeCap::Round if self.edges.is_empty() => {
+                self.commands.extend(round_line(&self.dash, half));
+            }
+            StrokeCap::Round => {
+                self.commands
+                    .extend(compound_round_line(&self.dash, half, self.edges));
+            }
             StrokeCap::Flat => emit_flat_dash(&self.dash, half, &mut self.commands),
             StrokeCap::Square => {
                 emit_square_dash(&self.dash, half, self.last_dir, &mut self.commands);

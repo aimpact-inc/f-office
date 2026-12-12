@@ -17,7 +17,7 @@ use crate::floating::{
 };
 use crate::grid::Rounding;
 use crate::lines::Line;
-use crate::params::NARROWEST_WRAP;
+use crate::params::{COMPOUND_LINE_THICK_PARTS, NARROWEST_WRAP};
 use crate::props::Align;
 use crate::quirks::Quirks;
 
@@ -1915,14 +1915,7 @@ impl Layout<'_> {
             self.skip_out_of_range(crate::Drawing::Shape, drawing);
             return ShapeParts::default();
         };
-        let thick = crate::params::COMPOUND_LINE_THICK_PARTS;
-        let parts: &[i64] = match look.compound {
-            CompoundLine::Single => &[1],
-            CompoundLine::Double => &[1, 1, 1],
-            CompoundLine::ThickThin => &[thick, 1, 1],
-            CompoundLine::ThinThick => &[1, 1, thick],
-            CompoundLine::Triple => &[1, 1, 2, 1, 1],
-        };
+        let parts = compound_parts(look.compound);
         let effect_gradient = look.resolve_effect_gradient(theme, frame).ok().flatten();
         let pictures = decisions::pattern_fills(&self.context.quirks, || {
             [look.pattern(), look.line_pattern()].map(|pattern| {
@@ -3317,6 +3310,18 @@ fn fitted_box_height(
 ) -> Length {
     let excess = (insets.top + insets.bottom - declared).max(Length::ZERO);
     text_end + insets.bottom - y - excess
+}
+
+/// The parts of a compound line of `compound` across its width, a band and a gap in turn from
+/// the side of the normal `(dy, -dx)` of its direction: each band and gap's share of the width.
+pub(super) const fn compound_parts(compound: CompoundLine) -> &'static [i64] {
+    match compound {
+        CompoundLine::Single => &[1],
+        CompoundLine::Double => &[1, 1, 1],
+        CompoundLine::ThickThin => &[COMPOUND_LINE_THICK_PARTS, 1, 1],
+        CompoundLine::ThinThick => &[1, 1, COMPOUND_LINE_THICK_PARTS],
+        CompoundLine::Triple => &[1, 1, 2, 1, 1],
+    }
 }
 
 #[cfg(test)]

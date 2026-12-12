@@ -8,7 +8,7 @@ use f_office_drawingml::color::{DrawColor, SchemeSlot};
 use f_office_drawingml::effect::OuterShadow;
 use f_office_drawingml::gradient::LinearGradient;
 use f_office_drawingml::pattern::PatternFill;
-use f_office_drawingml::shape::{Geometry, ShapeLook};
+use f_office_drawingml::shape::{CompoundLine, Geometry, ShapeLook};
 use f_office_units::scale::{HALF_POINTS_PER_POINT, PERCENT, QUARTER_TURN, TENTHS, THOUSANDTHS};
 use f_office_units::{Edges, Length};
 use f_office_warnings::{Warned, Warnings};
@@ -976,6 +976,8 @@ pub struct LineLook {
     pub form: LineForm,
     /// The preset dash of its line, or `None` for a solid line.
     pub dash: Option<LineDash>,
+    /// The compound type with which its line is drawn ([`PlotRules::compound_line`]).
+    pub compound: CompoundLine,
 }
 
 /// A preset dash of a series line (`a:prstDash`) other than `solid`, which a target draws
@@ -5824,11 +5826,18 @@ impl Lines {
             } else {
                 LineForm::Straight
             };
+            let compound = rules.compound_line(
+                series
+                    .outline
+                    .as_ref()
+                    .map_or(CompoundLine::Single, |outline| outline.compound),
+            );
             looks.push(LineLook {
                 width,
                 marker,
                 form,
                 dash,
+                compound,
             });
         }
         Ok(ResolvedLines {

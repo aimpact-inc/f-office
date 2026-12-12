@@ -6,7 +6,7 @@ use f_office_drawingml::color::DrawColor;
 use f_office_drawingml::effect::OuterShadow;
 use f_office_drawingml::gradient::LinearGradient;
 use f_office_drawingml::pattern::PatternFill;
-use f_office_drawingml::shape::ShapeLook;
+use f_office_drawingml::shape::{CompoundLine, ShapeLook};
 use f_office_drawingml::theme::ShapeTheme;
 use f_office_paint::{
     FillRule, Group, GroupClip, Item, Opacity, PathCommand, PathItem, Point, Rect, Rgb, stroke,
@@ -16,6 +16,7 @@ use f_office_units::{Edges, Length};
 use std::borrow::Cow;
 
 use super::decisions::{self, ChartUnits, SolidPaint};
+use super::floating::compound_parts;
 use super::{Layout, shadow};
 use crate::chart::{
     AxisForms, AxisTitles, BarPointFill, BarStacking, CategoryCrossing, ChartGroup, Columns,
@@ -1243,31 +1244,54 @@ fn line_item(
         return Some(Vec::new());
     };
     let points = smooth::form_points(look.form, points);
-    let line = paint.layered_item(path(line_commands(&points, width, look.dash)?, paint.color));
+    let line = paint.layered_item(path(line_commands(&points, width, look)?, paint.color));
     Some(vec![match clip {
         Some(clip) => Item::Group(Group::of_page(vec![line], clip.clone())),
         None => line,
     }])
 }
 
-/// The outlines of a series line through `points`, `width` wide, with round caps and round
-/// joins: one line, or the dashes of `dash`. `None` when the dashes would be more than
+/// The outlines of the series line of `look` through `points`, `width` wide, with round caps
+/// and round joins: one line or the bands of its compound type ([`compound_edges`]), whole or
+/// cut into the dashes of its dash. `None` when the dashes would be more than
 /// [`MAX_CHART_LINE_DASHES`].
-fn line_commands(
-    points: &[Point],
-    width: Length,
-    dash: Option<LineDash>,
-) -> Option<Vec<PathCommand>> {
+fn line_commands(points: &[Point], width: Length, look: &LineLook) -> Option<Vec<PathCommand>> {
     let half = width.div_toward_zero(2);
-    match dash {
-        None => Some(stroke::round_line(points, half)),
-        Some(dash) => stroke::round_dashes(
+    let edges = compound_edges(look.compound, half);
+    match (look.dash, edges.is_empty()) {
+        (None, true) => Some(stroke::round_line(points, half)),
+        (None, false) => Some(stroke::compound_round_line(points, half, &edges)),
+        (Some(dash), _) => stroke::compound_round_dashes(
             points,
             half,
+            &edges,
             &dash_lengths(dash, width)?,
             MAX_CHART_LINE_DASHES,
         ),
     }
+}
+
+/// The signed distances of the edges of the bands of a series line of the compound type
+/// `compound`, `half` thick on each side, across it toward the normal `(-dy, dx)` of its
+/// direction, two for each band in turn: the parts of a straight compound line
+/// ([`compound_parts`]) from `-half` to `half`, each edge cut toward zero as a straight compound
+/// line's. None for one line.
+fn compound_edges(compound: CompoundLine, half: Length) -> Vec<Length> {
+    let parts = compound_parts(compound);
+    let total: i64 = parts.iter().sum();
+    if parts.len() < 2 || total <= 0 {
+        return Vec::new();
+    }
+    let mut used = 0;
+    let mut edges = Vec::with_capacity(parts.len() + 1);
+    for (index, part) in parts.iter().enumerate() {
+        let low = (half * (2 * used)).div_toward_zero(total) - half;
+        used += part;
+        if index % 2 == 0 {
+            edges.extend([low, (half * (2 * used)).div_toward_zero(total) - half]);
+        }
+    }
+    edges
 }
 
 /// The lengths along a series line of the preset dash `dash` that are on and off in turn, for a

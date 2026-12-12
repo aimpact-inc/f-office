@@ -1,6 +1,6 @@
 use f_office_drawingml::color::DrawColor;
 use f_office_drawingml::gradient::LinearGradient;
-use f_office_drawingml::shape::{Geometry, ShapeLook};
+use f_office_drawingml::shape::{CompoundLine, Geometry, ShapeLook};
 use f_office_paint::{GradientItem, Item, PathCommand, Point, Rgb};
 use f_office_units::{Edges, Length};
 use f_office_warnings::Warnings;
@@ -2420,7 +2420,47 @@ fn plain_look() -> LineLook {
         marker: None,
         form: LineForm::Straight,
         dash: None,
+        compound: CompoundLine::Single,
     }
+}
+
+#[test]
+fn draws_a_compound_series_line_as_its_bands_with_a_half_disc_at_each_end() {
+    use f_office_paint::stroke;
+    let ends = [
+        Point {
+            x: Length::ZERO,
+            y: Length::ZERO,
+        },
+        Point {
+            x: points(100),
+            y: Length::ZERO,
+        },
+    ];
+    let width = hundredths(225);
+    assert_eq!(
+        super::line_commands(&ends, width, &plain_look()),
+        Some(stroke::round_line(&ends, width.div_toward_zero(2)))
+    );
+    let double = LineLook {
+        compound: CompoundLine::Double,
+        ..plain_look()
+    };
+    let commands = super::line_commands(&ends, width, &double).unwrap();
+    let starts: Vec<Point> = commands
+        .iter()
+        .filter_map(|command| match command {
+            PathCommand::MoveTo(start) => Some(*start),
+            _ => None,
+        })
+        .collect();
+    // Two bands of a third of the width, each outlined from its edge toward the normal (-dy, dx)
+    // of the line, at -1/3 and +1 of half the width, and two half discs of the full width.
+    assert_eq!(starts.len(), 4);
+    assert_eq!(starts[0].y, -width.div_toward_zero(6));
+    assert_eq!(starts[1].y, width.div_toward_zero(2));
+    assert_eq!(starts[2].x, Length::ZERO);
+    assert_eq!(starts[3].x, points(100));
 }
 
 #[test]
@@ -4811,6 +4851,7 @@ fn scales_stacked_combo_across_both_groups_and_draws_wide_bar_legend_keys() {
             dash: None,
             form: LineForm::Straight,
             marker: None,
+            compound: CompoundLine::Single,
         }],
         line_stacking: BarStacking::Clustered,
     });
@@ -4877,6 +4918,7 @@ fn places_manual_axis_titles_and_keeps_scatter_manual_inner_right() {
             dash: None,
             form: crate::chart::LineForm::Straight,
             marker: None,
+            compound: CompoundLine::Single,
         }],
         x_values: vec![vec![decimal("1"), decimal("2"), decimal("3")]],
         x_scale: SetScale::default(),
@@ -5056,6 +5098,7 @@ fn places_bar_inside_and_line_data_labels_with_marker_clearance() {
             marker,
             form: LineForm::Straight,
             dash: None,
+            compound: CompoundLine::Single,
         };
         let mut chart = Columns::plain(
             vec![Series {
@@ -5110,6 +5153,7 @@ fn draws_scatter_legends_with_line_or_square_marker_keys_beside_twin_plot() {
         }),
         form: LineForm::Straight,
         dash: None,
+        compound: CompoundLine::Single,
     };
     let mut dashed = plain_look();
     dashed.dash = Some(LineDash::Dash);

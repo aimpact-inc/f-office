@@ -6914,6 +6914,31 @@ pub enum ChartLineStrokes {
 }
 quirk!(ChartLineStrokes: Unknown, StyleRound);
 
+/// The **compound chart lines**: how a series line of a line chart whose line (`a:ln` of its
+/// `c:spPr`) has a compound type (`cmpd` other than `sng`) is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChartCompoundLines {
+    /// Not known: a compound series line is drawn as one line of its width.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    Unknown,
+    /// A compound series line is drawn as the bands of its compound type, with the parts of a
+    /// straight compound line across its width, from the side of the normal `(dy, -dx)` of its
+    /// direction from its first point to its last, in page coordinates from the top, to the
+    /// other. Each edge of a band follows the line at its distance from it: on the outer side of
+    /// a bend it goes round the bend's point on an arc of radius that distance, and on the inner
+    /// side it stops where its two moved pieces cross. One half disc of the line's full width
+    /// lies beyond each end. Each dash of a dashed line is such a line with its own half discs,
+    /// and the series' legend key is a straight piece of it.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    Bands,
+}
+quirk!(ChartCompoundLines: Unknown, Bands);
+
 /// The **looks of a line chart's markers**: which forms of a series' marker (`c:marker`) are
 /// drawn, and how.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -9671,6 +9696,8 @@ pub struct Quirks {
     pub(crate) inline_chart_clip: InlineChartClip,
     /// See [`ChartLineStrokes`].
     pub(crate) chart_line_strokes: ChartLineStrokes,
+    /// See [`ChartCompoundLines`].
+    pub(crate) chart_compound_lines: ChartCompoundLines,
     /// See [`ChartMarkerLooks`].
     pub(crate) chart_marker_looks: ChartMarkerLooks,
     /// See [`ChartDeletedAxis`].
@@ -10128,6 +10155,7 @@ pub const NAMES: &[&str] = &[
     ChartAreaLine::NAME,
     InlineChartClip::NAME,
     ChartLineStrokes::NAME,
+    ChartCompoundLines::NAME,
     ChartMarkerLooks::NAME,
     ChartDeletedAxis::NAME,
     ChartLowLabels::NAME,
@@ -10556,6 +10584,7 @@ impl Quirks {
             chart_area_line: one(variant)?,
             inline_chart_clip: one(variant)?,
             chart_line_strokes: one(variant)?,
+            chart_compound_lines: one(variant)?,
             chart_marker_looks: one(variant)?,
             chart_deleted_axis: one(variant)?,
             chart_low_labels: one(variant)?,
@@ -10952,6 +10981,7 @@ impl Quirks {
             chosen(self.chart_area_line),
             chosen(self.inline_chart_clip),
             chosen(self.chart_line_strokes),
+            chosen(self.chart_compound_lines),
             chosen(self.chart_marker_looks),
             chosen(self.chart_deleted_axis),
             chosen(self.chart_low_labels),

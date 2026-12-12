@@ -7,6 +7,7 @@ use crate::quirks::{ChartAutomaticTitle, ChartPlotArea};
 use crate::reader::PartReader;
 use crate::testing::Replaced as _;
 use crate::warnings::ChartReason;
+use f_office_drawingml::shape::CompoundLine;
 use f_office_xml::{Document, Limits};
 
 /// The part that the base target, whose quirk is `ChartPlotArea::DefaultChart`, draws of a
@@ -180,6 +181,7 @@ fn reads_a_line_chart_with_its_lines_width_and_the_colors_of_its_lines() {
         marker: None,
         form: LineForm::Straight,
         dash: None,
+        compound: CompoundLine::Single,
     };
     assert_eq!(
         columns.group,
@@ -2154,6 +2156,7 @@ fn reads_a_scatter_chart_with_its_x_values_where_the_target_draws_it() {
         marker: None,
         form: LineForm::Straight,
         dash: None,
+        compound: CompoundLine::Single,
     };
     assert_eq!(looks, vec![plain.clone(), plain]);
     assert_eq!(found.columns.categories, 2);
@@ -2389,6 +2392,51 @@ fn takes_the_style_for_the_cap_join_and_width_that_a_series_line_leaves_out() {
     ] {
         assert_eq!(line_strokes(&other, StyleRound), Err(ChartReason::LineLook));
     }
+}
+
+/// The compound type with which each series' line of the chart `xml` is drawn under the quirk
+/// `ChartCompoundLines` at `compound_lines`.
+fn line_compounds(
+    xml: &str,
+    compound_lines: crate::quirks::ChartCompoundLines,
+) -> Vec<CompoundLine> {
+    let doc = parse(xml);
+    let part = super::read(
+        &mut PartReader::new(&doc),
+        doc.root().unwrap(),
+        crate::reader::settings::PlotRules::with_area(ChartPlotArea::FontLines)
+            .with_compound_lines(compound_lines),
+    )
+    .unwrap();
+    match part.columns.group {
+        ChartGroup::Lines { looks, .. } => looks.iter().map(|look| look.compound).collect(),
+        ChartGroup::Columns { .. }
+        | ChartGroup::Bars { .. }
+        | ChartGroup::Areas { .. }
+        | ChartGroup::Scatter { .. }
+        | ChartGroup::Pie { .. }
+        | ChartGroup::Doughnut { .. }
+        | ChartGroup::Columns3D { .. }
+        | ChartGroup::Combo { .. } => {
+            panic!("not a line chart")
+        }
+    }
+}
+
+#[test]
+fn draws_a_compound_series_line_as_its_bands_where_the_target_does() {
+    use crate::quirks::ChartCompoundLines::{Bands, Unknown};
+    let lines = line_chart();
+    assert_eq!(line_compounds(&lines, Bands), vec![CompoundLine::Single; 2]);
+    let compound = lines.replace(r#" cap="rnd""#, r#" cap="rnd" cmpd="thickThin""#);
+    assert_eq!(
+        line_compounds(&compound, Bands),
+        vec![CompoundLine::ThickThin; 2]
+    );
+    assert_eq!(
+        line_compounds(&compound, Unknown),
+        vec![CompoundLine::Single; 2]
+    );
 }
 
 /// A marker as the tests compare it: its symbol, whether it has a fill of its own, and its
