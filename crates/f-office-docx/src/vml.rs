@@ -764,10 +764,7 @@ fn fill_opacity(fixed: i64) -> Opacity {
         fixed.clamp(0, css::FIXED_WHOLE) * VML_TEXT_PATH_ALPHA_STEPS,
         css::FIXED_WHOLE,
     );
-    Opacity::clamped(div_round(
-        steps * DRAWING_WHOLE,
-        VML_TEXT_PATH_ALPHA_STEPS,
-    ))
+    Opacity::clamped(div_round(steps * DRAWING_WHOLE, VML_TEXT_PATH_ALPHA_STEPS))
 }
 
 /// Reads a shape `shape` that floats: its place, size, wrap, look and text box, or its picture

@@ -1489,7 +1489,10 @@ fn fills_a_text_path_in_whole_steps_of_255() {
     };
     assert_eq!([".1", ".3", ".6", ".8"].map(gray), [229, 178, 102, 51]);
     // A whole and more fill with the whole color, and none or less with white.
-    assert_eq!(["1", "65536f", "70000f", "0", "-1"].map(gray), [0, 0, 0, 255, 255]);
+    assert_eq!(
+        ["1", "65536f", "70000f", "0", "-1"].map(gray),
+        [0, 0, 0, 255, 255]
+    );
 }
 
 #[test]
