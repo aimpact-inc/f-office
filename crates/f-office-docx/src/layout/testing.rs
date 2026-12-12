@@ -200,8 +200,8 @@ pub(super) const DEEP: char = '\u{e000}';
 pub(super) const TALL: char = '\u{e001}';
 
 /// [`Fake`] fonts with a `MATH` table whose `MathLeading` is 150 of the em's 1000 units: each
-/// glyph has ink from 0 to 700 units, and the parentheses and the root sign, with ink from -250
-/// to 750, have the vertical variants 8000 (1600 units tall, ink from -500 to 1100) and 8001
+/// glyph has ink from 0 to 700 units, the dot above (U+02D9) from 500 to 700, and the parentheses
+/// and the root sign, with ink from -250 to 750, have the vertical variants 8000 (1600 units tall, ink from -500 to 1100) and 8001
 /// (2400 tall, ink from -900 to 1500). The radical's constants: a gap of 100, a bar 50 thick
 /// with 50 over it, 50 before the degree and -300 after it, the degree at 60 % of the sign, and
 /// a least element top of 600.
@@ -224,6 +224,7 @@ impl Fonts for FakeMath {
         Ok(Some(match glyph {
             0x28 | 0x29 | 0x221A => (-250, 750),
             0x2044 => (-200, 700),
+            0x2D9 => (500, 700),
             8000 => (-500, 1100),
             8001 => (-900, 1500),
             _ => (0, 700),

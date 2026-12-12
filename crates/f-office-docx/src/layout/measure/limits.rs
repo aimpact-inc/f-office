@@ -113,7 +113,11 @@ fn end((shaper, device): (&mut Shaper, Device), pieces: &mut Vec<Piece>, limit: 
 }
 
 /// Shifts the limit pieces vertically below or above the base's ink and sets their line room to
-/// their drawn ink plus `MathLeading`.
+/// their drawn ink plus `MathLeading`. A lower limit's baseline drops `baseline_min` below the
+/// base's baseline, or further so that its ink stands `gap_min` below the base's ink. An upper
+/// limit rises so that the lower of its ink bottom and its own baseline stands `baseline_min`
+/// above the base's ink: a mark whose ink ends above its baseline, such as a dot above, keeps
+/// that room under its ink.
 fn shift_limit(
     (shaper, device): (&mut Shaper, Device),
     pieces: &mut [Piece],
@@ -135,7 +139,7 @@ fn shift_limit(
             let drop = baseline_min.max((lim_high - base_rise) + gap_min);
             (base_low - drop) - base_rise
         }
-        LimitSide::Upper => (base_high + baseline_min) - lim_low,
+        LimitSide::Upper => (base_high + baseline_min) - lim_low.min(base_rise),
     };
     if let Some(part) = pieces.get_mut(lim_range) {
         gap_minimums::lift_part_with_leading((shaper, device), part, by, leading);
@@ -150,8 +154,14 @@ mod tests {
     use crate::text::MathRoom;
 
     fn limit_glyphs(tag: &str) -> Vec<(char, i64, MathRoom)> {
+        limit_glyphs_of(tag, "i")
+    }
+
+    /// The character, rise and room of each glyph of a structure `tag` over or under `x` with
+    /// the limit `limit`, alone in a paragraph.
+    fn limit_glyphs_of(tag: &str, limit: &str) -> Vec<(char, i64, MathRoom)> {
         let xml = format!(
-            r#"<w:hdr xmlns:w="{W}" xmlns:m="{M}"><w:p><m:oMath><m:{tag}><m:e><m:r><m:t>x</m:t></m:r></m:e><m:lim><m:r><m:t>i</m:t></m:r></m:lim></m:{tag}></m:oMath></w:p></w:hdr>"#
+            r#"<w:hdr xmlns:w="{W}" xmlns:m="{M}"><w:p><m:oMath><m:{tag}><m:e><m:r><m:t>x</m:t></m:r></m:e><m:lim><m:r><m:t>{limit}</m:t></m:r></m:lim></m:{tag}></m:oMath></w:p></w:hdr>"#
         );
         super::super::tests::measured(&xml, &FakeMath, Clone::clone, |layout, pieces| {
             pieces
@@ -183,5 +193,16 @@ mod tests {
         assert_eq!(glyphs[0].1, 0);
         assert!(glyphs[1].1 > 0, "upper limit rises above base: {glyphs:?}");
         assert!(matches!(glyphs[1].2, MathRoom::Ink { .. }));
+    }
+
+    #[test]
+    fn upper_limit_stands_on_its_baseline_when_its_ink_ends_above_it() {
+        // The letter's ink starts on its baseline, the dot's ink 500 units above it and the
+        // parenthesis's ink 250 units below it. The dot's baseline stands where the letter's
+        // does, and the parenthesis rises until its ink stands there.
+        let rise = |limit: &str| limit_glyphs_of("limUpp", limit)[1].1;
+        let (letter, dot, parenthesis) = (rise("i"), rise("\u{2d9}"), rise("("));
+        assert_eq!(dot, letter);
+        assert!(parenthesis > letter, "{parenthesis} > {letter}");
     }
 }
