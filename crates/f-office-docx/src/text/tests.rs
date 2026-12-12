@@ -5164,22 +5164,8 @@ impl crate::Fonts for Operators {
         glyph: u32,
         direction: f_office_fonts::StretchDirection,
     ) -> Option<f_office_fonts::GlyphConstruction> {
-        let part = |glyph, full_advance, (start, end), extender| f_office_fonts::AssemblyPart {
-            glyph,
-            start_connector_length: start,
-            end_connector_length: end,
-            full_advance,
-            extender,
-        };
-        let mut construction = f_office_fonts::GlyphConstruction::default();
-        construction.assembly = vec![
-            part(8100, 1200, (0, 400), false),
-            part(8101, 1000, (900, 900), true),
-            part(8102, 1200, (400, 0), false),
-        ];
-        construction.min_connector_overlap = 100;
         (glyph == 0x28 && direction == f_office_fonts::StretchDirection::Vertical)
-            .then_some(construction)
+            .then(super::fake_parentheses)
     }
 
     fn italic_correction(&self, _font: f_office_fonts::FontId, glyph: u32) -> Option<i32> {

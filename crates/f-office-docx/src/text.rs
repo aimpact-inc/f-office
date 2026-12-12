@@ -536,6 +536,9 @@ mod symbol_table;
 mod tests;
 mod vertical_assembly;
 
+#[cfg(test)]
+pub(crate) use vertical_assembly::fake_parentheses;
+
 pub use accent::{AccentBase, AccentLengths, StretchStackLengths};
 pub use bar::BarLengths;
 use decisions::Invisible;
