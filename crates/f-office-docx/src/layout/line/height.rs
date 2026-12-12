@@ -359,7 +359,6 @@ impl LineBox {
     }
 }
 
-/// Whether the page places the baseline of a line up from the line's bottom.
 /// How the page puts a line's baseline whole dots of the device below the rounded top of the
 /// line's box, which holds the line's space before ([`LineBox::dots_baseline`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,6 +373,7 @@ pub(in crate::layout) enum WholeDots {
     Held(Length),
 }
 
+/// Whether the page places the baseline of a line up from the line's bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::layout) enum FromBottom {
     /// It does not: the rules of the line's spacing place its baseline.
