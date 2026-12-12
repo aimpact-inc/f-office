@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - **Pattern fills of shapes on Word for Windows (`f-office-docx`, `f-office-drawingml`, `f-office-effects`)**: A shape's pattern fill (`a:pattFill`), of its area or of its line, now draws as Word for Windows draws it: copies of one picture of the preset's 8 by 8 cells, on squares of 6 pt from the page's top left corner, upright whatever the shape's turn. All 54 presets draw, three of them with Word's third color beside their diagonals, and a translucent color takes Word's written colors and opacity. F-Office had left a shape's pattern fill out with a warning.
+- **Group opacity (`f-office-paint`)**: A group now has an opacity (`Group::opacity`, `Group::at_opacity`). Its items paint one over another as one picture of their own, which then lies over what is under the group at that opacity, as a transparency group of a PDF with a constant alpha does. The raster draws such a group as a layer, and the PDF writer writes it as a form that is a transparency group, painted at the opacity. `Page::painted` gives the start and the end of the layer (`Painted::LayerStart`, `Painted::LayerEnd`, and `Painted::draws` to tell them from the items that draw), and a page sink now has the methods `PageSink::layer_start` and `PageSink::layer_end`.
 
 ### Fixed
 

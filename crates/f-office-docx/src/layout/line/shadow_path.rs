@@ -76,6 +76,7 @@ pub(super) fn item(
             })],
             clip: None,
             places: GroupPlaces::Own,
+            opacity: f_office_paint::Opacity::FULL,
         })),
         ShadowForm::Picture {
             blur,

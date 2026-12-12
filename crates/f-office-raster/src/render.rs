@@ -1050,6 +1050,23 @@ impl PageSink for Painter<'_> {
         }
         Ok(())
     }
+
+    /// The items of a layer paint into a clear picture of their own, which then lies over the
+    /// page at the layer's opacity.
+    fn layer_start(&mut self, opacity: paint::Opacity) -> Result<(), RasterError> {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "an opacity's share is at most 100,000"
+        )]
+        let alpha = opacity.share() as f32 / f_office_units::scale::DRAWING_WHOLE as f32;
+        self.context.push_opacity_layer(alpha);
+        Ok(())
+    }
+
+    fn layer_end(&mut self) -> Result<(), RasterError> {
+        self.context.pop_layer();
+        Ok(())
+    }
 }
 
 /// The tolerance in pixels of a path made from a shape. Rectangles, the only shapes made here,

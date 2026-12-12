@@ -86,6 +86,7 @@ impl Layout<'_> {
             items,
             clip,
             places: GroupPlaces::Own,
+            opacity: f_office_paint::Opacity::FULL,
         })])
     }
 
@@ -107,6 +108,7 @@ impl Layout<'_> {
                             items: inner,
                             clip: Some(clipped.clip),
                             places: GroupPlaces::Own,
+                            opacity: f_office_paint::Opacity::FULL,
                         }));
                     }
                 }

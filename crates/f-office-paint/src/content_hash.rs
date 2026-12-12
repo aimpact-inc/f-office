@@ -247,7 +247,9 @@ fn hash_group(hasher: &mut impl ContentHasher, group: &Group) {
         items,
         clip,
         places,
+        opacity,
     } = group;
+    hasher.update(&(opacity.share()).to_le_bytes());
     match places {
         GroupPlaces::Own => hasher.update(&[0]),
         GroupPlaces::Page => hasher.update(&[1]),

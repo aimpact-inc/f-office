@@ -114,6 +114,7 @@ fn draws_the_glyphs_moved_by_the_offset_as_one_path_that_the_writer_leaves_in_pl
         items,
         clip: None,
         places: GroupPlaces::Own,
+        opacity: f_office_paint::Opacity::FULL,
     })) = drawn
     else {
         panic!("one group of the shadow's own places: {drawn:?}");

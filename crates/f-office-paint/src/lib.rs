@@ -191,14 +191,15 @@ pub enum Item {
     Image(ImageItem),
     /// Items in painting order, such as the records of a metafile that a picture draws in its
     /// own space or the text of a text box, with the outline
-    /// outside which they show nothing. A target's PDF writer leaves a picture's own items where
+    /// outside which they show nothing and the opacity at which they lie over what is under
+    /// them. A target's PDF writer leaves a picture's own items where
     /// the layout puts them, and places the page's as the page's ([`Writer::finish`],
     /// [`GroupPlaces`]).
     Group(Group),
 }
 
-/// The items of an [`Item::Group`], in painting order, and the outline outside which they
-/// show nothing.
+/// The items of an [`Item::Group`], in painting order, the outline outside which they
+/// show nothing, and the opacity at which they lie over what is under them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
     /// The items, in painting order.
@@ -208,6 +209,11 @@ pub struct Group {
     pub clip: Option<GroupClip>,
     /// Whose items the group holds, which says whether the writer places them.
     pub places: GroupPlaces,
+    /// The opacity of the group: its items paint one over another as one picture of their own,
+    /// which then lies over what is under the group at this opacity, as a PDF's transparency
+    /// group of a constant alpha does. [`Opacity::FULL`] paints the items over what is under
+    /// them as they are, and an opacity of none shows nothing.
+    pub opacity: Opacity,
 }
 
 /// Whose items a group holds, which says whether a target's PDF writer places them
@@ -260,10 +266,18 @@ impl Group {
     /// A group of a picture's own `items` that shows them everywhere.
     #[must_use]
     pub fn new(items: Vec<Item>) -> Self {
+        Self::at_opacity(items, Opacity::FULL)
+    }
+
+    /// A group of a picture's own `items` that shows them everywhere, lying over what is under
+    /// it at `opacity` ([`Group::opacity`]).
+    #[must_use]
+    pub fn at_opacity(items: Vec<Item>, opacity: Opacity) -> Self {
         Self {
             items,
             clip: None,
             places: GroupPlaces::Own,
+            opacity,
         }
     }
 
@@ -274,6 +288,7 @@ impl Group {
             items,
             clip: Some(clip),
             places: GroupPlaces::Page,
+            opacity: Opacity::FULL,
         }
     }
 
@@ -285,6 +300,7 @@ impl Group {
             items,
             clip: Some(clip),
             places: GroupPlaces::Cell,
+            opacity: Opacity::FULL,
         }
     }
 
@@ -297,6 +313,7 @@ impl Group {
             items,
             clip: Some(GroupClip::rect(x, y, width, height)),
             places: GroupPlaces::Dashes { across },
+            opacity: Opacity::FULL,
         }
     }
 
@@ -340,10 +357,10 @@ impl Group {
         clip.flat_map(PathCommand::points_mut).chain(items)
     }
 
-    /// Whether the group shows nothing, because its clip has no area.
+    /// Whether the group shows nothing, because its clip has no area or its opacity is none.
     #[must_use]
     pub fn shows_nothing(&self) -> bool {
-        self.clip.as_ref().is_some_and(|clip| !clip.has_area())
+        self.opacity.share() == 0 || self.clip.as_ref().is_some_and(|clip| !clip.has_area())
     }
 }
 
@@ -1122,8 +1139,9 @@ pub struct Image {
     pub inks: InkConversion,
 }
 
-/// The opacity of a picture: the multiplier of its file's alpha, a share of
-/// [`f_office_units::scale::DRAWING_WHOLE`] from none to a whole.
+/// An opacity, a share of [`f_office_units::scale::DRAWING_WHOLE`] from none to a whole: of a
+/// picture, the multiplier of its file's alpha, and of a group, the opacity at which its items
+/// lie over what is under it ([`Group::opacity`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Opacity(i64);
 
@@ -3359,8 +3377,8 @@ mod tests {
 
     use super::{
         DEFAULT_LINEAR_LIMIT, DisplayList, Glyph, GlyphRun, Image, ImageFormat, JpegQuality,
-        LinearLimit, Offset, OffsetProduct, Orientation, Page, PaletteClass, PaletteDensity,
-        PictureDensity, Resampler, Rgb, Writer, WriterOffset,
+        LinearLimit, Offset, OffsetProduct, Opacity, Orientation, Page, PaletteClass,
+        PaletteDensity, PictureDensity, Resampler, Rgb, Writer, WriterOffset,
     };
 
     #[test]
@@ -3634,6 +3652,7 @@ mod tests {
                     fill_rule: FillRule::EvenOdd,
                 }),
                 places: GroupPlaces::Own,
+                opacity: Opacity::clamped(60_000),
             }),
             Item::Image(image),
         ]))
@@ -4731,6 +4750,7 @@ mod tests {
                 items: vec![fill.clone(), path.clone()],
                 clip: Some(GroupClip::rect(x, y, width, height)),
                 places,
+                opacity: Opacity::FULL,
             })],
             ..sample_page()
         };
@@ -4792,6 +4812,7 @@ mod tests {
                 items: vec![Item::Image(picture.clone()), fill.clone()],
                 clip: None,
                 places,
+                opacity: Opacity::FULL,
             })
         };
         let mut list = DisplayList {
@@ -4961,6 +4982,7 @@ mod tests {
                     items: vec![Item::Rect(rect), Item::Rect(wide)],
                     clip: None,
                     places,
+                    opacity: Opacity::FULL,
                 })],
                 ..sample_page()
             }],
@@ -5067,6 +5089,7 @@ mod tests {
                 })],
                 clip: None,
                 places: GroupPlaces::Points,
+                opacity: Opacity::FULL,
             })],
             ..sample_page()
         };
@@ -5240,7 +5263,7 @@ mod tests {
 
     #[test]
     fn first_place_is_the_first_place_that_map_places_maps() {
-        use super::{Group, GroupPlaces, Item, Rect};
+        use super::{Group, Item, Rect};
         let rect = |y| {
             Item::Rect(Rect {
                 x: Length::from_units(1),
@@ -5250,13 +5273,7 @@ mod tests {
                 color: Rgb::BLACK,
             })
         };
-        let group = |items| {
-            Item::Group(Group {
-                items,
-                clip: None,
-                places: GroupPlaces::Own,
-            })
-        };
+        let group = |items| Item::Group(Group::new(items));
         let empty = group(Vec::new());
         let nested = group(vec![empty.clone(), rect(5), rect(7)]);
         for item in [rect(4), empty, nested] {

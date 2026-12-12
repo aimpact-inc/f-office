@@ -125,6 +125,7 @@ fn leaves_the_lines_of_a_row_whole_with_a_warning_when_one_is_no_rectangle_that_
             items: Vec::new(),
             clip: None,
             places: f_office_paint::GroupPlaces::Own,
+            opacity: f_office_paint::Opacity::FULL,
         });
         layout.items.push(other.clone());
         let part = f_office_warnings::Name::new(crate::testing::DOCUMENT);

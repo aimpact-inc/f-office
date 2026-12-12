@@ -2974,6 +2974,7 @@ impl Layout<'_> {
                     clip: Some(self.lines_clip(plot)),
                     items: shadows,
                     places: f_office_paint::GroupPlaces::Own,
+                    opacity: f_office_paint::Opacity::FULL,
                 }));
             }
         }
@@ -2982,6 +2983,7 @@ impl Layout<'_> {
                 clip: Some(self.lines_clip(plot)),
                 items,
                 places: f_office_paint::GroupPlaces::Own,
+                opacity: f_office_paint::Opacity::FULL,
             }));
         } else {
             drawn.extend(items);

@@ -74,7 +74,9 @@ fn images_and_baselines(page: &Page) -> (Vec<&ImageItem>, Vec<i64>) {
             | Painted::Gradient(_)
             | Painted::Tiling(_)
             | Painted::ClipStart(_)
-            | Painted::ClipEnd => {}
+            | Painted::ClipEnd
+            | Painted::LayerStart(_)
+            | Painted::LayerEnd => {}
         }
     }
     baselines.sort_unstable();

@@ -147,6 +147,7 @@ fn flatten_svg_items(drawings: Vec<f_office_svg::Drawing>) -> Vec<f_office_paint
                         items,
                         clip: Some(clipped.clip),
                         places: f_office_paint::GroupPlaces::Own,
+                        opacity: f_office_paint::Opacity::FULL,
                     }));
                 }
             }

@@ -214,6 +214,7 @@ impl Layout<'_> {
             items,
             clip: Some(clip),
             places: f_office_paint::GroupPlaces::Own,
+            opacity: f_office_paint::Opacity::FULL,
         })])
     }
 

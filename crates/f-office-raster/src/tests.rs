@@ -329,6 +329,7 @@ fn fills_the_items_of_a_group_only_inside_its_clip_and_ends_the_clip_after_them(
         items: vec![rect(2, 3, 4, 5, TEAL)],
         clip: Some(clip),
         places: f_office_paint::GroupPlaces::Own,
+        opacity: f_office_paint::Opacity::FULL,
     });
     let after = rect(8, 8, 1, 1, TEAL);
     let pixmap = render_page(&page(10, 10, vec![before, group, after]), &fonts, 72).unwrap();
@@ -336,6 +337,31 @@ fn fills_the_items_of_a_group_only_inside_its_clip_and_ends_the_clip_after_them(
         let inside = (3..5).contains(&x) && (4..7).contains(&y) || (x, y) == (8, 8);
         let expected = if inside { [10, 120, 130, 255] } else { WHITE };
         assert_eq!(pixel(&pixmap, x, y), expected, "pixel {x}, {y}");
+    }
+}
+
+#[test]
+fn lays_a_groups_items_over_the_page_at_its_opacity_as_one_picture() {
+    // Black from x 0 to 5, then a group at 40% of two red squares from 1 to 7 and from 3 to 9:
+    // the red shows once where they overlap, over black where black lies under it and over
+    // white elsewhere.
+    let fonts = FontDb::new();
+    let group = Item::Group(f_office_paint::Group::at_opacity(
+        vec![rect(1, 0, 6, 10, RED), rect(3, 0, 6, 10, RED)],
+        f_office_paint::Opacity::clamped(40_000),
+    ));
+    let items = vec![rect(0, 0, 5, 10, Rgb::BLACK), group];
+    let pixmap = render_page(&page(10, 10, items), &fonts, 72).unwrap();
+    for x in 0..10 {
+        let expected = match x {
+            0 => [0, 0, 0, 255],
+            1..=4 => [102, 0, 0, 255],
+            5..=8 => [255, 153, 153, 255],
+            _ => WHITE,
+        };
+        let drawn = pixel(&pixmap, x, 5);
+        let near = drawn.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1);
+        assert!(near, "pixel {x}: {drawn:?}, not within 1 of {expected:?}");
     }
 }
 
@@ -363,6 +389,7 @@ fn clips_a_group_to_a_path_by_the_clips_fill_rule() {
                 fill_rule,
             }),
             places: f_office_paint::GroupPlaces::Own,
+            opacity: f_office_paint::Opacity::FULL,
         });
         render_page(&page(10, 10, vec![group]), &fonts, 72).unwrap()
     };
@@ -421,6 +448,7 @@ fn gives_a_pixel_at_a_rectangle_clips_edge_the_coverage_of_the_overlap() {
                 pt(10),
             )),
             places: f_office_paint::GroupPlaces::Own,
+            opacity: f_office_paint::Opacity::FULL,
         });
         let pixmap = render_page(&page(10, 20, vec![group]), &fonts, 72).unwrap();
         // Half of the teal over white: 255 - (255 - 10) / 2 = 132.5 in the red channel.
@@ -454,6 +482,7 @@ fn keeps_each_pixel_away_from_a_rectangle_clips_edge_as_the_whole_path_draws_it(
         items: vec![circle.clone()],
         clip: Some(f_office_paint::GroupClip::rect(pt(0), half, pt(60), pt(30))),
         places: f_office_paint::GroupPlaces::Own,
+        opacity: f_office_paint::Opacity::FULL,
     });
     let whole = render_page(&page(60, 60, vec![circle]), &fonts, 72).unwrap();
     let cut = render_page(&page(60, 60, vec![group]), &fonts, 72).unwrap();
@@ -574,6 +603,7 @@ fn gives_a_glyph_at_a_rectangle_clips_edge_the_coverage_of_the_overlap() {
             pt(101),
         )),
         places: f_office_paint::GroupPlaces::Own,
+        opacity: f_office_paint::Opacity::FULL,
     });
     let whole = render_page(&page(200, 200, vec![glyph()]), &fonts, 108).unwrap();
     let cut = render_page(&page(200, 200, vec![clipped]), &fonts, 108).unwrap();
@@ -610,6 +640,7 @@ fn leaves_out_a_glyph_outside_its_rectangle_clip_and_cuts_one_across_its_edge() 
                 pt(200),
             )),
             places: f_office_paint::GroupPlaces::Own,
+            opacity: f_office_paint::Opacity::FULL,
         })
     };
     let first = render_page(
@@ -686,6 +717,7 @@ fn masks_the_line_along_the_outlines_only_when_the_clip_cuts_a_glyph() {
                 pt(200),
             )),
             places: f_office_paint::GroupPlaces::Own,
+            opacity: f_office_paint::Opacity::FULL,
         });
         render_page(&page(200, 200, vec![group]), &fonts, 72).unwrap()
     };

@@ -84,6 +84,7 @@ impl ResourceMap {
 }
 
 /// Tracks the conservative bounding box of a page's Form `XObject` in PDF bottom-left coordinates.
+#[derive(Clone, Copy)]
 struct PageBounds {
     min_x: f32,
     min_y: f32,
@@ -232,9 +233,48 @@ fn write_items<W: Write>(
             Painted::Tiling(tiling) => fill_tiling(ctx, tiling, state)?,
             Painted::Image(image) => draw_image(ctx, image, state)?,
             Painted::ClipStart(clip) => draw_clipped(ctx, clip, painted, state)?,
-            Painted::ClipEnd => return Ok(()),
+            Painted::LayerStart(opacity) => draw_layer(ctx, opacity, painted, state)?,
+            Painted::ClipEnd | Painted::LayerEnd => return Ok(()),
         }
     }
+    Ok(())
+}
+
+/// Writes the items of a layer, up to its end, into a form of their own that is a transparency
+/// group, and paints that form at the layer's opacity, which an `ExtGState` gives: the items
+/// paint one over another inside the group, and the group then lies over what is under it at
+/// the opacity (ISO 32000-1, 11.6.6). The form has the page's coordinates.
+fn draw_layer<W: Write>(
+    ctx: &mut PageCtx,
+    opacity: paint::Opacity,
+    painted: &mut std::vec::IntoIter<Painted<'_>>,
+    state: &mut DocState<'_, '_, W>,
+) -> Result<(), Error> {
+    let mut layer = PageCtx {
+        height: ctx.height,
+        content: Content::new(),
+        resources: PageResources::default(),
+        bounds: ctx.bounds,
+    };
+    write_items(&mut layer, painted, state)?;
+    let form_bytes = deflate(&layer.content.finish())?;
+    let form_ref = state.pdf.alloc();
+    let mut form_chunk = Chunk::new();
+    let mut form = form_chunk.form_xobject(form_ref, &form_bytes);
+    form.filter(Filter::FlateDecode);
+    form.bbox(layer.bounds.to_rect());
+    form.group().transparency();
+    write_resources(form.resources(), &layer.resources);
+    form.finish();
+    state.pdf.emit(form_ref, &form_chunk)?;
+    ctx.bounds = layer.bounds;
+    let gs_ref = state.opacity_gstate(opacity.share())?;
+    let gs_name = ctx.resources.gstates.intern("Gs", gs_ref);
+    let form_name = ctx.resources.xobjects.intern("Fm", form_ref);
+    ctx.content.save_state();
+    ctx.content.set_parameters(Name(gs_name.as_bytes()));
+    ctx.content.x_object(Name(form_name.as_bytes()));
+    ctx.content.restore_state();
     Ok(())
 }
 

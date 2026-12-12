@@ -187,6 +187,8 @@ struct Filled {
     bounds: [f64; 4],
     color: [u8; 4],
     even_odd: bool,
+    /// The product of the opacities of the transparency groups around the fill.
+    opacity: f32,
 }
 
 /// An area that the PDF fills with an axial or a radial shading.
@@ -384,6 +386,7 @@ impl<'a> Device<'a> for Reader {
             bounds: [area.x0, area.y0, area.x1, area.y1],
             color: color_of(&props.paint),
             even_odd: matches!(mode, DrawMode::Fill(FillRule::EvenOdd)),
+            opacity: self.opacities.iter().product(),
         });
     }
 
@@ -500,7 +503,9 @@ fn expected(page: &Page) -> Vec<Shown> {
         | Painted::Tiling(_)
         | Painted::Image(_)
         | Painted::ClipStart(_)
-        | Painted::ClipEnd => None,
+        | Painted::ClipEnd
+        | Painted::LayerStart(_)
+        | Painted::LayerEnd => None,
     });
     let mut shown = Vec::new();
     for run in runs {
@@ -1019,6 +1024,32 @@ fn fills_each_rectangle_at_its_place_in_its_color() {
 }
 
 #[test]
+fn paints_the_items_of_a_layer_in_a_transparency_group_at_its_opacity() {
+    // A black square, then a layer at 40% of two teal squares that overlap, then a black
+    // square again: the teal squares fill inside a transparency group of opacity 0.4, which
+    // their fills keep at their own full alpha, and the squares around the layer are opaque.
+    let fonts = FontDb::new();
+    let layer = Item::Group(Group::at_opacity(
+        vec![rect(1, 1, 4, 4, TEAL), rect(3, 3, 4, 4, TEAL)],
+        paint::Opacity::clamped(40_000),
+    ));
+    let items = vec![
+        rect(0, 0, 2, 2, Rgb::BLACK),
+        layer,
+        rect(8, 8, 2, 2, Rgb::BLACK),
+    ];
+    let pdf = write_pdf(&DisplayList::new(vec![page(10, 10, items)]), &fonts).unwrap();
+    let filled = &read(&pdf)[0].filled;
+    let opacities: Vec<f32> = filled.iter().map(|area| area.opacity).collect();
+    assert_eq!(opacities, [1.0, 0.4, 0.4, 1.0]);
+    let teal = [TEAL.r, TEAL.g, TEAL.b, 255];
+    assert!(
+        filled[1..3].iter().all(|area| area.color == teal),
+        "{filled:?}"
+    );
+}
+
+#[test]
 fn fills_rectangles_with_negative_sides_from_the_other_edge() {
     let fonts = FontDb::new();
     let page = |item| {
@@ -1363,6 +1394,7 @@ fn gives_the_error_of_a_run_inside_a_clipped_group() {
         items: vec![text],
         clip: Some(GroupClip::rect(pt(1), pt(1), pt(5), pt(5))),
         places: f_office_paint::GroupPlaces::Own,
+        opacity: paint::Opacity::FULL,
     });
     let list = DisplayList::new(vec![Page::new(
         pt(10),
@@ -1895,6 +1927,7 @@ fn shows_the_items_of_a_group_inside_its_clip_and_ends_the_clip_after_them() {
         items: vec![image_item(&png, (10, 20, 40, 30), None)],
         clip: Some(clip),
         places: f_office_paint::GroupPlaces::Own,
+        opacity: paint::Opacity::FULL,
     });
     let after = image_item(&png, (10, 20, 40, 30), None);
     let list = DisplayList::new(vec![image_page(vec![group, after])]);
@@ -1933,11 +1966,13 @@ fn keeps_a_clip_that_cuts_almost_nothing_from_the_clip_around_it() {
         items: vec![image_item(&png, (10, 20, 40, 30), None)],
         clip: Some(GroupClip::rect(pt(20), pt(25), narrower, pt(5))),
         places: f_office_paint::GroupPlaces::Own,
+        opacity: paint::Opacity::FULL,
     });
     let outer = Item::Group(Group {
         items: vec![inner],
         clip: Some(GroupClip::rect(pt(20), pt(25), pt(10), pt(5))),
         places: f_office_paint::GroupPlaces::Own,
+        opacity: paint::Opacity::FULL,
     });
     let list = DisplayList::new(vec![image_page(vec![outer])]);
     let drawn = &read(&write_pdf(&list, &fonts).unwrap())[0].drawn;

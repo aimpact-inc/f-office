@@ -197,6 +197,7 @@ impl Layout<'_> {
                     )),
                     items: std::mem::take(pictures),
                     places: GroupPlaces::Own,
+                    opacity: f_office_paint::Opacity::FULL,
                 }));
             }
         };
