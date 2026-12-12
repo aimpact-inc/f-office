@@ -218,6 +218,20 @@ pub struct EdgeSteps {
     /// The dot of the first glyph of the equation drawn last less its exact place
     /// ([`Self::at_equation_start`]).
     equation_start: EquationStart,
+    /// Where the edge check counts the exact places from when the next glyph starts the steps
+    /// ([`Self::checked_from_equation_start`]).
+    start_anchor: StartAnchor,
+}
+
+/// Where the edge check counts the exact places of the glyphs after a glyph that starts the
+/// steps from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum StartAnchor {
+    /// From the dot that the glyph went to.
+    #[default]
+    Dot,
+    /// From the glyph's exact place moved by its nudge, before it goes to its dot.
+    Moved,
 }
 
 /// The dot of the first glyph of an equation's math text less its exact place, which the text
@@ -542,6 +556,15 @@ impl EdgeSteps {
         if let EquationStart::Placed(moved) = self.equation_start {
             self.nudge = moved;
         }
+    }
+
+    /// Starts again at the first glyph of text after an equation as
+    /// [`Self::from_equation_start`] does, and lets the edge check of the glyphs after it count
+    /// their exact places from that glyph's place counted from the dot of the equation's first
+    /// glyph, not from the dot that it goes to.
+    pub const fn checked_from_equation_start(&mut self) {
+        self.from_equation_start();
+        self.start_anchor = StartAnchor::Moved;
     }
 
     /// Starts again at the next glyph's step: the next glyph takes its step from the glyph
@@ -940,6 +963,7 @@ impl EdgeSteps {
         });
         let widened = std::mem::replace(&mut self.widened, widens);
         let nudge = std::mem::take(&mut self.nudge);
+        let start_anchor = std::mem::take(&mut self.start_anchor);
         let next_place = std::mem::take(&mut self.next_place);
         let short_ease = std::mem::take(&mut self.short_ease);
         let before_short_ease = std::mem::replace(&mut self.before_short_ease, short_ease);
@@ -957,7 +981,7 @@ impl EdgeSteps {
         let at = match self.previous {
             None => self.place_segment_start(
                 device,
-                (restarted, starts_line, next_place),
+                (restarted, starts_line, next_place, start_anchor),
                 (first, x_box, nudge, lead_dots),
                 (advance + lead, own + widens + lead_dots, counted),
             ),
@@ -1003,7 +1027,12 @@ impl EdgeSteps {
     fn place_segment_start(
         &mut self,
         device: &Device,
-        (restarted, starts_line, next_place): (Option<Restart>, bool, NextPlace),
+        (restarted, starts_line, next_place, start_anchor): (
+            Option<Restart>,
+            bool,
+            NextPlace,
+            StartAnchor,
+        ),
         (first, x_box, nudge, lead_dots): (Length, Length, Length, Length),
         (advance, device_width, counted): (Length, Length, Exact),
     ) -> Length {
@@ -1027,9 +1056,13 @@ impl EdgeSteps {
             self.start = at_box - exact;
         }
         self.shift = at_box - tied_place(device, first, x_box);
+        let anchor_at = match start_anchor {
+            StartAnchor::Dot => at_box,
+            StartAnchor::Moved => start_place,
+        };
         self.set_first_anchor(
             next_place,
-            (x_box, at_box),
+            (x_box, anchor_at),
             (advance, device_width),
             counted,
         );
@@ -1555,7 +1588,7 @@ impl Exact {
 #[cfg(test)]
 pub(in crate::grid) mod tests {
     use crate::grid::{Device, EdgeSteps, GlyphExtra};
-    use crate::quirks::{CharacterSpacingCount, DeviceAdvance, GlyphEdgeCheck};
+    use crate::quirks::{CharacterSpacingCount, DeviceAdvance, EquationTextEnds, GlyphEdgeCheck};
     use f_office_units::Length;
 
     #[test]
@@ -1616,6 +1649,49 @@ pub(in crate::grid) mod tests {
         // alone rounds to dot 178.
         assert_eq!(places(true).1, u(unit * 179));
         assert_eq!(places(false).1, u(unit * 178));
+    }
+
+    #[test]
+    fn counts_the_edge_check_after_an_equation_from_the_dot_of_its_first_glyph() {
+        // Text after an equation whose first glyph lies 0.447 dots below the dot nearest to it:
+        // three glyphs of 5.55 dots from 178.369 dots, which step 6 dots each under the exact
+        // edge check. The first goes to dot 179 under both variants, 0.184 dots right of its
+        // place counted from the equation's dot. Counted from dot 179, the third glyph's right
+        // edge lies 1.35 dots past its exact edge, inside the limit of 1.5 dots; counted from
+        // the equation's dot, 1.534 dots past it, and the edge check moves it one dot left.
+        let u = Length::from_units;
+        let places = |ends: EquationTextEnds| {
+            let device = Device::per_inch_with(600, |p| {
+                p.with_variant(GlyphEdgeCheck::Exact).with_variant(ends)
+            });
+            let unit = device.dots(1).units();
+            let mut edge = EdgeSteps::default();
+            edge.place(&device, NUMBERS_AT_600_DPI, u(unit * 10), u(unit * 5));
+            edge.restart();
+            edge.at_equation_start();
+            edge.place(
+                &device,
+                NUMBERS_AT_600_DPI,
+                u(unit * 41 + unit * 553 / 1000),
+                u(unit * 5),
+            );
+            device.after_equation(&mut edge);
+            let advance = unit * 555 / 100;
+            let start = unit * 178 + unit * 369 / 1000;
+            (0..3)
+                .map(|k| {
+                    let x = u(start + k * advance);
+                    edge.place(&device, NUMBERS_AT_600_DPI, x, u(advance))
+                        .units()
+                        / unit
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(places(EquationTextEnds::FromEquationStart), [179, 185, 191]);
+        assert_eq!(
+            places(EquationTextEnds::CheckedFromEquationStart),
+            [179, 185, 190]
+        );
     }
 
     /// Segments of 256 pt.

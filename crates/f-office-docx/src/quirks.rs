@@ -834,6 +834,12 @@ pub enum EquationTextEnds {
     /// - class: undocumented
     /// - status: derived
     FromEquationStart,
+    /// As `FromEquationStart`, and the edge check of the glyphs after it counts their exact places
+    /// from the dot of the equation's first glyph too, not from the dot that this glyph went to.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    CheckedFromEquationStart,
     /// The steps start again there, as at a line's first glyph: it goes to the dot nearest to its
     /// exact place, and the glyphs after it step from it.
     ///
@@ -841,7 +847,12 @@ pub enum EquationTextEnds {
     /// - status: derived
     NearestExact,
 }
-quirk!(EquationTextEnds: Stepped, FromEquationStart, NearestExact);
+quirk!(
+    EquationTextEnds: Stepped,
+    FromEquationStart,
+    CheckedFromEquationStart,
+    NearestExact
+);
 
 /// The order in which the PDF writer counts the glyphs and leading spaces of right-to-left
 /// text when starting text objects (`grid::TextObjects`).

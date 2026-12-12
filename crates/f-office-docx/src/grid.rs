@@ -376,6 +376,9 @@ impl Device {
         match self.quirks.equation_text_ends {
             crate::quirks::EquationTextEnds::Stepped => {}
             crate::quirks::EquationTextEnds::FromEquationStart => edge.from_equation_start(),
+            crate::quirks::EquationTextEnds::CheckedFromEquationStart => {
+                edge.checked_from_equation_start();
+            }
             crate::quirks::EquationTextEnds::NearestExact => edge.restart(),
         }
     }
