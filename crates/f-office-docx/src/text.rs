@@ -2910,7 +2910,13 @@ impl<'a> Shaper<'a> {
         spread(measured, props.spacing, &self.settings, |glyph| {
             self.is_full_width_cell(glyph)
         });
-        for glyph in measured.iter_mut() {
+        self.count_fit_roundings(measured);
+    }
+
+    /// Records for each of `glyphs` what the line fit counts beside its kept advance
+    /// ([`Glyph::fit_rounding`]).
+    fn count_fit_roundings(&self, glyphs: &mut [Glyph]) {
+        for glyph in glyphs.iter_mut() {
             glyph.fit_rounding = self.fit_rounding(glyph);
         }
     }

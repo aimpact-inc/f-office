@@ -563,11 +563,18 @@ pub(in crate::layout) fn line_breaking(
             }
         },
         past_end_text: past_end_text(quirks, past_end_mode),
-        fit_width: match quirks.line_fit_unit {
-            LineFitUnit::HalfEmus => crate::lines::FitWidth::Exact,
-            // quirk: LineFitUnit::Whole4096ths (src/quirks.rs)
-            LineFitUnit::Whole4096ths => crate::lines::FitWidth::NearestPart,
-        },
+        fit_width: fit_width(quirks),
+    }
+}
+
+/// How a line's fit takes its width and its tabs' stops: lengths of whole twips at their nearest
+/// whole parts of a point where the target's fit counts in those parts
+/// (`LineFitUnit::Whole4096ths`), and as they are otherwise.
+fn fit_width(quirks: &Quirks) -> crate::lines::FitWidth {
+    match quirks.line_fit_unit {
+        LineFitUnit::HalfEmus => crate::lines::FitWidth::Exact,
+        // quirk: LineFitUnit::Whole4096ths (src/quirks.rs)
+        LineFitUnit::Whole4096ths => crate::lines::FitWidth::NearestPart,
     }
 }
 
