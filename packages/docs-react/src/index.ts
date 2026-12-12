@@ -85,6 +85,7 @@ export {
   type ZoomOption,
 } from "./chrome.js";
 export {
+  browserLocks,
   browserSlots,
   databaseSlots,
   folderSlots,
@@ -101,6 +102,7 @@ export {
   type KeepResult,
   type Kept,
   type KeptDocument,
+  type Locks,
   type RecentDocument,
   type Slots,
   type TabMemory,

@@ -53,6 +53,27 @@ export type Slots = {
 };
 
 /**
+ * Locks that every tab of the browser shares, as the browser's Web Locks: `request` runs `work`
+ * once no other holder of the lock `name` runs, and lets the lock go when `work` ends or its page
+ * closes.
+ */
+export type Locks = {
+  request: <T>(name: string, work: () => Promise<T>) => Promise<T>;
+};
+
+/** The browser's Web Locks; where it has none, no lock, and the keeper's own queue orders the
+ * work of its page alone. */
+export function browserLocks(): Locks {
+  const locks =
+    typeof navigator === "undefined"
+      ? undefined
+      : (navigator as Partial<Navigator>).locks;
+  return locks
+    ? { request: (name, work) => locks.request(name, () => work()) }
+    : { request: (_name, work) => work() };
+}
+
+/**
  * Which kept document a browser tab shows: its ID, `""` after the tab closed its document, or
  * `null` in a tab that has shown none yet. A reload keeps it, and another tab has its own.
  */
@@ -98,11 +119,26 @@ type DocumentRecord = {
   readonly view: View | null;
   readonly created_at: string;
   readonly updated_at: string;
+  /** The slot of its bytes: each version has a slot of its own, so that a version whose record
+   * is not written leaves the document as it was. */
+  readonly bytes_name: string;
 };
 
 const recordName = (id: string) => `document-${id}.json`;
-const bytesName = (id: string) => `document-${id}.docx`;
+/** The slot of the bytes of a document that a keeper kept before the bytes had a slot for each
+ * version, which its record does not name. */
+const firstBytesName = (id: string) => `document-${id}.docx`;
+const versionBytesName = (id: string, version: string) =>
+  `document-${id}.${version}.docx`;
 const RECORD_NAME = /^document-(.+)\.json$/;
+const BYTES_NAME = /^document-.+\.docx$/;
+
+/** The lock under which the keepers of all tabs of the browser take turns. */
+const LOCK = "f-office-viewer-keeper";
+
+/** The ID of the document that keepers before the per-document store kept, once it is moved: one
+ * ID, so that a move that runs again, after a page closed during one, keeps one document. */
+const OLD_DOCUMENT_ID = "00000000-0000-7000-8000-000000000000";
 
 /** The entries of the one document that keepers before the per-document store kept. */
 const OLD_ENTRIES = ["name", "bytes", "view"] as const;
@@ -136,7 +172,19 @@ function decodeRecord(data: ArrayBuffer | null): DocumentRecord | null {
     return null;
   }
   const view = fields.view === null ? null : parseView(fields.view);
-  return { id, display_name, size_bytes, view, created_at, updated_at };
+  const bytes_name =
+    typeof fields.bytes_name === "string"
+      ? fields.bytes_name
+      : firstBytesName(id);
+  return {
+    id,
+    display_name,
+    size_bytes,
+    view,
+    created_at,
+    updated_at,
+    bytes_name,
+  };
 }
 
 /** A UUIDv7 of the time `ms`: the time in its first 48 bits, then random bits. */
@@ -161,6 +209,8 @@ export type KeeperOptions = {
   tab?: TabMemory;
   /** The time now, in milliseconds since 1970. */
   now?: () => number;
+  /** The locks that the tabs of the browser share; the browser's Web Locks by default. */
+  locks?: Locks;
 };
 
 /**
@@ -168,17 +218,20 @@ export type KeeperOptions = {
  * fallback), each under its own ID with its last view, so that a reload reopens the tab's
  * document and no document replaces another. The oldest documents go first when the store holds
  * more than {@link KEPT_COUNT_LIMIT} documents or {@link KEPT_SIZE_LIMIT} bytes. Calls never
- * throw and execute in order.
+ * throw and execute in order, and the keepers of all tabs of the browser take turns under one
+ * lock, so that no tab writes over a change that another tab made meanwhile.
  */
 export class Keeper {
   readonly #slots: Promise<Slots | null>;
   readonly #delay: number;
   readonly #tab: TabMemory;
   readonly #now: () => number;
+  readonly #locks: Locks;
   #queue: Promise<unknown> = Promise.resolve();
   /** The ID of the kept document that this page shows: one that it loaded, opened or kept. */
   #shown: string | null = null;
   #moved = false;
+  #tidied = false;
   #lastTime = 0;
   #pending: { readonly id: string; readonly view: View } | null = null;
   #timer: ReturnType<typeof setTimeout> | undefined = undefined;
@@ -189,12 +242,14 @@ export class Keeper {
       delay = VIEW_DELAY,
       tab = sessionTabMemory(),
       now = Date.now,
+      locks = browserLocks(),
     }: KeeperOptions = {},
   ) {
     this.#slots = slots.catch(() => null);
     this.#delay = delay;
     this.#tab = tab;
     this.#now = now;
+    this.#locks = locks;
   }
 
   /**
@@ -360,21 +415,40 @@ export class Keeper {
       }
       const before = decodeRecord(await slots.read(recordName(id)));
       const time = this.#time();
-      await slots.write(bytesName(id), copy);
-      await slots.write(
-        recordName(id),
-        encode({
-          id,
-          display_name: name,
-          size_bytes: copy.byteLength,
-          view: before?.view ?? null,
-          created_at: before?.created_at ?? time,
-          updated_at: time,
-        } satisfies DocumentRecord),
-      );
+      await this.#writeDocument(slots, copy, {
+        id,
+        display_name: name,
+        size_bytes: copy.byteLength,
+        view: before?.view ?? null,
+        created_at: before?.created_at ?? time,
+        updated_at: time,
+      });
+      if (before) {
+        await removeLeftover(slots, before.bytes_name);
+      }
       await this.#trim(slots, id);
       return "kept";
     });
+  }
+
+  /** Writes `bytes` to a slot of their own and then the record that names them. When the record
+   * is not written, the bytes go again and the document stays as it was. */
+  async #writeDocument(
+    slots: Slots,
+    bytes: ArrayBuffer,
+    record: Omit<DocumentRecord, "bytes_name">,
+  ): Promise<void> {
+    const bytesName = versionBytesName(record.id, uuidV7(this.#now()));
+    await slots.write(bytesName, bytes);
+    try {
+      await slots.write(
+        recordName(record.id),
+        encode({ ...record, bytes_name: bytesName } satisfies DocumentRecord),
+      );
+    } catch (error) {
+      await removeLeftover(slots, bytesName);
+      throw error;
+    }
   }
 
   async #change(
@@ -393,7 +467,7 @@ export class Keeper {
 
   async #read(slots: Slots, id: string): Promise<KeptDocument | null> {
     const record = decodeRecord(await slots.read(recordName(id)));
-    const bytes = record && (await slots.read(bytesName(id)));
+    const bytes = record && (await slots.read(record.bytes_name));
     return record && bytes
       ? { id, name: record.display_name, bytes, view: record.view }
       : null;
@@ -423,7 +497,7 @@ export class Keeper {
         return;
       }
       if (record.id !== kept) {
-        await slots.remove(bytesName(record.id));
+        await slots.remove(record.bytes_name);
         await slots.remove(recordName(record.id));
         count -= 1;
         size -= record.size_bytes;
@@ -442,39 +516,62 @@ export class Keeper {
     const bytes = await slots.read("bytes");
     if (typeof name === "string" && bytes !== null) {
       const view = decodeJson(await slots.read("view"));
-      const id = uuidV7(this.#now());
       const time = this.#time();
-      await slots.write(bytesName(id), bytes);
-      await slots.write(
-        recordName(id),
-        encode({
-          id,
-          display_name: name,
-          size_bytes: bytes.byteLength,
-          view: view === null ? null : parseView(view),
-          created_at: time,
-          updated_at: time,
-        } satisfies DocumentRecord),
-      );
+      await this.#writeDocument(slots, bytes, {
+        id: OLD_DOCUMENT_ID,
+        display_name: name,
+        size_bytes: bytes.byteLength,
+        view: view === null ? null : parseView(view),
+        created_at: time,
+        updated_at: time,
+      });
     }
     for (const entry of OLD_ENTRIES) {
       await slots.remove(entry);
     }
   }
 
-  #run<T>(fallback: T, work: (slots: Slots) => Promise<T>): Promise<T> {
-    const run = this.#queue.then(async () => {
-      const slots = await this.#slots;
-      if (!slots) {
-        return fallback;
+  /** Removes, once for each page, the bytes that no record names: those of a version whose record
+   * was not written, of a page that closed while it wrote, or of a removal that failed. It runs
+   * under the lock, so no other tab writes meanwhile. */
+  async #tidy(slots: Slots): Promise<void> {
+    if (this.#tidied) {
+      return;
+    }
+    this.#tidied = true;
+    const named = new Set(
+      (await this.#records(slots)).map((record) => record.bytes_name),
+    );
+    for (const name of await slots.names()) {
+      if (BYTES_NAME.test(name) && !named.has(name)) {
+        await slots.remove(name);
       }
-      await this.#move(slots);
-      return await work(slots);
-    });
+    }
+  }
+
+  #run<T>(fallback: T, work: (slots: Slots) => Promise<T>): Promise<T> {
+    const run = this.#queue.then(() =>
+      this.#locks.request(LOCK, async () => {
+        const slots = await this.#slots;
+        if (!slots) {
+          return fallback;
+        }
+        await this.#move(slots);
+        // What the tidy-up leaves after a failure, the next page removes.
+        await this.#tidy(slots).catch(() => undefined);
+        return await work(slots);
+      }),
+    );
     const result = run.catch(() => fallback);
     this.#queue = result;
     return result;
   }
+}
+
+/** Removes `name`, bytes that no record names any more; when that fails, the next page removes
+ * them. */
+async function removeLeftover(slots: Slots, name: string): Promise<void> {
+  await slots.remove(name).catch(() => undefined);
 }
 
 /** Minimal OPFS directory interface needed by {@link folderSlots}. */
