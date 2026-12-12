@@ -608,6 +608,19 @@ impl ShaperSettings {
         }
     }
 
+    /// What the line fit counts for the character spacing `spacing` that a glyph's advance
+    /// holds once for each of its `cells`, beside that spacing, as a numerator over
+    /// `params::ADVANCE_PARTS_PER_POINT` in half-EMUs: under `LineFitUnit::Whole4096ths`, what
+    /// a spacing of whole twips gains at its nearest whole part of a point, a half up, once for
+    /// each cell; nothing under `HalfEmus`, or for a spacing that is not whole twips.
+    pub(crate) fn spacing_fit_rounding(self, spacing: Length, cells: i64) -> i64 {
+        match self.quirks.line_fit_unit {
+            LineFitUnit::HalfEmus => 0,
+            // quirk: LineFitUnit::Whole4096ths (src/quirks.rs)
+            LineFitUnit::Whole4096ths => cells * crate::lines::whole_twips_gain(spacing),
+        }
+    }
+
     /// The width in whole thousandths of an em that the target's PDF writer writes for a glyph,
     /// where it differs from the text object's rounding of the glyph's own advance: under
     /// `WrittenWidths::HintedAdvanceAt1000`, from `widths`, which gives the glyph's advance at

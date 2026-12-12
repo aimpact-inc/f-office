@@ -416,7 +416,11 @@ pub(super) fn scale(glyphs: &mut [Glyph], percent: Option<i64>) {
 /// for the device's steps. Condensed spacing never reduces a glyph's advance below zero. A later
 /// part of a ligature takes none: the ligature's glyph takes the spacing once for all its
 /// characters. With [`FullWidthSpacing::Twice`], the document's setting, the spacing goes to each
-/// half cell, so a full-width cell (as determined by `is_full_width`) takes it twice.
+/// half cell, so a full-width cell (as determined by `is_full_width`) takes it twice. The line
+/// fit counts the spacing of each cell as the target's fit does
+/// ([`ShaperSettings::spacing_fit_rounding`]), which adds to what the glyph's own advance counts
+/// ([`Glyph::fit_rounding`]); a glyph that condensed spacing would take below zero counts the
+/// part of it that its advance takes as F-Office keeps it.
 pub(super) fn spread(
     glyphs: &mut [Glyph],
     spacing: Option<Length>,
@@ -432,6 +436,9 @@ pub(super) fn spread(
         let cells = if twice && is_full_width(glyph) { 2 } else { 1 };
         let delta = (spacing * cells).max(-glyph.advance);
         glyph.advance += delta;
+        if delta == spacing * cells {
+            glyph.fit_rounding += settings.spacing_fit_rounding(spacing, cells);
+        }
         if let Some(own) = settings.spacing_on_its_own(delta) {
             glyph.spacing += own;
         }

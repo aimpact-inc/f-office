@@ -536,15 +536,19 @@ pub enum LineFitUnit {
     /// - status: derived
     HalfEmus,
     /// Whole parts of `params::ADVANCE_PARTS_PER_POINT` of a point: each glyph's own advance,
-    /// the font's advance at the size, cut down to whole parts, and the line's width, a length
-    /// of whole twips, to the nearest whole part, a half up, as `TwipLengthUnit::Nearest4096ths`
-    /// enters a length of whole twips down the page. A word that ends at the width so counted
-    /// fits. A tab's stop enters at its nearest part as the width does, and the text after it
-    /// counts from there; text that a tab aligns at a right, center or decimal stop, or at its
-    /// limit, ends there in these parts too, and a line that a tab lets run on to the end of its
-    /// text may run on to that end in these parts. A length that is not whole twips and the
-    /// parts of an advance that kerning, character spacing, a synthetic bold or a scaled face
-    /// add count as F-Office keeps them.
+    /// the font's advance at the size, or a balanced space's width, cut down to whole parts,
+    /// and the line's width, a length of whole twips, to the nearest whole part, a half up, as
+    /// `TwipLengthUnit::Nearest4096ths` enters a length of whole twips down the page. A run's
+    /// character spacing of whole twips enters at its nearest whole part too, once for each
+    /// cell that takes it, so twice, each at its nearest part, for a full-width character under
+    /// `FullWidthSpacing::Twice`; the line's last glyph counts its spacing. A word that ends at
+    /// the width so counted fits. A tab's stop enters at its nearest part as the width does,
+    /// and the text after it counts from there; text that a tab aligns at a right, center or
+    /// decimal stop, or at its limit, ends there in these parts too, and a line that a tab lets
+    /// run on to the end of its text may run on to that end in these parts. Another length,
+    /// condensed spacing that a glyph's advance cannot take whole, and the parts of an advance
+    /// that kerning, a synthetic bold, a scaled face or a character grid add count as F-Office
+    /// keeps them.
     ///
     /// - class: undocumented
     /// - status: measured

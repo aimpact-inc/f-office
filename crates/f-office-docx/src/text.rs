@@ -1776,7 +1776,9 @@ impl<'a> Shaper<'a> {
     /// uses the East Asian balance unit) or the face's scaled `OS/2` `xAvgCharWidth`, scaled by
     /// `w:w` (`face.scale`), plus its run's character spacing (twice the spacing when
     /// `w:balanceSingleByteDoubleByteWidth` is set). The space keeps its own width for the PDF
-    /// writer, as a kerned glyph does. When `use_average_width` is true, marks the space
+    /// writer, as a kerned glyph does. The line fit counts the balanced width as the space's
+    /// own advance and the spacing of each cell as [`look::spread`] counts it
+    /// ([`Glyph::fit_rounding`]). When `use_average_width` is true, marks the space
     /// [`SpaceKind::Balanced`] if balancing widened it (`target > unspaced`) or `mark_unwidened`
     /// is true.
     pub(crate) fn balance_space_width(
@@ -1805,8 +1807,8 @@ impl<'a> Shaper<'a> {
             )
         };
         let widened = target > unspaced;
-        let final_advance = if glyph.run_spacing == Length::ZERO {
-            target
+        let (final_advance, spacing_rounding) = if glyph.run_spacing == Length::ZERO {
+            (target, 0)
         } else {
             let cells =
                 if self.settings.full_width_spacing == crate::styles::FullWidthSpacing::Twice {
@@ -1816,9 +1818,17 @@ impl<'a> Shaper<'a> {
                 };
             let delta = (glyph.run_spacing * cells).max(-target);
             glyph.spacing = Length::ZERO;
-            target + delta
+            let counted = if delta == glyph.run_spacing * cells {
+                self.settings
+                    .spacing_fit_rounding(glyph.run_spacing, cells)
+            } else {
+                0
+            };
+            (target + delta, counted)
         };
         self.kern_glyph(glyph, final_advance - glyph.advance);
+        let own = target.units();
+        glyph.fit_rounding = self.settings.fit_rounding(|| Some(((own, 1), own))) + spacing_rounding;
         if use_average_width && glyph.space == SpaceKind::Free {
             glyph.space = if widened || mark_unwidened {
                 SpaceKind::Balanced
@@ -2907,14 +2917,14 @@ impl<'a> Shaper<'a> {
             }
         }
         self.scale_glyphs(measured, props.scale);
+        self.count_fit_roundings(measured);
         spread(measured, props.spacing, &self.settings, |glyph| {
             self.is_full_width_cell(glyph)
         });
-        self.count_fit_roundings(measured);
     }
 
-    /// Records for each of `glyphs` what the line fit counts beside its kept advance
-    /// ([`Glyph::fit_rounding`]).
+    /// Records for each of `glyphs` what the line fit counts beside its kept advance for its
+    /// own advance ([`Glyph::fit_rounding`]), to which its character spacing adds (`spread`).
     fn count_fit_roundings(&self, glyphs: &mut [Glyph]) {
         for glyph in glyphs.iter_mut() {
             glyph.fit_rounding = self.fit_rounding(glyph);

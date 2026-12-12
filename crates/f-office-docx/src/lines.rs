@@ -3269,16 +3269,10 @@ impl Breaker<'_> {
     /// a length of whole twips gains at its nearest whole part of a point, a half up, and nothing
     /// for another length or under [`FitWidth::Exact`].
     fn twips_rounding(&self, length: Length) -> i64 {
-        let length = length.units();
-        if self.frame.breaking.fit_width == FitWidth::Exact || length % Length::UNITS_PER_TWIP != 0
-        {
-            return 0;
+        match self.frame.breaking.fit_width {
+            FitWidth::Exact => 0,
+            FitWidth::NearestPart => whole_twips_gain(length),
         }
-        let parts = crate::params::ADVANCE_PARTS_PER_POINT;
-        let twips_per_point = Length::UNITS_PER_POINT / Length::UNITS_PER_TWIP;
-        let nearest =
-            f_office_units::div_round(length / Length::UNITS_PER_TWIP * parts, twips_per_point);
-        nearest * Length::UNITS_PER_POINT - length * parts
     }
 
     /// How far the line may run past its width because its spaces shrink ([`Shrink::over`]),
@@ -4299,6 +4293,21 @@ const fn fit_difference(piece: &Piece) -> Length {
         Piece::Glyph(g) => g.fit_difference,
         _ => Length::ZERO,
     }
+}
+
+/// What a `length` of whole twips gains at its nearest whole part of
+/// `params::ADVANCE_PARTS_PER_POINT` of a point, a half up, as a numerator over
+/// `params::ADVANCE_PARTS_PER_POINT` in half-EMUs; nothing for another length.
+pub(crate) const fn whole_twips_gain(length: Length) -> i64 {
+    let length = length.units();
+    if length % Length::UNITS_PER_TWIP != 0 {
+        return 0;
+    }
+    let parts = crate::params::ADVANCE_PARTS_PER_POINT;
+    let twips_per_point = Length::UNITS_PER_POINT / Length::UNITS_PER_TWIP;
+    let nearest =
+        f_office_units::div_round(length / Length::UNITS_PER_TWIP * parts, twips_per_point);
+    nearest * Length::UNITS_PER_POINT - length * parts
 }
 
 /// What the line fit counts beside the advance of `piece` ([`Glyph::fit_rounding`]), as a

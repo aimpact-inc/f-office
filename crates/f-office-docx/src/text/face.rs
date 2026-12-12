@@ -915,11 +915,13 @@ pub struct Glyph {
     ///
     /// quirk: `MissingComplexOthers::LatinFallback` (src/quirks.rs)
     pub fit_difference: Length,
-    /// What line breaking counts beside `advance` for the glyph's own advance, the font's
-    /// advance at the size, when it tests whether the glyph fits, as a numerator over
+    /// What line breaking counts beside `advance` for the glyph's own advance and its character
+    /// spacing when it tests whether the glyph fits, as a numerator over
     /// `params::ADVANCE_PARTS_PER_POINT` in half-EMUs: on a target whose line fit counts in
-    /// those parts of a point, the own advance cut down to whole parts less the own advance
-    /// rounded to whole half-EMUs that `advance` holds; else zero.
+    /// those parts of a point, the own advance (the font's advance at the size, or the width of
+    /// a balanced space) cut down to whole parts less that advance rounded to whole half-EMUs,
+    /// which `advance` holds, and for each cell that takes the run's spacing, what a spacing of
+    /// whole twips gains at its nearest whole part, a half up; else zero.
     ///
     /// quirk: `LineFitUnit::Whole4096ths` (src/quirks.rs)
     pub fit_rounding: i64,

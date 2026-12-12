@@ -2954,6 +2954,67 @@ fn full_width_spacing_doubles_east_asian_side_em_glyphs_and_balanced_spaces() {
 }
 
 #[test]
+fn the_line_fit_in_whole_parts_counts_the_spacing_of_each_cell_at_its_nearest_part() {
+    let point = Length::UNITS_PER_POINT;
+    let parts = super::ShaperSettings::base_with(|p| {
+        p.with_variant(crate::quirks::LineFitUnit::Whole4096ths)
+    });
+    // -9 twips are -1,843.2 4,096ths of a point, which the fit counts as -1,843: 0.2 of a part
+    // more than the spacing, once for each cell.
+    let condensed = Length::from_twips(-9).unwrap();
+    assert_eq!(
+        parts.spacing_fit_rounding(condensed, 1),
+        -1_843 * point - condensed.units() * 4_096
+    );
+    assert_eq!(parts.spacing_fit_rounding(condensed, 1), point / 5);
+    assert_eq!(parts.spacing_fit_rounding(condensed, 2), 2 * point / 5);
+    // 3 twips are 614.4 parts, which the fit counts as 614.
+    assert_eq!(
+        parts.spacing_fit_rounding(Length::from_twips(3).unwrap(), 1),
+        -2 * point / 5
+    );
+    // A spacing that is not whole twips counts as F-Office keeps it, as does a fit in
+    // half-EMUs.
+    assert_eq!(parts.spacing_fit_rounding(Length::from_units(1_000), 2), 0);
+    let half_emus =
+        super::ShaperSettings::base_with(|p| p.with_variant(crate::quirks::LineFitUnit::HalfEmus));
+    assert_eq!(half_emus.spacing_fit_rounding(condensed, 2), 0);
+
+    // At 10 pt, a glyph of 100 units is 1 pt, a whole part, so its own advance counts nothing
+    // beside it: a full-width character takes the spacing twice under
+    // `FullWidthSpacing::Twice`, and counts it twice at its nearest part; a Latin letter once.
+    let (theme, table) = (
+        crate::styles::Theme::default(),
+        crate::styles::FontTable::default(),
+    );
+    let props = RunProps {
+        font_ascii: Some(crate::props::FontRef::Name("Any".into())),
+        font_east_asia: Some(Box::new(crate::props::FontRef::Name("Any".into()))),
+        spacing: Some(condensed),
+        ..RunProps::default()
+    };
+    let settings = super::ShaperSettings {
+        full_width_spacing: crate::styles::FullWidthSpacing::Twice,
+        ..parts
+    };
+    let mut shaper = super::Shaper::new(&Joining, &theme, &table, &settings);
+    let mut glyphs = Vec::new();
+    shaper.measure(&props, "测a", &mut glyphs);
+    assert_eq!(
+        glyphs.iter().map(|g| g.fit_rounding).collect::<Vec<_>>(),
+        [2 * point / 5, point / 5]
+    );
+    // A balanced space counts its width, half an em, a whole part here, as its own advance,
+    // and the spacing of both its cells.
+    let mut spaces = Vec::new();
+    shaper.measure(&props, " ", &mut spaces);
+    let space = spaces.first_mut().expect("a space");
+    shaper.balance_space(space);
+    assert_eq!(space.advance, Length::from_points(5).unwrap() + condensed * 2);
+    assert_eq!(space.fit_rounding, 2 * point / 5);
+}
+
+#[test]
 fn punctuation_kerning_closes_shortened_mark_half_across_sizes_and_spacing() {
     let (theme, table) = (
         crate::styles::Theme::default(),
