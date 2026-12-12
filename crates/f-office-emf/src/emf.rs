@@ -156,7 +156,7 @@ pub fn play_with_span(file: &[u8], frame: Frame, span: FrameSpan) -> Option<Warn
             header.frame.bottom += 1.0;
         }
         FrameSpan::WholePixels | FrameSpan::InclusivePlain => {
-            fill_whole_pixels(&first, &mut header)
+            fill_whole_pixels(&first, &mut header);
         }
     }
     let mut player = Player::new(header, frame, Mapping::default());
