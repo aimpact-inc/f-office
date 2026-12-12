@@ -373,6 +373,9 @@ enum Place {
     TextBox,
 }
 
+/// Shapes as their tops and bottoms in dots, from the top down.
+type Spans = Vec<(i64, i64)>;
+
 /// The body and the header that hold `blocks` at `place`: in the body, in the header, or in the
 /// body in a table of one cell, in a frame 4 inches wide or in a text box of 4 by 2 inches without
 /// insets, each 1 inch from the page's top and left edges.
@@ -408,7 +411,7 @@ fn placed_rects(
     blocks: &str,
     place: Place,
     (after, lines): (SpaceAfterFill, FillAtLines),
-) -> Vec<(i64, i64, i64, i64)> {
+) -> Vec<Rect> {
     let target = crate::layout::testing::target_at(300, |p| {
         p.with_variant(after)
             .with_variant(lines)
@@ -430,7 +433,7 @@ fn placed_rects(
 /// the text with a line between them, at `place`, on a target with `rule` that stops fills at
 /// their lines: the fills, and the lines across the box from the top down, its top line, the
 /// line between and its bottom line, each as its top and bottom in dots.
-fn fills_at_line_between(rule: SpaceAfterFill, place: Place) -> (Vec<(i64, i64)>, Vec<(i64, i64)>) {
+fn fills_at_line_between(rule: SpaceAfterFill, place: Place) -> (Spans, Spans) {
     let side = r#"w:val="single" w:sz="4" w:space="4" w:color="000000""#;
     let borders = format!(
         "<w:pBdr><w:top {side}/><w:left {side}/><w:bottom {side}/><w:right {side}/><w:between {side}/></w:pBdr>"
@@ -451,7 +454,7 @@ fn fills_at_line_between(rule: SpaceAfterFill, place: Place) -> (Vec<(i64, i64)>
         .into_iter()
         .filter(|r| r.2 > 100)
         .partition(|r| r.3 > 10);
-    let ends = |shapes: Vec<(i64, i64, i64, i64)>| -> Vec<(i64, i64)> {
+    let ends = |shapes: Vec<Rect>| -> Spans {
         shapes.into_iter().map(|(_, y, _, h)| (y, y + h)).collect()
     };
     (ends(fills), ends(across))
@@ -460,7 +463,7 @@ fn fills_at_line_between(rule: SpaceAfterFill, place: Place) -> (Vec<(i64, i64)>
 /// The fills and the lines of [`fills_at_line_between`] at `place` without the rule of the space
 /// after a fill, after it asserts that they stop at the line between: the lower fill starts at
 /// its bottom edge, and the upper one ends at its last line, above the line's space.
-fn apart_at_line_between(place: Place) -> (Vec<(i64, i64)>, Vec<(i64, i64)>) {
+fn apart_at_line_between(place: Place) -> (Spans, Spans) {
     let (apart, lines) = fills_at_line_between(SpaceAfterFill::Unfilled, place);
     assert_eq!(
         (apart.len(), lines.len()),
@@ -500,11 +503,7 @@ fn meets_a_next_fill_where_its_space_after_ends_in_a_cell_a_frame_or_a_text_box(
 /// The fill, the tallest shape, and the lines above and below it from the top down, of a
 /// shaded paragraph with lines of 1 pt 2 pt from the text on `sides`, at `place`, on a target
 /// with `rule`.
-fn fill_and_lines(
-    sides: &[&str],
-    place: Place,
-    rule: FillAtLines,
-) -> ((i64, i64, i64, i64), Vec<(i64, i64, i64, i64)>) {
+fn fill_and_lines(sides: &[&str], place: Place, rule: FillAtLines) -> (Rect, Vec<Rect>) {
     let lines = sides.iter().fold(String::new(), |mut out, side| {
         let _ = write!(out, r#"<w:{side} w:val="single" w:sz="8" w:space="2"/>"#);
         out
