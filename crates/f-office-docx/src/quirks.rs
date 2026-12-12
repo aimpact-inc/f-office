@@ -741,6 +741,58 @@ pub enum EquationEndItalic {
 }
 quirk!(EquationEndItalic: Followed, Always);
 
+/// Where a centered or a right-aligned line of text that holds an equation starts, and where its
+/// first glyph goes (`layout::line`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EquationLineStarts {
+    /// As a centered or a right-aligned line of text without an equation, by the quirk
+    /// `AlignedEnds`. This keeps F-Office's existing places rather than asserting a behavior of
+    /// the targets that choose it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    OnDots,
+    /// At its exact place, as a display under `DisplayStarts::Exact`: its first glyph goes to
+    /// the dot nearest to that place, and the exact places of its glyphs count from it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Exact,
+    /// At its exact place, with its first glyph on the dot below that place; the exact places of
+    /// its glyphs count from the exact place.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Below,
+}
+quirk!(EquationLineStarts: OnDots, Exact, Below);
+
+/// Where the device puts a glyph where an equation's math text and the line's other text meet
+/// (`grid::EdgeSteps`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EquationTextStarts {
+    /// The glyph steps from the glyph before, as in other text. This keeps F-Office's existing
+    /// places rather than asserting a behavior of the targets that choose it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Stepped,
+    /// The steps start again at the first glyph of an equation's math text after a glyph of
+    /// other text: it goes to the dot nearest to its exact place, and the glyphs after it count
+    /// their exact places from it. The text after an equation steps from its last glyph.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    AtEquation,
+    /// The steps start again at the first glyph of an equation's math text after a glyph of
+    /// other text, and at the first glyph of other text after an equation's math text.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    AtBoth,
+}
+quirk!(EquationTextStarts: Stepped, AtEquation, AtBoth);
+
 /// The order in which the PDF writer counts the glyphs and leading spaces of right-to-left
 /// text when starting text objects (`grid::TextObjects`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9111,6 +9163,10 @@ pub struct Quirks {
     pub(crate) display_starts: DisplayStarts,
     /// See [`EquationEndItalic`].
     pub(crate) equation_end_italic: EquationEndItalic,
+    /// See [`EquationLineStarts`].
+    pub(crate) equation_line_starts: EquationLineStarts,
+    /// See [`EquationTextStarts`].
+    pub(crate) equation_text_starts: EquationTextStarts,
     /// See [`RightToLeftObjectCount`].
     pub(crate) right_to_left_object_count: RightToLeftObjectCount,
     /// See [`HyperlinkObjects`].
@@ -9715,6 +9771,8 @@ pub const NAMES: &[&str] = &[
     EquationSpaceStarts::NAME,
     DisplayStarts::NAME,
     EquationEndItalic::NAME,
+    EquationLineStarts::NAME,
+    EquationTextStarts::NAME,
     RightToLeftObjectCount::NAME,
     HyperlinkObjects::NAME,
     FieldBuffer::NAME,
@@ -10133,6 +10191,8 @@ impl Quirks {
             equation_space_starts: one(variant)?,
             display_starts: one(variant)?,
             equation_end_italic: one(variant)?,
+            equation_line_starts: one(variant)?,
+            equation_text_starts: one(variant)?,
             right_to_left_object_count: one(variant)?,
             hyperlink_objects: one(variant)?,
             field_buffer: one(variant)?,
@@ -10519,6 +10579,8 @@ impl Quirks {
             chosen(self.equation_space_starts),
             chosen(self.display_starts),
             chosen(self.equation_end_italic),
+            chosen(self.equation_line_starts),
+            chosen(self.equation_text_starts),
             chosen(self.right_to_left_object_count),
             chosen(self.hyperlink_objects),
             chosen(self.field_buffer),

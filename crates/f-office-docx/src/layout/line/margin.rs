@@ -110,7 +110,7 @@ impl Layout<'_> {
             text_from: (0, 0),
             mark: false,
             right_to_left: None,
-            starts_at_indent: false,
+            first_glyph: super::FirstGlyph::Nearest,
             segment_rest: Length::ZERO,
             line_steps: if steps_alone {
                 super::LineSteps::Alone

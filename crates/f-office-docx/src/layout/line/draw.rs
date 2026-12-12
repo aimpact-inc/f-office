@@ -166,18 +166,32 @@ impl Layout<'_> {
     }
 
     /// Tells the device's steps where `glyph` goes when it is the first glyph of an equation's
-    /// math text after spaces of the equation (`Device::after_equation_spaces`), and keeps in
-    /// `edge_steps` whether the glyphs drawn since the last other glyph are such spaces.
+    /// math text after spaces of the equation (`Device::after_equation_spaces`), and when it is
+    /// where the math text and the line's other text meet (`Device::where_equation_meets_text`),
+    /// and keeps in `edge_steps` what `glyph` is.
     fn step_equation_space(&self, edge_steps: &mut EdgeGlyphs, glyph: &crate::text::Glyph) {
         let math = self
             .shaper
             .faces()
             .get(glyph.face)
             .is_some_and(|face| face.math.is_equation());
-        if glyph.ch.is_whitespace() {
-            edge_steps.after_equation_space = math;
-        } else if std::mem::take(&mut edge_steps.after_equation_space) && math {
-            self.device.after_equation_spaces(&mut edge_steps.edge);
+        let drawn = match (math, glyph.ch.is_whitespace()) {
+            (true, true) => DrawnBefore::EquationSpace,
+            (true, false) => DrawnBefore::Equation,
+            (false, _) => DrawnBefore::Text,
+        };
+        let edge = &mut edge_steps.edge;
+        match (std::mem::replace(&mut edge_steps.before, drawn), drawn) {
+            (DrawnBefore::EquationSpace, DrawnBefore::Equation) => {
+                self.device.after_equation_spaces(edge);
+            }
+            (DrawnBefore::Text, DrawnBefore::Equation | DrawnBefore::EquationSpace) => {
+                self.device.where_equation_meets_text(edge, true);
+            }
+            (DrawnBefore::Equation | DrawnBefore::EquationSpace, DrawnBefore::Text) => {
+                self.device.where_equation_meets_text(edge, false);
+            }
+            _ => {}
         }
     }
 
@@ -3194,9 +3208,24 @@ struct EdgeGlyphs {
     word_steps: WordSteps,
     /// The `w:fitText` span of the glyph before ([`Layout::step_fit_text_start`]).
     fit_text: Option<std::num::NonZeroU16>,
-    /// Whether the glyphs drawn since the last other glyph are spaces of an equation
-    /// ([`Layout::step_equation_space`]).
-    after_equation_space: bool,
+    /// What the glyph drawn last is, where an equation's math text and the line's other text
+    /// meet ([`Layout::step_equation_space`]).
+    before: DrawnBefore,
+}
+
+/// What the glyph drawn last on a line is, for the places where an equation's math text and
+/// the line's other text meet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DrawnBefore {
+    /// No glyph of the line yet.
+    #[default]
+    Nothing,
+    /// A glyph of text that is not an equation's math text.
+    Text,
+    /// A glyph of an equation's math text that is not a space.
+    Equation,
+    /// A space of an equation's math text.
+    EquationSpace,
 }
 
 impl EdgeGlyphs {
@@ -3217,7 +3246,12 @@ impl EdgeGlyphs {
             .flatten();
         edge_steps.rtl_end_excess = origin.rtl_end_excess;
         edge_steps.word_steps = WordSteps::of(origin.line_steps, origin.right_to_left.is_none());
-        edge_steps.edge.hands_on_start(origin.starts_at_indent);
+        edge_steps
+            .edge
+            .hands_on_start(origin.first_glyph == super::FirstGlyph::HandsOn);
+        if origin.first_glyph == super::FirstGlyph::Below {
+            edge_steps.edge.first_below();
+        }
         if origin.line_steps != super::LineSteps::Checked {
             // A limit and a segment as long as the longest length of a file: no glyph of the
             // line ends that far from its exact place.
@@ -4814,7 +4848,7 @@ mod tests {
             text_from: (0, 0),
             mark: false,
             right_to_left: None,
-            starts_at_indent: false,
+            first_glyph: super::super::FirstGlyph::Nearest,
             segment_rest: Length::ZERO,
             line_steps: super::super::LineSteps::Checked,
             rtl_end_excess: 0,

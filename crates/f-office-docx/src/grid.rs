@@ -330,6 +330,23 @@ impl Device {
         }
     }
 
+    /// Tells `edge` where its next glyph goes when that glyph is where an equation's math text
+    /// and the line's other text meet: the first glyph of the math text after a glyph of other
+    /// text (`into_equation`), or the first glyph of other text after the math text. It steps
+    /// from the glyph before, or the steps start again ([`EdgeSteps::restart`]).
+    pub(crate) fn where_equation_meets_text(self, edge: &mut EdgeSteps, into_equation: bool) {
+        // quirk: EquationTextStarts (src/quirks.rs)
+        match self.quirks.equation_text_starts {
+            crate::quirks::EquationTextStarts::Stepped => {}
+            crate::quirks::EquationTextStarts::AtEquation => {
+                if into_equation {
+                    edge.restart();
+                }
+            }
+            crate::quirks::EquationTextStarts::AtBoth => edge.restart(),
+        }
+    }
+
     /// How far a glyph lies `right` of its step, and up, where the font's layout tables move it
     /// `(right, up)` from its step. Under `RightToLeftPlacements::Rounded` a glyph of
     /// right-to-left text lies its move to the right in whole dots, so that it lies on a dot as
@@ -880,6 +897,20 @@ impl Device {
                 self.quirks.display_starts,
                 crate::quirks::DisplayStarts::AsText
             )
+    }
+
+    /// How the first glyph of a centered or a right-aligned line of text that holds an equation
+    /// lands on a dot when the line starts at its exact place, as a display under
+    /// `DisplayStarts::Exact` does: to the nearest dot or down to the dot below. `None` when the
+    /// line starts as a line of text without an equation does.
+    #[must_use]
+    pub const fn equation_line_start(self) -> Option<Rounding> {
+        // quirk: EquationLineStarts (src/quirks.rs)
+        match self.quirks.equation_line_starts {
+            crate::quirks::EquationLineStarts::OnDots => None,
+            crate::quirks::EquationLineStarts::Exact => Some(Rounding::HalfUp),
+            crate::quirks::EquationLineStarts::Below => Some(Rounding::Down),
+        }
     }
 
     /// How far right of the dot `start` of a centered or right-aligned line the text after a tab

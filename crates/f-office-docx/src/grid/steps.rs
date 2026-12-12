@@ -282,6 +282,10 @@ enum NextPlace {
     /// Later glyph of a `FORMDROPDOWN` form field's entry: stepped from the glyph before by its
     /// device width without edge-check moves or segment restarts.
     DropDownGlyph,
+    /// First glyph of a line, when it starts the steps: at the dot below its exact place, or on
+    /// it when its exact place is a dot. A glyph that the steps place from the glyph before
+    /// takes its step, as under `Stepped`.
+    DotBelow,
 }
 
 /// What the edge check of the right-edge steps found at a glyph that the steps placed from the
@@ -502,6 +506,12 @@ impl EdgeSteps {
         if matches!(self.next_place, NextPlace::Stepped) {
             self.next_place = NextPlace::NearestExact;
         }
+    }
+
+    /// Says that the line's first glyph, which starts the steps, goes to the dot below its exact
+    /// place instead of the dot nearest to it.
+    pub const fn first_below(&mut self) {
+        self.next_place = NextPlace::DotBelow;
     }
 
     /// Starts again, so that the next glyph goes to the nearest dot of its exact place. The edge
@@ -943,7 +953,8 @@ impl EdgeSteps {
                     | NextPlace::NearestExact
                     | NextPlace::ForwardExact
                     | NextPlace::DropDownStart
-                    | NextPlace::DropDownGlyph => {
+                    | NextPlace::DropDownGlyph
+                    | NextPlace::DotBelow => {
                         let right = at + own + widens + right_overhang;
                         self.checked_place(
                             device,
@@ -982,6 +993,8 @@ impl EdgeSteps {
         // the dot below: one half-EMU less moves only a place on a half dot.
         let at_box = if restarted.is_some_and(|restart| restart.rounded_up) {
             device.snap(start_place - Length::from_units(1))
+        } else if restarted.is_none() && next_place == NextPlace::DotBelow {
+            device.dots(device.count(start_place, Rounding::Down))
         } else {
             device.snap(start_place)
         };

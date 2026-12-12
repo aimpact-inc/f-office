@@ -687,6 +687,16 @@ value = "AsText"
 [quirks.EquationEndItalic]
 value = "Followed"
 
+# A centered or a right-aligned line of text that holds an equation starts as a line of text
+# without one does.
+[quirks.EquationLineStarts]
+value = "OnDots"
+
+# The glyph where an equation's math text and the line's other text meet steps from the glyph
+# before, as in other text.
+[quirks.EquationTextStarts]
+value = "Stepped"
+
 # The PDF writer counts the glyphs of a text object of right-to-left text from the line's left
 # end, as those of left-to-right text.
 [quirks.RightToLeftObjectCount]

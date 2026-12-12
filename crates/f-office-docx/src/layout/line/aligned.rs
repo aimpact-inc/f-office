@@ -10,6 +10,17 @@ use crate::params;
 use crate::props::Alignment;
 
 impl Layout<'_> {
+    /// Whether `line` holds a glyph of an equation's math text.
+    fn holds_equation(&self, line: &Line) -> bool {
+        line.placed.iter().any(|placed| {
+            matches!(&placed.piece, Piece::Glyph(glyph) if self
+                .shaper
+                .faces()
+                .get(glyph.face)
+                .is_some_and(|face| face.math.is_equation()))
+        })
+    }
+
     /// The dot of the column's left edge. The text edge of a table cell is the sum of the page
     /// column's edge, the cell's edge past it, the whole-twip half of the cell's own left border,
     /// and the rest of the cell's left margin inside that half, as `Device::parts_dot` adds them;
@@ -240,7 +251,10 @@ impl Layout<'_> {
     /// a line without a written end or with an inline drawing. A centered line that ends its
     /// right-to-left paragraph lies where [`Self::right_to_left_center`] puts it. A line of a
     /// paragraph of display equations alone (`display`) keeps `origin` where the target starts
-    /// a display at its exact place ([`crate::grid::Device::aligns_display_on_dots`]).
+    /// a display at its exact place ([`crate::grid::Device::aligns_display_on_dots`]). Another
+    /// left-to-right line that holds a glyph of an equation keeps `origin` where the target
+    /// starts such a line at its exact place, and its first glyph lands on a dot as
+    /// [`crate::grid::Device::equation_line_start`] says.
     fn aligned_start(
         &mut self,
         line: &Line,
@@ -286,6 +300,19 @@ impl Layout<'_> {
             || (right_to_left && !steps_alone)
         {
             return *origin;
+        }
+        if moves && !right_to_left && !display {
+            // quirk: EquationLineStarts (src/quirks.rs)
+            let landing = self
+                .device
+                .equation_line_start()
+                .filter(|_| self.holds_equation(line));
+            if let Some(rounding) = landing {
+                return Origin {
+                    first_glyph: super::FirstGlyph::landing(rounding),
+                    ..*origin
+                };
+            }
         }
         let stepped = if steps_alone {
             Origin {
