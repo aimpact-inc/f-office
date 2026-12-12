@@ -378,8 +378,8 @@ pub struct Fit {
     /// What the target's line fit counts past `end`, less what it counts past `width` and the
     /// room of `over`, as a numerator over `params::ADVANCE_PARTS_PER_POINT` in half-EMUs: on a
     /// target whose fit counts in those parts of a point, what the glyphs' own advances cut down
-    /// to whole parts add to their advances in half-EMUs ([`Glyph::fit_rounding`]), from the
-    /// place of the line's last tab and with what that place adds ([`FitWidth`]), less what the
+    /// to whole parts add to their advances in half-EMUs (`Glyph::fit_rounding`), from the
+    /// place of the line's last tab and with what that place adds (`FitWidth`), less what the
     /// fit counts for the line's limit: the width's nearest whole part, or the end of the room
     /// that a tab gives, where the text that the tab lets the line run on to ends; else zero.
     pub rounding: i64,
