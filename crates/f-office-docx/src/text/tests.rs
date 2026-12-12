@@ -5482,8 +5482,8 @@ fn grows_a_delimiter_into_the_first_variant_that_reaches_a_share_of_its_need_or_
         )
     };
     let room = MathRoom::Ink { leading };
-    // The shortfall is 857/2048 of 12 pt, 418 of the font's 1000 units, and the share 0.8308.
-    // A need of 1.8 em, 1800 units, asks for the larger of 1495 and 1382 units: the variant
+    // The shortfall is 900/2048 of 12 pt, 439 of the font's 1000 units, and the share 0.8308.
+    // A need of 1.8 em, 1800 units, asks for the larger of 1495 and 1361 units: the variant
     // 8000, 1600 tall and 200/1000 of 12 pt wide. The middle of its ink, 300 units, 3.6 pt,
     // comes to the axis, 585/2048 of 12 pt, 3.43 pt: it lies 0.17 pt lower, 0.24 pt in whole
     // dots of 0.24 pt. The need reaches the font's 1465 units of a subformula.
@@ -5498,7 +5498,7 @@ fn grows_a_delimiter_into_the_first_variant_that_reaches_a_share_of_its_need_or_
             true
         )
     );
-    // A need of 1.95 em asks for 1620 units by the share, more than its 1532 units less the
+    // A need of 1.95 em asks for 1620 units by the share, more than its 1511 units less the
     // shortfall: the variant 8001, whose ink's middle lies at 300 units too.
     assert_eq!(grow(hundredths(2340)).0, 8001);
     // A need beyond the tallest variant takes the first part of the assembly.
@@ -5535,13 +5535,13 @@ fn grows_a_delimiter_beyond_its_tallest_variant_into_the_parts_of_its_assembly()
     let leading = hundredths(150);
     let mut glyph = shaper.glyph(face, '(').unwrap();
     let grown = shaper.grow(&mut glyph, (hundredths(6000), Length::ZERO), leading);
-    // A need of 5 em asks for 5000 less 418 units, 4582, beyond the tallest variant's 2400.
+    // A need of 5 em asks for 5000 less 439 units, 4561, beyond the tallest variant's 2400.
     // Three extenders are the fewest whose longest length, 5400 less four joins of 100,
-    // reaches it. The joins overlap by 818 units in all: the two beside the bottom and the top
-    // fall to 100, and the two between extenders share the rest, 309 each. The origins stand
-    // 0, 1100, 1791, 2482 and 3382 units above the first one's, and the stack's ink, 4582
+    // reaches it. The joins overlap by 839 units in all: the two beside the bottom and the top
+    // fall to 100, and the two between extenders share the rest, 319.5 each. The origins stand
+    // 0, 1100, 1780.5, 2461 and 3361 units above the first one's, and the stack's ink, 4561
     // units, has its middle on the axis, 3.43 pt above the baseline: the bottom's origin lies
-    // 24.06 pt below the baseline, and each origin goes to the nearest dot of 0.24 pt.
+    // 23.94 pt below the baseline, and each origin goes to the nearest dot of 0.24 pt.
     let placed = |glyph: &super::Glyph| (glyph.id, shaper.faces[glyph.face.0].rise);
     assert_eq!(placed(&glyph), (8100, hundredths(-2400)));
     assert_eq!(
@@ -5549,8 +5549,8 @@ fn grows_a_delimiter_beyond_its_tallest_variant_into_the_parts_of_its_assembly()
         [
             (8101, hundredths(-1080)),
             (8101, hundredths(-264)),
-            (8101, hundredths(576)),
-            (8102, hundredths(1656))
+            (8101, hundredths(552)),
+            (8102, hundredths(1632))
         ]
     );
     // The parts after the first show a space, so that the text keeps one parenthesis, and each

@@ -4474,12 +4474,11 @@ pub const MATH_AXIS_HEIGHT: (i64, i64) = (585, 2048);
 /// whose height reaches twice the larger of the content's ink above and below the math axis,
 /// less this much, in font units of the math face's em of 2048 at the delimiter's size, and the
 /// glyph's assembly for that height when no variant reaches it. The `MATH` table and ECMA-376
-/// give no such value. One value for every size and content is not confirmed: it is the value
-/// that fits the most heights at once, and smaller sizes fit a slightly larger one.
+/// give no such value, and one value for every size and content is not confirmed.
 ///
 /// - unit: font units per em
 /// - status: fitted
-pub const MATH_DELIMITER_SHORTFALL: (i64, i64) = (857, 2048);
+pub const MATH_DELIMITER_SHORTFALL: (i64, i64) = (900, 2048);
 
 /// The share of its content's need that a variant of a growing delimiter must reach: the
 /// variant reaches the larger of the need less `MATH_DELIMITER_SHORTFALL` and this share of the
