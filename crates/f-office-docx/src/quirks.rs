@@ -6735,6 +6735,30 @@ pub enum InlinePictureClip {
 }
 quirk!(InlinePictureClip: Unknown, LineBox);
 
+/// The **line of a chart's area**: when the line of a chart's area (`c:spPr` of
+/// `c:chartSpace`) is painted, and what cuts it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChartAreaLine {
+    /// F-Office's earlier reading: the line is painted right after the area's fill, before
+    /// the rest of the chart, and nothing cuts it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    WithFill,
+    /// The line is painted after the rest of the chart: its plot area, axes, texts and legend.
+    /// The line of an inline chart, outside a text box, a frame and a table cell, shows nothing
+    /// above or below the box of the chart's line, the box that cuts an inline picture (from
+    /// the top of the line's space before, on a paragraph's first line, to the bottom of its
+    /// space after, on its last line, each on the nearest device dot, a half up), and shows
+    /// whole across.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    LastInLineBox,
+}
+quirk!(ChartAreaLine: WithFill, LastInLineBox);
+
 /// The **order of the axis line across**: when a chart of lines or of scatter points paints the
 /// line of its axis across the bottom against its series' lines and markers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -9586,6 +9610,8 @@ pub struct Quirks {
     pub(crate) picture_turns: PictureTurns,
     /// See [`InlinePictureClip`].
     pub(crate) inline_picture_clip: InlinePictureClip,
+    /// See [`ChartAreaLine`].
+    pub(crate) chart_area_line: ChartAreaLine,
     /// See [`ChartLineStrokes`].
     pub(crate) chart_line_strokes: ChartLineStrokes,
     /// See [`ChartMarkerLooks`].
@@ -10041,6 +10067,7 @@ pub const NAMES: &[&str] = &[
     TextShadows::NAME,
     PictureTurns::NAME,
     InlinePictureClip::NAME,
+    ChartAreaLine::NAME,
     ChartLineStrokes::NAME,
     ChartMarkerLooks::NAME,
     ChartDeletedAxis::NAME,
@@ -10466,6 +10493,7 @@ impl Quirks {
             text_shadows: one(variant)?,
             picture_turns: one(variant)?,
             inline_picture_clip: one(variant)?,
+            chart_area_line: one(variant)?,
             chart_line_strokes: one(variant)?,
             chart_marker_looks: one(variant)?,
             chart_deleted_axis: one(variant)?,
@@ -10859,6 +10887,7 @@ impl Quirks {
             chosen(self.text_shadows),
             chosen(self.picture_turns),
             chosen(self.inline_picture_clip),
+            chosen(self.chart_area_line),
             chosen(self.chart_line_strokes),
             chosen(self.chart_marker_looks),
             chosen(self.chart_deleted_axis),

@@ -1321,6 +1321,10 @@ value = "Unknown"
 [quirks.InlinePictureClip]
 value = "Unknown"
 
+# A chart paints the line of its area right after the area's fill, and nothing cuts it.
+[quirks.ChartAreaLine]
+value = "WithFill"
+
 # A chart paints the line of its axis across the bottom after its series' lines and markers.
 [quirks.ChartAxisOrder]
 value = "Unknown"

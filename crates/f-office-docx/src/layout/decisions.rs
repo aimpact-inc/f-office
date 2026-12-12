@@ -39,6 +39,7 @@ use crate::quirks::{BalloonShape, CommentBracket, CommentLabel, FormatBalloons};
 use super::line::height::WholeDots;
 use super::output::BodyArea;
 use crate::quirks::CellBoxLines;
+use crate::quirks::ChartAreaLine;
 use crate::quirks::DepthShades;
 use crate::quirks::InlinePictureClip;
 use crate::quirks::MarkShrinkBefore15;
@@ -2047,6 +2048,17 @@ pub(in crate::layout) fn inline_picture_cut<T>(
         InlinePictureClip::Unknown => None,
         // quirk: InlinePictureClip::LineBox (src/quirks.rs)
         InlinePictureClip::LineBox => cut(),
+    }
+}
+
+/// Whether a chart paints the line of its area after the rest of the chart, and cuts an inline
+/// chart's line to the box of its line (`ChartAreaLine::LastInLineBox`); else the line follows
+/// the area's fill and shows whole.
+pub(in crate::layout) fn chart_area_line_last(quirks: &Quirks) -> bool {
+    match quirks.chart_area_line {
+        ChartAreaLine::WithFill => false,
+        // quirk: ChartAreaLine::LastInLineBox (src/quirks.rs)
+        ChartAreaLine::LastInLineBox => true,
     }
 }
 

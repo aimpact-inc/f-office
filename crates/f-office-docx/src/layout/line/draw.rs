@@ -2,7 +2,8 @@
 //! pictures, drawings and leaders.
 
 use f_office_paint::{
-    FillRule, Glyph as PaintGlyph, GlyphRun, Item, Join, Outline, PathItem, Point, Turn,
+    FillRule, Glyph as PaintGlyph, GlyphRun, Group, GroupPlaces, Item, Join, Outline, PathItem,
+    Point, Turn,
 };
 use f_office_units::Length;
 use f_office_units::scale::THOUSANDTHS;
@@ -14,7 +15,7 @@ use super::shadow_path::{self, DevicePlace};
 use super::shift::{inner_mark_shrink_leading, inner_mark_shrink_trailing};
 use crate::character_class::CharacterClass;
 use crate::grid::{self, Device, Rounding};
-use crate::layout::floating::Size;
+use crate::layout::floating::{AreaLine, Size};
 use crate::layout::metafile::PictureCut;
 use crate::layout::table::after;
 use crate::layout::{Layout, TurnedGlyphs, Within, decisions};
@@ -1354,8 +1355,40 @@ impl Layout<'_> {
                 size,
             )
         };
-        let items = self.draw_sized((&drawing.shape, size), left, top);
+        let (items, line) = self.draw_sized_parts((&drawing.shape, size), left, top);
         self.items.extend(items);
+        if let Some(line) = line {
+            self.inline_chart_line(line);
+        }
+    }
+
+    /// Paints the line of an inline chart's area, which comes after the rest of the chart
+    /// (`ChartAreaLine::LastInLineBox`). Outside a text box, a frame and a table cell, the line
+    /// lies in a group of the page's items that waits, as an inline picture does, for the band
+    /// of its paragraph on this page and column, which cuts it above and below.
+    fn inline_chart_line(&mut self, line: AreaLine) {
+        let in_box = matches!(
+            self.story.as_ref().map(|story| &story.kind),
+            Some(crate::layout::StoryKind::TextBox { .. } | crate::layout::StoryKind::Frame { .. })
+        );
+        if in_box || self.column.cell.is_some() {
+            self.items.extend(line.items);
+            return;
+        }
+        let at = self.items.len();
+        self.items.push(Item::Group(Group {
+            items: line.items,
+            clip: None,
+            places: GroupPlaces::Page,
+            opacity: f_office_paint::Opacity::FULL,
+        }));
+        self.items
+            .push_paragraph_picture(crate::layout::page_items::ParagraphPictureClip {
+                entries: at..at + 1,
+                bounds: line.bounds,
+                dot_shift: None,
+                column: None,
+            });
     }
 
     /// Draws the leader and the marks of the tab `placed`, the line's piece `index`, at `x`. A
