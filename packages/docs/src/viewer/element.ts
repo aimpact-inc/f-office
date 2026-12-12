@@ -44,6 +44,17 @@ import {
   type Controls,
 } from "./toolbar.js";
 
+/** The worker's messages about the doc that it has open, which come only after the doc's
+ * `opened` answer: the viewer draws none of them while it shows no doc, such as after a close
+ * that came while the doc opened. */
+const DOCUMENT_MESSAGES: ReadonlySet<FromWorker["kind"]> = new Set([
+  "frame",
+  "drawing",
+  "print-copy",
+  "pages-updated",
+  "fidelity",
+]);
+
 /** The events of the element, each a `CustomEvent` with its detail. `menu` can be cancelled:
  * a listener that shows its own context menu calls `preventDefault`, and the browser's menu
  * then stays closed. */
@@ -131,6 +142,12 @@ export class FOfficeViewer extends BaseElement {
   #lastMemoryBytes = 0;
   #printCopiesStarted = false;
   #openSeq = 0;
+  /** The open sequence number that the last close left, so that an open that ends after the
+   * close knows whether any open came after it. */
+  #closedSeq = 0;
+  /** The open sequence number whose `opened` answer the viewer waits for, which is the only
+   * answer that it shows. */
+  #openAsked = -1;
   readonly #onBeforePrint = (): void => {
     this.preparePrintCopies();
   };
@@ -332,12 +349,18 @@ export class FOfficeViewer extends BaseElement {
         throw new Error("a newer file was opened");
       }
       openRequested = true;
+      this.#openAsked = seq;
       const opened = await this.#channel.ask(
         "opened",
         { kind: "open", fonts },
         fonts,
       );
       if (seq !== this.#openSeq) {
+        // A close came while this doc opened, and no open after it: the worker lets the doc go.
+        // A newer open replaces it in the worker by itself.
+        if (this.#closedSeq === this.#openSeq) {
+          this.#closeInWorker().catch(() => undefined);
+        }
         throw new Error("a newer file was opened");
       }
       this.#controls.status.textContent = "";
@@ -357,13 +380,21 @@ export class FOfficeViewer extends BaseElement {
     }
   }
 
-  /** Closes the open document and recycles the worker if WASM linear memory exceeded 128 MiB. */
+  /** Closes the open document. The worker keeps its engine for the next document, and is
+   * replaced only when the engine's memory went over 128 MiB. */
   async close(): Promise<void> {
     this.#openSeq += 1;
+    this.#closedSeq = this.#openSeq;
     this.#opening = false;
     this.#pendingEngineProgress = null;
     if (!this.#opened) return;
     this.#clearDocumentState();
+    await this.#closeInWorker();
+  }
+
+  /** Closes the doc in the worker, which keeps its engine for the next doc, and makes a new
+   * worker only when the engine's memory went over the limit. */
+  async #closeInWorker(): Promise<void> {
     const closed = await this.#channel.ask("closed", { kind: "close" });
     if (closed.kind === "closed" && closed.memoryBytes > RECYCLE_MEMORY_BYTES) {
       this.#recycleWorker();
@@ -560,12 +591,15 @@ export class FOfficeViewer extends BaseElement {
       return;
     }
     if (isAnswer(message)) {
-      if (message.kind === "opened") {
+      // The doc shows in the same task as its answer, before the worker's next message; the
+      // answer of an open that a close or a newer open replaced shows nothing.
+      if (message.kind === "opened" && this.#openAsked === this.#openSeq) {
         this.#open(message);
       }
       this.#channel.answer(message);
       return;
     }
+    if (!this.#opened && DOCUMENT_MESSAGES.has(message.kind)) return;
     switch (message.kind) {
       case "frame":
         this.#show(message.frame);

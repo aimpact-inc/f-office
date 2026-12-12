@@ -28,7 +28,7 @@ export function DocsCanvas({
   className?: string;
 }) {
   const { state, calls, elementRef, review } = useDocs();
-  const { file, dragging, generation, menu, moduleUrls, attachElement } =
+  const { file, dragging, docKey, menu, moduleUrls, attachElement } =
     useDocsInternal();
   const progress = state.progress;
   const percent =
@@ -64,7 +64,6 @@ export function DocsCanvas({
           className={file !== null ? "f-office-docs-holder h-full" : "hidden"}
         >
           <f-office-docs
-            key={generation}
             ref={attachElement}
             chrome="none"
             outline-button="true"
@@ -84,7 +83,7 @@ export function DocsCanvas({
         {file !== null ? (
           <>
             <PageHud
-              key={`page-hud-${String(generation)}`}
+              key={`page-hud-${String(docKey)}`}
               currentPage={state.page + 1}
               pageCount={state.pageCount}
               onJumpToPage={(page) => {
@@ -92,7 +91,7 @@ export function DocsCanvas({
               }}
             />
             <ZoomHud
-              key={`zoom-hud-${String(generation)}`}
+              key={`zoom-hud-${String(docKey)}`}
               zoom={state.zoomFactor}
               onZoomChange={(factor) => {
                 calls.setZoom(fixedValue(factor));

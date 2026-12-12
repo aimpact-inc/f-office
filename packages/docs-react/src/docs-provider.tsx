@@ -217,7 +217,9 @@ export type DocsContextValue = {
 export type DocsInternalValue = {
   readonly file: Kept | null;
   readonly dragging: boolean;
-  readonly generation: number;
+  /** The key of the open doc, on which the state of one doc, such as its page and zoom hints,
+   * keys; null while no doc is open. */
+  readonly docKey: number | null;
   readonly menu: MenuRequest | null;
   readonly moduleUrls: Partial<ViewerFiles> | undefined;
   readonly reportFidelity: ResolvedReportFidelity | null;
@@ -323,7 +325,6 @@ export function DocsProvider({
     file,
     note,
     setNote,
-    generation,
     openFile,
     openNew,
     replaceBytes,
@@ -536,7 +537,7 @@ export function DocsProvider({
     };
   }, [mountId]);
 
-  const fidelityScope = `${String(generation)}:${target}:${fonts}:${String(docKey)}`;
+  const fidelityScope = `${target}:${fonts}:${String(docKey)}`;
   const fidelityOpen =
     file !== null &&
     fidelityOpenState.scope === fidelityScope &&
@@ -555,7 +556,9 @@ export function DocsProvider({
     }
     el.target = target;
     el.fontSource = resolvedFontSource;
+    // A close keeps the viewer and its worker, with the engine in it, for the next doc.
     if (!bytes) {
+      void el.close().catch(() => undefined);
       return;
     }
     let cancelled = false;
@@ -583,16 +586,7 @@ export function DocsProvider({
     return () => {
       cancelled = true;
     };
-  }, [
-    mountId,
-    target,
-    bytes,
-    view,
-    generation,
-    fonts,
-    installed,
-    resolvedFontSource,
-  ]);
+  }, [mountId, target, bytes, view, fonts, installed, resolvedFontSource]);
 
   useEffect(() => {
     if (!syncDocumentTitle) return;
@@ -769,7 +763,7 @@ export function DocsProvider({
       internal: {
         file,
         dragging,
-        generation,
+        docKey,
         menu,
         moduleUrls,
         reportFidelity: resolvedReportFidelity,
@@ -796,7 +790,7 @@ export function DocsProvider({
       setRenaming,
       file,
       dragging,
-      generation,
+      docKey,
       menu,
       moduleUrls,
       attachElement,

@@ -392,7 +392,8 @@ describe("DocsApp", () => {
       "kept.docx",
     ]);
     expect(screen.getByText(START)).toBeDefined();
-    expect(viewer()).not.toBe(first);
+    // Close keeps the viewer and its worker, with the engine in it, for the next doc.
+    expect(viewer()).toBe(first);
     slots.blocked = true;
     fireEvent.change(picker(), { target: { files: files("blocked.docx") } });
     await waitFor(() => {

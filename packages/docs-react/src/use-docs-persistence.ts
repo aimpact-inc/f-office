@@ -21,7 +21,6 @@ export type UseDocsPersistenceResult = {
   file: OpenFile | null;
   note: string | null;
   setNote: (note: string | null) => void;
-  generation: number;
   openFile: (picked: File | undefined) => void;
   /** Opens `file` as a new document of its own, such as a new blank document, also when it has
    * the open doc's name. */
@@ -72,7 +71,6 @@ export function useDocsPersistence({
   });
   const [file, setFile] = useState<OpenFile | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const [generation, setGeneration] = useState(0);
   const docKeys = useRef(0);
   const latest = useRef<OpenFile | null>(null);
   useEffect(() => {
@@ -228,14 +226,12 @@ export function useDocsPersistence({
     latest.current = null;
     setFile(null);
     setNote(null);
-    setGeneration((count) => count + 1);
   }, [keeper, readUrlParams]);
 
   return {
     file,
     note,
     setNote,
-    generation,
     openFile,
     openNew,
     replaceBytes,
