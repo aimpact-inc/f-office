@@ -256,6 +256,62 @@ fn puts_the_top_line_with_its_start_and_room_rounded_apart_where_the_target_does
 }
 
 #[test]
+fn fills_the_space_after_up_to_a_next_fill_where_the_target_does() {
+    use crate::quirks::SpaceAfterFill;
+    // The fills, as their tops, bottoms and colors from the top down, of three paragraphs with
+    // 5 pt of space before and 10 pt after, each shaded in its color of `fills`, or plain where
+    // that color is empty.
+    let lay = |fills: [&str; 3], rule: SpaceAfterFill| {
+        let target = crate::layout::testing::target_at(300, |p| p.with_variant(rule));
+        let body = fills.iter().fold(String::new(), |mut out, fill| {
+            let shading = if fill.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<w:shd w:val="clear" w:color="auto" w:fill="{fill}"/>"#)
+            };
+            let _ = write!(
+                out,
+                r#"<w:p><w:pPr><w:spacing w:before="100" w:after="200"/>{shading}</w:pPr><w:r><w:t>a</w:t></w:r></w:p>"#
+            );
+            out
+        });
+        let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
+        let fills: Vec<_> = (list.pages()[0].items().iter())
+            .filter_map(|item| match item {
+                Item::Rect(r) => Some((r.y, r.y + r.height, r.color)),
+                _ => None,
+            })
+            .collect();
+        fills
+    };
+    let (first, second, plain) = ("F8CBAD", "A9D08E", "");
+    // Without the rule, the space between two fills stays unfilled.
+    let apart = lay([first, second, plain], SpaceAfterFill::Unfilled);
+    assert_eq!(apart.len(), 2);
+    assert!(apart[0].1 < apart[1].0, "{apart:?}");
+    // With it, the upper fill reaches down to the next fill's top, which stays.
+    let reached = lay([first, second, plain], SpaceAfterFill::ToNextFill);
+    assert_eq!(reached, [(apart[0].0, apart[1].0, apart[0].2), apart[1]]);
+    // So it does before a next fill of its own color, each fill in a rectangle of its own.
+    let three = lay([first, first, first], SpaceAfterFill::Unfilled);
+    let reached = lay([first, first, first], SpaceAfterFill::ToNextFill);
+    assert_eq!(
+        reached,
+        [
+            (three[0].0, three[1].0, three[0].2),
+            (three[1].0, three[2].0, three[1].2),
+            three[2]
+        ]
+    );
+    // A paragraph without a fill between them keeps both fills at their last lines.
+    let between = [first, plain, second];
+    assert_eq!(
+        lay(between, SpaceAfterFill::ToNextFill),
+        lay(between, SpaceAfterFill::Unfilled)
+    );
+}
+
+#[test]
 fn stops_the_fill_at_the_inner_edges_of_its_own_lines_where_the_target_does() {
     use crate::quirks::FillAtLines;
     // The fill, the tallest shape, and the lines above and below it from the top down, of a

@@ -1744,6 +1744,11 @@ value = "Stacked"
 [quirks.FillAtLines]
 value = "Inside"
 
+# A shaded paragraph's fill reaches down over the space after it to the top of the fill of a
+# shaded paragraph right after it.
+[quirks.SpaceAfterFill]
+value = "ToNextFill"
+
 # The box of a line in a table cell holds the space after that follows it, as outside cells.
 [quirks.CellSpaceAfter]
 value = "Held"

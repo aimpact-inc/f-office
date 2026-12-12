@@ -71,7 +71,7 @@ impl Layout<'_> {
                 (frame.sides, frame.fill)
             };
             self.side_lines(sides, &frame.props, None);
-            self.fill_paragraph(fill, None, &frame.props);
+            self.fill_paragraph(fill, (None, None), &frame.props);
             frame.continued = true;
             frame.placed = self.output.placed.len();
         }

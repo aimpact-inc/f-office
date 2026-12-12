@@ -83,6 +83,17 @@ pub(in crate::layout) struct FillsEntry {
     key: u64,
 }
 
+/// Where a shaded paragraph's fill lies among the page items, so that a later paragraph can
+/// change it: at an index among the fills of a fills entry, or among the page's own fills,
+/// counted from their end, which keeps its count as later fills come in front of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::layout) enum FillPlace {
+    /// The fills entry and the fill's index among its fills.
+    Entry(FillsEntry, usize),
+    /// The count of the page's own fills after it.
+    Page(usize),
+}
+
 /// A DrawingML inline picture placed in a multi-column body block whose horizontal gutter clip
 /// waits until the block ends on this page, so only populated neighboring columns clip it.
 #[derive(Clone, Debug)]
@@ -461,6 +472,47 @@ impl PageItems {
     pub(in crate::layout) fn put_page_fill(&mut self, fill: Item) {
         self.count += painted(&fill);
         self.page_fills.insert(0, fill);
+    }
+
+    /// Adds the fill of a shaded paragraph after the fills of its fills entry `entry`, or, without
+    /// one, in front of the page's own fills, and gives its place. A fills entry that the part
+    /// of a cell of a row that splits took away gets none, and then there is no place.
+    pub(in crate::layout) fn put_paragraph_fill(
+        &mut self,
+        entry: Option<FillsEntry>,
+        fill: Item,
+    ) -> Option<FillPlace> {
+        let Some(entry) = entry else {
+            let after = self.page_fills.len();
+            self.put_page_fill(fill);
+            return Some(FillPlace::Page(after));
+        };
+        let at = self.fills_of(entry)?.len();
+        self.put_fills(entry, vec![fill]);
+        Some(FillPlace::Entry(entry, at))
+    }
+
+    /// The rectangle of the fill at `place`, to change in place, while it is still `was`: not
+    /// when a row laid out again or a cut took it away.
+    pub(in crate::layout) fn fill_at_mut(
+        &mut self,
+        place: FillPlace,
+        was: &f_office_paint::Rect,
+    ) -> Option<&mut f_office_paint::Rect> {
+        let item = match place {
+            FillPlace::Entry(entry, at) => self.fills_of(entry)?.get_mut(at)?,
+            FillPlace::Page(after) => {
+                let at = self.page_fills.len().checked_sub(after + 1)?;
+                self.page_fills.get_mut(at)?
+            }
+        };
+        if let Item::Rect(rect) = item
+            && &*rect == was
+        {
+            Some(rect)
+        } else {
+            None
+        }
     }
 
     /// The count of the fills in the undo list, which a row mark keeps.

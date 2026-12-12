@@ -7577,6 +7577,27 @@ pub enum FillAtLines {
 }
 quirk!(FillAtLines: Under, Inside);
 
+/// Whether the fill of a shaded paragraph covers the space between its last line and the next
+/// paragraph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpaceAfterFill {
+    /// Never: the fill ends at the paragraph's last line, whatever follows it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    Unfilled,
+    /// Up to a next fill: when the next block is a shaded paragraph on the same page and in
+    /// the same column, the fill reaches down to the top of that paragraph's fill, in its own
+    /// color, whatever that paragraph's color, and that fill stays as it is. Before a paragraph
+    /// without a fill, a table or the end, it ends at the last line.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    ToNextFill,
+}
+quirk!(SpaceAfterFill: Unfilled, ToNextFill);
+
 /// Where the space after that follows a line in a table cell lies for the rounding of the
 /// line's baseline (`layout::line::height`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -9502,6 +9523,8 @@ pub struct Quirks {
     pub(crate) bottom_border_parts: BottomBorderParts,
     /// See [`FillAtLines`].
     pub(crate) fill_at_lines: FillAtLines,
+    /// See [`SpaceAfterFill`].
+    pub(crate) space_after_fill: SpaceAfterFill,
     /// See [`CellSpaceAfter`].
     pub(crate) cell_space_after: CellSpaceAfter,
     /// See [`AtLeastSpaceAfter`].
@@ -10028,6 +10051,7 @@ pub const NAMES: &[&str] = &[
     BetweenBorders::NAME,
     BottomBorderParts::NAME,
     FillAtLines::NAME,
+    SpaceAfterFill::NAME,
     CellSpaceAfter::NAME,
     AtLeastSpaceAfter::NAME,
     LowSpaceAfter::NAME,
@@ -10455,6 +10479,7 @@ impl Quirks {
             between_borders: one(variant)?,
             bottom_border_parts: one(variant)?,
             fill_at_lines: one(variant)?,
+            space_after_fill: one(variant)?,
             cell_space_after: one(variant)?,
             at_least_space_after: one(variant)?,
             low_space_after: one(variant)?,
@@ -10850,6 +10875,7 @@ impl Quirks {
             chosen(self.between_borders),
             chosen(self.bottom_border_parts),
             chosen(self.fill_at_lines),
+            chosen(self.space_after_fill),
             chosen(self.cell_space_after),
             chosen(self.at_least_space_after),
             chosen(self.low_space_after),

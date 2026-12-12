@@ -102,6 +102,19 @@ pub(super) struct Previous {
     /// What the next paragraph's own space before does at the top of a new page: it stays
     /// after a continuous section end.
     next_space: NewPageSpace,
+    /// The paragraph's fill, when it has one and no bottom line of its own below it, for the
+    /// fill of a shaded paragraph right after it to meet
+    /// ([`super::decisions::next_fill_reach`]).
+    fill: Option<FillAbove>,
+}
+
+/// The fill of a shaded paragraph as it lies among the page items: its place there, the page,
+/// from 1, and the column that it lies in, and its rectangle.
+#[derive(Clone, Debug)]
+pub(super) struct FillAbove {
+    place: super::page_items::FillPlace,
+    at: (usize, usize),
+    rect: Rect,
 }
 
 /// What the own space before of a paragraph does when its first line starts the next page.
@@ -160,6 +173,7 @@ impl Previous {
             } else {
                 NewPageSpace::Goes
             },
+            fill: None,
         }
     }
 
@@ -1587,10 +1601,15 @@ impl Layout<'_> {
     /// Places the space before of a paragraph that starts here, sets its own space before and
     /// what that space does at the top of a new page, and gives the place where it starts, the
     /// previous paragraph state to preserve on a moved-paragraph mark when a display equation
-    /// keeps its own space before on natural page overflow, and its own space before: the part
-    /// of its space before that is larger than the space after of the paragraph before it.
-    fn paragraph_top(&mut self, props: &ParaProps) -> (Length, Option<Previous>, Length) {
+    /// keeps its own space before on natural page overflow, its own space before: the part of
+    /// its space before that is larger than the space after of the paragraph before it, and the
+    /// fill of the paragraph before, which the paragraph's fill meets.
+    fn paragraph_top(
+        &mut self,
+        props: &ParaProps,
+    ) -> (Length, Option<Previous>, Length, Option<FillAbove>) {
         let start = self.y;
+        let above = self.previous.as_ref().and_then(|p| p.fill.clone());
         // After a continuous section end, the space after of the paragraph before it is
         // placed already, and the rest of this paragraph's space before stays above it at the
         // top of the next page too.
@@ -1624,7 +1643,7 @@ impl Layout<'_> {
         } else {
             section_space
         };
-        (start, overflow_previous, self.own_space_before)
+        (start, overflow_previous, self.own_space_before, above)
     }
 
     /// Sets the own space before of the paragraph being laid out, `before`, and the space that
@@ -1761,7 +1780,7 @@ impl Layout<'_> {
         let mut column_width = self.column.width;
         // The paragraph's own space before, which its first line may keep after its leading
         // page breaks.
-        let (start, mut overflow_previous, own_before) = self.paragraph_top(&props);
+        let (start, mut overflow_previous, own_before, above) = self.paragraph_top(&props);
         let anchors = anchors_drawings(paragraph, later);
         let mut pages = AnchorPages::default();
         let (top, bottom, between) = self.border_lines(
@@ -1866,7 +1885,7 @@ impl Layout<'_> {
         self.finish_paragraph_lines(
             (paragraph, resolved, &props, bottom),
             (&lines, mark_face, features, dropped_end),
-            from,
+            (from, above),
         );
         pages
     }
@@ -2071,15 +2090,15 @@ impl Layout<'_> {
         &mut self,
         (paragraph, resolved, props, bottom): (&Paragraph, &Resolved, &ParaProps, Option<Border>),
         (lines, mark_face, features, dropped_end): (&[Line], Option<FaceIndex>, RunFeatures, bool),
-        from: BoxFrom,
+        (from, above): (BoxFrom, Option<FillAbove>),
     ) {
         self.flush_paragraph_pictures();
         self.warn_of_paragraph_features(lines, props, features);
-        let starts = self.last_part_start((from.sides, from.fill), from.framed);
+        let (sides, fill) = self.last_part_start((from.sides, from.fill), from.framed);
         self.finish_paragraph_frame(
             (lines, mark_face),
             (props, bottom),
-            starts,
+            (sides, fill, above),
             (dropped_end, paragraph.id),
         );
         self.page_after_end(paragraph, resolved, lines);
@@ -2317,12 +2336,13 @@ impl Layout<'_> {
 
     /// Closes a paragraph's bottom border, side lines, fill and trailing spacing state. The box
     /// of a frame's last paragraph that reaches down to the frame's bottom stays open for the
-    /// frame to close ([`Self::leave_frame_last_box_open`]).
+    /// frame to close ([`Self::leave_frame_last_box_open`]). The fill meets the fill `above` of
+    /// the shaded paragraph right before, and the next paragraph learns of it.
     fn finish_paragraph_frame(
         &mut self,
         (lines, mark_face): (&[Line], Option<FaceIndex>),
         (props, bottom): (&ParaProps, Option<crate::props::Border>),
-        (sides_from, fill_from): (SidesFrom, FillFrom),
+        (sides_from, fill_from, above): (SidesFrom, FillFrom, Option<FillAbove>),
         (dropped_end, paragraph_id): (bool, crate::body::ParagraphId),
     ) {
         self.held_borders = HeldBorders::NONE;
@@ -2349,9 +2369,13 @@ impl Layout<'_> {
         self.last_bar = None;
         let bottom_line =
             bottom_inner.and_then(|(border, inner, drawn)| drawn_edge(border, inner, drawn));
+        let bottom_drawn = bottom_line.is_some();
         self.side_lines(sides_from, props, bottom_line);
-        self.fill_paragraph(fill_from, fill_to, props);
+        let fill = self.fill_paragraph(fill_from, (fill_to, above), props);
         self.finish_paragraph_spacing(lines, props, dropped_end, paragraph_id);
+        if let Some(previous) = self.previous.as_mut() {
+            previous.fill = fill.filter(|_| !bottom_drawn);
+        }
     }
 
     /// Records the spacing state that the finished paragraph leaves for the block after it.
@@ -4041,16 +4065,19 @@ impl Layout<'_> {
     /// fill of its last part goes into the page's own fills, before all the page's items, from
     /// the top of that page or part. In a table cell, the fill lies above the drawings behind
     /// the text that the paragraph anchors, which its drawings entry holds.
+    ///
+    /// A fill that starts on the page and in the column of the fill `above` of the shaded
+    /// paragraph right before meets it as the target does
+    /// ([`super::decisions::next_fill_reach`]). It gives the fill as it lies, or none for a
+    /// paragraph without a fill.
     fn fill_paragraph(
         &mut self,
         (entry, page, top): FillFrom,
-        bottom: Option<Length>,
+        (bottom, above): (Option<Length>, Option<FillAbove>),
         props: &ParaProps,
-    ) {
+    ) -> Option<FillAbove> {
         self.drawings_under_fill = None;
-        let Some(color) = paragraph_fill(props) else {
-            return;
-        };
+        let color = paragraph_fill(props)?;
         let part_top = entry
             .filter(|entry| !self.items.holds_fills(*entry))
             .and_then(|_| self.part_top());
@@ -4088,23 +4115,46 @@ impl Layout<'_> {
             self.device.snap(top),
             self.device.snap(bottom.unwrap_or(self.y)),
         );
-        let fill = Item::Rect(Rect {
+        let rect = Rect {
             x: left,
             y: top,
             width: right - left,
             height: bottom - top,
             color,
-        });
+        };
+        let at = (self.output.pages.len(), self.column_index);
+        self.reach_fill_above(above, &rect, (at, page == at.0 && part_top.is_none()));
         // The fill of an empty paragraph on the page that a page break began keeps a section
         // from starting on that page no more than its line number does.
         let only_empty = self.page_from_break == Some(self.output.pages.len())
             && self.items.count() == self.break_numbers.0;
-        match entry {
-            Some(entry) => self.items.put_fills(entry, vec![fill]),
-            None => self.items.put_page_fill(fill),
-        }
+        let place = self
+            .items
+            .put_paragraph_fill(entry, Item::Rect(rect.clone()));
         if only_empty {
             self.break_numbers.0 = self.items.count();
+        }
+        place.map(|place| FillAbove { place, at, rect })
+    }
+
+    /// Lets the fill `above` of the shaded paragraph right before reach down to the fill `next`
+    /// of the paragraph after it, as the target does ([`super::decisions::next_fill_reach`]),
+    /// when `next` starts on its paragraph's first page (`starts`) and `above` lies on the page
+    /// and in the column of `next`, `at`.
+    fn reach_fill_above(
+        &mut self,
+        above: Option<FillAbove>,
+        next: &Rect,
+        (at, starts): ((usize, usize), bool),
+    ) {
+        let Some(above) = above.filter(|above| starts && above.at == at) else {
+            return;
+        };
+        if let Some(end) =
+            super::decisions::next_fill_reach(&self.context.quirks, &above.rect, next)
+            && let Some(reached) = self.items.fill_at_mut(above.place, &above.rect)
+        {
+            reached.height = end - reached.y;
         }
     }
 

@@ -92,7 +92,7 @@ impl Layout<'_> {
         let fill_to = bottom_line.and_then(|line| self.fill_edge(line.inner));
         self.y = open.reach;
         self.side_lines(open.sides, &open.props, bottom_line);
-        self.fill_paragraph(open.fill, fill_to, &open.props);
+        self.fill_paragraph(open.fill, (fill_to, None), &open.props);
         self.y = end;
     }
 }

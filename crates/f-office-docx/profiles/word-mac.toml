@@ -1480,6 +1480,10 @@ value = "Nearest"
 [quirks.FillAtLines]
 value = "Under"
 
+# A shaded paragraph's fill ends at its last line.
+[quirks.SpaceAfterFill]
+value = "Unfilled"
+
 # The space after that follows a line in a table cell lies outside the line's box, which rounds
 # its baseline as without it.
 [quirks.CellSpaceAfter]

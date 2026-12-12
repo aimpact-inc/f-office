@@ -61,7 +61,7 @@ use crate::quirks::{
     LeadingBreakSpace, LineWrapBand, LonePageBreakBorders, LowMultipleFoot, MovedBoxTop,
     MultipleBottomBorder, MultipleTopBorder, PageBreakBeforeSpace, PageBreakEnd, PolygonPlace,
     PolygonWrap, RestartSide, RightToLeftEdge, RightToLeftEndSpace, RightToLeftSectionColumns,
-    SeenKashidas, SeparatorSpaceAfter, ShareSize, SmartArtLowSpacing, StepEnd,
+    SeenKashidas, SeparatorSpaceAfter, ShareSize, SmartArtLowSpacing, SpaceAfterFill, StepEnd,
     StyleRefNoBreakSpace, StyleRefTrailingSpaces, TabPastEndBefore15, TableJoints, TextBoxClip,
     TextBoxColumns, TurnedAcrossDots, UnsetCellMargins, VmlBoxOutline, WidowForecast,
     WordPerfectJustification,
@@ -3436,6 +3436,21 @@ pub(in crate::layout) fn top_moves_with_paragraph(quirks: &Quirks) -> bool {
 pub(in crate::layout) fn lone_page_break_drops_borders(quirks: &Quirks) -> bool {
     // quirk: LonePageBreakBorders::Dropped (src/quirks.rs)
     quirks.lone_page_break_borders == LonePageBreakBorders::Dropped
+}
+
+/// The new bottom of the fill `above` of a shaded paragraph that the fill `next` of the shaded
+/// paragraph right after it meets, on the same page and in the same column: where the target
+/// fills the space after a paragraph up to a next fill (`SpaceAfterFill::ToNextFill`), the top
+/// of the next fill, when it lies below the bottom of the upper one; else none, and the space
+/// between them stays unfilled. The next fill stays as it is.
+pub(in crate::layout) fn next_fill_reach(
+    quirks: &Quirks,
+    above: &f_office_paint::Rect,
+    next: &f_office_paint::Rect,
+) -> Option<Length> {
+    // quirk: SpaceAfterFill::ToNextFill (src/quirks.rs)
+    (quirks.space_after_fill == SpaceAfterFill::ToNextFill && next.y > above.y + above.height)
+        .then_some(next.y)
 }
 
 /// Whether a paragraph of the body whose first line holds a page break alone, and that goes on
