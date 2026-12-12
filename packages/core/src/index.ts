@@ -22,6 +22,7 @@ export {
   type EditListEnvelope,
   type EditOperation,
   type EditResult,
+  type FaceStyle,
   type FontFetcher,
   type FontNeed,
   type LimitProfile,

@@ -28,6 +28,7 @@ import type {
   EditListEnvelope,
   EditOperation,
   EditResult,
+  FaceStyle,
   FontFetcher,
   FontNeed,
   LimitProfile,
@@ -65,6 +66,7 @@ export type {
   EditListEnvelope,
   EditOperation,
   EditResult,
+  FaceStyle,
   FontFetcher,
   FontNeed,
   LimitProfile,
@@ -139,6 +141,23 @@ export function initWithDefaultLoader(
   return pending;
 }
 
+/** The four face styles, in the order in which a font need names them. */
+const FACE_STYLES: readonly FaceStyle[] = [
+  "regular",
+  "bold",
+  "italic",
+  "bold-italic",
+];
+
+/** The face style that the engine names `name`; an unknown name is an error. */
+function faceStyle(name: string): FaceStyle {
+  const style = FACE_STYLES.find((one) => one === name);
+  if (style === undefined) {
+    throw new Error(`the engine named an unknown face style: ${name}`);
+  }
+  return style;
+}
+
 function unwrapFontNeeds(raw: RawFontNeed[]): FontNeed[] {
   const out: FontNeed[] = [];
   for (const item of raw) {
@@ -146,6 +165,7 @@ function unwrapFontNeeds(raw: RawFontNeed[]): FontNeed[] {
       out.push({
         family: item.family ?? null,
         tried: item.tried,
+        faces: item.faces.map(faceStyle),
       });
     } finally {
       item.free();

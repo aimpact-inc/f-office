@@ -110,6 +110,61 @@ impl FaceInfo {
     }
 }
 
+/// One of the four styles of a family's faces, by which a run asks for a face: upright or
+/// italic, of regular or bold weight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum FaceStyle {
+    /// Upright, of regular weight.
+    Regular,
+    /// Upright and bold.
+    Bold,
+    /// Italic, of regular weight.
+    Italic,
+    /// Italic and bold.
+    BoldItalic,
+}
+
+impl FaceStyle {
+    /// The four styles, in this order: regular, bold, italic, bold italic.
+    pub const ALL: [Self; 4] = [Self::Regular, Self::Bold, Self::Italic, Self::BoldItalic];
+
+    /// The style that a run asks for when it asks for a bold face (`bold`) and for an italic
+    /// one (`italic`).
+    #[must_use]
+    pub const fn of(bold: bool, italic: bool) -> Self {
+        match (bold, italic) {
+            (false, false) => Self::Regular,
+            (true, false) => Self::Bold,
+            (false, true) => Self::Italic,
+            (true, true) => Self::BoldItalic,
+        }
+    }
+
+    /// Whether the style is bold.
+    #[must_use]
+    pub const fn bold(self) -> bool {
+        matches!(self, Self::Bold | Self::BoldItalic)
+    }
+
+    /// Whether the style is italic.
+    #[must_use]
+    pub const fn italic(self) -> bool {
+        matches!(self, Self::Italic | Self::BoldItalic)
+    }
+
+    /// The style's name in lower case: "regular", "bold", "italic" or "bold-italic".
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Regular => "regular",
+            Self::Bold => "bold",
+            Self::Italic => "italic",
+            Self::BoldItalic => "bold-italic",
+        }
+    }
+}
+
 /// The number of a version string (name ID 5): "7.06.1" of "Version 7.06.1", without the
 /// word "Version" and what follows a semicolon.
 #[must_use]

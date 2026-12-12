@@ -68,6 +68,7 @@ pub use f_office_docx::{
     LineSpacing, LineStyle, ListItem, Merge, ParagraphFormat, ParagraphLook, Relief, Spacing,
     Strike, TableFormat, TextSpan, Underline, VerticalAlign,
 };
+pub use f_office_fonts::FaceStyle;
 pub use f_office_fonts::FontDb as FontDatabase;
 pub use f_office_opc::{CompoundFile, Error as PackageError, Limits, RandomAccessRead, XmlLimits};
 pub use f_office_paint::{DisplayList, ImageFault, ImageFormat, Page};

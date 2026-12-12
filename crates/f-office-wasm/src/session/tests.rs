@@ -82,6 +82,39 @@ fn says_whether_the_open_document_draws_nothing() {
     );
 }
 
+/// Whether the layout of the session's open document lacks a face of Calibri.
+fn lacks_calibri(session: &Session) -> bool {
+    let needs = json(&session.font_needs().unwrap());
+    let needs = needs.as_array().cloned().unwrap_or_default();
+    needs.iter().any(|need| need["family"] == "Calibri")
+}
+
+#[test]
+fn needs_an_open_document_for_its_font_needs_and_a_new_layout() {
+    let mut session = Session::new();
+    assert!(matches!(session.font_needs(), Err(Error::NotOpen)));
+    assert!(matches!(session.relayout(), Err(Error::NotOpen)));
+}
+
+#[test]
+fn lays_the_open_document_out_again_once_with_the_faces_added_after_it_opened() {
+    let mut session = Session::new();
+    session.open(&docx(), None).unwrap();
+    assert!(lacks_calibri(&session));
+    // A face added to an open document waits for the new layout, and the same file again adds
+    // nothing.
+    assert_eq!(session.add_font(CARLITO).unwrap(), 1);
+    assert_eq!(session.add_font(CARLITO).unwrap(), 0);
+    assert!(lacks_calibri(&session));
+    let facts = json(&session.relayout().unwrap());
+    assert_eq!(
+        (&facts["complete"], &facts["pageCount"]),
+        (&true.into(), &2.into())
+    );
+    assert_eq!(facts["invalidatedPages"], serde_json::json!([0, 1]));
+    assert!(!lacks_calibri(&session));
+}
+
 #[test]
 fn needs_an_open_document_for_the_viewer_calls() {
     let mut session = Session::new();
@@ -769,7 +802,7 @@ fn json_u32(value: u32) -> serde_json::Value {
 }
 
 #[test]
-fn fidelity_updates_on_open_and_add_font() {
+fn fidelity_updates_on_open_and_on_a_new_layout_with_an_added_font() {
     use f_office_docx::testing::{self, WordParts as _};
 
     let rpr = r#"<w:rPr><w:rFonts w:ascii="MyBrandFont" w:hAnsi="MyBrandFont"/></w:rPr>"#;
@@ -806,7 +839,9 @@ fn fidelity_updates_on_open_and_add_font() {
     );
 
     assert_eq!(session.add_font(CARLITO).unwrap(), 1);
+    let facts = json(&session.relayout().unwrap());
     let after = json(&session.fidelity().unwrap());
+    assert_eq!(facts["fidelity"], after);
     assert_eq!(
         (
             &after["level"],

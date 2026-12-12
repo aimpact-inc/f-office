@@ -3,8 +3,8 @@
 use std::borrow::Cow;
 
 use f_office_fonts::{
-    FamilyName, FontId, OutlineError, ShapeFailure, ShapeRequest, ShapedGlyph, ShapedScript,
-    is_combining_mark,
+    FaceStyle, FamilyName, FontId, OutlineError, ShapeFailure, ShapeRequest, ShapedGlyph,
+    ShapedScript, is_combining_mark,
 };
 use f_office_units::Length;
 
@@ -1016,14 +1016,63 @@ pub struct FontNotes {
     pub missing_glyphs: std::collections::BTreeMap<(Option<FontId>, crate::UnicodeBlock), u32>,
     /// Each family whose text the layout left out because the caller has no face for it, nor
     /// for a family that Word draws in its place: the family that the text asks for, `None`
-    /// for text that names no font, with the families tried, in order.
-    pub not_drawn: std::collections::BTreeSet<(Option<String>, Vec<String>)>,
+    /// for text that names no font, with the families tried, in order, and the styles of the
+    /// faces that the text asks for.
+    pub not_drawn: StyledFonts,
     /// Each family that the layout looked for a face of and found none, nor of a family that
     /// Word draws in its place: the family of a paragraph mark, a tab or a line break, which
     /// then takes no face, or a family of a glyph fallback, which a character that its run's
     /// font lacks then does not take. The family asked for, `None` where the run names no font,
-    /// with the families tried, in order.
-    pub faceless: std::collections::BTreeSet<(Option<String>, Vec<String>)>,
+    /// with the families tried, in order, and the styles of the faces looked for.
+    pub faceless: StyledFonts,
+    /// Each family of which the layout found a face, but none of a style that a run asks for,
+    /// so that it draws the run's text with a synthetic bold or italic: the family asked for
+    /// and the families tried, in order, with the styles of the faces that it lacked.
+    pub unstyled: StyledFonts,
+}
+
+/// A font that runs ask for, by the family asked for (`None` where a run names no font) and
+/// the families tried, in order, each with the styles of the faces that the runs ask for.
+pub type StyledFonts = std::collections::BTreeMap<
+    (Option<String>, Vec<String>),
+    std::collections::BTreeSet<FaceStyle>,
+>;
+
+/// A font need that the scan of a document finds: the family asked for, `None` where a run
+/// names no font, the families tried, in order, and the style of the face asked for.
+pub(crate) type ScannedNeed = (Option<String>, Vec<String>, FaceStyle);
+
+/// Whether a run with `props` whose font slot asks for `family` takes the math font itself.
+/// Another font named on a math run keeps its bold and italic face for alphanumeric characters
+/// that stay in that font.
+fn takes_math_font(props: &RunProps, family: Option<&FamilyName>) -> bool {
+    props.math == Some(true) && family.is_none_or(|f| f.is(crate::math::MATH_FONT))
+}
+
+/// Adds the style `style` to the font `font` of `fonts`.
+pub(crate) fn note_style(
+    fonts: &mut StyledFonts,
+    font: (Option<String>, Vec<String>),
+    style: FaceStyle,
+) {
+    fonts.entry(font).or_default().insert(style);
+}
+
+/// Adds the fonts of `other` to `fonts`, with the styles of both.
+fn add_styled(fonts: &mut StyledFonts, other: StyledFonts) {
+    for (font, styles) in other {
+        fonts.entry(font).or_default().extend(styles);
+    }
+}
+
+/// The style of the face that a run with `props` asks for. The math font itself asks for the
+/// upright regular face: its bold and italic are the mathematical alphanumeric letters, and
+/// `math_font` says that the run takes it.
+pub(crate) fn asked_style(props: &RunProps, math_font: bool) -> FaceStyle {
+    FaceStyle::of(
+        props.bold.unwrap_or(false) && !math_font,
+        props.italic.unwrap_or(false) && !math_font,
+    )
 }
 
 impl FontNotes {
@@ -1044,8 +1093,9 @@ impl FontNotes {
                 .and_modify(|existing| *existing = existing.saturating_add(count))
                 .or_insert(count);
         }
-        self.not_drawn.extend(other.not_drawn);
-        self.faceless.extend(other.faceless);
+        add_styled(&mut self.not_drawn, other.not_drawn);
+        add_styled(&mut self.faceless, other.faceless);
+        add_styled(&mut self.unstyled, other.unstyled);
     }
 }
 
@@ -1144,15 +1194,15 @@ impl<'a> Shaper<'a> {
         }
     }
 
-    /// Collects the `(asked, tried)` font needs for a run with `props` and optional `text`
-    /// without shaping glyphs or laying out lines.
+    /// Collects the `(asked, tried, style)` font needs for a run with `props` and optional
+    /// `text` without shaping glyphs or laying out lines.
     pub(crate) fn collect_run_needs(
         &self,
         props: &RunProps,
         text: &str,
-        out: &mut Vec<(Option<String>, Vec<String>)>,
+        out: &mut Vec<ScannedNeed>,
     ) {
-        let mut push = |need: Option<(Option<String>, Vec<String>)>| {
+        let mut push = |need: Option<ScannedNeed>| {
             if let Some(need) = need
                 && !out.contains(&need)
             {
@@ -1188,13 +1238,9 @@ impl<'a> Shaper<'a> {
         }
     }
 
-    /// Collects the `(asked, tried)` font needs for the target's math font using the same
-    /// [`Self::math_font_props`] path that layout uses for equations.
-    pub(crate) fn collect_math_needs(
-        &self,
-        props: &RunProps,
-        out: &mut Vec<(Option<String>, Vec<String>)>,
-    ) {
+    /// Collects the `(asked, tried, style)` font needs for the target's math font using the
+    /// same [`Self::math_font_props`] path that layout uses for equations.
+    pub(crate) fn collect_math_needs(&self, props: &RunProps, out: &mut Vec<ScannedNeed>) {
         let math_props = Self::math_font_props(props);
         self.collect_run_needs(&math_props, "x", out);
     }
@@ -2001,13 +2047,20 @@ impl<'a> Shaper<'a> {
     }
 
     /// Notes the face that [`Self::find`] chose for a run: either a native match, a stand-in, or
-    /// a missing-font fallback. Text that asks for no family gives no note.
+    /// a missing-font fallback, and a face without the style that the run asks for, which
+    /// draws its text with a synthetic bold or italic. Text that asks for no family gives no
+    /// note of its match.
     fn note_face(
         &mut self,
         slot: Option<&FontRef>,
-        props: &RunProps,
+        (props, script): (&RunProps, Script),
         (chosen, origin): (&ChosenFace, FaceOrigin),
     ) {
+        if chosen.synthetic_bold || chosen.synthetic_italic {
+            let unstyled = self.asked_and_tried(slot, props, script);
+            let style = self.slot_style(slot, props);
+            note_style(&mut self.notes.get_mut().unstyled, unstyled, style);
+        }
         let Some(family) = self.asked_family(slot, props) else {
             return;
         };
@@ -2054,7 +2107,7 @@ impl<'a> Shaper<'a> {
         (mut chosen, origin): (ChosenFace, FaceOrigin),
     ) -> FaceIndex {
         let slot = font_slot(props, ascii);
-        self.note_face(slot, props, (&chosen, origin));
+        self.note_face(slot, (props, script), (&chosen, origin));
         // A font made for East Asian text gives the lines of its East Asian and Latin text
         // more room, and not those of its complex script text.
         if script == Script::Complex {
@@ -3940,7 +3993,7 @@ impl<'a> Shaper<'a> {
     /// face that lacks the character, whose PANOSE class the stand-in takes first.
     fn glyph_stand_in_face(
         &mut self,
-        missed: &[String],
+        missed: &[(String, FaceStyle)],
         face: FaceIndex,
         slot: FaceSlot,
         props: &RunProps,
@@ -3956,7 +4009,7 @@ impl<'a> Shaper<'a> {
             _ => (props.clone(), Script::Latin),
         };
         let style = (base.bold.unwrap_or(false), base.italic.unwrap_or(false));
-        let (family, chosen) = missed.iter().find_map(|name| {
+        let (family, chosen) = missed.iter().find_map(|(name, _)| {
             let chosen = self.fonts.glyph_stand_in(
                 &FamilyName::new(name),
                 ch,
@@ -3989,7 +4042,7 @@ impl<'a> Shaper<'a> {
         slot: FaceSlot,
         props: &RunProps,
         ch: char,
-        missed: &mut Vec<String>,
+        missed: &mut Vec<(String, FaceStyle)>,
     ) -> Option<FaceIndex> {
         let (base, script) = match slot {
             FaceSlot::Complex => (props.complex_script(), Script::Complex),
@@ -4044,23 +4097,24 @@ impl<'a> Shaper<'a> {
         family: &FamilyName,
         bold: bool,
         italic: bool,
-        missed: &mut Vec<String>,
+        missed: &mut Vec<(String, FaceStyle)>,
     ) -> Option<ChosenFace> {
         let chosen = self.fonts.face(family, bold, italic);
         if chosen.is_none() {
-            missed.push(family.as_str().to_owned());
+            missed.push((family.as_str().to_owned(), FaceStyle::of(bold, italic)));
         }
         chosen
     }
 
-    /// Records candidate fallback families that were missing after the entire chain failed.
-    fn record_faceless(&self, missed: Vec<String>) {
+    /// Records candidate fallback families that were missing after the entire chain failed,
+    /// each with the style of the face looked for.
+    fn record_faceless(&self, missed: Vec<(String, FaceStyle)>) {
         if missed.is_empty() {
             return;
         }
         let mut notes = self.notes.borrow_mut();
-        for name in missed {
-            notes.faceless.insert((Some(name.clone()), vec![name]));
+        for (name, style) in missed {
+            note_style(&mut notes.faceless, (Some(name.clone()), vec![name]), style);
         }
     }
 
@@ -4913,13 +4967,8 @@ impl<'a> Shaper<'a> {
     ) -> Option<(ChosenFace, FaceOrigin)> {
         let written = self.asked_family(slot, props);
         let family = written.map(FamilyName::new);
-        // The math font itself asks for the upright regular face: its bold and italic are the
-        // mathematical alphanumeric letters. Another font named on a math run keeps its bold and
-        // italic face for alphanumeric characters that stay in that font.
-        let math_font = props.math == Some(true)
-            && family.as_ref().is_none_or(|f| f.is(crate::math::MATH_FONT));
-        let bold = props.bold.unwrap_or(false) && !math_font;
-        let italic = props.italic.unwrap_or(false) && !math_font;
+        let style = asked_style(props, takes_math_font(props, family.as_ref()));
+        let (bold, italic) = (style.bold(), style.italic());
         self.face_sources(written, family.as_ref(), script)
             .find_map(|source| {
                 let chosen = self.face_of(&source, bold, italic)?;
@@ -4943,7 +4992,8 @@ impl<'a> Shaper<'a> {
         let found = self.find(slot, props, script);
         if found.is_none() {
             let faceless = self.asked_and_tried(slot, props, script);
-            self.notes.get_mut().faceless.insert(faceless);
+            let style = self.slot_style(slot, props);
+            note_style(&mut self.notes.get_mut().faceless, faceless, style);
         }
         found
     }
@@ -5140,8 +5190,17 @@ impl<'a> Shaper<'a> {
                 (&other, true, Script::EastAsian)
             }
         };
-        let not_drawn = self.asked_and_tried(font_slot(props, ascii), props, script);
-        self.notes.get_mut().not_drawn.insert(not_drawn);
+        let slot = font_slot(props, ascii);
+        let not_drawn = self.asked_and_tried(slot, props, script);
+        let style = self.slot_style(slot, props);
+        note_style(&mut self.notes.get_mut().not_drawn, not_drawn, style);
+    }
+
+    /// The style of the face that the font slot `slot` of a run with `props` asks for
+    /// ([`asked_style`]).
+    fn slot_style(&self, slot: Option<&FontRef>, props: &RunProps) -> FaceStyle {
+        let family = self.asked_family(slot, props).map(FamilyName::new);
+        asked_style(props, takes_math_font(props, family.as_ref()))
     }
 
     /// The family that the font slot `slot` of a run with `props` asks for, `None` when the run
@@ -5154,18 +5213,21 @@ impl<'a> Shaper<'a> {
         slot: Option<&FontRef>,
         props: &RunProps,
         script: Script,
-    ) -> Option<(Option<String>, Vec<String>)> {
+    ) -> Option<ScannedNeed> {
         let written = self.asked_family(slot, props);
         let family = written.map(FamilyName::new);
-        let bold = props.bold.unwrap_or(false);
-        let italic = props.italic.unwrap_or(false);
+        let style = asked_style(props, takes_math_font(props, family.as_ref()));
         let primary = self.face_sources(written, family.as_ref(), script).next();
         if let Some(FaceSource::Own(name) | FaceSource::Fallback(name)) = primary
-            && self.fonts.face(&name, bold, italic).is_some()
+            && self
+                .fonts
+                .face(&name, style.bold(), style.italic())
+                .is_some()
         {
             return None;
         }
-        Some(self.asked_and_tried(slot, props, script))
+        let (asked, tried) = self.asked_and_tried(slot, props, script);
+        Some((asked, tried, style))
     }
 
     fn asked_and_tried(

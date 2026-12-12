@@ -2129,9 +2129,11 @@ impl Layout<'_> {
         let (letters, em) = match self.text_path_letters(path) {
             Ok(found) => found,
             Err(NoLetters::NoFace) => {
+                // A text path takes the regular face of its family.
                 self.output.warnings.push(crate::Warning::TextNotDrawn {
                     asked: Some(Name::new(path.face.as_str())),
                     tried: vec![Name::new(path.face.as_str())],
+                    faces: vec![f_office_fonts::FaceStyle::Regular],
                 });
                 return Vec::new();
             }

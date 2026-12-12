@@ -1,6 +1,6 @@
 //! Tests of the warnings: their texts, and the warnings of a layout.
 
-use f_office_fonts::{FamilyName, FontId, OutlineError, ShapeFailure};
+use f_office_fonts::{FaceStyle, FamilyName, FontId, OutlineError, ShapeFailure};
 use f_office_opc::Package;
 use f_office_warnings::Name;
 
@@ -187,8 +187,9 @@ fn says_a_font_whose_family_is_not_known_without_an_empty_name() {
         ]
         .into(),
         missing_glyphs: std::collections::BTreeMap::new(),
-        not_drawn: std::collections::BTreeSet::new(),
-        faceless: std::collections::BTreeSet::new(),
+        not_drawn: std::collections::BTreeMap::new(),
+        faceless: std::collections::BTreeMap::new(),
+        unstyled: std::collections::BTreeMap::new(),
     };
     let mut warnings = super::Warnings::new();
     super::of_fonts(&notes, &Named(&["", "\u{202e}"]), &mut warnings);
@@ -650,6 +651,7 @@ fn gives_no_substitution_warning_for_text_that_names_no_font() {
     let not_drawn = Warning::TextNotDrawn {
         asked: None,
         tried: vec![Name::new("Times New Roman")],
+        faces: vec![FaceStyle::Regular],
     };
     assert_eq!(warnings, [(not_drawn.clone(), 1)]);
     assert_eq!(not_drawn.kind(), "text-not-drawn");
@@ -691,10 +693,12 @@ fn warns_of_a_paragraph_mark_whose_font_no_face_draws_but_not_again_of_text_left
     let faceless = Warning::FontNotFound {
         asked: Some(Name::new("Lost Serif")),
         tried: tried("Lost Serif"),
+        faces: vec![FaceStyle::Regular],
     };
     let not_drawn = |asked: &str| Warning::TextNotDrawn {
         asked: Some(Name::new(asked)),
         tried: tried(asked),
+        faces: vec![FaceStyle::Regular],
     };
     let warnings = warnings_of(&bytes, &Named(&["Carlito"]));
     let mut kinds: Vec<_> = warnings
@@ -712,6 +716,7 @@ fn warns_of_a_paragraph_mark_whose_font_no_face_draws_but_not_again_of_text_left
     let unnamed = Warning::FontNotFound {
         asked: None,
         tried: vec![Name::new("Times New Roman")],
+        faces: vec![FaceStyle::Regular],
     };
     assert_eq!(
         unnamed.to_string(),
@@ -752,12 +757,20 @@ fn warns_once_of_each_family_whose_text_no_face_draws_with_the_families_tried() 
     let not_drawn = |asked: &str, tried: &[&str]| {
         let tried = tried.iter().map(|family| Name::new(family)).collect();
         let asked = Some(Name::new(asked));
-        (Warning::TextNotDrawn { asked, tried }, 1)
+        (
+            Warning::TextNotDrawn {
+                asked,
+                tried,
+                faces: vec![FaceStyle::Regular],
+            },
+            1,
+        )
     };
     // The paragraph marks name no font, and no face draws Word's own default for them.
     let marks = Warning::FontNotFound {
         asked: None,
         tried: vec![Name::new("Times New Roman")],
+        faces: vec![FaceStyle::Regular],
     };
     let want = [
         (marks, 1),
@@ -790,6 +803,7 @@ fn warns_once_of_each_family_whose_text_no_face_draws_with_the_families_tried() 
     let warning = Warning::TextNotDrawn {
         asked: Some(Name::new(&long)),
         tried: vec![Name::new(&long), Name::new("Times New Roman")],
+        faces: vec![FaceStyle::Regular],
     };
     assert_eq!(
         warning.to_string(),
@@ -969,12 +983,14 @@ fn warns_of_metafile_text_that_no_face_draws() {
     let paragraph = Warning::TextNotDrawn {
         asked: None,
         tried: vec![Name::new("Times New Roman")],
+        faces: vec![FaceStyle::Regular],
     };
     let metafile = Warning::TextNotDrawn {
         asked: Some(Name::new("Lost Sans")),
         tried: ["Lost Sans", "Cambria", "Times New Roman"]
             .map(Name::new)
             .to_vec(),
+        faces: vec![FaceStyle::Regular],
     };
     assert_eq!(
         warnings_of(&bytes, &Named(&["Carlito"])),
@@ -1670,6 +1686,7 @@ fn draws_a_watermark_without_a_warning_of_its_geometry_or_rotation() {
             Warning::TextNotDrawn {
                 asked: Some(lost.clone()),
                 tried: vec![lost],
+                faces: vec![FaceStyle::Regular],
             },
             1,
         ),
@@ -3534,20 +3551,26 @@ fn font_records_deduplicates_missing_and_native_against_substituted() {
         ("Segoe UI Symbol".to_owned(), FontId::from_index(0)),
         FontResolution::Fallback,
     );
-    notes.faceless.insert((
-        Some("Segoe UI Symbol".to_owned()),
-        vec!["Segoe UI Symbol".to_owned()],
-    ));
+    notes.faceless.insert(
+        (
+            Some("Segoe UI Symbol".to_owned()),
+            vec!["Segoe UI Symbol".to_owned()],
+        ),
+        [FaceStyle::Regular].into(),
+    );
     notes
         .matched
         .insert(("Segoe UI Symbol".to_owned(), FontId::from_index(0)));
     notes
         .matched
         .insert(("Carlito".to_owned(), FontId::from_index(1)));
-    notes.not_drawn.insert((
-        Some("MissingFont".to_owned()),
-        vec!["MissingFont".to_owned()],
-    ));
+    notes.not_drawn.insert(
+        (
+            Some("MissingFont".to_owned()),
+            vec!["MissingFont".to_owned()],
+        ),
+        [FaceStyle::Regular].into(),
+    );
 
     let records = font_records(&notes, &fonts);
     assert_eq!(records.len(), 3, "{records:?}");

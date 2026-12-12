@@ -67,7 +67,9 @@ impl JsSession {
         self.0.set_progressive_draft(enabled);
     }
 
-    /// Adds the faces of a font file and returns how many it holds.
+    /// Adds the faces of a font file and returns how many it added: none when the session
+    /// already has the same file. An open document keeps its layout until
+    /// [`JsSession::relayout`].
     ///
     /// # Errors
     ///
@@ -75,6 +77,27 @@ impl JsSession {
     #[wasm_bindgen(js_name = addFont)]
     pub fn add_font(&mut self, data: &[u8]) -> Result<u32, JsError> {
         self.0.add_font(data).map_err(js)
+    }
+
+    /// The fonts that the layout of the open document looked for and lacked, as JSON in the
+    /// form of `fontsNeeded`, with the styles of the faces that it lacked.
+    ///
+    /// # Errors
+    ///
+    /// Throws when no document is open.
+    #[wasm_bindgen(js_name = fontNeeds)]
+    pub fn font_needs(&self) -> Result<String, JsError> {
+        self.0.font_needs().map_err(js)
+    }
+
+    /// Lays the open document out again, whole, with the session's fonts, and returns the facts
+    /// of the layout as JSON, as `finishLayout` does, with every page invalidated.
+    ///
+    /// # Errors
+    ///
+    /// Throws when no document is open or the layout fails.
+    pub fn relayout(&mut self) -> Result<String, JsError> {
+        self.0.relayout().map_err(js)
     }
 
     /// Takes the ICU4X word dictionaries from an external postcard data blob, for the open

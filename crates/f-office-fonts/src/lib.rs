@@ -49,7 +49,7 @@ pub use crate::color::{
     MAX_COLOR_LAYERS, MAX_COLOR_PATHS, MAX_COLOR_STOPS,
 };
 use crate::face::{Face, FaceDescription};
-pub use crate::face::{FaceClassification, FaceInfo, version_number};
+pub use crate::face::{FaceClassification, FaceInfo, FaceStyle, version_number};
 pub use crate::family_name::FamilyName;
 pub use crate::file::{FaceOrigin, FileNotRead, FontBytes, NotReadCause};
 use crate::file::{FaceSource, LoadedFile};

@@ -1,6 +1,6 @@
 //! Tests of what a viewer reads from a document.
 
-use f_office::{FontNeed, Options, font_needs};
+use f_office::{FaceStyle, FontNeed, Options, font_needs};
 
 use super::{OutlineEntry, RunGlyph, TextRun};
 use crate::testing::{CARLITO, TWO_PAGES, docx};
@@ -60,6 +60,52 @@ fn says_the_font_of_a_paragraph_mark_that_no_text_asks_for() {
         .map(|need| need.family)
         .collect();
     assert_eq!(left, [Some("Lost Serif".to_owned())]);
+}
+
+#[test]
+fn says_the_styles_of_the_faces_that_the_text_asks_for_and_those_that_the_layout_lacks() {
+    let run = |props: &str, text: &str| {
+        format!(
+            r#"<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/>{props}</w:rPr><w:t>{text}</w:t></w:r>"#
+        )
+    };
+    let body = format!(
+        "<w:p>{}{}</w:p>{TWO_PAGES}",
+        run("<w:b/>", "Bold"),
+        run("<w:i/>", "Italic")
+    );
+    // The paragraph marks take the document's default font, which asks for its regular face.
+    let calibri = |needs: &[FontNeed]| {
+        let found = needs
+            .iter()
+            .find(|need| need.family.as_deref() == Some("Calibri"));
+        found.map(|need| need.faces.clone())
+    };
+    let needs = Renderer::fonts_needed(&docx(&body), &Options::default()).unwrap();
+    assert_eq!(
+        calibri(&needs),
+        Some(vec![FaceStyle::Regular, FaceStyle::Bold, FaceStyle::Italic])
+    );
+    // With the regular face alone, the layout draws the bold and the italic text with a
+    // synthetic bold and italic, and asks for those two faces.
+    let document = with_carlito()
+        .open_docx(&docx(&body), &Options::default())
+        .unwrap();
+    let left = font_needs(document.warnings());
+    assert_eq!(
+        calibri(&left),
+        Some(vec![FaceStyle::Bold, FaceStyle::Italic])
+    );
+    let warning = (document.warnings().iter())
+        .map(|(warning, _)| warning.to_string())
+        .find(|text| text.contains("synthetic"));
+    assert_eq!(
+        warning.as_deref(),
+        Some(
+            "font Calibri has no face of the style bold, italic, and its text in that style is \
+             drawn with a synthetic bold or italic"
+        )
+    );
 }
 
 #[test]

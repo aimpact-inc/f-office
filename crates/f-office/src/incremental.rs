@@ -74,11 +74,12 @@ impl PreparedDocument {
     /// heights of its lines, such as paragraph marks, and for the text that the layout writes
     /// into the balloons of its comments and changes in any markup mode, each once: found by a
     /// scan of the parsed document, without fonts and without a layout. A font that the file
-    /// embeds is no need.
+    /// embeds is no need. Each need names the styles of the faces that its text and marks ask
+    /// for, such as bold, from the format that the layout gives them.
     #[must_use]
     pub fn font_needs(&self) -> Vec<FontNeed> {
         (self.inner.font_needs().into_iter())
-            .map(|(family, tried)| FontNeed::new(family, tried))
+            .map(|(family, tried, faces)| FontNeed::new(family, tried, faces))
             .collect()
     }
 

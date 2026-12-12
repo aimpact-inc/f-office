@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use f_office_emf::Frame;
-use f_office_fonts::{FamilyName, FontId, NotReadCause, OutlineError, ShapeFailure};
+use f_office_fonts::{FaceStyle, FamilyName, FontId, NotReadCause, OutlineError, ShapeFailure};
 use f_office_paint::{DisplayList, Image, ImageFormat, Item};
 use f_office_units::Length;
 use f_office_warnings::Name;
@@ -113,6 +113,9 @@ pub enum Warning {
         asked: Option<Name>,
         /// The families that were tried, in order, each with the faces that stand in for it.
         tried: Vec<Name>,
+        /// The styles of the faces that the text, and the other pieces of the family, ask
+        /// for, each once, in the order of [`FaceStyle::ALL`].
+        faces: Vec<FaceStyle>,
     },
     /// A font that the layout looks for, other than for text that it leaves out, when the
     /// caller has no face of it, nor of the names that stand for it, nor of a family that Word
@@ -125,6 +128,20 @@ pub enum Warning {
         asked: Option<Name>,
         /// The families that were tried, in order, each with the faces that stand in for it.
         tried: Vec<Name>,
+        /// The styles of the faces looked for, each once, in the order of [`FaceStyle::ALL`].
+        faces: Vec<FaceStyle>,
+    },
+    /// A font of which the caller has a face, but none of a style that a run asks for, such as
+    /// bold, so that the layout draws the run's text in another face of the family with a
+    /// synthetic bold or italic, as Word does for a family without that face.
+    FaceNotFound {
+        /// The family that the text asks for, `None` for text that names no font.
+        asked: Option<Name>,
+        /// The families that were tried, in order, each with the faces that stand in for it.
+        tried: Vec<Name>,
+        /// The styles of the faces that the caller lacks, each once, in the order of
+        /// [`FaceStyle::ALL`].
+        faces: Vec<FaceStyle>,
     },
     /// A font whose text of a shaped script, such as Arabic, the caller could not shape, so
     /// that each of its characters has the glyph of the font's character map.
@@ -1036,6 +1053,7 @@ impl Warning {
             Self::FontSubstituted { .. } => "font-substituted",
             Self::TextNotDrawn { .. } => "text-not-drawn",
             Self::FontNotFound { .. } => "font-not-found",
+            Self::FaceNotFound { .. } => "face-not-found",
             Self::ScriptNotShaped { .. } => "script-not-shaped",
             Self::FontFileNotRead { .. } => "font-file-not-read",
             Self::InkNotMeasured { .. } => "ink-not-measured",
@@ -1065,6 +1083,7 @@ impl Warning {
             Self::FontSubstituted { .. }
             | Self::TextNotDrawn { .. }
             | Self::FontNotFound { .. }
+            | Self::FaceNotFound { .. }
             | Self::GlyphMissing { .. } => None,
             Self::DrawingSkipped { drawing, .. } => Some(match drawing {
                 Drawing::Chart => "chart-skipped",
@@ -1127,6 +1146,23 @@ fn not_found(f: &mut fmt::Formatter<'_>, asked: Option<&Name>, tried: &[Name]) -
         None => f.write_str("the font of a mark, tab or break that names no font is not found")?,
     }
     no_face(f, tried)
+}
+
+/// The text of [`Warning::FaceNotFound`].
+fn face_not_found(
+    f: &mut fmt::Formatter<'_>,
+    asked: Option<&Name>,
+    faces: &[FaceStyle],
+) -> fmt::Result {
+    match asked {
+        Some(asked) => write!(f, "font {asked} has no face of the style")?,
+        None => f.write_str("the font of text that names no font has no face of the style")?,
+    }
+    for (index, style) in faces.iter().enumerate() {
+        f.write_str(if index > 0 { ", " } else { " " })?;
+        f.write_str(style.name())?;
+    }
+    f.write_str(", and its text in that style is drawn with a synthetic bold or italic")
 }
 
 /// The text of [`Warning::ScriptNotShaped`].
@@ -1476,8 +1512,9 @@ impl fmt::Display for Warning {
                 version,
                 layout,
             } => substituted(f, asked, used.as_ref(), version.as_ref(), layout),
-            Self::TextNotDrawn { asked, tried } => not_drawn(f, asked.as_ref(), tried),
-            Self::FontNotFound { asked, tried } => not_found(f, asked.as_ref(), tried),
+            Self::TextNotDrawn { asked, tried, .. } => not_drawn(f, asked.as_ref(), tried),
+            Self::FontNotFound { asked, tried, .. } => not_found(f, asked.as_ref(), tried),
+            Self::FaceNotFound { asked, faces, .. } => face_not_found(f, asked.as_ref(), faces),
             Self::ScriptNotShaped { font, cause } => not_shaped(f, font.as_ref(), *cause),
             Self::FontFileNotRead { file, cause } => write!(
                 f,
@@ -1810,11 +1847,7 @@ pub(crate) fn font_records(notes: &FontNotes, fonts: &dyn Fonts) -> Vec<FontReco
         );
     }
 
-    for (asked, _) in notes
-        .not_drawn
-        .iter()
-        .chain(notes.faceless.difference(&notes.not_drawn))
-    {
+    for (asked, _) in (notes.not_drawn.keys()).chain(faceless_only(notes)) {
         if let Some(name) = asked.as_deref() {
             let key = name.to_ascii_lowercase();
             if substituted_asked.contains(&key) {
@@ -1912,20 +1945,42 @@ pub(crate) fn of_fonts(notes: &FontNotes, fonts: &dyn Fonts, warnings: &mut Warn
             layout,
         });
     }
-    for (asked, tried) in &notes.not_drawn {
+    for ((asked, tried), styles) in &notes.not_drawn {
+        // A family whose text is left out warns of that only, though its marks take no face
+        // too: the warning names the styles of both.
+        let marks = notes.faceless.get(&(asked.clone(), tried.clone()));
         warnings.push(Warning::TextNotDrawn {
             asked: asked.as_deref().map(Name::new),
             tried: tried.iter().map(|family| Name::new(family)).collect(),
+            faces: in_order(styles.iter().chain(marks.into_iter().flatten())),
         });
     }
-    // A family whose text is left out warns of that only, though its marks take no face too.
-    for (asked, tried) in notes.faceless.difference(&notes.not_drawn) {
+    for key @ (asked, tried) in faceless_only(notes) {
         warnings.push(Warning::FontNotFound {
             asked: asked.as_deref().map(Name::new),
             tried: tried.iter().map(|family| Name::new(family)).collect(),
+            faces: in_order(notes.faceless.get(key).into_iter().flatten()),
+        });
+    }
+    for ((asked, tried), styles) in &notes.unstyled {
+        warnings.push(Warning::FaceNotFound {
+            asked: asked.as_deref().map(Name::new),
+            tried: tried.iter().map(|family| Name::new(family)).collect(),
+            faces: in_order(styles.iter()),
         });
     }
     push_font_failures(notes, fonts, warnings);
+}
+
+/// The fonts of which the layout found no face, other than those whose text it left out.
+fn faceless_only(notes: &FontNotes) -> impl Iterator<Item = &(Option<String>, Vec<String>)> {
+    (notes.faceless.keys()).filter(|key| !notes.not_drawn.contains_key(*key))
+}
+
+/// The styles `styles`, each once, in the order of [`FaceStyle::ALL`].
+fn in_order<'a>(styles: impl Iterator<Item = &'a FaceStyle>) -> Vec<FaceStyle> {
+    let styles: std::collections::BTreeSet<FaceStyle> = styles.copied().collect();
+    styles.into_iter().collect()
 }
 
 #[cfg(test)]

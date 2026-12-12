@@ -608,6 +608,16 @@ impl JsFontNeed {
     pub fn tried(&self) -> Vec<String> {
         self.0.tried.clone()
     }
+
+    /// The styles of the faces that the text asks for: "regular", "bold", "italic" or
+    /// "bold-italic", each once, in that order.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn faces(&self) -> Vec<String> {
+        (self.0.faces.iter())
+            .map(|style| style.name().to_owned())
+            .collect()
+    }
 }
 
 /// A run of upright text on a page, in points from the page's top left corner: the box of its

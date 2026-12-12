@@ -52,7 +52,13 @@ export interface FontNeed {
   family: string | null;
   /** Families tried by the target, in priority order. */
   tried: string[];
+  /** The styles of the faces that the text asks for, each once, in the order regular, bold,
+   * italic, bold italic. */
+  faces: FaceStyle[];
 }
+
+/** One of the four styles of a family's faces by which a run asks for a face. */
+export type FaceStyle = "regular" | "bold" | "italic" | "bold-italic";
 
 /** A heading entry in the document outline. */
 export interface OutlineEntry {

@@ -77,6 +77,9 @@ pub struct Session {
     staged: Option<f_office::PreparedDocument>,
     staged_input: Option<(OpenInput, Option<String>)>,
     open: Option<Open>,
+    /// The font files that the session has added, each by its length and a hash of its bytes,
+    /// so that a file that it gets again adds no face and costs no layout.
+    files: std::collections::HashSet<(usize, u64)>,
 }
 
 #[derive(Clone)]
@@ -155,7 +158,7 @@ impl Session {
     pub fn set_markup_mode(&mut self, mode: &str) -> Result<(), Error> {
         let parsed = crate::review::parse_markup_mode(mode)?;
         self.markup_mode = parsed;
-        self.relayout_open()
+        self.relayout_open().map(drop)
     }
 
     /// Returns the tracked revisions of the open document as JSON.
@@ -184,22 +187,58 @@ impl Session {
         Ok(opts)
     }
 
-    /// Adds the faces of a font file and returns how many it holds. When a document is already
-    /// open, re-lays it out with the updated font set so its pages and [`Session::fidelity`]
-    /// reflect the newly added faces immediately.
+    /// Adds the faces of a font file and returns how many it added: none when the session
+    /// already has the same file. A document that is open keeps its layout until
+    /// [`Session::relayout`], so that the faces of several files cost one layout.
     ///
     /// # Errors
     ///
-    /// Returns an error when the data is no font or re-layout fails.
+    /// Returns an error when the data is no font.
     pub fn add_font(&mut self, data: &[u8]) -> Result<u32, Error> {
+        let file = file_key(data);
+        if self.files.contains(&file) {
+            return Ok(0);
+        }
         let added = self.renderer.add_font(data)?;
-        self.relayout_open()?;
+        self.files.insert(file);
         Ok(added)
     }
 
-    fn relayout_open(&mut self) -> Result<(), Error> {
+    /// The fonts that the layout of the open document looked for and lacked, as JSON in the
+    /// form of [`Session::fonts_needed`], with the styles of the faces that it lacked: the
+    /// needs that the session's fonts do not meet, of the pages laid out so far. A caller that
+    /// adds files of these needs and calls [`Session::relayout`] lays the document out with
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NotOpen`] when no document is open.
+    pub fn font_needs(&self) -> Result<String, Error> {
+        let open = self.open.as_ref().ok_or(Error::NotOpen)?;
+        let needs: Vec<Value> = open.document.font_needs().iter().map(font_need).collect();
+        Ok(Value::Array(needs).to_string())
+    }
+
+    /// Lays the open document out again, whole, with the session's fonts, such as the faces
+    /// added after it opened, and keeps the place that the viewer shows. Returns the facts of
+    /// the layout as JSON, as [`Session::finish_layout`] does, with every page of the old and
+    /// the new layout invalidated.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NotOpen`] when no document is open, and an error when the
+    /// layout fails.
+    pub fn relayout(&mut self) -> Result<String, Error> {
+        let invalidated = self.relayout_open()?;
+        let open = self.open.as_ref().ok_or(Error::NotOpen)?;
+        Ok(Self::complete_step_json(open, &invalidated))
+    }
+
+    /// Lays the open document out again with the session's fonts and markup mode, and returns
+    /// the pages that the viewer must draw again: every page of the old and the new layout.
+    fn relayout_open(&mut self) -> Result<Vec<usize>, Error> {
         let Some((input, target)) = self.open.as_ref().and_then(|open| open.input.clone()) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let opts = self.session_options(target.as_deref())?;
         let document = match input {
@@ -207,7 +246,7 @@ impl Session {
             OpenInput::Source(source) => self.renderer.open_docx_source(source, &opts)?,
         };
         let Some(open) = self.open.as_mut() else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let old_count = open.document.page_count() as usize;
         let new_count = document.page_count() as usize;
@@ -221,7 +260,7 @@ impl Session {
         }
         open.document = document;
         open.continuation = None;
-        Ok(())
+        Ok(invalidated)
     }
 
     /// Takes the word dictionaries from `blob` ([`Words::with_dictionaries`]), for the open
@@ -338,7 +377,7 @@ impl Session {
     pub fn step_layout(&mut self, max_blocks: usize) -> Result<String, Error> {
         let open = self.open.as_mut().ok_or(Error::NotOpen)?;
         let Some(mut continuation) = open.continuation.take() else {
-            return Ok(Self::complete_step_json(open));
+            return Ok(Self::complete_step_json(open, &[]));
         };
         let progress =
             self.renderer
@@ -357,7 +396,7 @@ impl Session {
     pub fn finish_layout(&mut self) -> Result<String, Error> {
         let open = self.open.as_mut().ok_or(Error::NotOpen)?;
         let Some(continuation) = open.continuation.take() else {
-            return Ok(Self::complete_step_json(open));
+            return Ok(Self::complete_step_json(open, &[]));
         };
         let progress = self
             .renderer
@@ -365,13 +404,13 @@ impl Session {
         Ok(Self::sync_after_step(open, &progress))
     }
 
-    fn complete_step_json(open: &Open) -> String {
+    fn complete_step_json(open: &Open, invalidated: &[usize]) -> String {
         let page_count = open.document.page_count();
         let outline: Vec<Value> = open.viewer.outline().iter().map(outline_entry).collect();
         json!({
             "pageCount": page_count,
             "outline": outline,
-            "invalidatedPages": [],
+            "invalidatedPages": invalidated,
             "complete": true,
             "blocksDone": open.last_blocks_total,
             "blocksTotal": open.last_blocks_total,
@@ -1084,8 +1123,21 @@ fn rect(rect: &Rect) -> Value {
     json!({ "left": rect.left, "top": rect.top, "width": rect.width, "height": rect.height })
 }
 
+/// The key by which a session knows a font file that it added: its length and a hash of its
+/// bytes.
+fn file_key(data: &[u8]) -> (usize, u64) {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    (
+        data.len(),
+        BuildHasherDefault::<DefaultHasher>::default().hash_one(data),
+    )
+}
+
+/// A font need as JSON: the family, the families tried and the names of the styles of its faces
+/// ([`f_office::FaceStyle::name`]).
 fn font_need(need: &FontNeed) -> Value {
-    json!({ "family": need.family, "tried": need.tried })
+    let faces: Vec<&str> = need.faces.iter().map(|style| style.name()).collect();
+    json!({ "family": need.family, "tried": need.tried, "faces": faces })
 }
 
 fn outline_entry(entry: &OutlineEntry) -> Value {

@@ -4,7 +4,7 @@
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
-use f_office_fonts::FontDb;
+use f_office_fonts::{FaceStyle, FontDb};
 use f_office_opc::Package;
 use f_office_paint::{DisplayList, Page};
 use f_office_units::count_factor;
@@ -21,7 +21,7 @@ use crate::props::{ListLevel, ListRef, RunProps};
 use crate::quirks::Quirks;
 use crate::revisions::RevisionKind;
 use crate::styles::{Styles, TableStyle};
-use crate::text::{Shaper, ShaperSettings};
+use crate::text::{ScannedNeed, Shaper, ShaperSettings};
 use crate::text_addresses::StoryParagraphs;
 use crate::text_blocks::{IncrementalTextBlocks, TextBlock};
 use crate::text_map::{TextMap, TextMapDelta};
@@ -89,9 +89,10 @@ impl PreparedDocx {
     /// and a host lays out a call with all markup, with the fonts that it fetched once.
     ///
     /// Fonts asked for by visible text are ordered ahead of fonts asked for only by paragraph
-    /// marks or empty runs, matching full-layout font warnings.
+    /// marks or empty runs, matching full-layout font warnings. Each font comes once, with the
+    /// styles of the faces that its runs and marks ask for, in the order of [`FaceStyle::ALL`].
     #[must_use]
-    pub fn font_needs(&self) -> Vec<(Option<String>, Vec<String>)> {
+    pub fn font_needs(&self) -> Vec<(Option<String>, Vec<String>, Vec<FaceStyle>)> {
         let empty = FontDb::default();
         let db = self.parsed.embedded_fonts.as_ref().unwrap_or(&empty);
         let font_choice = FontChoice::of(db, &self.profile);
@@ -170,11 +171,7 @@ impl PreparedDocx {
     /// itself into the balloons that the document holds in any markup mode: the reader keeps the
     /// record of the comments and of the tracked changes in every mode, and a deleted cell shows
     /// only in the body that all markup reads.
-    fn collect_balloon_needs(
-        &self,
-        shaper: &Shaper<'_>,
-        needs: &mut Vec<(Option<String>, Vec<String>)>,
-    ) {
+    fn collect_balloon_needs(&self, shaper: &Shaper<'_>, needs: &mut Vec<ScannedNeed>) {
         let kinds = BalloonKinds {
             labels: !self.parsed.raw_comments.is_empty()
                 || holds_deleted_cells(&self.parsed.body.blocks),
@@ -209,18 +206,26 @@ fn holds_deleted_cells(blocks: &[Block]) -> bool {
 
 #[derive(Default)]
 struct CollectedNeeds {
-    text: Vec<(Option<String>, Vec<String>)>,
-    marks: Vec<(Option<String>, Vec<String>)>,
+    text: Vec<ScannedNeed>,
+    marks: Vec<ScannedNeed>,
 }
 
 impl CollectedNeeds {
-    fn into_ordered(mut self) -> Vec<(Option<String>, Vec<String>)> {
-        for need in self.marks {
-            if !self.text.contains(&need) {
-                self.text.push(need);
+    /// The needs of the text and then those of the marks alone, each font once with the
+    /// styles of all its needs, in the order of [`FaceStyle::ALL`].
+    fn into_ordered(self) -> Vec<(Option<String>, Vec<String>, Vec<FaceStyle>)> {
+        let mut ordered: Vec<(Option<String>, Vec<String>, Vec<FaceStyle>)> = Vec::new();
+        for (asked, tried, style) in self.text.into_iter().chain(self.marks) {
+            match (ordered.iter_mut()).find(|(a, t, _)| *a == asked && *t == tried) {
+                Some((_, _, styles)) if !styles.contains(&style) => {
+                    styles.push(style);
+                    styles.sort_unstable();
+                }
+                Some(_) => {}
+                None => ordered.push((asked, tried, vec![style])),
             }
         }
-        self.text
+        ordered
     }
 }
 
