@@ -1,9 +1,10 @@
 //! The letters of a line of text that fills its box, a VML text path such as a watermark's.
 
 use f_office_drawingml::shape::turned_clockwise;
+use f_office_paint::stroke::quad_as_cubic;
 use f_office_paint::{FillRule, Item, PathCommand, PathItem, Point, Rgb};
 use f_office_units::scale::QUARTER_TURN;
-use f_office_units::{Edges, Length, div_round};
+use f_office_units::{Edges, Length};
 
 use crate::OutlineCommand;
 use crate::params::VML_TEXT_PATH_PIXELS_PER_INCH;
@@ -137,7 +138,7 @@ pub(super) fn aligned_extents(
 
 /// The box of the letters `items` that an alignment counts: the box of the points of their
 /// outlines, the control points off the curves too, with each quadratic curve first raised to
-/// the cubic curve that draws it ([`toward_control`]); each of its edges then goes outward to a
+/// the cubic curve that draws it ([`quad_as_cubic`]); each of its edges then goes outward to a
 /// whole pixel of [`VML_TEXT_PATH_PIXELS_PER_INCH`], counted from the top left corner of the
 /// shape's box `frame` before its turn. `None` when the letters have no point.
 fn letters_box(items: &[Item], frame: Edges<Length>) -> Option<Ink> {
@@ -154,9 +155,9 @@ fn letters_box(items: &[Item], frame: Edges<Length>) -> Option<Ink> {
         let mut at = None;
         for command in &path.commands {
             if let (PathCommand::QuadTo(control, end), Some(start)) = (*command, at) {
-                ink.take(toward_control(start, control));
-                ink.take(toward_control(end, control));
-                ink.take(end);
+                for point in quad_as_cubic(start, control, end) {
+                    ink.take(point);
+                }
                 at = Some(end);
                 continue;
             }
@@ -183,19 +184,6 @@ fn letters_box(items: &[Item], frame: Edges<Length>) -> Option<Ink> {
         right: up(ink.right, left),
         bottom: up(ink.bottom, top),
     })
-}
-
-/// The point two thirds of the way from `end` to `control`, to the nearest half-EMU: the
-/// control point next to `end` of the cubic curve that draws the same curve as the quadratic
-/// one with the control point `control`.
-fn toward_control(end: Point, control: Point) -> Point {
-    let step = |from: Length, to: Length| {
-        from + Length::from_units(div_round(2 * (to.units() - from.units()), 3))
-    };
-    Point {
-        x: step(end.x, control.x),
-        y: step(end.y, control.y),
-    }
 }
 
 /// Whether the nearest whole quarter turn of `rotation`, in 60,000ths of a degree, a half to the
