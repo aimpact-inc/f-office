@@ -3438,19 +3438,20 @@ pub(in crate::layout) fn lone_page_break_drops_borders(quirks: &Quirks) -> bool 
     quirks.lone_page_break_borders == LonePageBreakBorders::Dropped
 }
 
-/// The new bottom of the fill `above` of a shaded paragraph that the fill `next` of the shaded
-/// paragraph right after it meets, on the same page and in the same column: where the target
-/// fills the space after a paragraph up to a next fill (`SpaceAfterFill::ToNextFill`), the top
-/// of the next fill, when it lies below the bottom of the upper one; else none, and the space
-/// between them stays unfilled. The next fill stays as it is.
+/// Where the fill `above` of a shaded paragraph and the fill of the shaded paragraph of the
+/// same border group right after it, on the same page and in the same column, meet, when the
+/// space after of the paragraph above ends at `space_end`: where the target fills the space
+/// between them (`SpaceAfterFill::ToNextFill`), at `space_end`, the fill above reaching down to
+/// there and the next fill up to there over its own space before, when `space_end` lies no
+/// higher than the bottom of the fill above; else none, and each fill stays at its own lines.
 pub(in crate::layout) fn next_fill_reach(
     quirks: &Quirks,
     above: &f_office_paint::Rect,
-    next: &f_office_paint::Rect,
+    space_end: Length,
 ) -> Option<Length> {
     // quirk: SpaceAfterFill::ToNextFill (src/quirks.rs)
-    (quirks.space_after_fill == SpaceAfterFill::ToNextFill && next.y > above.y + above.height)
-        .then_some(next.y)
+    (quirks.space_after_fill == SpaceAfterFill::ToNextFill && space_end >= above.y + above.height)
+        .then_some(space_end)
 }
 
 /// Whether a paragraph of the body whose first line holds a page break alone, and that goes on

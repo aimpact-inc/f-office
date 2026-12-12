@@ -255,15 +255,24 @@ fn puts_the_top_line_with_its_start_and_room_rounded_apart_where_the_target_does
     }
 }
 
-#[test]
-fn fills_the_space_after_up_to_a_next_fill_where_the_target_does() {
-    use crate::quirks::SpaceAfterFill;
-    // The fills, as their tops, bottoms and colors from the top down, of three paragraphs with
-    // 5 pt of space before and 10 pt after, each shaded in its color of `fills`, or plain where
-    // that color is empty.
-    let lay = |fills: [&str; 3], rule: SpaceAfterFill| {
-        let target = crate::layout::testing::target_at(300, |p| p.with_variant(rule));
-        let body = fills.iter().fold(String::new(), |mut out, fill| {
+/// 5 pt before and 10 pt after.
+const SPACED: &str = r#"<w:spacing w:before="100" w:after="200"/>"#;
+
+/// The fills, as their tops, bottoms and colors from the top down, of `paragraphs`, each shaded
+/// in its color, or plain where that color is empty, with the spacing and indent that follow
+/// it, on a target with the rule `rule` of the space after a fill.
+fn space_after_fills(
+    paragraphs: &[(&str, &str)],
+    rule: crate::quirks::SpaceAfterFill,
+) -> Vec<(
+    f_office_units::Length,
+    f_office_units::Length,
+    f_office_paint::Rgb,
+)> {
+    let target = crate::layout::testing::target_at(300, |p| p.with_variant(rule));
+    let body = paragraphs
+        .iter()
+        .fold(String::new(), |mut out, (fill, spacing)| {
             let shading = if fill.is_empty() {
                 String::new()
             } else {
@@ -271,30 +280,36 @@ fn fills_the_space_after_up_to_a_next_fill_where_the_target_does() {
             };
             let _ = write!(
                 out,
-                r#"<w:p><w:pPr><w:spacing w:before="100" w:after="200"/>{shading}</w:pPr><w:r><w:t>a</w:t></w:r></w:p>"#
+                "<w:p><w:pPr>{shading}{spacing}</w:pPr><w:r><w:t>a</w:t></w:r></w:p>"
             );
             out
         });
-        let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
-        let fills: Vec<_> = (list.pages()[0].items().iter())
-            .filter_map(|item| match item {
-                Item::Rect(r) => Some((r.y, r.y + r.height, r.color)),
-                _ => None,
-            })
-            .collect();
-        fills
-    };
+    let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
+    (list.pages()[0].items().iter())
+        .filter_map(|item| match item {
+            Item::Rect(r) => Some((r.y, r.y + r.height, r.color)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn fills_the_space_after_up_to_a_next_fill_where_the_target_does() {
+    use crate::quirks::SpaceAfterFill;
     let (first, second, plain) = ("F8CBAD", "A9D08E", "");
     // Without the rule, the space between two fills stays unfilled.
-    let apart = lay([first, second, plain], SpaceAfterFill::Unfilled);
+    let pair = [(first, SPACED), (second, SPACED), (plain, SPACED)];
+    let apart = space_after_fills(&pair, SpaceAfterFill::Unfilled);
     assert_eq!(apart.len(), 2);
     assert!(apart[0].1 < apart[1].0, "{apart:?}");
-    // With it, the upper fill reaches down to the next fill's top, which stays.
-    let reached = lay([first, second, plain], SpaceAfterFill::ToNextFill);
+    // With it, the upper fill reaches down to the next fill's top, which stays, since the
+    // next paragraph's space before is smaller than the space after.
+    let reached = space_after_fills(&pair, SpaceAfterFill::ToNextFill);
     assert_eq!(reached, [(apart[0].0, apart[1].0, apart[0].2), apart[1]]);
     // So it does before a next fill of its own color, each fill in a rectangle of its own.
-    let three = lay([first, first, first], SpaceAfterFill::Unfilled);
-    let reached = lay([first, first, first], SpaceAfterFill::ToNextFill);
+    let same = [(first, SPACED), (first, SPACED), (first, SPACED)];
+    let three = space_after_fills(&same, SpaceAfterFill::Unfilled);
+    let reached = space_after_fills(&same, SpaceAfterFill::ToNextFill);
     assert_eq!(
         reached,
         [
@@ -303,12 +318,41 @@ fn fills_the_space_after_up_to_a_next_fill_where_the_target_does() {
             three[2]
         ]
     );
-    // A paragraph without a fill between them keeps both fills at their last lines.
-    let between = [first, plain, second];
+}
+
+#[test]
+fn meets_a_next_fill_where_the_space_after_ends_and_only_in_one_border_group() {
+    use crate::quirks::SpaceAfterFill;
+    use f_office_units::Length;
+    let (first, second, plain) = ("F8CBAD", "A9D08E", "");
+    // 12 pt after, then 18 pt before: the fills meet where the space after ends. The upper one
+    // reaches down 12 pt, and the next one up over the 6 pt of its space before beyond that.
+    let larger = [
+        (first, r#"<w:spacing w:before="0" w:after="240"/>"#),
+        (second, r#"<w:spacing w:before="360" w:after="0"/>"#),
+    ];
+    let apart = space_after_fills(&larger, SpaceAfterFill::Unfilled);
+    let meet = apart[1].0 - Length::from_points(6).unwrap();
+    assert_eq!(meet - apart[0].1, Length::from_points(12).unwrap());
     assert_eq!(
-        lay(between, SpaceAfterFill::ToNextFill),
-        lay(between, SpaceAfterFill::Unfilled)
+        space_after_fills(&larger, SpaceAfterFill::ToNextFill),
+        [
+            (apart[0].0, meet, apart[0].2),
+            (meet, apart[1].1, apart[1].2)
+        ]
     );
+    // A paragraph without a fill between them keeps both fills at their last lines, and so
+    // does a next paragraph of another indent, of the same fill too.
+    let indented = r#"<w:spacing w:before="100" w:after="200"/><w:ind w:left="720"/>"#;
+    for unmet in [
+        [(first, SPACED), (plain, SPACED), (second, SPACED)],
+        [(first, SPACED), (first, indented), (plain, SPACED)],
+    ] {
+        assert_eq!(
+            space_after_fills(&unmet, SpaceAfterFill::ToNextFill),
+            space_after_fills(&unmet, SpaceAfterFill::Unfilled)
+        );
+    }
 }
 
 #[test]

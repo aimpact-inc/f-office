@@ -7577,20 +7577,24 @@ pub enum FillAtLines {
 }
 quirk!(FillAtLines: Under, Inside);
 
-/// Whether the fill of a shaded paragraph covers the space between its last line and the next
-/// paragraph.
+/// Whether the fills of two shaded paragraphs, one right after the other, cover the space
+/// between them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SpaceAfterFill {
-    /// Never: the fill ends at the paragraph's last line, whatever follows it.
+    /// Never: each fill ends at its paragraph's last line and starts below its space before,
+    /// whatever lies next to it.
     ///
     /// - class: undocumented
     /// - status: derived
     #[default]
     Unfilled,
-    /// Up to a next fill: when the next block is a shaded paragraph on the same page and in
-    /// the same column, the fill reaches down to the top of that paragraph's fill, in its own
-    /// color, whatever that paragraph's color, and that fill stays as it is. Before a paragraph
-    /// without a fill, a table or the end, it ends at the last line.
+    /// Up to the next fill: when the next block is a shaded paragraph on the same page and in
+    /// the same column, with equal borders or none on both and equal outer side indents, the
+    /// two fills meet where the upper paragraph's space after ends. The upper fill reaches
+    /// down over that space after, and the lower fill reaches up over the part of its space
+    /// before that is larger than it, each in its own color. Before a paragraph of other
+    /// borders or indents, a paragraph without a fill, a table or the end, a fill ends at its
+    /// last line.
     ///
     /// - class: undocumented
     /// - status: measured

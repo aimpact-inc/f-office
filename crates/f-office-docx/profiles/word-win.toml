@@ -1744,8 +1744,8 @@ value = "Stacked"
 [quirks.FillAtLines]
 value = "Inside"
 
-# A shaded paragraph's fill reaches down over the space after it to the top of the fill of a
-# shaded paragraph right after it.
+# The fills of two shaded paragraphs, one right after the other, with equal borders or none and
+# equal outer side indents, meet where the upper paragraph's space after ends.
 [quirks.SpaceAfterFill]
 value = "ToNextFill"
 
