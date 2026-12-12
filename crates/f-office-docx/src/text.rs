@@ -4419,9 +4419,12 @@ impl<'a> Shaper<'a> {
         sub_formula
     }
 
-    /// Grows an n-ary operator `glyph` (`m:nary` with `m:grow` on) to cover the ink `(low, high)`
-    /// of its element, returning the grown glyph's ink bounds, limit shifts, and italic correction
-    /// when a taller vertical variant is chosen.
+    /// Grows an n-ary operator `glyph` (`m:nary` with `m:grow` on) to the vertical variant that
+    /// the target picks for the ink `(low, high)` of its element: the one that covers the ink
+    /// (`NaryGrowth::Cover`), or the first whose height reaches the least height of the
+    /// element's need, twice the larger of its ink above and below the math axis at the
+    /// operator's size. Returns the grown glyph's ink bounds, limit shifts, and italic
+    /// correction when a taller vertical variant is chosen.
     pub fn grow_nary_operator(
         &mut self,
         glyph: &mut Glyph,
@@ -4441,7 +4444,13 @@ impl<'a> Shaper<'a> {
         let first = display
             .then(|| self.fonts.display_variant(base_face.font, base))
             .flatten();
-        let variant = self.covering_vertical_variant(&base_face, base, first, (low, high))?;
+        let (axis, axis_em) = crate::params::MATH_AXIS_HEIGHT;
+        let axis = base_y + (base_face.size * axis).div_round(axis_em);
+        let need = (high - axis).max(axis - low) * 2;
+        let variant = match self.settings.nary_least_height(base_face.size, need) {
+            None => self.covering_vertical_variant(&base_face, base, first, (low, high))?,
+            Some(least) => self.reaching_vertical_variant(&base_face, base, first, least)?,
+        };
         if variant == base || variant == glyph.id {
             return None;
         }
@@ -4510,6 +4519,26 @@ impl<'a> Shaper<'a> {
             previous = Some(variant);
             least = least.max(v_high.saturating_sub(v_low)).saturating_add(2);
         }
+    }
+
+    /// The first vertical variant of `base` whose height reaches `least` at `face`'s size, or
+    /// else the tallest one, and `first` instead when it is given and its ink is taller.
+    fn reaching_vertical_variant(
+        &self,
+        face: &Face,
+        base: u32,
+        first: Option<u32>,
+        least: Length,
+    ) -> Option<u32> {
+        let em = i64::from(face.metrics.units_per_em.max(1));
+        let least = f_office_units::div_round(least.units() * em, face.size.units().max(1));
+        let least = i32::try_from(least.max(0)).unwrap_or(i32::MAX);
+        let (variant, _) = self.fonts.vertical_variant(face.font, base, least)?;
+        let height = |id| self.font_ink(face.font, id).map(|(low, high)| high - low);
+        Some(match first {
+            Some(first) if height(first) > height(variant) => first,
+            _ => variant,
+        })
     }
 
     /// The horizontal and vertical gaps of a skewed fraction at the size of `face`, from the

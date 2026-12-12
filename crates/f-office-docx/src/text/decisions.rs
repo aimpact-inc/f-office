@@ -228,6 +228,26 @@ impl ShaperSettings {
         }
     }
 
+    /// The least height that the vertical variant of a growing n-ary operator at `size` must
+    /// reach for an element whose need about the math axis is `need`, or none where the variant
+    /// covers the element's ink instead (`NaryGrowth::Cover`).
+    #[must_use]
+    pub(super) fn nary_least_height(self, size: Length, need: Length) -> Option<Length> {
+        match self.quirks.nary_growth {
+            crate::quirks::NaryGrowth::Cover => None,
+            // quirk: NaryGrowth::AxisShare (src/quirks.rs)
+            crate::quirks::NaryGrowth::AxisShare => {
+                let (share, of) = crate::params::MATH_NARY_GROWTH_SHARE;
+                Some((need * share).div_round(of))
+            }
+            // quirk: NaryGrowth::AxisShortfall (src/quirks.rs)
+            crate::quirks::NaryGrowth::AxisShortfall => {
+                let (shortfall, em) = crate::params::MATH_NARY_GROWTH_SHORTFALL;
+                Some(need - (size * shortfall).div_round(em))
+            }
+        }
+    }
+
     /// The room in its line of the shadow, glow, and reflection of a run's text with line
     /// `(ascent, descent, size)` (the full size of a superscript or a subscript): on a target
     /// whose shadows of text take a share of their lengths by the size (`TextShadows::Scaled`),

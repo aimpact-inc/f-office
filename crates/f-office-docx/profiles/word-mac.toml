@@ -385,6 +385,11 @@ value = "Kept"
 [quirks.GrownDelimiters]
 value = "BaseGlyph"
 
+# An n-ary operator with m:grow on draws the first MATH variant whose ink on its baseline covers
+# its element's ink within the limit gaps of the font.
+[quirks.NaryGrowth]
+value = "Cover"
+
 # A superscript or subscript of an inline equation takes the room of its font's lines only.
 [quirks.ScriptRoom]
 value = "FontLines"

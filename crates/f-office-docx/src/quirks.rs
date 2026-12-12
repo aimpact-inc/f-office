@@ -3020,6 +3020,34 @@ pub enum GrownDelimiters {
 }
 quirk!(GrownDelimiters: BaseGlyph, Variant);
 
+/// The vertical variant of its glyph that an n-ary operator of an equation (`m:nary`) with
+/// `m:grow` on draws for its element (`m:e`), from the variant that a display draws without
+/// growth on in a display. The element's need is twice the larger of its ink above and below
+/// the math axis at the operator's size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NaryGrowth {
+    /// The first variant whose ink on the operator's baseline covers the element's ink, within
+    /// the font's `LowerLimitGapMin` below it and `UpperLimitGapMin` above it. This is
+    /// F-Office's own layout.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Cover,
+    /// The first variant whose height reaches `params::MATH_NARY_GROWTH_SHARE` of the element's
+    /// need.
+    ///
+    /// - class: undocumented
+    /// - status: unknown
+    AxisShare,
+    /// The first variant whose height reaches the element's need less
+    /// `params::MATH_NARY_GROWTH_SHORTFALL`.
+    ///
+    /// - class: undocumented
+    /// - status: unknown
+    AxisShortfall,
+}
+quirk!(NaryGrowth: Cover, AxisShare, AxisShortfall);
+
 /// The room that the line of an inline equation or a display gives a run in a superscript or a
 /// subscript (`m:sup`, `m:sub`) outside a stacked fraction, in a font with a `MATH` table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9066,6 +9094,8 @@ pub struct Quirks {
     pub(crate) script_move_rest: ScriptMoveRest,
     /// See [`GrownDelimiters`].
     pub(crate) grown_delimiters: GrownDelimiters,
+    /// See [`NaryGrowth`].
+    pub(crate) nary_growth: NaryGrowth,
     /// See [`ScriptRoom`].
     pub(crate) script_room: ScriptRoom,
     /// See [`VmlObjectSize`].
@@ -9757,6 +9787,7 @@ pub const NAMES: &[&str] = &[
     InkRoomShift::NAME,
     ScriptMoveRest::NAME,
     GrownDelimiters::NAME,
+    NaryGrowth::NAME,
     ScriptRoom::NAME,
     VmlObjectSize::NAME,
     GridSingleLine::NAME,
@@ -10180,6 +10211,7 @@ impl Quirks {
             ink_room_shift: one(variant)?,
             script_move_rest: one(variant)?,
             grown_delimiters: one(variant)?,
+            nary_growth: one(variant)?,
             script_room: one(variant)?,
             vml_object_size: one(variant)?,
             grid_single_line: one(variant)?,
@@ -10571,6 +10603,7 @@ impl Quirks {
             chosen(self.ink_room_shift),
             chosen(self.script_move_rest),
             chosen(self.grown_delimiters),
+            chosen(self.nary_growth),
             chosen(self.script_room),
             chosen(self.vml_object_size),
             chosen(self.grid_single_line),
