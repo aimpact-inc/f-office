@@ -728,6 +728,11 @@ value = "Followed"
 [quirks.EquationTextStarts]
 value = "Stepped"
 
+# The first glyph of text after an equation's math text steps from the equation's last glyph, as
+# a glyph of other text.
+[quirks.EquationTextEnds]
+value = "Stepped"
+
 # The PDF writer counts the glyphs of a text object of right-to-left text from the line's left
 # end, as those of left-to-right text.
 [quirks.RightToLeftObjectCount]
