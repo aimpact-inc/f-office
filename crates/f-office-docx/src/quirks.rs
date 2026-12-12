@@ -7567,9 +7567,10 @@ pub enum FillAtLines {
     /// - status: derived
     #[default]
     Under,
-    /// Inside the lines: the fill starts at the bottom edge of the top line as drawn and ends
-    /// at the top edge of the bottom line as drawn, and fills the borders' spaces. A side
-    /// without its own line keeps the place of `Under`.
+    /// Inside the lines: the fill starts at the bottom edge of the top line as drawn, or of the
+    /// line between the paragraph and the one before it, and ends at the top edge of the
+    /// bottom line as drawn, and fills the borders' spaces. A side without its own line keeps
+    /// the place of `Under`.
     ///
     /// - class: undocumented
     /// - status: measured
@@ -7592,7 +7593,9 @@ pub enum SpaceAfterFill {
     /// the same column, with equal borders or none on both and equal outer side indents, the
     /// two fills meet where the upper paragraph's space after ends. The upper fill reaches
     /// down over that space after, and the lower fill reaches up over the part of its space
-    /// before that is larger than it, each in its own color. Before a paragraph of other
+    /// before that is larger than it, each in its own color. Where the lower paragraph draws a
+    /// line between them and its fill starts below that line (`FillAtLines::Inside`), the
+    /// upper fill reaches down to the line's top edge instead. Before a paragraph of other
     /// borders or indents, a paragraph without a fill, a table or the end, a fill ends at its
     /// last line.
     ///

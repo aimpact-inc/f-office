@@ -356,6 +356,56 @@ fn meets_a_next_fill_where_the_space_after_ends_and_only_in_one_border_group() {
 }
 
 #[test]
+fn meets_a_next_fill_at_the_line_between_them_where_the_target_does() {
+    use crate::quirks::{FillAtLines, SpaceAfterFill};
+    let side = r#"w:val="single" w:sz="4" w:space="4" w:color="000000""#;
+    let borders = format!(
+        "<w:pBdr><w:top {side}/><w:left {side}/><w:bottom {side}/><w:right {side}/><w:between {side}/></w:pBdr>"
+    );
+    let body = ["F8CBAD", "A9D08E"]
+        .iter()
+        .fold(String::new(), |mut out, fill| {
+            let _ = write!(
+                out,
+                r#"<w:p><w:pPr>{borders}<w:shd w:val="clear" w:color="auto" w:fill="{fill}"/><w:spacing w:before="0" w:after="200"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>"#
+            );
+            out
+        });
+    // The fills, and the lines across the box from the top down: its top line, the line
+    // between the paragraphs and its bottom line.
+    let lay = |rule: SpaceAfterFill| {
+        let target = crate::layout::testing::target_at(300, |p| {
+            p.with_variant(rule)
+                .with_variant(FillAtLines::Inside)
+                .with_variant(BetweenBorders::Drawn)
+        });
+        let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
+        let mut shapes = rects(&list, 0);
+        shapes.sort_unstable_by_key(|r| r.1);
+        // The fills are wide and tall, the lines across wide and thin, the side lines narrow.
+        let (mut fills, mut across) = (Vec::new(), Vec::new());
+        for (_, y, _, height) in shapes.into_iter().filter(|r| r.2 > 100) {
+            if height > 10 {
+                fills.push((y, y + height));
+            } else {
+                across.push((y, y + height));
+            }
+        }
+        (fills, across)
+    };
+    // Without the rule, the lower fill starts below the line between, and the upper one ends
+    // at its last line, above the line's space.
+    let (apart, lines) = lay(SpaceAfterFill::Unfilled);
+    assert_eq!((apart.len(), lines.len()), (2, 3), "{apart:?} {lines:?}");
+    let between = lines[1];
+    assert_eq!(apart[1].0, between.1);
+    assert!(apart[0].1 < between.0, "{apart:?} {between:?}");
+    // With it, the upper fill reaches down to the line's top edge, and the lower one stays.
+    let (met, _) = lay(SpaceAfterFill::ToNextFill);
+    assert_eq!(met, [(apart[0].0, between.0), apart[1]]);
+}
+
+#[test]
 fn stops_the_fill_at_the_inner_edges_of_its_own_lines_where_the_target_does() {
     use crate::quirks::FillAtLines;
     // The fill, the tallest shape, and the lines above and below it from the top down, of a

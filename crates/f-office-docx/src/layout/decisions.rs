@@ -3440,10 +3440,11 @@ pub(in crate::layout) fn lone_page_break_drops_borders(quirks: &Quirks) -> bool 
 
 /// Where the fill `above` of a shaded paragraph and the fill of the shaded paragraph of the
 /// same border group right after it, on the same page and in the same column, meet, when the
-/// space after of the paragraph above ends at `space_end`: where the target fills the space
-/// between them (`SpaceAfterFill::ToNextFill`), at `space_end`, the fill above reaching down to
-/// there and the next fill up to there over its own space before, when `space_end` lies no
-/// higher than the bottom of the fill above; else none, and each fill stays at its own lines.
+/// space after of the paragraph above ends at `space_end`, or the line between them starts
+/// there: where the target fills the space between them (`SpaceAfterFill::ToNextFill`), at
+/// `space_end`, the fill above reaching down to there and the next fill up to there over its
+/// own space before, or from below the line, when `space_end` lies no higher than the bottom
+/// of the fill above; else none, and each fill stays at its own lines.
 pub(in crate::layout) fn next_fill_reach(
     quirks: &Quirks,
     above: &f_office_paint::Rect,

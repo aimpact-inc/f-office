@@ -119,6 +119,18 @@ pub(super) struct FillAbove {
     group: (Option<Borders>, (Length, Length)),
 }
 
+/// What the fill of a shaded paragraph meets above it: the fill `above` of the shaded paragraph
+/// right before it, the paragraph's own space before, the part of its space before that is
+/// larger than the space after of the paragraph before, and the top edge as drawn of the line
+/// between the two paragraphs, when the paragraph draws one and its fill starts below it
+/// ([`super::decisions::next_fill_reach`]).
+#[derive(Clone, Debug)]
+pub(super) struct FillMeet {
+    above: FillAbove,
+    own_before: Length,
+    line_between: Option<Length>,
+}
+
 /// What the own space before of a paragraph does when its first line starts the next page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum NewPageSpace {
@@ -669,6 +681,9 @@ struct BoxFrom {
     fill: FillFrom,
     /// Whether the part frame is open.
     framed: bool,
+    /// The top edge as drawn of the line between the paragraph and the one before it, when the
+    /// shading starts below that line.
+    line_between: Option<Length>,
 }
 
 /// Whether a paragraph starts a page with `w:pageBreakBefore`, so that a chain of kept blocks
@@ -1613,17 +1628,11 @@ impl Layout<'_> {
     /// previous paragraph state to preserve on a moved-paragraph mark when a display equation
     /// keeps its own space before on natural page overflow, its own space before: the part of
     /// its space before that is larger than the space after of the paragraph before it, and the
-    /// fill of the paragraph before, which the paragraph's fill meets, with that own space
-    /// before.
+    /// fill of the paragraph before, which the paragraph's fill meets.
     fn paragraph_top(
         &mut self,
         props: &ParaProps,
-    ) -> (
-        Length,
-        Option<Previous>,
-        Length,
-        Option<(FillAbove, Length)>,
-    ) {
+    ) -> (Length, Option<Previous>, Length, Option<FillMeet>) {
         let start = self.y;
         let above = self.previous.as_ref().and_then(|p| p.fill.clone());
         // After a continuous section end, the space after of the paragraph before it is
@@ -1659,7 +1668,11 @@ impl Layout<'_> {
         } else {
             section_space
         };
-        let above = above.map(|above| (above, self.own_space_before));
+        let above = above.map(|above| FillMeet {
+            above,
+            own_before: self.own_space_before,
+            line_between: None,
+        });
         (start, overflow_previous, self.own_space_before, above)
     }
 
@@ -2107,11 +2120,15 @@ impl Layout<'_> {
         &mut self,
         (paragraph, resolved, props, bottom): (&Paragraph, &Resolved, &ParaProps, Option<Border>),
         (lines, mark_face, features, dropped_end): (&[Line], Option<FaceIndex>, RunFeatures, bool),
-        (from, above): (BoxFrom, Option<(FillAbove, Length)>),
+        (from, above): (BoxFrom, Option<FillMeet>),
     ) {
         self.flush_paragraph_pictures();
         self.warn_of_paragraph_features(lines, props, features);
         let (sides, fill) = self.last_part_start((from.sides, from.fill), from.framed);
+        let above = above.map(|meet| FillMeet {
+            line_between: from.line_between,
+            ..meet
+        });
         self.finish_paragraph_frame(
             (lines, mark_face),
             (props, bottom),
@@ -2219,8 +2236,15 @@ impl Layout<'_> {
         };
         let mut sides = (self.output.pages.len(), sides_top, None);
         let mut fill = (fills, self.output.pages.len(), self.y);
+        // The shading starts below the line between as below a top line, where the target
+        // stops a fill at its lines.
+        let mut line_between = None;
         if let Some(border) = between {
-            self.between_line(props, border, moved_below_wrap);
+            let (line_top, inner) = self.between_line(props, border, moved_below_wrap);
+            if let Some(edge) = self.fill_edge(inner) {
+                fill.2 = edge;
+                line_between = Some(line_top);
+            }
         }
         self.draw_top_line(top, props, (lines, mark_face), (&mut sides, &mut fill));
         let framed = self.open_part_frame(opening, (sides, fill));
@@ -2228,6 +2252,7 @@ impl Layout<'_> {
             sides,
             fill,
             framed,
+            line_between,
         }
     }
 
@@ -2292,6 +2317,7 @@ impl Layout<'_> {
             sides,
             fill,
             framed,
+            line_between: None,
         };
     }
 
@@ -2353,14 +2379,13 @@ impl Layout<'_> {
 
     /// Closes a paragraph's bottom border, side lines, fill and trailing spacing state. The box
     /// of a frame's last paragraph that reaches down to the frame's bottom stays open for the
-    /// frame to close ([`Self::leave_frame_last_box_open`]). The fill meets the fill `above` of
-    /// the shaded paragraph right before, over the paragraph's own space before that comes with
-    /// it, and the next paragraph learns of it.
+    /// frame to close ([`Self::leave_frame_last_box_open`]). The fill meets the fill of the
+    /// shaded paragraph right before as `above` says, and the next paragraph learns of it.
     fn finish_paragraph_frame(
         &mut self,
         (lines, mark_face): (&[Line], Option<FaceIndex>),
         (props, bottom): (&ParaProps, Option<crate::props::Border>),
-        (sides_from, fill_from, above): (SidesFrom, FillFrom, Option<(FillAbove, Length)>),
+        (sides_from, fill_from, above): (SidesFrom, FillFrom, Option<FillMeet>),
         (dropped_end, paragraph_id): (bool, crate::body::ParagraphId),
     ) {
         self.held_borders = HeldBorders::NONE;
@@ -3388,7 +3413,7 @@ impl Layout<'_> {
         }
         let shift = least.map_or(Length::ZERO, |size| self.on_ascent_shift(&size, border));
         self.y += shift;
-        let inner = self.border_line(props, border, true);
+        let (_, inner) = self.border_line(props, border, true);
         self.y -= shift;
         (None, inner)
     }
@@ -3450,7 +3475,7 @@ impl Layout<'_> {
             let after = self.kept_after(props, true);
             self.bottom_line_from_text_edge(&size, props, border, (size.multiple_extra(), after))
         } else {
-            self.border_line(props, border, false)
+            self.border_line(props, border, false).1
         };
         self.lengthen_last_bar(self.y - above);
         inner
@@ -3771,8 +3796,14 @@ impl Layout<'_> {
     /// adds its space, its width and its space again to the paragraph above its first line. The
     /// line lies its space below the space after of the paragraph before, and the paragraph's own
     /// space before lies below the line's second space. At the top of a column the line lies at
-    /// the column's top, without the space above it.
-    fn between_line(&mut self, props: &ParaProps, border: Border, moved_below_wrap: bool) {
+    /// the column's top, without the space above it. It gives the line's top and bottom edges as
+    /// drawn.
+    fn between_line(
+        &mut self,
+        props: &ParaProps,
+        border: Border,
+        moved_below_wrap: bool,
+    ) -> (Length, Length) {
         let above = self.y - self.own_space_before;
         let space = if moved_below_wrap || above <= self.column_top {
             Length::ZERO
@@ -3781,15 +3812,17 @@ impl Layout<'_> {
         };
         let end = self.y + space + border.total_width() + border.space;
         self.y = above + space;
-        self.border_line(props, border, true);
+        let edges = self.border_line(props, border, true);
         self.y = end;
+        edges
     }
 
     /// Draws a paragraph border line and adds its space and width to the paragraph. Above the
     /// text the line comes first, and below the text the space comes first. It returns the
-    /// line's edge on the text's side as drawn: the bottom of its lowest part above the text,
-    /// and the top of its highest part below it.
-    fn border_line(&mut self, props: &ParaProps, border: Border, above: bool) -> Length {
+    /// line's edges as drawn, the one away from the text and the one on the text's side: above
+    /// the text the top of its highest part and the bottom of its lowest part, and below it the
+    /// bottom of its lowest part and the top of its highest part.
+    fn border_line(&mut self, props: &ParaProps, border: Border, above: bool) -> (Length, Length) {
         let edges = self.border_edges(props);
         if above {
             self.y += border.shadow_width();
@@ -3802,10 +3835,9 @@ impl Layout<'_> {
             self.device
                 .stacked_bottom_top(self.y, border.parts.sizes().len())
         };
-        let edge = if let Some(top) = stacked {
+        let line_edges = if let Some(top) = stacked {
             let parts = self.drawn_parts(border);
-            self.stacked_lines(&parts, edges, top, border);
-            top
+            (self.stacked_lines(&parts, edges, top, border), top)
         } else {
             self.nearest_lines(border, edges, above)
         };
@@ -3814,19 +3846,19 @@ impl Layout<'_> {
         } else {
             self.y += border.total_width();
         }
-        edge
+        line_edges
     }
 
     /// Draws the lines of `border` from the place `self.y`, each at its own offset rounded to the
-    /// nearest dot, between the ends `left` and `right`, and returns the line's edge on the text's
-    /// side as drawn, as [`Self::border_line`] does. The lines of a border whose lines touch
+    /// nearest dot, between the ends `left` and `right`, and returns the line's edges as drawn,
+    /// the one away from the text and the one on the text's side, as [`Self::border_line`] does. The lines of a border whose lines touch
     /// stack from the nearest dot of `self.y` ([`Border::touching_lines`]).
     fn nearest_lines(
         &mut self,
         border: Border,
         (left, right): (Length, Length),
         above: bool,
-    ) -> Length {
+    ) -> (Length, Length) {
         let lines: Vec<(Length, Length)> = if border.touches() {
             let top = self.device.snap(self.y);
             border
@@ -3846,7 +3878,7 @@ impl Layout<'_> {
                 })
                 .collect()
         };
-        let mut inner = None;
+        let mut drawn: Option<(Length, Length)> = None;
         for ((y, height), color) in lines.into_iter().zip(border.line_colors()) {
             let line = Rect {
                 x: left,
@@ -3856,16 +3888,12 @@ impl Layout<'_> {
                 color,
             };
             self.push_across_line(&line, border.dash);
-            let edge = if above { y + height } else { y };
-            inner = Some(inner.map_or(edge, |inner: Length| {
-                if above {
-                    inner.max(edge)
-                } else {
-                    inner.min(edge)
-                }
+            drawn = Some(drawn.map_or((y, y + height), |(top, bottom)| {
+                (top.min(y), bottom.max(y + height))
             }));
         }
-        inner.unwrap_or(self.y)
+        let (top, bottom) = drawn.unwrap_or((self.y, self.y));
+        if above { (top, bottom) } else { (bottom, top) }
     }
 
     /// The left and right ends of a paragraph's text, at its indents: the column's edges moved
@@ -4084,14 +4112,14 @@ impl Layout<'_> {
     /// the top of that page or part. In a table cell, the fill lies above the drawings behind
     /// the text that the paragraph anchors, which its drawings entry holds.
     ///
-    /// A fill that starts on the page and in the column of the fill `above` of the shaded
-    /// paragraph right before, in the same border group, meets it as the target does, over the
-    /// paragraph's own space before that comes with it ([`super::decisions::next_fill_reach`]).
-    /// It gives the fill as it lies, or none for a paragraph without a fill.
+    /// A fill that starts on the page and in the column of the fill of the shaded paragraph
+    /// right before, in the same border group, meets it as the target does, as `above` says
+    /// ([`super::decisions::next_fill_reach`]). It gives the fill as it lies, or none for a
+    /// paragraph without a fill.
     fn fill_paragraph(
         &mut self,
         (entry, page, top): FillFrom,
-        (bottom, above): (Option<Length>, Option<(FillAbove, Length)>),
+        (bottom, above): (Option<Length>, Option<FillMeet>),
         props: &ParaProps,
     ) -> Option<FillAbove> {
         self.drawings_under_fill = None;
@@ -4143,7 +4171,7 @@ impl Layout<'_> {
         let at = (self.output.pages.len(), self.column_index);
         let group = border_group(props);
         self.meet_fill_above(
-            above.filter(|(above, _)| above.group == group),
+            above.filter(|meet| meet.above.group == group),
             (&mut rect, top),
             (at, page == at.0 && part_top.is_none()),
         );
@@ -4165,31 +4193,38 @@ impl Layout<'_> {
         })
     }
 
-    /// Lets the fill `above` of the shaded paragraph right before, of the same border group,
-    /// and the fill `next` of the paragraph after it, whose top before it lies on a dot is
-    /// `top`, meet as the target does ([`super::decisions::next_fill_reach`]), when `next`
-    /// starts on its paragraph's first page (`starts`) and `above` lies on the page and in the
-    /// column of `next`, `at`. They meet where the space after of the paragraph above ends, the
-    /// paragraph's own space before that comes with `above` above `top`: the fill above
-    /// reaches down to there, and `next` reaches up to there.
+    /// Lets the fill of the shaded paragraph right before, of the same border group, and the
+    /// fill `next` of the paragraph after it, whose top before it lies on a dot is `top`, meet
+    /// as the target does ([`super::decisions::next_fill_reach`]), as `above` says, when `next`
+    /// starts on its paragraph's first page (`starts`) and the fill above lies on the page and
+    /// in the column of `next`, `at`. At a line between them, the fill above reaches down to
+    /// the line's top edge, and `next` starts below the line already. Else they meet where the
+    /// space after of the paragraph above ends, the paragraph's own space before above `top`:
+    /// the fill above reaches down to there, and `next` reaches up to there.
     fn meet_fill_above(
         &mut self,
-        above: Option<(FillAbove, Length)>,
+        above: Option<FillMeet>,
         (next, top): (&mut Rect, Length),
         (at, starts): ((usize, usize), bool),
     ) {
-        let Some((above, own_before)) = above.filter(|(above, _)| starts && above.at == at) else {
+        let Some(meet) = above.filter(|meet| starts && meet.above.at == at) else {
             return;
         };
-        let space_end = self.device.snap(top - own_before);
+        let (space_end, next_top) = meet.line_between.map_or_else(
+            || {
+                let end = self.device.snap(top - meet.own_before);
+                (end, end)
+            },
+            |line_top| (line_top, next.y),
+        );
         if let Some(end) =
-            super::decisions::next_fill_reach(&self.context.quirks, &above.rect, space_end)
-            && let Some(reached) = self.items.fill_at_mut(above.place, &above.rect)
+            super::decisions::next_fill_reach(&self.context.quirks, &meet.above.rect, space_end)
+            && let Some(reached) = self.items.fill_at_mut(meet.above.place, &meet.above.rect)
         {
             reached.height = end - reached.y;
-            if end < next.y {
-                next.height += next.y - end;
-                next.y = end;
+            if next_top < next.y {
+                next.height += next.y - next_top;
+                next.y = next_top;
             }
         }
     }
