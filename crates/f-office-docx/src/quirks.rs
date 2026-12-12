@@ -3016,8 +3016,9 @@ pub enum GrownDelimiters {
     BaseGlyph,
     /// The first vertical variant of the glyph in the math font's `MATH` table whose height
     /// reaches twice the larger of the content's ink above and below the math axis, less
-    /// `params::MATH_DELIMITER_SHORTFALL`, with the middle of its ink on the axis; the line
-    /// gives it the room of its ink, with the math font's `MathLeading` above it.
+    /// `params::MATH_DELIMITER_SHORTFALL`, or the parts of the glyph's assembly stacked for that
+    /// height when no variant reaches it, with the middle of its ink on the axis; the line gives
+    /// it the room of its ink, with the math font's `MathLeading` above it.
     ///
     /// - class: undocumented
     /// - status: measured

@@ -534,6 +534,7 @@ mod substitute;
 mod symbol_table;
 #[cfg(test)]
 mod tests;
+mod vertical_assembly;
 
 pub use accent::{AccentBase, AccentLengths, StretchStackLengths};
 pub use bar::BarLengths;
@@ -573,6 +574,19 @@ use script::{
     font_side, mirrored, numeric_at, symbol_stand_in, takes_east_asian_face, upper,
 };
 pub(crate) use shadow::legacy_offset;
+
+/// A character of a growing delimiter as [`Shaper::grow`] draws it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GrownGlyph {
+    /// Whether the delimiter's content counts as a subformula
+    /// ([`Shaper::counts_as_sub_formula`]).
+    pub sub_formula: bool,
+    /// The parts of the glyph assembly after the first, from the bottom, when the character
+    /// draws an assembly: the character's own glyph draws the first part, and each of these
+    /// stands at the character's place, with its own rise; none for a character that draws one
+    /// glyph.
+    pub parts: Vec<Glyph>,
+}
 
 /// The faces that a run's text takes, each `None` when the run has no face for it, as
 /// [`Shaper::faces_of`] finds them.
@@ -4625,53 +4639,78 @@ impl<'a> Shaper<'a> {
     /// `need` about the math axis (twice the larger of its ink above and below the axis): the
     /// first vertical variant of the character's glyph in the font's `MATH` table whose height
     /// reaches the larger of `need` times `params::MATH_DELIMITER_SHARE` and `need` less
-    /// `params::MATH_DELIMITER_SHORTFALL` at the glyph's size, or else the tallest one, with the
-    /// middle of its ink on the axis, to the nearest dot, and the room of its ink as drawn, with
-    /// `leading` above it. A glyph whose font has no vertical variants of it stays as it is.
-    /// Where the chosen variant is the base glyph, a script keeps its script glyph.
+    /// `params::MATH_DELIMITER_SHORTFALL` at the glyph's size, with the middle of its ink on the
+    /// axis, to the nearest dot, and the room of its ink as drawn, with `leading` above it. When
+    /// no variant reaches that height, the glyph's assembly in the table, stacked for it, as
+    /// [`GrownGlyph::parts`] says; without one, the tallest variant. A glyph whose font has no
+    /// vertical variants of it stays as it is. Where the chosen variant is the base glyph, a
+    /// script keeps its script glyph.
     ///
     /// A delimiter nested in the content whose need is `nested` makes the variant reach
     /// `params::MATH_NESTED_DELIMITER_GROWTH` times the height that `nested` alone asks, when
     /// that is taller.
-    ///
-    /// Returns whether the content counts as a subformula ([`Shaper::counts_as_sub_formula`]).
     pub fn grow(
         &mut self,
         glyph: &mut Glyph,
         (need, nested): (Length, Length),
         leading: Length,
-    ) -> bool {
+    ) -> GrownGlyph {
         let sub_formula = self.counts_as_sub_formula(glyph, need);
+        let mut grown = GrownGlyph {
+            sub_formula,
+            parts: Vec::new(),
+        };
         let Some(f) = self.faces().get(glyph.face).copied() else {
-            return false;
+            grown.sub_formula = false;
+            return grown;
         };
         let em = i64::from(f.metrics.units_per_em.max(1));
         let Some(base) = self.fonts.glyph(f.font, glyph.ch) else {
-            return sub_formula;
+            return grown;
         };
         let (growth, growth_of) = crate::params::MATH_NESTED_DELIMITER_GROWTH;
         let least = least_height(f.size, need)
             .max((least_height(f.size, nested) * growth).div_round(growth_of));
         let least = f_office_units::div_round(least.units() * em, f.size.units().max(1));
         let least = i32::try_from(least.max(0)).unwrap_or(i32::MAX);
-        let Some((variant, _)) = self.fonts.vertical_variant(f.font, base, least) else {
-            return sub_formula;
+        let Some((variant, reached)) = self.fonts.vertical_variant(f.font, base, least) else {
+            return grown;
         };
+        let stack = (!reached)
+            .then(|| {
+                self.fonts.glyph_construction(
+                    f.font,
+                    base,
+                    f_office_fonts::StretchDirection::Vertical,
+                )
+            })
+            .flatten()
+            .and_then(|construction| {
+                vertical_assembly::stacked(
+                    &construction.assembly,
+                    least,
+                    construction.min_connector_overlap,
+                )
+            });
+        if let Some(stack) = stack {
+            grown.parts = self.draw_assembly(glyph, f, &stack, leading);
+            return grown;
+        }
         let id = if variant == base { glyph.id } else { variant };
         let Some((low, high)) = self.font_ink(f.font, id) else {
-            return sub_formula;
+            return grown;
         };
         let (axis, axis_em) = crate::params::MATH_AXIS_HEIGHT;
         let middle = (f.size * (i64::from(low) + i64::from(high))).div_round(2 * em);
         // The glyph stands in whole dots, as a delimiter of base glyphs does.
         let by = (f.size * axis).div_round(axis_em) - middle;
-        let mut grown = f;
-        grown.rise = self.settings.dot.snap(f.rise + by);
-        grown.raised = grown.rise;
-        grown.math.room = MathRoom::Ink { leading };
-        grown.math.shift_rest = Length::ZERO;
-        self.draw_variant(glyph, (f, grown), id);
-        sub_formula
+        let mut drawn = f;
+        drawn.rise = self.settings.dot.snap(f.rise + by);
+        drawn.raised = drawn.rise;
+        drawn.math.room = MathRoom::Ink { leading };
+        drawn.math.shift_rest = Length::ZERO;
+        self.draw_variant(glyph, (f, drawn), id);
+        grown
     }
 
     /// Grows an n-ary operator `glyph` (`m:nary` with `m:grow` on) to the vertical variant that

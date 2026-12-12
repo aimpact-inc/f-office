@@ -5084,7 +5084,10 @@ fn steps_a_kerned_run_as_own_where_nearest_or_own_does_not_step_at_the_nearest_d
 /// correction of 400, and whose `x` has the script glyphs 7001 and 7002. Its opening parenthesis
 /// has ink from -250 to 750, its sum from -200 to 800, and both have the vertical variants 8000
 /// (1600 units tall, 200 wide, ink from -500 to 1100) and 8001 (2400 tall, 300 wide, ink from
-/// -900 to 1500) after their own glyph, 1000 units tall.
+/// -900 to 1500) after their own glyph, 1000 units tall. The parenthesis has an assembly of a
+/// bottom 8100 and a top 8102, each 1200 tall with ink from 0 to 1200 and connectors of 400,
+/// around the extender 8101, 1000 tall with ink from 0 to 1000 and connectors of 900, which
+/// overlap by at least 100.
 struct Operators;
 
 impl crate::Fonts for Operators {
@@ -5116,6 +5119,8 @@ impl crate::Fonts for Operators {
             0x2211 => Some((-200, 800)),
             8000 => Some((-500, 1100)),
             8001 => Some((-900, 1500)),
+            8100 | 8102 => Some((0, 1200)),
+            8101 => Some((0, 1000)),
             _ => None,
         })
     }
@@ -5151,6 +5156,30 @@ impl crate::Fonts for Operators {
             .find(|&&(_, height)| height >= least)
             .map(|&(variant, _)| (variant, true))
             .or(Some((8001, false)))
+    }
+
+    fn glyph_construction(
+        &self,
+        _font: f_office_fonts::FontId,
+        glyph: u32,
+        direction: f_office_fonts::StretchDirection,
+    ) -> Option<f_office_fonts::GlyphConstruction> {
+        let part = |glyph, full_advance, (start, end), extender| f_office_fonts::AssemblyPart {
+            glyph,
+            start_connector_length: start,
+            end_connector_length: end,
+            full_advance,
+            extender,
+        };
+        let mut construction = f_office_fonts::GlyphConstruction::default();
+        construction.assembly = vec![
+            part(8100, 1200, (0, 400), false),
+            part(8101, 1000, (900, 900), true),
+            part(8102, 1200, (400, 0), false),
+        ];
+        construction.min_connector_overlap = 100;
+        (glyph == 0x28 && direction == f_office_fonts::StretchDirection::Vertical)
+            .then_some(construction)
     }
 
     fn italic_correction(&self, _font: f_office_fonts::FontId, glyph: u32) -> Option<i32> {
@@ -5453,7 +5482,9 @@ fn grows_a_delimiter_into_the_first_variant_that_reaches_a_share_of_its_need_or_
     let leading = hundredths(150);
     let mut grow = |need: Length| {
         let mut glyph = shaper.glyph(face, '(').unwrap();
-        let sub_formula = shaper.grow(&mut glyph, (need, Length::ZERO), leading);
+        let sub_formula = shaper
+            .grow(&mut glyph, (need, Length::ZERO), leading)
+            .sub_formula;
         let grown = shaper.faces[glyph.face.0];
         (
             glyph.id,
@@ -5465,8 +5496,8 @@ fn grows_a_delimiter_into_the_first_variant_that_reaches_a_share_of_its_need_or_
         )
     };
     let room = MathRoom::Ink { leading };
-    // The shortfall is 900/2048 of 12 pt, 439 of the font's 1000 units, and the share 0.8308.
-    // A need of 1.8 em, 1800 units, asks for the larger of 1495 and 1361 units: the variant
+    // The shortfall is 857/2048 of 12 pt, 418 of the font's 1000 units, and the share 0.8308.
+    // A need of 1.8 em, 1800 units, asks for the larger of 1495 and 1382 units: the variant
     // 8000, 1600 tall and 200/1000 of 12 pt wide. The middle of its ink, 300 units, 3.6 pt,
     // comes to the axis, 585/2048 of 12 pt, 3.43 pt: it lies 0.17 pt lower, 0.24 pt in whole
     // dots of 0.24 pt. The need reaches the font's 1465 units of a subformula.
@@ -5481,11 +5512,11 @@ fn grows_a_delimiter_into_the_first_variant_that_reaches_a_share_of_its_need_or_
             true
         )
     );
-    // A need of 1.95 em asks for 1620 units by the share, more than its 1511 units less the
+    // A need of 1.95 em asks for 1620 units by the share, more than its 1532 units less the
     // shortfall: the variant 8001, whose ink's middle lies at 300 units too.
     assert_eq!(grow(hundredths(2340)).0, 8001);
-    // A need beyond the tallest variant takes the tallest.
-    assert_eq!(grow(hundredths(6000)).0, 8001);
+    // A need beyond the tallest variant takes the first part of the assembly.
+    assert_eq!(grow(hundredths(6000)).0, 8100);
     // A need of one em asks for 831 units, which the base glyph reaches: it keeps its glyph
     // and width and stands with its ink's middle, 250 units, on the axis, 0.43 pt higher,
     // 0.48 pt in whole dots. It is no subformula.
@@ -5505,6 +5536,52 @@ fn grows_a_delimiter_into_the_first_variant_that_reaches_a_share_of_its_need_or_
     let before = x;
     shaper.grow(&mut x, (hundredths(2400), Length::ZERO), leading);
     assert_eq!(x, before);
+}
+
+#[test]
+fn grows_a_delimiter_beyond_its_tallest_variant_into_the_parts_of_its_assembly() {
+    let (theme, table) = (
+        crate::styles::Theme::default(),
+        crate::styles::FontTable::default(),
+    );
+    let mut shaper = super::Shaper::new(&Operators, &theme, &table, &super::ShaperSettings::base());
+    let face = shaper.face(&math_run(MathScript::display()), true).unwrap();
+    let leading = hundredths(150);
+    let mut glyph = shaper.glyph(face, '(').unwrap();
+    let grown = shaper.grow(&mut glyph, (hundredths(6000), Length::ZERO), leading);
+    // A need of 5 em asks for 5000 less 418 units, 4582, beyond the tallest variant's 2400.
+    // Three extenders are the fewest whose longest length, 5400 less four joins of 100,
+    // reaches it. The joins overlap by 818 units in all: the two beside the bottom and the top
+    // fall to 100, and the two between extenders share the rest, 309 each. The origins stand
+    // 0, 1100, 1791, 2482 and 3382 units above the first one's, and the stack's ink, 4582
+    // units, has its middle on the axis, 3.43 pt above the baseline: the bottom's origin lies
+    // 24.06 pt below the baseline, and each origin goes to the nearest dot of 0.24 pt.
+    let rise = |glyph: &super::Glyph| shaper.faces[glyph.face.0].rise;
+    assert_eq!(glyph.id, 8100);
+    assert_eq!(rise(&glyph), hundredths(-2400));
+    assert_eq!(
+        grown.parts.iter().map(|part| part.id).collect::<Vec<_>>(),
+        [8101, 8101, 8101, 8102]
+    );
+    assert_eq!(
+        grown.parts.iter().map(rise).collect::<Vec<_>>(),
+        [
+            hundredths(-1080),
+            hundredths(-264),
+            hundredths(576),
+            hundredths(1656)
+        ]
+    );
+    // The parts after the first show a space, so that the text keeps one parenthesis, and each
+    // takes the room of its ink.
+    for part in &grown.parts {
+        assert_eq!((part.ch, part.space), (' ', super::SpaceKind::Assembly));
+        assert_eq!(
+            shaper.faces[part.face.0].math.room,
+            MathRoom::Ink { leading }
+        );
+    }
+    assert!(grown.sub_formula);
 }
 
 #[test]
