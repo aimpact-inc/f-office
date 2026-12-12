@@ -1384,6 +1384,11 @@ value = "Picture"
 [quirks.ShapeShadows]
 value = "Picture"
 
+# A shape's pattern fill, of its area or of its line, is copies of one picture of the preset's
+# cells, one on each square of 6 pt from the page's top left corner.
+[quirks.PatternFills]
+value = "Tiled"
+
 # A chart's columns, bars and slices cast their outer shadows: one for each path, all before
 # the group's shapes, in the plot area's clip or the frame, as pictures of the shape rule drawn
 # half a pixel smaller at the right and the bottom, or as moved paths.

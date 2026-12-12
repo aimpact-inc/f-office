@@ -13,6 +13,7 @@
 
 use f_office_drawingml::color::{DrawColor, on_white};
 use f_office_drawingml::gradient::LinearGradient;
+use f_office_drawingml::pattern::PatternFill;
 use f_office_drawingml::shape::ShapeLook;
 use f_office_drawingml::theme::ShapeTheme;
 use f_office_paint::{Item, Point, Rect, Rgb};
@@ -24,11 +25,11 @@ use super::labels::ChartText;
 use super::legend_wraps::{shown_rows, wraps};
 use super::{
     Across, LabelLines, ValueAxis, layout_edges, legend_entry_props, line_commands, line_width,
-    marker_items, marker_size, path, pattern_item, push_box_border, push_box_fill,
+    marker_items, marker_size, path, pattern_item, push_box_border, push_box_fill, rect_commands,
 };
 use crate::chart::{
     BarPointFill, BarStacking, ChartGroup, Columns, LegendBox, LegendEntryStyle, LegendPlace,
-    LineLook, Marker, PatternFill, SeriesFill, SliceFill,
+    LineLook, Marker, SeriesFill, SliceFill,
 };
 use crate::layout::Layout;
 use crate::params::{
@@ -769,13 +770,13 @@ pub(super) fn filled_key_item(
             Some(Item::Gradient(gradient.item(corners, &theme.colors)?))
         }
         KeyFill::Pattern(pattern) => pattern_item(
-            &Rect {
+            rect_commands(&Rect {
                 x,
                 y,
                 width,
                 height,
                 color: Rgb::WHITE,
-            },
+            })?,
             pattern,
             theme,
         ),

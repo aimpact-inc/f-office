@@ -4,9 +4,7 @@
 
 use f_office_drawingml::shape::ShapeLook;
 use f_office_drawingml::theme::ShapeTheme;
-use f_office_paint::{
-    FillRule, Group, GroupClip, Item, PathCommand, PathItem, Point, Rect, Rgb, stroke,
-};
+use f_office_paint::{FillRule, Group, Item, PathCommand, PathItem, Point, stroke};
 use f_office_units::{Edges, Length};
 
 use super::bars::stacked_line_values;
@@ -121,25 +119,7 @@ fn paint_area_fill(
             }
         }
         BarPaint::Pattern(pattern) => {
-            if let Some(bounds) = vertices_bounds(vertices) {
-                let rect = Rect {
-                    x: bounds.left,
-                    y: bounds.top,
-                    width: bounds.right - bounds.left,
-                    height: bounds.bottom - bounds.top,
-                    color: Rgb::WHITE,
-                };
-                if let Some(pat) = pattern_item(&rect, pattern, theme) {
-                    items.push(Item::Group(Group {
-                        items: vec![pat],
-                        clip: Some(GroupClip {
-                            commands: commands.to_vec(),
-                            fill_rule: FillRule::NonZero,
-                        }),
-                        places: f_office_paint::GroupPlaces::Own,
-                    }));
-                }
-            }
+            items.extend(pattern_item(commands.to_vec(), pattern, theme));
         }
     }
 }

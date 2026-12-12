@@ -20,6 +20,7 @@ pub mod effect;
 pub mod gradient;
 mod guide;
 mod line_end;
+pub mod pattern;
 mod preset;
 pub mod shape;
 pub mod theme;

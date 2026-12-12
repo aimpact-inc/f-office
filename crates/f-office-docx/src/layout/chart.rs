@@ -5,6 +5,7 @@
 use f_office_drawingml::color::{DrawColor, on_white};
 use f_office_drawingml::effect::OuterShadow;
 use f_office_drawingml::gradient::LinearGradient;
+use f_office_drawingml::pattern::PatternFill;
 use f_office_drawingml::shape::ShapeLook;
 use f_office_drawingml::theme::ShapeTheme;
 use f_office_paint::{
@@ -19,8 +20,8 @@ use super::{Layout, shadow};
 use crate::chart::{
     AxisForms, BarPointFill, BarStacking, CategoryCrossing, ChartGroup, Columns, Decimal,
     LabelFormat, LabelPiece, LayoutBox, LayoutCorner, LegendPlace, LineDash, LineExtras, LineLook,
-    Marker, MarkerSymbol, PatternFill, PlotLayout, PlotPlace, PlotRule, SecondaryValueAxis,
-    SeriesFill, SeriesLabels, SetScale, StyleWidth, ValueLabels, WrittenLabel,
+    Marker, MarkerSymbol, PlotLayout, PlotPlace, PlotRule, SecondaryValueAxis, SeriesFill,
+    SeriesLabels, SetScale, StyleWidth, ValueLabels, WrittenLabel,
 };
 use crate::grid::{Device, Rounding};
 use crate::params::{
@@ -32,7 +33,7 @@ use crate::params::{
     CHART_LINES_LEGEND_PAD, CHART_LINES_LEGEND_ROOM, CHART_LINES_OUTER_GAP,
     CHART_LINES_TITLE_LABEL_TOP, CHART_LINES_UNTITLED_LABEL_TOP, CHART_LINES_UNTITLED_TOP,
     CHART_LINES_VALUE_BASELINE_DESCENTS, CHART_LINES_VALUE_BASELINE_PARTS,
-    CHART_MINOR_GRID_SUBDIVISIONS, CHART_PATTERN_CELL, CHART_PLOT_RIGHT, CHART_STYLE_LINE_STYLES,
+    CHART_MINOR_GRID_SUBDIVISIONS, CHART_PLOT_RIGHT, CHART_STYLE_LINE_STYLES,
     CHART_STYLE_MARKER_BASE, CHART_STYLE_MARKER_LINES, CHART_TITLE_LABEL_TOP, CHART_TITLE_TOP,
     CHART_TURNED_LABEL_LEFT, CHART_VALUE_LABEL_GAP, CHART_VALUE_LABEL_LEFT, MAX_CHART_LINE_DASHES,
     MAX_CHART_MINOR_GRIDLINES,
@@ -618,9 +619,11 @@ fn bar_paint_item(
         BarPaint::Gradient(gradient) => gradient
             .item(direction.corners(run, values), &theme.colors)
             .map(Item::Gradient),
-        BarPaint::Pattern(pattern) => {
-            pattern_item(&direction.rect(run, values, Rgb::WHITE), pattern, theme)
-        }
+        BarPaint::Pattern(pattern) => pattern_item(
+            rect_commands(&direction.rect(run, values, Rgb::WHITE))?,
+            pattern,
+            theme,
+        ),
     }
 }
 
@@ -683,14 +686,20 @@ pub(super) fn push_box_fill(
     if rect.right <= rect.left || rect.bottom <= rect.top {
         return;
     }
-    if let Some((rgb, opacity)) = look.fill(theme) {
-        items.push(Item::Rect(Rect {
-            x: rect.left,
-            y: rect.top,
-            width: rect.right - rect.left,
-            height: rect.bottom - rect.top,
-            color: on_white(rgb, opacity),
-        }));
+    let mut filled = Rect {
+        x: rect.left,
+        y: rect.top,
+        width: rect.right - rect.left,
+        height: rect.bottom - rect.top,
+        color: Rgb::WHITE,
+    };
+    if let Some(pattern) = look.pattern() {
+        items.extend(
+            rect_commands(&filled).and_then(|commands| pattern_item(commands, pattern, theme)),
+        );
+    } else if let Some((rgb, opacity)) = look.fill(theme) {
+        filled.color = on_white(rgb, opacity);
+        items.push(Item::Rect(filled));
     }
 }
 
@@ -706,104 +715,38 @@ pub(super) fn push_box_border(
     }
 }
 
-/// Paints `pattern` inside `rect` using its exact Word 8x8 bitmap at `CHART_PATTERN_CELL`
-/// (`0.75 pt` per bit, `6.0 pt` tile period) aligned to the page origin `(0, 0)`.
-pub(super) fn pattern_item(rect: &Rect, pattern: &PatternFill, theme: &ShapeTheme) -> Option<Item> {
+/// The path of `commands` filled with `pattern` as a shape's pattern fill is, with its colors
+/// resolved against `theme`, or `None` when a color does not resolve.
+pub(super) fn pattern_item(
+    commands: Vec<PathCommand>,
+    pattern: &PatternFill,
+    theme: &ShapeTheme,
+) -> Option<Item> {
+    let image = super::pattern_fills::picture(pattern, &theme.colors)?;
+    Some(super::pattern_fills::tiling(
+        commands,
+        FillRule::NonZero,
+        image,
+    ))
+}
+
+/// The outline of the rectangle `rect`, or `None` when it has no area.
+pub(super) fn rect_commands(rect: &Rect) -> Option<Vec<PathCommand>> {
     if rect.width <= Length::ZERO || rect.height <= Length::ZERO {
         return None;
     }
-    let (fg_rgb, fg_alpha) = pattern.fg.resolve(&theme.colors)?;
-    let (bg_rgb, bg_alpha) = pattern.bg.resolve(&theme.colors)?;
-    let (fg, bg) = (on_white(fg_rgb, fg_alpha), on_white(bg_rgb, bg_alpha));
-    let background = Item::Rect(Rect { color: bg, ..*rect });
-    if fg == bg {
-        return Some(background);
-    }
-    let cell = CHART_PATTERN_CELL.units();
-    let x_bounds = (rect.x.units(), (rect.x + rect.width).units());
-    let y_bounds = (rect.y.units(), (rect.y + rect.height).units());
-    let cols = (
-        x_bounds.0.div_euclid(cell),
-        (x_bounds.1 - 1).div_euclid(cell) + 1,
-    );
-    let rows = (
-        y_bounds.0.div_euclid(cell),
-        (y_bounds.1 - 1).div_euclid(cell) + 1,
-    );
-    let bitmap = pattern.preset.bitmap();
-    let mut items = vec![background];
-    if bitmap.iter().all(|&b| b == bitmap[0]) {
-        push_pattern_runs(bitmap[0], cols, x_bounds, y_bounds, (cell, fg), &mut items);
-    } else {
-        let tile = i64::from(u8::BITS);
-        for row in rows.0..rows.1 {
-            let Some(&bits) = bitmap.get(usize::try_from(row.rem_euclid(tile)).ok()?) else {
-                continue;
-            };
-            if bits == 0 {
-                continue;
-            }
-            let ry0 = (row * cell).max(y_bounds.0);
-            let ry1 = ((row + 1) * cell).min(y_bounds.1);
-            if ry1 > ry0 {
-                push_pattern_runs(bits, cols, x_bounds, (ry0, ry1), (cell, fg), &mut items);
-            }
-        }
-    }
-    Some(Item::Group(Group::new(items)))
-}
-
-/// Appends maximal horizontal foreground runs of `bits` across `cols` clamped to `x_bounds` and
-/// `y_bounds`.
-fn push_pattern_runs(
-    bits: u8,
-    (col_start, col_end): (i64, i64),
-    (x0, x1): (i64, i64),
-    (y0, y1): (i64, i64),
-    (cell, color): (i64, Rgb),
-    items: &mut Vec<Item>,
-) {
-    if bits == 0 {
-        return;
-    }
-    if bits == u8::MAX {
-        items.push(Item::Rect(Rect {
-            x: Length::from_units(x0),
-            y: Length::from_units(y0),
-            width: Length::from_units(x1 - x0),
-            height: Length::from_units(y1 - y0),
-            color,
-        }));
-        return;
-    }
-    let mut col = col_start;
-    while col < col_end {
-        if !pattern_bit(bits, col) {
-            col += 1;
-            continue;
-        }
-        let start = col;
-        while col < col_end && pattern_bit(bits, col) {
-            col += 1;
-        }
-        let rx0 = (start * cell).max(x0);
-        let rx1 = (col * cell).min(x1);
-        if rx1 > rx0 {
-            items.push(Item::Rect(Rect {
-                x: Length::from_units(rx0),
-                y: Length::from_units(y0),
-                width: Length::from_units(rx1 - rx0),
-                height: Length::from_units(y1 - y0),
-                color,
-            }));
-        }
-    }
-}
-
-/// Whether column `col` (modulo 8, MSB = column 0) is set in `bits`.
-fn pattern_bit(bits: u8, col: i64) -> bool {
-    let shift = u32::try_from(col.rem_euclid(i64::from(u8::BITS))).unwrap_or(0);
-    (bits & (1_u8 << (u8::BITS - 1 - shift))) != 0
+    let (left, top) = (rect.x, rect.y);
+    let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+    Some(vec![
+        PathCommand::MoveTo(Point { x: left, y: top }),
+        PathCommand::LineTo(Point { x: right, y: top }),
+        PathCommand::LineTo(Point {
+            x: right,
+            y: bottom,
+        }),
+        PathCommand::LineTo(Point { x: left, y: bottom }),
+        PathCommand::Close,
+    ])
 }
 
 /// What a chart's numbers ask of its automatic value axis ([`ValueAxis::of`]), each a count of

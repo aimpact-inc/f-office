@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use super::{CompoundLine, Geometry, PRESETS, SHAPE_TYPES, ShapeLook};
+use crate::pattern::PatternPreset;
 use crate::theme::ShapeTheme;
 use crate::{A, Feature};
 use f_office_paint::{FillRule, Item, Opacity, PathCommand, Rgb};
@@ -425,14 +426,10 @@ fn warns_of_each_fill_of_an_area_that_it_does_not_draw() {
             Some(rgb(0, 255, 0)),
             &[("drawingml-gradient-fill-not-supported", 1)],
         ),
-        (
-            PATTERN,
-            None,
-            &[("drawingml-pattern-fill-not-supported", 1)],
-        ),
         (GROUP, None, &[("drawingml-group-fill-not-supported", 1)]),
-        // The caller draws a picture fill or warns of it.
+        // The caller draws a picture or pattern fill or warns of it.
         (PICTURE, None, &[]),
+        (PATTERN, None, &[]),
         (SOLID, Some(rgb(255, 0, 0)), &[]),
     ];
     for (element, expected_color, expected_warnings) in cases {
@@ -442,6 +439,24 @@ fn warns_of_each_fill_of_an_area_that_it_does_not_draw() {
             "{element}"
         );
     }
+    let (look, _, _) = shape_warned(&format!("{RECT}{PATTERN}"), STYLE);
+    assert_eq!(
+        look.pattern().map(|pattern| pattern.preset),
+        Some(PatternPreset::Pct5)
+    );
+    // An unknown preset reads no pattern, and the reader warns of the value and of the fill.
+    let unknown = PATTERN.replace("pct5", "stripes");
+    let (look, _, warnings) = shape_warned(&format!("{RECT}{unknown}"), STYLE);
+    assert_eq!(
+        (look.pattern(), warnings),
+        (
+            None,
+            vec![
+                ("drawingml-invalid-value", 1),
+                ("drawingml-pattern-fill-not-supported", 1)
+            ]
+        )
+    );
     // A line has no area to fill, so its fill is no feature that F-Office leaves out.
     let line = r#"<a:prstGeom prst="line"/>"#;
     for element in [FLIPPED_GRADIENT, PATTERN, GROUP] {
@@ -463,8 +478,19 @@ fn warns_of_each_fill_of_a_line_that_it_does_not_draw() {
             vec![("drawingml-gradient-fill-not-supported", 1)]
         )
     );
-    // A picture, pattern or group fill of a line takes the line color of the style.
-    for element in [PATTERN, GROUP, PICTURE] {
+    // A pattern line reads its pattern for the caller, and its color is the foreground color.
+    let (look, theme, warnings) =
+        shape_warned(&format!("{RECT}<a:noFill/><a:ln>{PATTERN}</a:ln>"), STYLE);
+    assert_eq!(
+        (
+            look.line(&theme).map(|(rgb, _, _)| rgb),
+            look.line_pattern().map(|pattern| pattern.preset),
+            warnings
+        ),
+        (Some(rgb(0, 0, 0)), Some(PatternPreset::Pct5), vec![])
+    );
+    // A picture or group fill of a line takes the line color of the style.
+    for element in [GROUP, PICTURE] {
         assert_eq!(
             line(element),
             (

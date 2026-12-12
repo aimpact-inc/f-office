@@ -27,6 +27,7 @@ mod output;
 mod page_items;
 mod pages;
 mod paragraph;
+mod pattern_fills;
 mod piece_borders;
 mod sections;
 mod shadow;

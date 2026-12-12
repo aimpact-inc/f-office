@@ -4,13 +4,14 @@
 //! opacity, and each outline: its rule and its pieces, each a kind and its places. A column
 //! chart's values are its view, its lengths, each gridline and each column. A stencil's values
 //! are its color and one bit for each pixel, row by row from the top left, eight to a byte from
-//! the highest bit, the last byte filled with clear bits.
+//! the highest bit, the last byte filled with clear bits. A picture of given pixels' values are
+//! four bytes for each pixel, its red, green, blue and alpha, row by row from the top left.
 
 use crate::{
     Angle, ColoredLayer, Column, ColumnChart, FillRule, Gradient, GradientKind, GradientStop,
-    InnerShadow, MaskFormat, MaskSource, Outline, Picture, PictureMask, Pie, PixelLength, Place,
-    Reflection, ReflectionContent, Scene, Segment, Shadow, Share, Slice, SliceGradient, SoftEdge,
-    SoftEdgeBorder, Stencil, SurfaceReflection, WallLine,
+    InnerShadow, MaskFormat, MaskSource, Outline, Picture, PictureMask, Pie, PixelLength, Pixels,
+    Place, Reflection, ReflectionContent, Scene, Segment, Shadow, Share, Slice, SliceGradient,
+    SoftEdge, SoftEdgeBorder, Stencil, SurfaceReflection, WallLine,
 };
 
 /// The first bytes of a picture.
@@ -38,6 +39,8 @@ const COLUMNS: u8 = 7;
 const STENCIL: u8 = 8;
 /// The kind of an inner shadow's scene.
 const INNER_SHADOW: u8 = 9;
+/// The kind of the scene of a picture of given pixels.
+const PIXELS: u8 = 10;
 /// Maximum serialized outlines in an inner shadow scene.
 const MAX_INNER_SHADOW_OUTLINES: u32 = 4_096;
 /// The kind of a picture content inside a surface reflection.
@@ -94,6 +97,10 @@ pub(crate) fn write(picture: &Picture) -> Vec<u8> {
         Scene::SurfaceReflection(sr) => write_surface_reflection(sr, &mut out),
         Scene::Columns(chart) => write_columns(chart, &mut out),
         Scene::Stencil(stencil) => write_stencil(stencil, &mut out),
+        Scene::Pixels(given) => {
+            out.push(PIXELS);
+            out.extend(given.rgba.iter().flatten());
+        }
     }
     out
 }
@@ -464,23 +471,31 @@ pub(crate) fn read(data: &[u8]) -> Option<Picture> {
     let mut input = Input(data.strip_prefix(MARK)?);
     let [width, height] = [(); 2].map(|()| input.u32());
     let (width, height) = (width?, height?);
-    let scene = match input.take::<1>()? {
-        [PIE] => Scene::Pie(read_pie(&mut input)?),
-        [SHADOW] => Scene::Shadow(read_shadow(&mut input)?),
-        [INNER_SHADOW] => Scene::InnerShadow(read_inner_shadow(&mut input)?),
-        [SOFT_EDGE] => Scene::SoftEdge(read_soft_edge(&mut input)?),
-        [GRADIENT] => Scene::Gradient(read_gradient(&mut input)?),
-        [REFLECTION] => Scene::Reflection(read_reflection(&mut input)?),
-        [SURFACE_REFLECTION] => Scene::SurfaceReflection(read_surface_reflection(&mut input)?),
-        [COLUMNS] => Scene::Columns(read_columns(&mut input)?),
-        [STENCIL] => Scene::Stencil(read_stencil(&mut input, (width, height))?),
-        _ => return None,
-    };
+    let scene = read_scene(&mut input, (width, height))?;
     input.0.is_empty().then_some(Picture {
         width,
         height,
         scene,
     })
+}
+
+/// The scene of a picture of `width` × `height` pixels from `input`, or `None` when its kind is
+/// unknown or its values are not whole.
+fn read_scene(input: &mut Input, size: (u32, u32)) -> Option<Scene> {
+    let scene = match input.take::<1>()? {
+        [PIE] => Scene::Pie(read_pie(input)?),
+        [SHADOW] => Scene::Shadow(read_shadow(input)?),
+        [INNER_SHADOW] => Scene::InnerShadow(read_inner_shadow(input)?),
+        [SOFT_EDGE] => Scene::SoftEdge(read_soft_edge(input)?),
+        [GRADIENT] => Scene::Gradient(read_gradient(input)?),
+        [REFLECTION] => Scene::Reflection(read_reflection(input)?),
+        [SURFACE_REFLECTION] => Scene::SurfaceReflection(read_surface_reflection(input)?),
+        [COLUMNS] => Scene::Columns(read_columns(input)?),
+        [STENCIL] => Scene::Stencil(read_stencil(input, size)?),
+        [PIXELS] => Scene::Pixels(read_pixels(input, size)?),
+        _ => return None,
+    };
+    Some(scene)
 }
 
 /// The values of a stencil of `width` × `height` pixels from `input`, or `None` when `input`
@@ -497,6 +512,15 @@ fn read_stencil(input: &mut Input, (width, height): (u32, u32)) -> Option<Stenci
         })
         .collect();
     Some(Stencil { color, inked })
+}
+
+/// The pixels of a picture of `width` × `height` pixels from `input`, four bytes each, or
+/// `None` when `input` holds fewer bytes than the pixels need.
+fn read_pixels(input: &mut Input, (width, height): (u32, u32)) -> Option<Pixels> {
+    let count = usize::try_from(u64::from(width) * u64::from(height)).ok()?;
+    let bytes = input.slice(count.checked_mul(4)?)?;
+    let rgba = bytes.as_chunks::<4>().0.to_vec();
+    Some(Pixels { rgba })
 }
 
 /// The values of a pie from `input`.

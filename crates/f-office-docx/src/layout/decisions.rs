@@ -80,7 +80,7 @@ use crate::quirks::{
     MergedTopRoom, MetafileTopAscent, MixedRunNumbers, NestedRowMinimum, NoBreakSpaceShare,
     NonBreakingHyphenSpaces, NoteReferenceBreak, ObjectAscent, ObjectLineMultiple,
     PageBorderCorners, PageBorderDashes, PageBorderGaps, PagePartJunctions, ParagraphBorderDashes,
-    ParagraphPartFrames, PictureLinePlace, PictureShadows, Quirks, RaisedRunSpacing,
+    ParagraphPartFrames, PatternFills, PictureLinePlace, PictureShadows, Quirks, RaisedRunSpacing,
     RemovedTextObjects, RowBelowHeaders, RowEndBorders, RowLineRoom, ShapeShadows, SoftBreakLine,
     SpacedColumns, SpacedTableBreaks, SplitMergeAlign, SplitPartBelowHeaders, SplitRowFills,
     StretchedSpaceShare, StyleRegionBorders, TallObjectAscent, TallObjectBaseline, TurnedLineRoom,
@@ -794,6 +794,20 @@ pub(in crate::layout) fn shape_shadow<T>(quirks: &Quirks, shadow: impl FnOnce() 
         ShapeShadows::Unknown => None,
         // quirk: ShapeShadows::Picture (src/quirks.rs)
         ShapeShadows::Picture => Some(shadow()),
+    }
+}
+
+/// The pictures `pictures` of a shape's pattern fills, where the target draws them
+/// (`PatternFills::Tiled`); `None` where it does not, and the layout warns of an area's pattern
+/// fill and leaves the area without a fill.
+pub(in crate::layout) fn pattern_fills<T>(
+    quirks: &Quirks,
+    pictures: impl FnOnce() -> T,
+) -> Option<T> {
+    match quirks.pattern_fills {
+        PatternFills::LeftOut => None,
+        // quirk: PatternFills::Tiled (src/quirks.rs)
+        PatternFills::Tiled => Some(pictures()),
     }
 }
 

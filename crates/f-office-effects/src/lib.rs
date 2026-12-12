@@ -117,6 +117,36 @@ pub enum Scene {
     /// A picture of one color whose pixels are each inked or clear, such as a piece of a page
     /// border that Word draws as a small picture with a mask of one bit a pixel.
     Stencil(Stencil),
+    /// A picture whose pixels the layout gives one by one, such as the cell of a pattern fill
+    /// that Word draws as a small picture of two or three colors.
+    Pixels(Pixels),
+}
+
+/// A picture whose pixels the layout gives one by one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Pixels {
+    /// Each pixel's red, green, blue and alpha, the colors straight (not multiplied by the
+    /// alpha), row by row from the top left: as many as the picture's width times its height.
+    pub rgba: Vec<[u8; 4]>,
+}
+
+impl Pixels {
+    /// The picture whose pixels, row by row from the top left, are `rgba`.
+    #[must_use]
+    pub const fn new(rgba: Vec<[u8; 4]>) -> Self {
+        Self { rgba }
+    }
+
+    /// The RGBA bytes of the picture of `width` × `height` pixels, or [`DrawError::Unfit`] when
+    /// it holds another number of pixels.
+    fn bytes(&self, (width, height): (u32, u32)) -> Result<Vec<u8>, DrawError> {
+        let count = u64::from(width) * u64::from(height);
+        if usize::try_from(count).ok() != Some(self.rgba.len()) {
+            return Err(DrawError::Unfit);
+        }
+        Ok(self.rgba.iter().flatten().copied().collect())
+    }
 }
 
 /// A picture of one color whose pixels are each inked or clear.
@@ -786,7 +816,8 @@ impl Picture {
             | Scene::Reflection(_)
             | Scene::SurfaceReflection(_)
             | Scene::Columns(_)
-            | Scene::Stencil(_) => None,
+            | Scene::Stencil(_)
+            | Scene::Pixels(_) => None,
         }
     }
 
@@ -803,7 +834,8 @@ impl Picture {
             | Scene::Reflection(_)
             | Scene::SurfaceReflection(_)
             | Scene::Columns(_)
-            | Scene::Stencil(_) => None,
+            | Scene::Stencil(_)
+            | Scene::Pixels(_) => None,
         }
     }
 
@@ -823,7 +855,8 @@ impl Picture {
             | Scene::Gradient(_)
             | Scene::Reflection(_)
             | Scene::SurfaceReflection(_)
-            | Scene::Stencil(_) => None,
+            | Scene::Stencil(_)
+            | Scene::Pixels(_) => None,
         }
     }
 }
@@ -907,6 +940,7 @@ where
             samples::draw((width, height), &triangles)
         }
         Scene::Stencil(stencil) => stencil.pixels((width, height))?,
+        Scene::Pixels(given) => given.bytes((width, height))?,
     };
     Ok(Rgba {
         width,
@@ -961,6 +995,7 @@ where
             samples::draw((width, height), &triangles)
         }
         Scene::Stencil(stencil) => stencil.pixels((width, height))?,
+        Scene::Pixels(given) => given.bytes((width, height))?,
     };
     Ok(Rgba {
         width,

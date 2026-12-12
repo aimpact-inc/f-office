@@ -1264,6 +1264,10 @@ value = "Unknown"
 [quirks.ShapeShadows]
 value = "Unknown"
 
+# A shape's pattern fill is not drawn.
+[quirks.PatternFills]
+value = "LeftOut"
+
 # The outer shadows of a chart's columns, bars and slices are left out.
 [quirks.ChartShadows]
 value = "Unknown"

@@ -5858,40 +5858,52 @@ fn reads_multilevel_categories_and_resolves_spans_boundaries_and_flattened_rows(
     );
 }
 
-#[test]
-fn reads_bar_pattern_fills_defaults_dpt_overrides_and_rejects_unmeasured_presets() {
-    use super::{BarPointFill, PatternPreset};
+/// A clustered column chart of one series of two points, whose series holds `sp_pr` and `dpt`,
+/// read under `rules`.
+fn read_pattern_columns(
+    sp_pr: &str,
+    dpt: &str,
+    rules: crate::reader::settings::PlotRules,
+) -> Result<Part, ChartReason> {
+    let doc = parse(&format!(
+        r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <c:chart><c:autoTitleDeleted val="1"/><c:plotArea>
+            <c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
+              <c:ser><c:idx val="0"/><c:order val="0"/>{sp_pr}{dpt}
+                <c:cat><c:strRef><c:strCache><c:ptCount val="2"/><c:pt idx="0"><c:v>A</c:v></c:pt><c:pt idx="1"><c:v>B</c:v></c:pt></c:strCache></c:strRef></c:cat>
+                <c:val><c:numRef><c:numCache><c:ptCount val="2"/><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt></c:numCache></c:numRef></c:val>
+              </c:ser>
+              <c:axId val="1"/><c:axId val="2"/>
+            </c:barChart>
+            <c:catAx><c:axId val="1"/><c:scaling/><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx>
+            <c:valAx><c:axId val="2"/><c:scaling/><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx>
+          </c:plotArea></c:chart>
+        </c:chartSpace>"#
+    ));
+    super::read(&mut PartReader::new(&doc), doc.root().unwrap(), rules)
+}
+
+/// The plot rules under which a chart's pattern fills read.
+fn pattern_rules() -> crate::reader::settings::PlotRules {
     use crate::quirks::{ChartBlankPoints, ChartStyleLook};
-    use crate::reader::settings::PlotRules;
-    use f_office_drawingml::color::DrawColor;
-
-    let xml = |sp_pr: &str, dpt: &str| {
-        format!(
-            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
-              <c:chart><c:autoTitleDeleted val="1"/><c:plotArea>
-                <c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
-                  <c:ser><c:idx val="0"/><c:order val="0"/>{sp_pr}{dpt}
-                    <c:cat><c:strRef><c:strCache><c:ptCount val="2"/><c:pt idx="0"><c:v>A</c:v></c:pt><c:pt idx="1"><c:v>B</c:v></c:pt></c:strCache></c:strRef></c:cat>
-                    <c:val><c:numRef><c:numCache><c:ptCount val="2"/><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt></c:numCache></c:numRef></c:val>
-                  </c:ser>
-                  <c:axId val="1"/><c:axId val="2"/>
-                </c:barChart>
-                <c:catAx><c:axId val="1"/><c:scaling/><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx>
-                <c:valAx><c:axId val="2"/><c:scaling/><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx>
-              </c:plotArea></c:chart>
-            </c:chartSpace>"#
-        )
-    };
-    let read_pf = |sp_pr: &str, dpt: &str, rules: PlotRules| {
-        let doc = parse(&xml(sp_pr, dpt));
-        super::read(&mut PartReader::new(&doc), doc.root().unwrap(), rules)
-    };
-    let win = PlotRules::with_area(ChartPlotArea::FontLines)
+    crate::reader::settings::PlotRules::with_area(ChartPlotArea::FontLines)
         .with_blank_points(ChartBlankPoints::AsDisplayed)
-        .with_style_look(ChartStyleLook::StyleTwo);
+        .with_style_look(ChartStyleLook::StyleTwo)
+}
 
+/// A series pattern of the preset `dkUpDiag` with a foreground color and no background color.
+const PATTERN_NO_BACKGROUND: &str = r#"<c:spPr><a:pattFill prst="dkUpDiag"><a:fgClr><a:srgbClr val="C00000"/></a:fgClr></a:pattFill></c:spPr>"#;
+
+#[test]
+fn reads_bar_pattern_fills_with_a_white_default_background_and_point_overrides() {
+    use super::BarPointFill;
+    use f_office_drawingml::color::DrawColor;
+    use f_office_drawingml::pattern::PatternPreset;
+
+    let read_pf = read_pattern_columns;
+    let win = pattern_rules();
     // Series-level pattern with omitted bgClr defaults bg to white.
-    let patt_no_bg = r#"<c:spPr><a:pattFill prst="dkUpDiag"><a:fgClr><a:srgbClr val="C00000"/></a:fgClr></a:pattFill></c:spPr>"#;
+    let patt_no_bg = PATTERN_NO_BACKGROUND;
     let SeriesFill::Pattern(patt) = read_pf(patt_no_bg, "", win).unwrap().columns.series[0]
         .fill
         .clone()
@@ -5924,18 +5936,29 @@ fn reads_bar_pattern_fills_defaults_dpt_overrides_and_rejects_unmeasured_presets
             && matches!(points[0], BarPointFill::Pattern(_))
             && matches!(points[1], BarPointFill::Color(_))
     );
+}
 
-    // Unmeasured preset and non-blank-points target fail closed.
-    let unknown = r#"<c:spPr><a:pattFill prst="zigZag"><a:fgClr><a:srgbClr val="000000"/></a:fgClr></a:pattFill></c:spPr>"#;
+#[test]
+fn reads_every_preset_of_the_schema_and_refuses_unknown_presets_and_other_targets() {
+    let read_pf = read_pattern_columns;
+    let win = pattern_rules();
+    // Every preset of the schema reads; a name that is no preset and a non-blank-points
+    // target fail closed.
+    let zig_zag = r#"<c:spPr><a:pattFill prst="zigZag"><a:fgClr><a:srgbClr val="000000"/></a:fgClr></a:pattFill></c:spPr>"#;
+    assert!(matches!(
+        read_pf(zig_zag, "", win).unwrap().columns.series[0].fill,
+        SeriesFill::Pattern(_)
+    ));
+    let unknown = r#"<c:spPr><a:pattFill prst="stripes"><a:fgClr><a:srgbClr val="000000"/></a:fgClr></a:pattFill></c:spPr>"#;
     assert_eq!(
         read_pf(unknown, "", win).err(),
         Some(ChartReason::SeriesFill)
     );
     assert_eq!(
         read_pf(
-            patt_no_bg,
+            PATTERN_NO_BACKGROUND,
             "",
-            PlotRules::with_area(ChartPlotArea::FontLines)
+            crate::reader::settings::PlotRules::with_area(ChartPlotArea::FontLines)
         )
         .err(),
         Some(ChartReason::SeriesFill)

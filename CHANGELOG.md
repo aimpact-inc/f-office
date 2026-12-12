@@ -6,8 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- **Pattern fills of shapes on Word for Windows (`f-office-docx`, `f-office-drawingml`, `f-office-effects`)**: A shape's pattern fill (`a:pattFill`), of its area or of its line, now draws as Word for Windows draws it: copies of one picture of the preset's 8 by 8 cells, on squares of 6 pt from the page's top left corner, upright whatever the shape's turn. All 54 presets draw, three of them with Word's third color beside their diagonals, and a translucent color takes Word's written colors and opacity. F-Office had left a shape's pattern fill out with a warning.
+
 ### Fixed
 
+- **Pattern fills of charts on Word for Windows (`f-office-docx`)**: A chart's bars, area series, legend keys, plot area and legend box with a pattern fill now take the same picture as a shape, for all 54 presets. F-Office had drawn 18 presets as rectangles and did not draw a chart whose series used any other preset, such as `pct75`.
 - **The first glyph of an equation after text on Word for Windows (`f-office-docx`)**: The first glyph of an inline equation that follows text on its line now goes to the device dot nearest to its exact place, and the glyphs after it count from it, as Word for Windows draws them. Before, it stepped from the text before it and often lay one dot off.
 
 ## [0.9.0] - 2026-12-12

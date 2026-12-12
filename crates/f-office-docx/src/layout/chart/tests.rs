@@ -7871,8 +7871,8 @@ fn lays_out_multilevel_horizontal_bar_categories() {
 
 #[test]
 fn paints_bar_and_legend_pattern_fills_aligned_to_global_six_point_grid() {
-    use crate::chart::{PatternFill, PatternPreset};
-    use crate::params::CHART_PATTERN_CELL;
+    use crate::params::PATTERN_CELL;
+    use f_office_drawingml::pattern::{PatternFill, PatternPreset};
 
     let black = DrawColor::rgb(Rgb::BLACK);
     let white = DrawColor::rgb(Rgb::WHITE);
@@ -7882,45 +7882,33 @@ fn paints_bar_and_legend_pattern_fills_aligned_to_global_six_point_grid() {
     chart.category_names = Some((0..chart.categories).map(|i| format!("C{i}")).collect());
     chart.series.truncate(1);
     chart.series[0].name = Some("Stripes".into());
-    chart.series[0].fill = SeriesFill::Pattern(PatternFill {
-        preset: PatternPreset::NarHorz,
-        fg: black.clone(),
-        bg: white.clone(),
-    });
+    chart.series[0].fill =
+        SeriesFill::Pattern(PatternFill::new(PatternPreset::NarHorz, black, white));
     let frame = axis_title_frame();
-    let mut groups = Vec::new();
+    let mut tilings = Vec::new();
     crate::layout::testing::with_layout_of(
         &crate::layout::testing::Fake,
         |p| p.with_variant(ChartPlotArea::FontLines),
         |layout| {
             let (items, parts) = layout.columns(&chart, frame).unwrap();
             assert!(parts.axes_and_legend);
-            for item in items {
-                if let Item::Group(group) = item {
-                    groups.push(group.items);
-                }
-            }
+            tilings.extend(items.into_iter().filter_map(|item| match item {
+                Item::Tiling(tiling) => Some(tiling),
+                _ => None,
+            }));
         },
     );
-    // Pattern bars + legend key each emit a Group with background rect + 0.75 pt stripe rects.
-    assert!(groups.len() >= 3);
-    for g in &groups {
-        let Item::Rect(bg) = &g[0] else {
-            panic!("expected pattern background rect first");
-        };
-        assert_eq!(bg.color, Rgb::WHITE);
-        let stripes: Vec<_> = g[1..]
-            .iter()
-            .filter_map(|item| match item {
-                Item::Rect(r) => Some(r),
-                _ => None,
-            })
-            .collect();
-        assert!(stripes.len() >= 2);
-        assert!(stripes.iter().all(|r| r.color == Rgb::BLACK
-            && r.height <= CHART_PATTERN_CELL
-            && r.x == bg.x
-            && r.width == bg.width));
+    // The bars and the legend key each fill their box with copies of one picture, one copy on
+    // each square of 8 cells from the page's top left corner.
+    assert!(tilings.len() >= 3);
+    for tiling in &tilings {
+        assert_eq!((tiling.x, tiling.y), (Length::ZERO, Length::ZERO));
+        assert_eq!(
+            (tiling.width, tiling.height),
+            (PATTERN_CELL * 8, PATTERN_CELL * 8)
+        );
+        assert_eq!(tiling.image, tilings[0].image);
+        assert!(tiling.turn.is_none());
     }
 }
 

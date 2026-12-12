@@ -7,6 +7,7 @@
 use f_office_drawingml::color::{DrawColor, SchemeSlot};
 use f_office_drawingml::effect::OuterShadow;
 use f_office_drawingml::gradient::LinearGradient;
+use f_office_drawingml::pattern::PatternFill;
 use f_office_drawingml::shape::{Geometry, ShapeLook};
 use f_office_units::scale::{HALF_POINTS_PER_POINT, PERCENT, QUARTER_TURN, TENTHS, THOUSANDTHS};
 use f_office_units::{Edges, Length};
@@ -2885,116 +2886,6 @@ impl Series {
             *value = value.divided_by(unit)?;
         }
         Some(())
-    }
-}
-
-/// An OOXML preset pattern (`ST_PresetPatternVal`, ECMA-376 Part 1, 20.1.10.50) whose exact
-/// 8x8 tile bitmap has been measured on Word for Windows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum PatternPreset {
-    /// `ltUpDiag` (light upward diagonal).
-    LtUpDiag,
-    /// `dkUpDiag` (dark upward diagonal).
-    DkUpDiag,
-    /// `ltDnDiag` (light downward diagonal).
-    LtDnDiag,
-    /// `dkDnDiag` (dark downward diagonal).
-    DkDnDiag,
-    /// `narHorz` (narrow horizontal).
-    NarHorz,
-    /// `narVert` (narrow vertical).
-    NarVert,
-    /// `horz` (horizontal).
-    Horz,
-    /// `vert` (vertical).
-    Vert,
-    /// `pct10` (10% dotted).
-    Pct10,
-    /// `pct25` (25% dotted).
-    Pct25,
-    /// `pct50` (50% checkerboard).
-    Pct50,
-    /// `lgGrid` (large grid).
-    LgGrid,
-    /// `smCheck` (small checkerboard).
-    SmCheck,
-    /// `lgCheck` (large checkerboard).
-    LgCheck,
-    /// `diagCross` (diagonal cross).
-    DiagCross,
-    /// `smGrid` (small grid).
-    SmGrid,
-    /// `dotGrid` (dotted grid).
-    DotGrid,
-    /// `wdUpDiag` (wide upward diagonal).
-    WdUpDiag,
-}
-
-impl PatternPreset {
-    /// Parses an OOXML `a:pattFill/@prst` value for a measured preset.
-    fn from_xml(name: &str) -> Option<Self> {
-        match name {
-            "ltUpDiag" => Some(Self::LtUpDiag),
-            "dkUpDiag" => Some(Self::DkUpDiag),
-            "ltDnDiag" => Some(Self::LtDnDiag),
-            "dkDnDiag" => Some(Self::DkDnDiag),
-            "narHorz" => Some(Self::NarHorz),
-            "narVert" => Some(Self::NarVert),
-            "horz" => Some(Self::Horz),
-            "vert" => Some(Self::Vert),
-            "pct10" => Some(Self::Pct10),
-            "pct25" => Some(Self::Pct25),
-            "pct50" => Some(Self::Pct50),
-            "lgGrid" => Some(Self::LgGrid),
-            "smCheck" => Some(Self::SmCheck),
-            "lgCheck" => Some(Self::LgCheck),
-            "diagCross" => Some(Self::DiagCross),
-            "smGrid" => Some(Self::SmGrid),
-            "dotGrid" => Some(Self::DotGrid),
-            "wdUpDiag" => Some(Self::WdUpDiag),
-            _ => None,
-        }
-    }
-
-    /// The exact top-down 8x8 tile bitmap (MSB = left column) measured from Word for Windows.
-    #[must_use]
-    pub fn bitmap(self) -> [u8; 8] {
-        crate::params::CHART_PATTERN_BITMAPS
-            .get(usize::from(self as u8))
-            .copied()
-            .unwrap_or([0; 8])
-    }
-}
-
-/// A preset pattern fill (`<a:pattFill>`) with foreground and background colors.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PatternFill {
-    /// Preset 8x8 tile pattern.
-    pub preset: PatternPreset,
-    /// Foreground color (`<a:fgClr>`), defaulting to `tx1` when omitted.
-    pub fg: DrawColor,
-    /// Background color (`<a:bgClr>`), defaulting to white when omitted.
-    pub bg: DrawColor,
-}
-
-impl PatternFill {
-    /// Reads `<a:pattFill>` when its `prst` is measured and its written colors resolve.
-    pub(super) fn read(
-        doc: &Document,
-        node: NodeId,
-        warnings: &mut Warnings<DrawingMlWarning>,
-    ) -> Option<Self> {
-        let preset = PatternPreset::from_xml(doc.attribute(node, None, "prst")?)?;
-        let fg = match doc.child(node, A, "fgClr") {
-            Some(el) => DrawColor::read(doc, el, warnings)?,
-            None => DrawColor::scheme(SchemeSlot::Dark1),
-        };
-        let bg = match doc.child(node, A, "bgClr") {
-            Some(el) => DrawColor::read(doc, el, warnings)?,
-            None => DrawColor::rgb(f_office_paint::Rgb::WHITE),
-        };
-        Some(Self { preset, fg, bg })
     }
 }
 

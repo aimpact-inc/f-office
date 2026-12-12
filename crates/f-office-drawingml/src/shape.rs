@@ -20,6 +20,7 @@ use crate::gradient::{
     ShapeFillGradient, linear_axis,
 };
 use crate::line_end::{LineEnds, ReadEnds, read_ends, trim_polyline};
+use crate::pattern::PatternFill;
 use crate::theme::{ShapeTheme, StyleReference};
 use crate::{A, Feature, Warning, attribute_of, effect, emus_of, enumeration, integer_of, preset};
 
@@ -365,7 +366,10 @@ enum LineStyleColor {
 /// The line along the outline of a shape.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Stroke {
+    /// The line's color, the foreground of its pattern for a line with a pattern fill.
     color: DrawColor,
+    /// The line's own pattern fill (`a:pattFill` of its `a:ln`), which paints the line.
+    pattern: Option<PatternFill>,
     width: Width,
     /// How `color` resolves against a theme line style's placeholder color (`phClr`).
     in_style: LineStyleColor,
@@ -402,6 +406,8 @@ pub struct ShapeLook {
     /// When `fill_gradient` was inherited via `a:grpFill`, the owning group's box relative to
     /// this shape's top-left corner.
     fill_gradient_frame: Option<Edges<Length>>,
+    /// The shape's pattern fill (`a:pattFill`), its own or taken through `a:grpFill`.
+    fill_pattern: Option<PatternFill>,
     line: Option<Stroke>,
     /// The width of a line that the shape gives without a fill (`a:ln` with `a:noFill`), from
     /// its own `w` attribute or its `a:lnRef` theme line style.
@@ -424,6 +430,27 @@ pub struct ShapeLook {
     glow: Option<Glow>,
     /// Its own reflection (`a:reflection`) that a layout can draw.
     reflection: Option<Reflection>,
+}
+
+/// The items that draw a shape: the one that fills its area and those that draw its line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ShapeItems {
+    /// The item that fills the shape's area, if it has one.
+    pub fill: Option<Item>,
+    /// The items that draw the shape's line.
+    pub line: Vec<Item>,
+}
+
+impl ShapeItems {
+    /// The items in the order in which they are drawn: the fill, then the line.
+    #[must_use]
+    pub fn into_items(self) -> Vec<Item> {
+        let mut items = Vec::with_capacity(usize::from(self.fill.is_some()) + self.line.len());
+        items.extend(self.fill);
+        items.extend(self.line);
+        items
+    }
 }
 
 /// The line width that F-Office uses when neither the shape nor its style gives one.
@@ -497,8 +524,7 @@ impl ShapeLook {
             .and_then(|w| doc.child(w, A, "ln"))
             .and_then(|ln| enumeration(doc, ln, "cmpd", (COMPOUND, warnings)))
             .unwrap_or_default();
-        let (fill, fill_gradient, fill_gradient_frame, _) =
-            fill(doc, (bg, None), true, None, warnings);
+        let read = fill(doc, (bg, None), true, None, warnings);
         let (line, _) = line(doc, (whole, None), false, warnings);
         let blank_line = whole
             .and_then(|w| doc.child(w, A, "ln"))
@@ -507,9 +533,10 @@ impl ShapeLook {
             .map(Width::Exact);
         Self {
             compound,
-            fill,
-            fill_gradient,
-            fill_gradient_frame,
+            fill: read.color,
+            fill_gradient: read.gradient,
+            fill_gradient_frame: read.gradient_frame,
+            fill_pattern: read.pattern,
             geometry: Geometry::Rect,
             line,
             blank_line,
@@ -566,8 +593,7 @@ impl ShapeLook {
             .and_then(|ln| enumeration(doc, ln, "cmpd", (COMPOUND, warnings)))
             .unwrap_or_default();
         let fill_reference = reference("fillRef", warnings);
-        let (fill, fill_gradient, fill_gradient_frame, fill_style) =
-            fill(doc, (props, fill_reference), area, group_fill, warnings);
+        let read = fill(doc, (props, fill_reference), area, group_fill, warnings);
         let open = matches!(geometry, Geometry::Line | Geometry::Custom(_));
         let line_reference = reference("lnRef", warnings);
         let (line, [line_style, dash_style, ends_style]) =
@@ -586,9 +612,10 @@ impl ShapeLook {
             .map(|(index, _)| StyleReference::Effect(*index));
         Self {
             compound,
-            fill,
-            fill_gradient,
-            fill_gradient_frame,
+            fill: read.color,
+            fill_gradient: read.gradient,
+            fill_gradient_frame: read.gradient_frame,
+            fill_pattern: read.pattern,
             geometry,
             line,
             blank_line: props
@@ -605,7 +632,7 @@ impl ShapeLook {
                 }),
             flip,
             rotation,
-            styles: [fill_style, line_style, dash_style, ends_style, effect_style],
+            styles: [read.style, line_style, dash_style, ends_style, effect_style],
             effect_ref,
             shadow,
             inner_shadow,
@@ -726,8 +753,10 @@ impl ShapeLook {
             fill,
             fill_gradient: None,
             fill_gradient_frame: None,
+            fill_pattern: None,
             line: Some(Stroke {
                 color,
+                pattern: None,
                 width: Width::Style(index),
                 in_style: LineStyleColor::Required(index),
                 dash: StrokeDash::Style(index),
@@ -755,8 +784,10 @@ impl ShapeLook {
             fill: fill.map(DrawColor::rgb),
             fill_gradient: None,
             fill_gradient_frame: None,
+            fill_pattern: None,
             line: line.map(|(rgb, width)| Stroke {
                 color: DrawColor::rgb(rgb),
+                pattern: None,
                 width: Width::Exact(width),
                 in_style: LineStyleColor::Own,
                 dash: StrokeDash::Own(None),
@@ -855,6 +886,20 @@ impl ShapeLook {
         color.resolve(&theme.colors)
     }
 
+    /// The shape's pattern fill, if its area has one.
+    #[must_use]
+    pub fn pattern(&self) -> Option<&PatternFill> {
+        self.fill_pattern
+            .as_ref()
+            .filter(|_| self.geometry != Geometry::Line)
+    }
+
+    /// The pattern fill of the shape's line, if it has a line with one.
+    #[must_use]
+    pub fn line_pattern(&self) -> Option<&PatternFill> {
+        self.line.as_ref()?.pattern.as_ref()
+    }
+
     /// The features that F-Office does not draw in the styles of the theme that the shape
     /// takes, each once, which the caller, which holds the theme, warns of:
     /// [`Feature::ThemeStyle`] for a fill, line or effect style such as a gradient fill, a
@@ -937,6 +982,7 @@ impl ShapeLook {
         let dash = line.and_then(|(_, width)| self.resolve_dash(None, width));
         let ends = self.resolve_ends(None);
         self.items_with_style(None, frame, fill, line, parts, (dash.as_ref(), ends))
+            .map(ShapeItems::into_items)
     }
 
     /// Like [`Self::items`], also resolving any theme fill gradient, line-style dash, cap, or
@@ -953,6 +999,23 @@ impl ShapeLook {
         line: Option<(Rgb, Length)>,
         parts: &[i64],
     ) -> Result<Vec<Item>, OutOfRange> {
+        self.drawn_with_theme(theme, frame, fill, line, parts)
+            .map(ShapeItems::into_items)
+    }
+
+    /// The items of [`Self::items_with_theme`], the fill apart from the line.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::items`].
+    pub fn drawn_with_theme(
+        &self,
+        theme: &ShapeTheme,
+        frame: Edges<Length>,
+        fill: Option<Rgb>,
+        line: Option<(Rgb, Length)>,
+        parts: &[i64],
+    ) -> Result<ShapeItems, OutOfRange> {
         let dash = line.and_then(|(_, width)| self.resolve_dash(Some(theme), width));
         let ends = self.resolve_ends(Some(theme));
         self.items_with_style(Some(theme), frame, fill, line, parts, (dash.as_ref(), ends))
@@ -1273,9 +1336,9 @@ impl ShapeLook {
         line: Option<(Rgb, Length)>,
         parts: &[i64],
         (dash, ends): (Option<&DashStyle>, LineEnds),
-    ) -> Result<Vec<Item>, OutOfRange> {
+    ) -> Result<ShapeItems, OutOfRange> {
         if self.geometry == Geometry::Other {
-            return Ok(Vec::new());
+            return Ok(ShapeItems::default());
         }
         let exact_quarters = quarter_turns(self.rotation);
         let quarters = exact_quarters.unwrap_or(0);
@@ -1335,10 +1398,10 @@ impl ShapeLook {
                 stops,
             )));
         }
-        let mut items = Vec::with_capacity(usize::from(fill_item.is_some()) + stroke_items.len());
-        items.extend(fill_item);
-        items.extend(stroke_items);
-        Ok(items)
+        Ok(ShapeItems {
+            fill: fill_item,
+            line: stroke_items,
+        })
     }
 
     /// Strokes a closed preset shape (`Rect`, `RoundRect`, or `Ellipse`) solid or dashed,
@@ -2235,14 +2298,17 @@ fn other_fill(doc: &Document, node: NodeId) -> Option<(&'static str, Option<Feat
         .find(|(name, _)| doc.child(node, A, name).is_some())
 }
 
-/// Resolved fill fields of a shape: solid/fallback color, optional gradient, optional
-/// group-relative gradient box (for `a:grpFill`), and optional theme style reference.
-type ReadFill = (
-    Option<DrawColor>,
-    Option<ShapeFillGradient>,
-    Option<Edges<Length>>,
-    Option<StyleReference>,
-);
+/// The fill of a shape as read: its solid or fallback color, its gradient with the
+/// group-relative box of a gradient taken through `a:grpFill`, its theme style reference and its
+/// pattern fill.
+#[derive(Default)]
+struct ReadFill {
+    color: Option<DrawColor>,
+    gradient: Option<ShapeFillGradient>,
+    gradient_frame: Option<Edges<Length>>,
+    style: Option<StyleReference>,
+    pattern: Option<PatternFill>,
+}
 
 /// Reads an explicit fill element directly inside `props` (`noFill`, `solidFill`, `gradFill`,
 /// `blipFill`, `pattFill`), optionally attaching `gradient_frame` when inherited from a group.
@@ -2254,10 +2320,13 @@ fn explicit_fill(
     warnings: &mut Warnings<Warning>,
 ) -> Option<ReadFill> {
     if doc.child(props, A, "noFill").is_some() {
-        return Some((None, None, None, None));
+        return Some(ReadFill::default());
     }
     if let Some(solid) = doc.child(props, A, "solidFill") {
-        return Some((DrawColor::read(doc, solid, warnings), None, None, None));
+        return Some(ReadFill {
+            color: DrawColor::read(doc, solid, warnings),
+            ..ReadFill::default()
+        });
     }
     if let Some(grad_node) = doc.child(props, A, "gradFill") {
         return Some(read_grad_fill(
@@ -2276,15 +2345,23 @@ fn explicit_fill(
                 feature: Feature::PictureFill,
             });
         }
-        return Some((None, None, None, None));
+        return Some(ReadFill::default());
     }
-    if doc.child(props, A, "pattFill").is_some() {
-        if area {
+    if let Some(node) = doc.child(props, A, "pattFill") {
+        // A line has no area for a pattern; a pattern that does not read leaves the area
+        // without a fill.
+        let pattern = area
+            .then(|| PatternFill::read(doc, node, warnings))
+            .flatten();
+        if area && pattern.is_none() {
             warnings.push(Warning::FeatureNotSupported {
                 feature: Feature::PatternFill,
             });
         }
-        return Some((None, None, None, None));
+        return Some(ReadFill {
+            pattern,
+            ..ReadFill::default()
+        });
     }
     None
 }
@@ -2301,7 +2378,12 @@ fn read_grad_fill(
         let mut grad_warnings = Warnings::new();
         if let Some(gradient) = ShapeFillGradient::read_shape(doc, grad_node, &mut grad_warnings) {
             warnings.extend(grad_warnings, std::convert::identity);
-            return (gradient.first_color(), Some(gradient), gradient_frame, None);
+            return ReadFill {
+                color: gradient.first_color(),
+                gradient: Some(gradient),
+                gradient_frame,
+                ..ReadFill::default()
+            };
         }
         warnings.push(Warning::FeatureNotSupported {
             feature: Feature::GradientFill,
@@ -2311,7 +2393,10 @@ fn read_grad_fill(
         .child(grad_node, A, "gsLst")
         .and_then(|list| doc.child(list, A, "gs"))
         .unwrap_or(grad_node);
-    (DrawColor::read(doc, stop, warnings), None, None, None)
+    ReadFill {
+        color: DrawColor::read(doc, stop, warnings),
+        ..ReadFill::default()
+    }
 }
 
 /// The fill of a shape: its own (solid, drawable gradient, or inherited `a:grpFill`), or else the
@@ -2332,10 +2417,13 @@ fn fill(
         }
     }
     let Some((index, node)) = reference.filter(|(index, _)| *index > 0) else {
-        return (None, None, None, None);
+        return ReadFill::default();
     };
-    let style = area.then_some(StyleReference::Fill(index));
-    (DrawColor::read(doc, node, warnings), None, None, style)
+    ReadFill {
+        color: DrawColor::read(doc, node, warnings),
+        style: area.then_some(StyleReference::Fill(index)),
+        ..ReadFill::default()
+    }
 }
 
 /// Resolves `<a:grpFill/>` against the enclosing group's [`GroupFill`], or warns
@@ -2352,13 +2440,12 @@ fn resolve_group_fill_element(
                 feature: Feature::GroupFill,
             });
         }
-        return (None, None, None, None);
+        return ReadFill::default();
     };
     let Some(group_props) = group_fill.props else {
-        return (None, None, None, None);
+        return ReadFill::default();
     };
-    explicit_fill(doc, group_props, area, Some(group_fill.frame), warnings)
-        .unwrap_or((None, None, None, None))
+    explicit_fill(doc, group_props, area, Some(group_fill.frame), warnings).unwrap_or_default()
 }
 
 /// The element that holds the color of a solid fill directly inside `node`, or of the first
@@ -2393,24 +2480,35 @@ fn line(
         return (None, [None; 3]);
     }
     let own_holder = own.and_then(|ln| color_holder(doc, ln));
+    // The line's own pattern fill, when it reads, paints the line, which then takes no color
+    // of its style.
+    let pattern = own
+        .filter(|_| own_holder.is_none())
+        .and_then(|ln| doc.child(ln, A, "pattFill"))
+        .and_then(|node| PatternFill::read(doc, node, warnings));
     let feature = match own_holder {
         Some((_, feature)) => feature,
         None => own
-            .filter(|ln| other_fill(doc, *ln).is_some())
+            .filter(|ln| pattern.is_none() && other_fill(doc, *ln).is_some())
             .map(|_| Feature::LineFill),
     };
     if let Some(feature) = feature {
         warnings.push(Warning::FeatureNotSupported { feature });
     }
-    let style = match own_holder {
-        Some(_) => None,
-        None => reference.map(|(index, _)| StyleReference::Line(index)),
+    let style = match (own_holder, &pattern) {
+        (None, None) => reference.map(|(index, _)| StyleReference::Line(index)),
+        _ => None,
     };
-    let holder = own_holder
-        .map(|(node, _)| node)
-        .or_else(|| reference.map(|(_, node)| node));
-    let Some(color) = holder.and_then(|holder| DrawColor::read(doc, holder, warnings)) else {
-        return (None, [None; 3]);
+    let color = if let Some(pattern) = &pattern {
+        pattern.fg.clone()
+    } else {
+        let holder = own_holder
+            .map(|(node, _)| node)
+            .or_else(|| reference.map(|(_, node)| node));
+        let Some(color) = holder.and_then(|holder| DrawColor::read(doc, holder, warnings)) else {
+            return (None, [None; 3]);
+        };
+        color
     };
     let index = reference.map(|(index, _)| index);
     let (dash, cap, ends, dash_style, ends_style) =
@@ -2430,6 +2528,7 @@ fn line(
     (
         Some(Stroke {
             color,
+            pattern,
             width,
             in_style,
             dash,

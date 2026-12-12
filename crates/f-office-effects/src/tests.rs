@@ -860,6 +860,34 @@ fn refuses_a_stencil_whose_bits_are_short_of_its_pixels() {
 }
 
 #[test]
+fn draws_given_pixels_as_they_are_and_refuses_too_few() {
+    let rgba = vec![
+        [1, 2, 3, 255],
+        [4, 5, 6, 0],
+        [7, 8, 9, 128],
+        [10, 11, 12, 13],
+    ];
+    let picture = Picture {
+        width: 2,
+        height: 2,
+        scene: Scene::Pixels(Pixels::new(rgba.clone())),
+    };
+    let bytes = picture.encode();
+    assert_eq!(bytes::read(&bytes), Some(picture));
+    let drawn = draw(&bytes, u64::MAX).unwrap();
+    assert_eq!(drawn.pixels, rgba.concat());
+    let mut short = bytes;
+    short.pop();
+    assert_eq!(bytes::read(&short), None);
+    let unfit = Picture {
+        width: 3,
+        height: 2,
+        scene: Scene::Pixels(Pixels::new(rgba)),
+    };
+    assert_eq!(draw(&unfit.encode(), u64::MAX), Err(DrawError::Unreadable));
+}
+
+#[test]
 fn draws_stacked_columns_with_zero_cap_walls_and_box_shares_in() {
     let px = |v: i64| PixelLength::ratio(v, 1).unwrap();
     let deg = |d: i64| Angle::from_sixty_thousandths(d * 60_000);

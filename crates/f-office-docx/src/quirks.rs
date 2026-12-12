@@ -6461,6 +6461,30 @@ pub enum ShapeShadows {
 }
 quirk!(ShapeShadows: Unknown, Picture);
 
+/// The **pattern fills of shapes** (`a:pattFill`): whether the area of a shape and its line
+/// with a pattern fill are drawn, and how.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PatternFills {
+    /// The area has no fill, and a line with a pattern fill is drawn in its foreground color,
+    /// each with a warning. This is F-Office's own layout.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    LeftOut,
+    /// The area, and a line with a pattern fill, are filled with copies of one picture of the
+    /// preset's eight by eight cells, two by two pixels each, one copy on each square of eight
+    /// cells from the page's top left corner, upright whatever the shape's turn. Three presets
+    /// mix a third color beside their diagonals, and a translucent color keeps its opacity as
+    /// the pixels' alpha and its channels as Word writes them after round trips through the
+    /// opacity.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    Tiled,
+}
+quirk!(PatternFills: LeftOut, Tiled);
+
 /// The **outer shadows of a chart's shapes**: whether the outer shadows (`a:outerShdw`) that a
 /// chart's series give their columns and bars, and its points give their slices, are drawn, and
 /// how.
@@ -9423,6 +9447,8 @@ pub struct Quirks {
     pub(crate) chart_columns_3d: ChartColumns3D,
     /// See [`ShapeShadows`].
     pub(crate) shape_shadows: ShapeShadows,
+    /// See [`PatternFills`].
+    pub(crate) pattern_fills: PatternFills,
     /// See [`ChartShadows`].
     pub(crate) chart_shadows: ChartShadows,
     /// See [`PictureShadows`].
@@ -9878,6 +9904,7 @@ pub const NAMES: &[&str] = &[
     ChartPies3D::NAME,
     ChartColumns3D::NAME,
     ShapeShadows::NAME,
+    PatternFills::NAME,
     ChartShadows::NAME,
     PictureShadows::NAME,
     PictureAspect::NAME,
@@ -10297,6 +10324,7 @@ impl Quirks {
             chart_pies_3d: one(variant)?,
             chart_columns_3d: one(variant)?,
             shape_shadows: one(variant)?,
+            pattern_fills: one(variant)?,
             chart_shadows: one(variant)?,
             picture_shadows: one(variant)?,
             picture_aspect: one(variant)?,
@@ -10684,6 +10712,7 @@ impl Quirks {
             chosen(self.chart_pies_3d),
             chosen(self.chart_columns_3d),
             chosen(self.shape_shadows),
+            chosen(self.pattern_fills),
             chosen(self.chart_shadows),
             chosen(self.picture_shadows),
             chosen(self.picture_aspect),

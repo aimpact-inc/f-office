@@ -1860,13 +1860,39 @@ impl Layout<'_> {
             CompoundLine::Triple => &[1, 1, 2, 1, 1],
         };
         let effect_gradient = look.resolve_effect_gradient(theme, frame).ok().flatten();
-        let fill = fill.or_else(|| effect_gradient.as_ref().map(|_| f_office_paint::Rgb::BLACK));
-        let mut items = look
-            .items_with_theme(theme, frame, fill, line, parts)
-            .unwrap_or_else(|OutOfRange| {
-                self.skip_out_of_range(crate::Drawing::Shape, drawing);
-                Vec::new()
+        let pictures = decisions::pattern_fills(&self.context.quirks, || {
+            [look.pattern(), look.line_pattern()].map(|pattern| {
+                pattern.and_then(|p| super::pattern_fills::picture(p, &theme.colors))
+            })
+        });
+        // Without the pictures, the area of a pattern fill is left out and a pattern line is
+        // drawn in its foreground color, each with the warning of what it leaves out.
+        let left_out = [
+            (look.pattern(), DrawingMlFeature::PatternFill),
+            (look.line_pattern(), DrawingMlFeature::LineFill),
+        ];
+        for (_, feature) in left_out
+            .into_iter()
+            .filter(|(pattern, _)| pictures.is_none() && pattern.is_some())
+        {
+            self.output.warnings.push(crate::Warning::DrawingMl {
+                part: drawing.part.clone(),
+                warning: DrawingMlWarning::FeatureNotSupported { feature },
             });
+        }
+        let pictures = pictures.unwrap_or_default();
+        let fill = fill
+            .or_else(|| effect_gradient.as_ref().map(|_| f_office_paint::Rgb::BLACK))
+            .or_else(|| pictures[0].as_ref().map(|_| f_office_paint::Rgb::BLACK));
+        let mut items = look
+            .drawn_with_theme(theme, frame, fill, line, parts)
+            .map_or_else(
+                |OutOfRange| {
+                    self.skip_out_of_range(crate::Drawing::Shape, drawing);
+                    Vec::new()
+                },
+                |drawn| super::pattern_fills::patterned(drawn, pictures),
+            );
         let has_fill = fill.is_some() || matches!(items.first(), Some(Item::Gradient(_)));
         let mut drawn = Vec::new();
         let glow_radius = look.glow().map_or(Length::ZERO, |glow| glow.radius);
