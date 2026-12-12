@@ -111,6 +111,12 @@ pub(super) fn ink(shaper: &Shaper, device: &Device, pieces: &[Piece]) -> Option<
     extent(shaper, Place::Drawn(device), pieces, Clear::Never)
 }
 
+/// As [`ink`], with each glyph and bar at its exact shift: its drawn baseline with its shift
+/// rest.
+pub(super) fn exact_ink(shaper: &Shaper, pieces: &[Piece]) -> Option<(Length, Length)> {
+    extent(shaper, Place::Exact, pieces, Clear::Never)
+}
+
 /// The lowest and the highest point of the box of `pieces` above the line's baseline: their ink
 /// ([`ink`]), with the white space above a bar that the box of its structure holds, as a
 /// radical's does; none when nothing among them has ink.
@@ -267,6 +273,40 @@ fn move_part_exactly(
         *face = *faces
             .entry(*face)
             .or_insert_with(|| shaper.moved_exactly(*face, (by, rest)));
+    }
+}
+
+/// Raises the script `pieces` by `by`, or lowers it when it is negative, to the nearest dot, as
+/// a gap rule of scripts moves it, where the rule moves its exact place by `exact`: each glyph,
+/// bar of a fraction or a radical and strut among them takes its face moved by the dots, with
+/// the shift rest that the device gives a moved script ([`Device::script_move_rest`]).
+pub(super) fn move_script(
+    (shaper, device): (&mut Shaper, Device),
+    pieces: &mut [Piece],
+    (by, exact): (Length, Length),
+) {
+    let by = device.snap(by);
+    if by == Length::ZERO && exact == Length::ZERO {
+        return;
+    }
+    let mut faces = HashMap::new();
+    for piece in pieces {
+        let face = match piece {
+            Piece::Glyph(glyph) => &mut glyph.face,
+            Piece::Bar { face, .. }
+            | Piece::Vinculum { face, .. }
+            | Piece::Diagonal { face, .. }
+            | Piece::Strut(face) => face,
+            _ => continue,
+        };
+        *face = *faces.entry(*face).or_insert_with(|| {
+            let rest = shaper
+                .faces()
+                .get(*face)
+                .map_or(Length::ZERO, |moved| moved.math.shift_rest);
+            let kept = device.script_move_rest(rest, (by, exact));
+            shaper.moved_exactly(*face, (by, kept - rest))
+        });
     }
 }
 

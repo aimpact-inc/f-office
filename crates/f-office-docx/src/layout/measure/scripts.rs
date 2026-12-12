@@ -509,7 +509,9 @@ fn give_back(pieces: &mut [Piece], scripts: &OpenScripts, (side, start): (Script
 /// subscript's ink is less than the math font's `SubSuperscriptGapMin`, at the size of the base
 /// of the run `props`: the subscript drops by half of the shortfall, and the superscript rises
 /// by half of it, or until the bottom of its ink lies `SuperscriptBottomMaxWithSubscript` above
-/// the base's baseline when that is more. Each moves to the nearest dot.
+/// the base's baseline when that is more. Each moves to the nearest dot. The rule measures the
+/// same at the exact places of the scripts and the base, and moves the scripts' exact places by
+/// what it finds there ([`gap_minimums::move_script`]).
 fn keep_apart(
     (shaper, device): (&mut Shaper, Device),
     pieces: &mut [Piece],
@@ -528,31 +530,43 @@ fn keep_apart(
         at(params::MATH_SUPERSCRIPT_BOTTOM_MAX_WITH_SUBSCRIPT),
     );
     let baseline = device.shift_dots(base.rise);
+    let exact_baseline = base.rise + base.math.shift_rest;
     let part = |range: &Range<usize>| pieces.get(range.clone()).unwrap_or(&[]);
-    let (Some((_, top)), Some((bottom, _))) = (
+    let (Some((_, top)), Some((bottom, _)), Some((_, exact_top)), Some((exact_bottom, _))) = (
         gap_minimums::ink(shaper, &device, part(&subscript)),
         gap_minimums::ink(shaper, &device, part(&superscript)),
+        gap_minimums::exact_ink(shaper, part(&subscript)),
+        gap_minimums::exact_ink(shaper, part(&superscript)),
     ) else {
         return;
     };
-    let short = minimum - (bottom - top);
-    if short <= Length::ZERO {
-        return;
-    }
-    let half = short.div_toward_zero(2);
-    let rise = half.max(bottom_max - (bottom - baseline));
+    let moves = |(short, bottom, baseline): (Length, Length, Length)| {
+        if short <= Length::ZERO {
+            return (Length::ZERO, Length::ZERO);
+        }
+        let half = short.div_toward_zero(2);
+        (-half, half.max(bottom_max - (bottom - baseline)))
+    };
+    let (drop, rise) = moves((minimum - (bottom - top), bottom, baseline));
+    let (exact_drop, exact_rise) = moves((
+        minimum - (exact_bottom - exact_top),
+        exact_bottom,
+        exact_baseline,
+    ));
     if let Some(part) = pieces.get_mut(subscript) {
-        gap_minimums::move_part((shaper, device), part, -half);
+        gap_minimums::move_script((shaper, device), part, (drop, exact_drop));
     }
     if let Some(part) = pieces.get_mut(superscript) {
-        gap_minimums::move_part((shaper, device), part, rise);
+        gap_minimums::move_script((shaper, device), part, (rise, exact_rise));
     }
 }
 
 /// Raises the superscript `superscript` of a base without a subscript, a range of `pieces`, until
 /// the bottom of its ink lies the math font's `SuperscriptBottomMin` above the base's baseline,
 /// at the size of the base of the run `props`, to the nearest dot. A superscript whose ink lies
-/// higher keeps its place.
+/// higher keeps its place. The rule measures the same at the exact places of the superscript and
+/// the base, and moves the superscript's exact place by what it finds there
+/// ([`gap_minimums::move_script`]).
 fn keep_above(
     (shaper, device): (&mut Shaper, Device),
     pieces: &mut [Piece],
@@ -568,22 +582,27 @@ fn keep_above(
     let (units, em) = params::MATH_SUPERSCRIPT_BOTTOM_MIN;
     let bottom_min = (base.size * units).div_round(em);
     let baseline = device.shift_dots(base.rise);
+    let exact_baseline = base.rise + base.math.shift_rest;
     let Some(part) = pieces.get_mut(superscript) else {
         return;
     };
-    let Some((bottom, _)) = gap_minimums::ink(shaper, &device, part) else {
+    let (Some((bottom, _)), Some((exact_bottom, _))) = (
+        gap_minimums::ink(shaper, &device, part),
+        gap_minimums::exact_ink(shaper, part),
+    ) else {
         return;
     };
-    let rise = bottom_min - (bottom - baseline);
-    if rise > Length::ZERO {
-        gap_minimums::move_part((shaper, device), part, rise);
-    }
+    let rise = (bottom_min - (bottom - baseline)).max(Length::ZERO);
+    let exact_rise = (bottom_min - (exact_bottom - exact_baseline)).max(Length::ZERO);
+    gap_minimums::move_script((shaper, device), part, (rise, exact_rise));
 }
 
 /// Drops the subscript `subscript` of a base without a superscript, a range of `pieces`, until
 /// the top of its ink lies
 /// no more than the math font's `SubscriptTopMax` above the base's baseline, at the size of the
 /// base of the run `props`, to the nearest dot. A subscript whose ink lies lower keeps its place.
+/// The rule measures the same at the exact places of the subscript and the base, and moves the
+/// subscript's exact place by what it finds there ([`gap_minimums::move_script`]).
 fn keep_below(
     (shaper, device): (&mut Shaper, Device),
     pieces: &mut [Piece],
@@ -599,16 +618,19 @@ fn keep_below(
     let (units, em) = params::MATH_SUBSCRIPT_TOP_MAX;
     let top_max = (base.size * units).div_round(em);
     let baseline = device.shift_dots(base.rise);
+    let exact_baseline = base.rise + base.math.shift_rest;
     let Some(part) = pieces.get_mut(subscript) else {
         return;
     };
-    let Some((_, top)) = gap_minimums::ink(shaper, &device, part) else {
+    let (Some((_, top)), Some((_, exact_top))) = (
+        gap_minimums::ink(shaper, &device, part),
+        gap_minimums::exact_ink(shaper, part),
+    ) else {
         return;
     };
-    let drop = top_max - (top - baseline);
-    if drop < Length::ZERO {
-        gap_minimums::move_part((shaper, device), part, drop);
-    }
+    let drop = (top_max - (top - baseline)).min(Length::ZERO);
+    let exact_drop = (top_max - (exact_top - exact_baseline)).min(Length::ZERO);
+    gap_minimums::move_script((shaper, device), part, (drop, exact_drop));
 }
 
 /// Moves a limit of an integral inside a line, the pieces of `pieces` from `start` on, on the

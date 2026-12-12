@@ -2975,6 +2975,35 @@ pub enum InkRoomShift {
 }
 quirk!(InkRoomShift: Drawn, Exact);
 
+/// The shift rest (the exact shift less the drawn one, [`InkRoomShift`]) of a script of an
+/// equation that a gap rule of scripts moves by whole dots: the rule that keeps a subscript and a
+/// superscript of one base apart (`SubSuperscriptGapMin`), the one that raises a superscript
+/// (`SuperscriptBottomMin`) and the one that lowers a subscript (`SubscriptTopMax`). It changes
+/// only the room that the script's line takes under `InkRoomShift::Exact`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptMoveRest {
+    /// The script keeps the rest of its shift: its exact place moves by the same whole dots as
+    /// its glyphs.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Kept,
+    /// The script keeps no rest once the rule moves its glyphs: its exact place is its drawn
+    /// place.
+    ///
+    /// - class: undocumented
+    /// - status: unknown
+    Dropped,
+    /// The rule measures the script's ink and the base's baseline at their exact places as
+    /// well, and moves the script's exact place by the shortfall that it finds there: the
+    /// script's rest is its exact place less its drawn one.
+    ///
+    /// - class: undocumented
+    /// - status: unknown
+    Exact,
+}
+quirk!(ScriptMoveRest: Kept, Dropped, Exact);
+
 /// The glyph that a delimiter of an equation (`m:d`) that grows around content that is not line
 /// high draws, and the room that its line gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9038,6 +9067,8 @@ pub struct Quirks {
     pub(crate) display_fraction_room: DisplayFractionRoom,
     /// See [`InkRoomShift`].
     pub(crate) ink_room_shift: InkRoomShift,
+    /// See [`ScriptMoveRest`].
+    pub(crate) script_move_rest: ScriptMoveRest,
     /// See [`GrownDelimiters`].
     pub(crate) grown_delimiters: GrownDelimiters,
     /// See [`ScriptRoom`].
@@ -9729,6 +9760,7 @@ pub const NAMES: &[&str] = &[
     CellFrames::NAME,
     DisplayFractionRoom::NAME,
     InkRoomShift::NAME,
+    ScriptMoveRest::NAME,
     GrownDelimiters::NAME,
     ScriptRoom::NAME,
     VmlObjectSize::NAME,
@@ -10151,6 +10183,7 @@ impl Quirks {
             cell_frames: one(variant)?,
             display_fraction_room: one(variant)?,
             ink_room_shift: one(variant)?,
+            script_move_rest: one(variant)?,
             grown_delimiters: one(variant)?,
             script_room: one(variant)?,
             vml_object_size: one(variant)?,
@@ -10541,6 +10574,7 @@ impl Quirks {
             chosen(self.cell_frames),
             chosen(self.display_fraction_room),
             chosen(self.ink_room_shift),
+            chosen(self.script_move_rest),
             chosen(self.grown_delimiters),
             chosen(self.script_room),
             chosen(self.vml_object_size),

@@ -1155,6 +1155,11 @@ value = "Ink"
 [quirks.InkRoomShift]
 value = "Exact"
 
+# A gap rule of scripts measures the script's ink and the base's baseline at their exact places as
+# well, and moves the script's exact place by the shortfall that it finds there.
+[quirks.ScriptMoveRest]
+value = "Exact"
+
 # A delimiter that grows around a tall content draws the first MATH variant that reaches the
 # content less a shortfall, centered on the axis, and its line takes the room of its ink.
 [quirks.GrownDelimiters]

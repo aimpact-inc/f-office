@@ -370,6 +370,10 @@ value = "FontLines"
 [quirks.InkRoomShift]
 value = "Drawn"
 
+# A script that a gap rule of scripts moves by whole dots keeps the rest of its exact shift.
+[quirks.ScriptMoveRest]
+value = "Kept"
+
 # A delimiter that grows around a tall content draws its base glyph on the content's baseline.
 [quirks.GrownDelimiters]
 value = "BaseGlyph"
