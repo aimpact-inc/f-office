@@ -329,22 +329,23 @@ pub struct Floating {
     pub text_path: Option<TextPath>,
     /// Active single VML drop shadow (`v:shadow on="t"`), if any.
     pub(crate) vml_shadow: Option<VmlShadow>,
-    /// Grid on which centered alignment (`Align::Center`) rounds odd-twip spans.
-    pub(crate) center_grid: CenterGrid,
+    /// The markup that the drawing comes from, whose rules its alignment takes.
+    pub(crate) written_in: DrawingMarkup,
     /// Vertical `(above, below)` wrap padding added by a stroked floating VML shape's 96-DPI
     /// pixel bounding rectangle for `w10:wrap type="topAndBottom"` (suppressed under
     /// `w:shapeLayoutLikeWW8` before compatibility mode 15).
     pub(crate) vml_wrap_pad: (Length, Length),
 }
 
-/// Grid on which centered alignment of a floating drawing rounds odd-twip spans.
+/// The markup that a floating drawing comes from, whose rules its alignment takes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum CenterGrid {
-    /// DrawingML (`wp:anchor`), whose centered alignment keeps half-twips.
+pub(crate) enum DrawingMarkup {
+    /// DrawingML (`wp:anchor`), whose centered alignment keeps half twips.
     #[default]
-    HalfEmu,
-    /// Legacy VML (`w:pict` / `w:object`), whose centered alignment floors to whole twips.
-    WholeTwip,
+    DrawingMl,
+    /// Legacy VML (`w:pict` / `w:object`), whose centered alignment floors to whole twips and
+    /// aligns the drawing's pixel box where the target does.
+    Vml,
 }
 
 /// Active single VML drop shadow (`v:shadow`, ECMA-376 Part 4, 14.1.2.18).
@@ -432,7 +433,7 @@ impl Floating {
             chart: None,
             text_path: None,
             vml_shadow: None,
-            center_grid: CenterGrid::HalfEmu,
+            written_in: DrawingMarkup::DrawingMl,
             vml_wrap_pad: (Length::ZERO, Length::ZERO),
         }
     }

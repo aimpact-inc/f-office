@@ -985,6 +985,12 @@ value = "WholeTenths"
 [quirks.AlignedEffectTop]
 value = "AllDrawings"
 
+# An alignment of a floating VML drawing aligns its pixel box on each axis: its width or height
+# in the nearest whole pixel of 96 dpi, when that is larger, with the drawing at the box's left
+# and top.
+[quirks.VmlAlignedBox]
+value = "PixelBox"
+
 [quirks.ShareSize]
 value = "NearestTwip"
 

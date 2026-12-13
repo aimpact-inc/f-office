@@ -3713,6 +3713,14 @@ pub const VML_PICTURE_SCALE_STEPS: i64 = 1_000;
 /// - status: measured
 pub const VML_TEXT_PATH_PIXELS_PER_INCH: i64 = 96;
 
+/// The pixels of a floating VML drawing's pixel box under `VmlAlignedBox::PixelBox`: on each
+/// axis, its width or height in the nearest whole pixel, a half up, when that is larger, which
+/// an alignment aligns in place of the drawing's own box.
+///
+/// - unit: pixels per inch
+/// - status: measured
+pub const VML_ALIGNED_PIXELS_PER_INCH: i64 = 96;
+
 /// The steps of a whole in which a VML text path under `VmlTextPath::InkAligned` fills its
 /// letters with the opacity of its fill: the opacity in 65,536ths goes to the nearest whole
 /// step, a half up, and the fill mixes with white by that many steps.

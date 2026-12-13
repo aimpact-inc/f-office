@@ -12,8 +12,8 @@ use f_office_warnings::Name;
 
 use crate::body::{Block, Content, Paragraph, ParagraphId, Section};
 use crate::floating::{
-    Floating, InsetEdge, PageArea, Position, Relative, Room, TextAnchor, TextPath, TextTurn, Wrap,
-    WrapSides,
+    DrawingMarkup, Floating, InsetEdge, PageArea, Position, Relative, Room, TextAnchor, TextPath,
+    TextTurn, Wrap, WrapSides,
 };
 use crate::grid::Rounding;
 use crate::lines::Line;
@@ -524,7 +524,7 @@ impl Layout<'_> {
             inset.0,
             &across,
             self.column.left,
-            drawing.center_grid == crate::floating::CenterGrid::WholeTwip,
+            drawing.written_in == crate::floating::DrawingMarkup::Vml,
         );
         let (place_down, cell_top) = self.cell_down(drawing);
         let down = match cell_top {
@@ -546,7 +546,7 @@ impl Layout<'_> {
             inset.1,
             &down,
             paragraph,
-            drawing.center_grid == crate::floating::CenterGrid::WholeTwip,
+            drawing.written_in == crate::floating::DrawingMarkup::Vml,
         );
         // In compatibility modes below 15, a drawing aligned across and placed down by an offset
         // lies the top of its effect extent below the offset's place.
@@ -1168,7 +1168,7 @@ impl Layout<'_> {
             inset.1,
             &vertical,
             paragraph_top,
-            drawing.center_grid == crate::floating::CenterGrid::WholeTwip,
+            drawing.written_in == crate::floating::DrawingMarkup::Vml,
         );
         let Some((vis_width, vis_height)) = visual_size(drawing, size) else {
             return false;
@@ -1188,7 +1188,7 @@ impl Layout<'_> {
             inset.0,
             horizontal,
             self.column.left,
-            drawing.center_grid == crate::floating::CenterGrid::WholeTwip,
+            drawing.written_in == crate::floating::DrawingMarkup::Vml,
         );
         let x = self.within_page_width(drawing, x, size, self.section.width);
         self.wrap_blocks_column(drawing, x, size.width, vis_width)
@@ -2057,13 +2057,14 @@ impl Layout<'_> {
     }
 
     /// The extents around the box of `drawing`, of `size`, that an alignment of it takes: its
-    /// effect extent, or for a line of text that fills its box, the extents of the box that
-    /// holds its turned letters' box on whole pixels and its box turned by the nearest quarter
-    /// turn ([`text_path::aligned_extents`]). A line without letters keeps the effect extent.
+    /// effect extent, grown to the pixel box of a VML drawing where the target aligns that box,
+    /// or for a line of text that fills its box, the extents of the box that holds its turned
+    /// letters' box on whole pixels and its box turned by the nearest quarter turn
+    /// ([`text_path::aligned_extents`]). A line without letters keeps the effect extent.
     fn aligned_effect(&self, drawing: &Floating, size: Size) -> Edges<Length> {
         // quirk: VmlTextPath::InkAligned (src/quirks.rs)
         let Some(path) = &drawing.text_path else {
-            return drawing.effect;
+            return self.own_aligned_effect(drawing, size);
         };
         let Ok((letters, em)) = self.text_path_letters(path) else {
             return drawing.effect;
@@ -2075,6 +2076,20 @@ impl Layout<'_> {
                 Some(text_path::aligned_extents(&items, frame, path.rotation))
             })
             .unwrap_or(drawing.effect)
+    }
+
+    /// The extents around `drawing`, of `size`, that an alignment of a drawing without a line of
+    /// text that fills its box takes: its effect extent, grown to the pixel box of a VML drawing
+    /// where the target aligns that box ([`decisions::vml_aligned_extents`]).
+    fn own_aligned_effect(&self, drawing: &Floating, size: Size) -> Edges<Length> {
+        match drawing.written_in {
+            DrawingMarkup::DrawingMl => drawing.effect,
+            DrawingMarkup::Vml => decisions::vml_aligned_extents(
+                &self.context.quirks,
+                drawing.effect,
+                (size.width, size.height),
+            ),
+        }
     }
 
     /// The letters of the line of text `path` and the measures of their face, the face of the

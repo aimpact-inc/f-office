@@ -489,6 +489,9 @@ value = "AsWritten"
 [quirks.AlignedEffectTop]
 value = "VmlShadows"
 
+[quirks.VmlAlignedBox]
+value = "Side"
+
 [quirks.ShareSize]
 value = "Exact"
 

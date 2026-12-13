@@ -21,7 +21,7 @@ use crate::profile::Profile;
 use crate::props::Align;
 use crate::quirks::{
     AlignedEffectTop, AreaShare, BlockedLines, BoxLastLine, BoxOutlineLeft, BoxTextTop,
-    LineWrapBand, PolygonPlace, PolygonWrap, ShareSize, StepEnd, VmlBoxOutline,
+    LineWrapBand, PolygonPlace, PolygonWrap, ShareSize, StepEnd, VmlAlignedBox, VmlBoxOutline,
 };
 use crate::styles::{FontTable, Settings, Styles, Theme};
 use crate::text::{Shaper, ShaperSettings};
@@ -2891,6 +2891,84 @@ fn lies_the_top_of_an_effect_extent_below_a_drawing_aligned_across_in_older_mode
             "mode {mode}, centered {centered}, {rule:?}"
         );
     }
+}
+
+/// The left and the top, in twips, of a filled VML rectangle without a line, `side` twips wide
+/// and high, aligned to the start, the center or the end (`align`) of both axes of the margins,
+/// under `rule`.
+fn aligned_vml_rectangle(side: i64, align: Align, rule: VmlAlignedBox) -> (i64, i64) {
+    let css = format!("{}.{:02}pt", side / 20, side % 20 * 5);
+    let (across, down) = match align {
+        Align::Center => ("center", "center"),
+        Align::End => ("right", "bottom"),
+        _ => ("left", "top"),
+    };
+    let body = format!(
+        r##"<w:p><w:r><w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" style="position:absolute;margin-left:0;margin-top:0;width:{css};height:{css};mso-position-horizontal:{across};mso-position-horizontal-relative:margin;mso-position-vertical:{down};mso-position-vertical-relative:margin" fillcolor="#4472c4" stroked="f"/></w:pict></w:r><w:r><w:t>x</w:t></w:r></w:p>"##,
+    );
+    let pass = pass_with(
+        &body,
+        (NORMAL, Some(15)),
+        None,
+        Numbering::default(),
+        on_base_with(|p| p.with_variant(rule)),
+    );
+    let corner = shape_corner(pass.list.pages()[0].items()).unwrap();
+    let twip = Length::UNITS_PER_TWIP;
+    (corner.0 / twip, corner.1 / twip)
+}
+
+/// The top left corner, in units, of the first rectangle or path of `items`, inside groups too.
+fn shape_corner(items: &[f_office_paint::Item]) -> Option<(i64, i64)> {
+    use f_office_paint::{Item, PathCommand};
+    items.iter().find_map(|item| match item {
+        Item::Rect(r) => Some((r.x.units(), r.y.units())),
+        Item::Path(path) => {
+            let points = path.commands.iter().filter_map(|c| match c {
+                PathCommand::MoveTo(p) | PathCommand::LineTo(p) => Some((p.x.units(), p.y.units())),
+                _ => None,
+            });
+            points.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)))
+        }
+        Item::Group(group) => shape_corner(&group.items),
+        _ => None,
+    })
+}
+
+#[test]
+fn aligns_a_floating_vml_drawing_as_its_pixel_box_where_the_target_does() {
+    use VmlAlignedBox::{PixelBox, Side};
+    let margin = crate::params::DEFAULT_MARGIN.units() / Length::UNITS_PER_TWIP;
+    let (page_width, page_height) = crate::params::DEFAULT_PAGE_SIZE;
+    let span = |page: Length| page.units() / Length::UNITS_PER_TWIP - 2 * margin;
+    let (across, down) = (span(page_width), span(page_height));
+    // 9,025 twips take a pixel box of 9,030 twips, 602 pixels of 15 twips. The box is centered
+    // with a half twip floored, and its end lies at the margin's end.
+    let (side, boxed) = (9_025, 9_030);
+    let centered = |span: i64, size: i64| margin + (span - size).div_euclid(2);
+    assert_eq!(
+        aligned_vml_rectangle(side, Align::Center, PixelBox),
+        (centered(across, boxed), centered(down, boxed))
+    );
+    assert_eq!(
+        aligned_vml_rectangle(side, Align::End, PixelBox),
+        (margin + across - boxed, margin + down - boxed)
+    );
+    assert_eq!(
+        aligned_vml_rectangle(side, Align::Start, PixelBox),
+        (margin, margin)
+    );
+    // Without the rule, the rectangle takes the box across alone, from its look's room, and its
+    // side down.
+    assert_eq!(
+        aligned_vml_rectangle(side, Align::Center, Side),
+        (centered(across, boxed), centered(down, side))
+    );
+    // A side of whole pixels is its own box.
+    assert_eq!(
+        aligned_vml_rectangle(9_030, Align::Center, PixelBox),
+        aligned_vml_rectangle(9_030, Align::Center, Side)
+    );
 }
 
 #[test]

@@ -3692,6 +3692,29 @@ pub enum AlignedEffectTop {
 }
 quirk!(AlignedEffectTop: VmlShadows, AllDrawings);
 
+/// The box that an alignment of a floating VML drawing (`mso-position-horizontal` or
+/// `mso-position-vertical` of a `v:shape`, a `v:rect` or another VML shape, with or without a
+/// picture) aligns on each axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VmlAlignedBox {
+    /// The drawing's box with its effect extents: a picture by its width and height, and a shape
+    /// by its effect extents. This is F-Office's layout before the rule of the other variant.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Side,
+    /// On each axis, its pixel box: the drawing's width or height in the nearest whole pixel of
+    /// 96 dpi, a half up, when that is larger than the width or height, and at least the effect
+    /// extents. The drawing lies at the box's left and top, at its own size: a centered drawing
+    /// gives the room around the box to both sides, and an end-aligned one ends its box at the
+    /// end of its area.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    PixelBox,
+}
+quirk!(VmlAlignedBox: Side, PixelBox);
+
 /// The width or the height of a drawing that a share of an area of the page gives
 /// (`wp14:pctWidth` or `wp14:pctHeight`), from the share's part of the area, as [`AreaShare`]
 /// takes the share.
@@ -9301,6 +9324,8 @@ pub struct Quirks {
     pub(crate) area_share: AreaShare,
     /// See [`AlignedEffectTop`].
     pub(crate) aligned_effect_top: AlignedEffectTop,
+    /// See [`VmlAlignedBox`].
+    pub(crate) vml_aligned_box: VmlAlignedBox,
     /// See [`ShareSize`].
     pub(crate) share_size: ShareSize,
     /// See [`SmartArtLowSpacing`].
@@ -9978,6 +10003,7 @@ pub const NAMES: &[&str] = &[
     BoxLastLine::NAME,
     AreaShare::NAME,
     AlignedEffectTop::NAME,
+    VmlAlignedBox::NAME,
     ShareSize::NAME,
     SmartArtLowSpacing::NAME,
     VmlBoxOutline::NAME,
@@ -10408,6 +10434,7 @@ impl Quirks {
             box_last_line: one(variant)?,
             area_share: one(variant)?,
             aligned_effect_top: one(variant)?,
+            vml_aligned_box: one(variant)?,
             share_size: one(variant)?,
             smartart_low_spacing: one(variant)?,
             vml_box_outline: one(variant)?,
@@ -10806,6 +10833,7 @@ impl Quirks {
             chosen(self.box_last_line),
             chosen(self.area_share),
             chosen(self.aligned_effect_top),
+            chosen(self.vml_aligned_box),
             chosen(self.share_size),
             chosen(self.smartart_low_spacing),
             chosen(self.vml_box_outline),

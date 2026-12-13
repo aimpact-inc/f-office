@@ -23,7 +23,7 @@ use f_office_xml::{Document, NodeId};
 use crate::body::{Content, HorizontalRule, InlineDrawing, RuleAlign, RuleWidth, read_story};
 use crate::enumerations::style_place;
 use crate::floating::{
-    CenterGrid, Floating, InsetEdge, PageArea, Position, Relative, Room, TextAnchor, TextFlow,
+    DrawingMarkup, Floating, InsetEdge, PageArea, Position, Relative, Room, TextAnchor, TextFlow,
     TextPath, VmlShadow, Wrap, WrapSides,
 };
 use crate::ns::{self, O, R, V, W, W10};
@@ -799,7 +799,7 @@ fn read_floating(reader: &mut PartReader, shape: NodeId, style: &Style) -> Optio
         look,
         picture: embed.map(|(embed, data)| picture(reader, embed, data, box_width, box_height)),
         text_path,
-        center_grid: CenterGrid::WholeTwip,
+        written_in: DrawingMarkup::Vml,
         ..Floating::in_part(reader.part())
     };
     if !apply_floating_geometry(reader, shape, style, (width, height), &mut floating) {

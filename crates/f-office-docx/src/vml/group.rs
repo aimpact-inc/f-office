@@ -47,7 +47,7 @@ pub(super) fn read_floating(
         cell_layout: super::cell_layout(reader.doc, group),
         stack: z_index.map_or(0, i64::unsigned_abs),
         wrap: wrap(reader, group, style),
-        center_grid: crate::floating::CenterGrid::WholeTwip,
+        written_in: crate::floating::DrawingMarkup::Vml,
         ..Floating::in_part(reader.part())
     };
     let rotation = rotation_of(reader, group, style);

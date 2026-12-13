@@ -1787,7 +1787,7 @@ impl Layout<'_> {
                     && !drawing.behind
                     && drawing.wrap.is_some()
                     && drawing.width > Length::ZERO
-                    && (drawing.center_grid == crate::floating::CenterGrid::WholeTwip
+                    && (drawing.written_in == crate::floating::DrawingMarkup::Vml
                         || (drawing.cell_layout == crate::floating::CellLayout::InCell
                             && matches!(
                                 drawing.h.from,

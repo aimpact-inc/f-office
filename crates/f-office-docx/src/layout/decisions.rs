@@ -63,8 +63,8 @@ use crate::quirks::{
     PolygonWrap, RestartSide, RightToLeftEdge, RightToLeftEndSpace, RightToLeftSectionColumns,
     SeenKashidas, SeparatorSpaceAfter, ShareSize, SmartArtLowSpacing, SpaceAfterFill, StepEnd,
     StyleRefNoBreakSpace, StyleRefTrailingSpaces, TabPastEndBefore15, TableJoints, TextBoxClip,
-    TextBoxColumns, TurnedAcrossDots, UnsetCellMargins, VmlBoxOutline, WidowForecast,
-    WordPerfectJustification,
+    TextBoxColumns, TurnedAcrossDots, UnsetCellMargins, VmlAlignedBox, VmlBoxOutline,
+    WidowForecast, WordPerfectJustification,
 };
 use crate::quirks::{
     AlignedTabOverrun, AlignmentWithNotes, AutomaticHyphenation, BookmarkText, BorderDashes,
@@ -2859,6 +2859,32 @@ pub(in crate::layout) const fn aligned_effect_top(quirks: &Quirks, vml_shadow: b
         AlignedEffectTop::VmlShadows => vml_shadow,
         // quirk: AlignedEffectTop::AllDrawings (src/quirks.rs)
         AlignedEffectTop::AllDrawings => true,
+    }
+}
+
+/// The extents around a floating VML drawing of `width` and `height` that an alignment aligns
+/// together with it, from its effect extents `effect`: those extents under
+/// `VmlAlignedBox::Side`, or under `VmlAlignedBox::PixelBox` the right and the bottom extents
+/// grown, where they are smaller, to the room from the width and the height to the drawing's
+/// pixel box: each in the nearest whole pixel of `VML_ALIGNED_PIXELS_PER_INCH`, a half up, when
+/// that is larger. The drawing stays at the box's left and top.
+pub(in crate::layout) fn vml_aligned_extents(
+    quirks: &Quirks,
+    effect: Edges<Length>,
+    (width, height): (Length, Length),
+) -> Edges<Length> {
+    match quirks.vml_aligned_box {
+        VmlAlignedBox::Side => effect,
+        // quirk: VmlAlignedBox::PixelBox (src/quirks.rs)
+        VmlAlignedBox::PixelBox => {
+            let pixel = Length::UNITS_PER_INCH / params::VML_ALIGNED_PIXELS_PER_INCH;
+            let room = |side: Length| (side.nearest_whole(pixel) - side).max(Length::ZERO);
+            Edges {
+                right: effect.right.max(room(width)),
+                bottom: effect.bottom.max(room(height)),
+                ..effect
+            }
+        }
     }
 }
 
