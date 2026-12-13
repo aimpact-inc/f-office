@@ -4737,6 +4737,13 @@ impl<'a> Shaper<'a> {
         self.math_leading(props, font, em)
     }
 
+    /// Whether the font of `face` has a `MATH` table.
+    pub(crate) fn has_math_table(&self, face: FaceIndex) -> bool {
+        self.faces()
+            .get(face)
+            .is_some_and(|f| self.fonts.math_limits(f.font).is_some())
+    }
+
     /// The `MathLeading` of the math font of `face` at the face's own size; none for a font
     /// without a `MATH` table.
     pub fn own_size_leading(&self, face: FaceIndex) -> Option<Length> {

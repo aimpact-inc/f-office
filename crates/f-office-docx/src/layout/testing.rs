@@ -293,6 +293,47 @@ impl Fonts for FakeMath {
     }
 }
 
+/// [`FakeMath`] fonts in which only the math font, Cambria Math, has a `MATH` table. Every other
+/// family takes [`Fake`]'s font with its index raised by 4, whose glyph g has ink from -200 to
+/// 500 units, and every other glyph from 0 to 700, as in [`FakeMath`].
+pub(super) struct FakeMathText;
+
+impl FakeMathText {
+    /// The index by which a font of another family than the math font stands above [`Fake`]'s.
+    const TEXT: u32 = 4;
+}
+
+impl Fonts for FakeMathText {
+    fn face(&self, family: &FamilyName, bold: bool, italic: bool) -> Option<ChosenFace> {
+        let mut face = FakeMath.face(family, bold, italic)?;
+        if !family.is(crate::math::MATH_FONT) {
+            face.font = FontId::from_index(face.font.index() + Self::TEXT);
+        }
+        Some(face)
+    }
+
+    fn glyph(&self, font: FontId, ch: char) -> Option<u32> {
+        FakeMath.glyph(font, ch)
+    }
+
+    fn advance(&self, font: FontId, glyph: u32) -> Option<u16> {
+        FakeMath.advance(font, glyph)
+    }
+
+    fn ink(&self, font: FontId, glyph: u32) -> Result<Option<(i32, i32)>, OutlineError> {
+        if font.index() >= Self::TEXT && glyph == u32::from('g') {
+            return Ok(Some((-200, 500)));
+        }
+        FakeMath.ink(font, glyph)
+    }
+
+    fn math_limits(&self, font: FontId) -> Option<MathLimits> {
+        (font.index() < Self::TEXT)
+            .then(|| FakeMath.math_limits(font))
+            .flatten()
+    }
+}
+
 /// [`FakeMath`] fonts whose `MATH` table places scripts: the math italic x has an italic
 /// correction of 100 units, a top right corner kern of 50 at every height and a bottom right
 /// one of -300 below 100 units and -100 above, and the space after scripts is 200 units. Its radicals are [`FakeMath`]'s, and

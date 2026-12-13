@@ -5170,24 +5170,42 @@ fn starts_scripts_by_the_corners_of_their_base_and_leaves_a_space_after_them() {
 }
 
 #[test]
-fn raises_the_superscript_of_a_base_of_normal_text_by_the_box_of_its_last_glyph() {
-    // At 10 pt, the base C, whose ink reaches 7 pt up, with the superscript 2. A base whose last
-    // glyph is normal text (`m:nor`) is a box around that glyph, so the superscript's baseline
-    // stands at most 290/1000 of the base's size below the top of its ink, 4.1 pt above the
-    // baseline. A base of a math run is no box, and its superscript keeps its own shift.
+fn raises_the_superscript_of_a_base_of_normal_text_by_the_box_of_its_run() {
+    use testing::FakeMathText;
+    // At 10 pt, a base with the superscript 2. The glyph C reaches 7 pt up, and the glyph g of
+    // normal text 5 pt. A base that ends in a run of normal text (`m:nor`) in a font without a
+    // `MATH` table is a box around that run, so the superscript's baseline stands at most
+    // 290/1000 of the base's size below the top of the run's ink, 4.1 pt above the baseline
+    // when the run holds C. A base of a math run, or of normal text in the math font, is no box,
+    // and its superscript keeps its own shift.
     let rise = |base: &str| {
         let equation = format!(
             "<m:sSup><m:e>{base}</m:e><m:sup>{}</m:sup></m:sSup>",
             math_run("2")
         );
-        let list = equation_list(&equation, &FakeMath);
+        let list = equation_list(&equation, &FakeMathText);
         find(&list, 'A').2 - find(&list, '2').2
     };
-    let normal = rise("<m:r><m:rPr><m:nor/></m:rPr><m:t>C</m:t></m:r>");
-    let math = rise(&math_run("C"));
+    let normal = |text: &str| format!("<m:r><m:rPr><m:nor/></m:rPr><m:t>{text}</m:t></m:r>");
     let top = nearest_dots(points(7) - points(29) / 10);
-    assert!((normal - top).abs() <= 1, "{normal} {top}");
-    assert!(math < normal, "{math} {normal}");
+    let math = rise(&math_run("C"));
+    for (base, raised) in [
+        (normal("C"), true),
+        (normal("Cg"), true),
+        (normal("C") + &normal("g"), false),
+        (
+            r#"<m:r><m:rPr><m:nor/></m:rPr><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/></w:rPr><m:t>C</m:t></m:r>"#.to_owned(),
+            false,
+        ),
+    ] {
+        let rise = rise(&base);
+        if raised {
+            assert!((rise - top).abs() <= 1, "{base}: {rise} {top}");
+            assert!(math < rise, "{base}: {math} {rise}");
+        } else {
+            assert_eq!(rise, math, "{base}");
+        }
+    }
 }
 
 #[test]

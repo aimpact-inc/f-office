@@ -216,7 +216,8 @@ fn after(
 /// to the base's end; a base that ends in delimiters is a box only when its last glyph, the
 /// closing delimiter, draws a grown glyph ([`Shaper::draws_grown_glyph`]). A base whose last
 /// glyph stands on the structure's baseline at another size than the structure's control size
-/// (`props`), or is a glyph of normal text (`m:nor`), is also a box around that glyph.
+/// (`props`) is also a box around that glyph, and a base that ends in a run of normal text
+/// (`m:nor`) in a font without a `MATH` table on that baseline a box around that run's glyphs.
 fn end_base(
     shaper: &mut Shaper,
     (open, pieces): (&mut Vec<OpenScripts>, &[Piece]),
@@ -271,9 +272,10 @@ fn on_structure_baseline(
     glyph_rise == ctrl_rise
 }
 
-/// The single-glyph box of a script base's last glyph when it stands on the structure's baseline
-/// at a different size than the structure's control face (`props`), or when it is a glyph of
-/// normal text (`m:nor`), whose face is not that of a math run.
+/// The box of a script base's last glyphs on the structure's baseline: the last glyph alone when
+/// it stands there at a different size than the structure's control face (`props`), and the
+/// glyphs of the base's last run when that run is normal text (`m:nor`) in a font without a
+/// `MATH` table, whose face is not that of a math run.
 fn sized_base_box(
     shaper: &mut Shaper,
     pieces: &[Piece],
@@ -281,18 +283,36 @@ fn sized_base_box(
     props: &RunProps,
 ) -> Option<(Range<usize>, bool)> {
     let at = base?;
-    let Some(Piece::Glyph(glyph)) = pieces.get(at) else {
-        return None;
-    };
-    let (glyph_rise, glyph_size, normal) = shaper
-        .faces()
-        .get(glyph.face)
-        .map(|face| (face.rise, face.size, !face.math.is_equation()))?;
-    let ctrl_face = shaper
+    let (ctrl_rise, ctrl_size) = shaper
         .face(props, true)
-        .and_then(|face| shaper.faces().get(face))?;
-    (glyph_rise == ctrl_face.rise && (glyph_size != ctrl_face.size || normal))
-        .then_some((at..at + 1, false))
+        .and_then(|face| shaper.faces().get(face))
+        .map(|face| (face.rise, face.size))?;
+    // Whether the piece at `i` is a glyph on the structure's baseline, and if so whether it
+    // stands at another size and whether it is normal text in a font without a `MATH` table.
+    let kind = |i: usize| {
+        let Some(Piece::Glyph(glyph)) = pieces.get(i) else {
+            return None;
+        };
+        let face = shaper.faces().get(glyph.face)?;
+        (face.rise == ctrl_rise).then(|| {
+            let normal = !face.math.is_equation() && !shaper.has_math_table(glyph.face);
+            (face.size != ctrl_size, normal)
+        })
+    };
+    let (sized, normal) = kind(at)?;
+    if normal {
+        let run = |i: usize| match pieces.get(i) {
+            Some(Piece::Glyph(glyph)) => glyph.place.run,
+            _ => None,
+        };
+        let start = (0..at)
+            .rev()
+            .take_while(|&i| kind(i).is_some_and(|(_, normal)| normal) && run(i) == run(at))
+            .last()
+            .unwrap_or(at);
+        return Some((start..at + 1, false));
+    }
+    sized.then_some((at..at + 1, false))
 }
 
 /// Ends the script whose end has come ([`end_script`]), drops the subscript of a base without a
