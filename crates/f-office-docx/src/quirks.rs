@@ -4041,10 +4041,11 @@ quirk!(SmallPageSides: AsWritten, Raised);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TemplateTheme {
     /// The Office theme since 2023: Aptos for the minor (body) font, Aptos Display for the major
-    /// (heading) font, and the colors of `OFFICE_2023_THEME_COLORS`.
+    /// (heading) font, and the colors of `OFFICE_2023_THEME_COLORS`, the fonts and colors of that
+    /// theme's own theme part.
     ///
     /// - class: undocumented
-    /// - status: measured
+    /// - status: derived
     Office2023,
     /// The Office theme of 2013 to 2022: Calibri for the minor (body) font, Calibri Light for
     /// the major (heading) font, and the colors of `OFFICE_2013_THEME_COLORS`.

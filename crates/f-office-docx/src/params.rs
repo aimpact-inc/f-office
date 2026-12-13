@@ -4278,10 +4278,11 @@ pub const TEMPLATE_FONT_SIZE: i64 = 24;
 
 /// The color scheme of the Office theme of Word's default template since 2023, the theme of the
 /// fonts Aptos and Aptos Display, from `a:dk1` to `a:folHlink`, which a document without a theme
-/// part takes for its theme colors on a target with that template.
+/// part takes for its theme colors on a target with that template: the colors of that theme's
+/// own theme part.
 ///
 /// - unit: red, green and blue
-/// - status: measured
+/// - status: derived
 pub const OFFICE_2023_THEME_COLORS: [[u8; 3]; 12] = [
     [0x00, 0x00, 0x00],
     [0xFF, 0xFF, 0xFF],
