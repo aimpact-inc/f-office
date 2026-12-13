@@ -853,6 +853,98 @@ pub struct OpaqueInlineNode {
     pub raw_xml: String,
 }
 
+impl OpaqueInlineNode {
+    /// Rendered UTF-8 text emitted by `Document::story_text` for this opaque inline construct:
+    /// - Locked/unlocked `<w:sdt>` and `<w:fldSimple>` emit their inner `<w:t>` text.
+    /// - `<m:oMath>` equations emit 0 bytes (`""`).
+    /// - Inline `<w:drawing>` / `<w:pict>` / `<w:object>` emit `U+FFFC` (3 bytes).
+    /// - Floating `<wp:anchor>` drawings and field control runs (`w:fldChar`, `w:instrText`) emit 0 bytes.
+    #[must_use]
+    pub fn rendered_text(&self) -> String {
+        match self.kind {
+            OpaqueKind::LockedSdt | OpaqueKind::Sdt => extract_opaque_w_text(&self.raw_xml, true),
+            OpaqueKind::ComplexField => extract_opaque_w_text(&self.raw_xml, false),
+            OpaqueKind::Equation | OpaqueKind::Table => String::new(),
+            OpaqueKind::Drawing | OpaqueKind::SmartArt | OpaqueKind::Chart | OpaqueKind::Other => {
+                if is_inline_object_xml(&self.raw_xml) {
+                    "\u{FFFC}".to_owned()
+                } else {
+                    String::new()
+                }
+            }
+        }
+    }
+
+    /// Rendered UTF-8 byte length of this opaque inline construct in `Document::story_text`.
+    #[must_use]
+    pub fn rendered_text_len(&self) -> usize {
+        self.rendered_text().len()
+    }
+}
+
+fn is_inline_object_xml(raw_xml: &str) -> bool {
+    if raw_xml.contains("<wp:inline") || raw_xml.contains(":inline") {
+        return true;
+    }
+    if raw_xml.contains("<wp:anchor") || raw_xml.contains(":anchor") {
+        return false;
+    }
+    raw_xml.contains("<w:drawing") || raw_xml.contains("<w:pict") || raw_xml.contains("<w:object")
+}
+
+fn extract_opaque_w_text(raw_xml: &str, sdt_content_only: bool) -> String {
+    let wrapped = format!(
+        "<w:p xmlns:w=\"{}\" xmlns:r=\"{}\" xmlns:m=\"{}\" xmlns:wp=\"{}\">{raw_xml}</w:p>",
+        crate::ns::W,
+        crate::ns::R,
+        crate::ns::M,
+        crate::ns::WP,
+    );
+    let Ok(doc) = f_office_xml::Document::parse_with_aliases(
+        wrapped.as_bytes(),
+        &f_office_xml::Limits::default(),
+        crate::ns::STRICT_ALIASES,
+    ) else {
+        return String::new();
+    };
+    let Ok(root) = doc.root() else {
+        return String::new();
+    };
+    let mut out = String::new();
+    collect_opaque_inline_text(&doc, root, sdt_content_only, &mut out);
+    out
+}
+
+fn collect_opaque_inline_text(
+    doc: &f_office_xml::Document,
+    node: f_office_xml::NodeId,
+    in_sdt_root: bool,
+    out: &mut String,
+) {
+    for child in doc.child_elements(node) {
+        if let Some(el) = doc.element(child)
+            && doc.is(child, crate::ns::W, el.name.local)
+        {
+            match el.name.local {
+                "sdtPr" | "del" | "instrText" | "fldChar" => {}
+                "t" => out.push_str(&doc.text_content(child)),
+                "tab" => out.push('\t'),
+                "br" | "cr" => out.push('\n'),
+                "drawing" | "pict" | "object" => {
+                    if doc.child(child, crate::ns::WP, "anchor").is_none() {
+                        out.push('\u{FFFC}');
+                    }
+                }
+                "sdt" | "sdtContent" => collect_opaque_inline_text(doc, child, false, out),
+                _ if !in_sdt_root => collect_opaque_inline_text(doc, child, false, out),
+                _ => {}
+            }
+        } else if !in_sdt_root {
+            collect_opaque_inline_text(doc, child, false, out);
+        }
+    }
+}
+
 /// Child node of a [`ParagraphNode`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InlineNode {
@@ -961,6 +1053,122 @@ impl ParagraphNode {
     pub fn text_len(&self) -> usize {
         self.children.iter().map(InlineNode::text_len).sum()
     }
+
+    /// Maps a UTF-8 byte offset in this paragraph's [`EditableDoc`](super::EditableDoc) space
+    /// (excluding any list-label prefix) to the corresponding UTF-8 byte offset in
+    /// `Document::story_text` space, accounting for each opaque inline node's rendered span.
+    #[must_use]
+    pub fn doc_offset_to_viewer_offset(&self, doc_offset: usize) -> usize {
+        let mut doc_cur = 0usize;
+        let mut view_cur = 0usize;
+        for child in &self.children {
+            let doc_len = child.text_len();
+            if let InlineNode::Opaque(o) = child {
+                let rendered = o.rendered_text();
+                let view_len = rendered.len();
+                if doc_offset <= doc_cur {
+                    return view_cur;
+                }
+                if doc_offset < doc_cur + doc_len {
+                    return view_cur + interior_viewer_offset(&rendered, doc_offset - doc_cur);
+                }
+                doc_cur += doc_len;
+                view_cur += view_len;
+            } else {
+                if doc_offset <= doc_cur + doc_len {
+                    return view_cur + (doc_offset - doc_cur);
+                }
+                doc_cur += doc_len;
+                view_cur += doc_len;
+            }
+        }
+        view_cur + doc_offset.saturating_sub(doc_cur)
+    }
+
+    /// Maps a UTF-8 byte offset in `Document::story_text` space (after subtracting any list-label
+    /// prefix) back to this paragraph's [`EditableDoc`](super::EditableDoc) offset space.
+    ///
+    /// Offsets landing strictly inside an opaque inline node map to an interior offset inside that
+    /// node's placeholder span so subsequent edits emit the node's typed [`EditRefusal`].
+    #[must_use]
+    pub fn viewer_offset_to_doc_offset(&self, viewer_offset: usize) -> usize {
+        let mut doc_cur = 0usize;
+        let mut view_cur = 0usize;
+        for child in &self.children {
+            let doc_len = child.text_len();
+            if let InlineNode::Opaque(o) = child {
+                let rendered = o.rendered_text();
+                let view_len = rendered.len();
+                if view_len == 0 {
+                    if viewer_offset <= view_cur {
+                        return doc_cur;
+                    }
+                    doc_cur += doc_len;
+                    continue;
+                }
+                if viewer_offset <= view_cur {
+                    return doc_cur;
+                }
+                if viewer_offset < view_cur + view_len {
+                    let local = viewer_offset - view_cur;
+                    let first_ch = rendered.chars().next().map_or(1, char::len_utf8);
+                    return doc_cur + if local <= first_ch { 1 } else { 2 };
+                }
+                doc_cur += doc_len;
+                view_cur += view_len;
+            } else {
+                if viewer_offset <= view_cur + doc_len {
+                    let mut text = String::new();
+                    child.push_plain_text(&mut text);
+                    let mut local = (viewer_offset - view_cur).min(text.len());
+                    while local > 0 && !text.is_char_boundary(local) {
+                        local -= 1;
+                    }
+                    return doc_cur + local;
+                }
+                doc_cur += doc_len;
+                view_cur += doc_len;
+            }
+        }
+        doc_cur
+    }
+
+    /// Returns the direct [`RunProps`] of the character starting at `offset` (used when replacing
+    /// a selection so inherited style font/size defaults are not stamped as direct overrides).
+    #[must_use]
+    pub fn direct_run_props_at(&self, offset: usize) -> RunProps {
+        let mut cursor = 0usize;
+        for child in &self.children {
+            let len = child.text_len();
+            if len > 0
+                && offset >= cursor
+                && offset < cursor + len
+                && let Some(props) = super::ops::first_run_props(child)
+            {
+                return props;
+            }
+            cursor += len;
+        }
+        super::ops::props_at_offset(self, offset)
+    }
+}
+
+fn interior_viewer_offset(rendered: &str, local_doc: usize) -> usize {
+    if rendered.is_empty() {
+        return 0;
+    }
+    let mut chars = rendered.char_indices();
+    let Some((_, first)) = chars.next() else {
+        return 0;
+    };
+    let first_end = first.len_utf8();
+    if first_end >= rendered.len() {
+        return 0;
+    }
+    if local_doc <= 1 {
+        return first_end;
+    }
+    chars.last().map_or(first_end, |(idx, _)| idx)
 }
 
 /// Preserved opaque block element (table, locked SDT, equation paragraph, etc.).

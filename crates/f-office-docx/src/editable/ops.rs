@@ -119,6 +119,11 @@ impl EditableDoc {
     pub fn delete_backward(&mut self, pos: DocPosition) -> Result<DocPosition, EditRefusal> {
         let block_idx = self.validate_editable_pos(pos)?;
         if pos.offset > 0 {
+            if let Some(new_offset) =
+                self.try_delete_preceding_opaque_inline(pos.story, block_idx, pos.offset)?
+            {
+                return Ok(DocPosition::new(pos.story, pos.node_id, new_offset));
+            }
             let prev = self.prev_char_offset(pos.story, block_idx, pos.offset)?;
             return self.delete_range(DocRange::new(
                 DocPosition::new(pos.story, pos.node_id, prev),
@@ -553,6 +558,9 @@ impl EditableDoc {
             .ok_or(EditRefusal::InvalidPosition)?;
         match story.blocks.get(idx) {
             Some(BlockNode::Paragraph(p)) => {
+                if let Some(kind) = interior_opaque_kind(&p.children, pos.offset) {
+                    return Err(opaque_refusal(kind));
+                }
                 let text = p.plain_text();
                 if pos.offset > text.len() || !text.is_char_boundary(pos.offset) {
                     return Err(EditRefusal::InvalidPosition);
@@ -605,7 +613,9 @@ impl EditableDoc {
             .iter()
             .position(|b| b.id() == pos.node_id)
             .ok_or(EditRefusal::InvalidPosition)?;
-        if let Some(BlockNode::Paragraph(p)) = story.blocks.get(idx) {
+        if let Some(BlockNode::Paragraph(p)) = story.blocks.get(idx)
+            && interior_opaque_kind(&p.children, pos.offset).is_none()
+        {
             let text = p.plain_text();
             if pos.offset > text.len() || !text.is_char_boundary(pos.offset) {
                 return Err(EditRefusal::InvalidPosition);
@@ -644,6 +654,41 @@ impl EditableDoc {
             check_inline_range_editable(&para.children, from, to)?;
         }
         Ok(())
+    }
+
+    /// Word rule E54: when Backspace fires immediately after a non-locked opaque inline node
+    /// (e.g. an inline drawing, equation, or field), delete the whole opaque node in one step.
+    /// Locked content controls (`OpaqueKind::LockedSdt`) remain refused.
+    fn try_delete_preceding_opaque_inline(
+        &mut self,
+        story: StoryId,
+        block_idx: usize,
+        offset: usize,
+    ) -> Result<Option<usize>, EditRefusal> {
+        let para = self.paragraph_mut_by_idx(story, block_idx)?;
+        let mut cursor = 0usize;
+        let mut target: Option<(usize, usize, OpaqueKind)> = None;
+        for (idx, node) in para.children.iter().enumerate() {
+            let len = node.text_len();
+            if len > 0 && cursor + len == offset {
+                if let InlineNode::Opaque(o) = node {
+                    target = Some((idx, cursor, o.kind));
+                }
+                break;
+            }
+            cursor += len;
+        }
+        let Some((idx, start_offset, kind)) = target else {
+            return Ok(None);
+        };
+        if kind == OpaqueKind::LockedSdt {
+            return Err(EditRefusal::LockedSdt);
+        }
+        para.children.remove(idx);
+        para.children = normalize_inlines(std::mem::take(&mut para.children));
+        para.dirty = true;
+        self.mark_story_dirty(story);
+        Ok(Some(start_offset))
     }
 
     /// Deletes across multiple paragraphs and merges the trailing paragraph into the first.
@@ -975,6 +1020,22 @@ fn unwrap_hyperlinks_in_para(para: &mut ParagraphNode, from: usize, to: usize) {
     }
     para.children = normalize_inlines(next);
     para.dirty = true;
+}
+
+/// Returns the opaque kind when `offset` lies strictly inside an [`InlineNode::Opaque`] span.
+pub(super) fn interior_opaque_kind(nodes: &[InlineNode], offset: usize) -> Option<OpaqueKind> {
+    let mut cursor = 0usize;
+    for node in nodes {
+        let len = node.text_len();
+        if let InlineNode::Opaque(o) = node
+            && offset > cursor
+            && offset < cursor + len
+        {
+            return Some(o.kind);
+        }
+        cursor += len;
+    }
+    None
 }
 
 /// Verifies that no opaque inline node intersects `[from, to)`.

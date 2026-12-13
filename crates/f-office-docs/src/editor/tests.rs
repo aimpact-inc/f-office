@@ -932,3 +932,172 @@ fn doc_position_text_place_mapping_accounts_for_list_label_prefix() {
         Some(numbered_pos)
     );
 }
+
+fn make_docx_with_body_xml(body_inner: &str) -> Vec<u8> {
+    let blank = EditableDoc::blank().unwrap().to_docx_bytes().unwrap();
+    let body_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>{body_inner}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>"#
+    );
+    let mut op = f_office::edit::Operation::new(f_office::edit::Verb::Replace);
+    op.part = Some("word/document.xml".to_owned());
+    op.payload = Some(f_office::edit::Payload::Value(body_xml));
+    f_office::edit::apply(
+        &blank,
+        &[],
+        &[op],
+        f_office::Target::default(),
+        &f_office::edit::EditOptions::default(),
+    )
+    .unwrap()
+    .value
+    .docx
+}
+
+#[test]
+fn opaque_inline_locked_sdt_text_place_mapping_and_e52_refusal() {
+    use crate::{StoryOffset, TextPlace};
+    use f_office::TextStory;
+
+    // "a " (2) + LockedSdt("Locked", 6 rendered bytes) + " b" (2) => viewer len 10, doc len 7.
+    let docx = make_docx_with_body_xml(
+        r#"<w:p><w:r><w:t xml:space="preserve">a </w:t></w:r><w:sdt><w:sdtPr><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent><w:r><w:t>Locked</w:t></w:r></w:sdtContent></w:sdt><w:r><w:t xml:space="preserve"> b</w:t></w:r></w:p>"#,
+    );
+    let mut session = EditorSession::from_docx_bytes(&docx).unwrap();
+    let para_id = session.doc().story(StoryId::Body).unwrap().blocks[0].id();
+
+    // Viewer offset 9 ("a Locked |b") maps to doc offset 6 ("a \u{FFFC} |b"), not clamped!
+    let after_sdt = TextPlace {
+        story: TextStory::Body,
+        at: StoryOffset {
+            paragraph: 0,
+            offset: 9,
+        },
+        line_end: false,
+    };
+    let doc_after = session.text_place_to_doc_position(after_sdt).unwrap();
+    assert_eq!(doc_after, DocPosition::new(StoryId::Body, para_id, 6));
+    assert_eq!(
+        session.doc_position_to_text_place(doc_after),
+        Some(after_sdt)
+    );
+
+    // Clicking inside "Locked" (viewer offset 5: "a Loc|ked b") maps inside the SDT so typing,
+    // deleting, and pasting emit EditRefusal::LockedSdt with zero mutation and zero undo step.
+    let inside = TextPlace {
+        story: TextStory::Body,
+        at: StoryOffset {
+            paragraph: 0,
+            offset: 5,
+        },
+        line_end: false,
+    };
+    let inside_pos = session.text_place_to_doc_position(inside).unwrap();
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::collapsed(inside_pos)))
+        .unwrap();
+    assert_eq!(
+        session.dispatch(EditorCommand::InsertText("x".to_owned())),
+        Err(EditRefusal::LockedSdt)
+    );
+    assert_eq!(
+        session.dispatch(EditorCommand::DeleteBackward),
+        Err(EditRefusal::LockedSdt)
+    );
+    assert!(!session.can_undo());
+}
+
+#[test]
+fn opaque_inline_equation_and_drawing_mapping_e53_e54_e55() {
+    use crate::{StoryOffset, TextPlace};
+    use f_office::TextStory;
+
+    // Paragraph 0: "a" + inline equation (0 rendered bytes) + "b" -> viewer "ab" (len 2).
+    // Paragraph 1: "a" + inline drawing (3 rendered bytes U+FFFC) + "b" -> viewer "a\u{FFFC}b" (len 5).
+    let docx = make_docx_with_body_xml(concat!(
+        r#"<w:p><w:r><w:t>a</w:t></w:r><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath><w:r><w:t>b</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>a</w:t></w:r><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/></wp:inline></w:drawing></w:r><w:r><w:t>b</w:t></w:r></w:p>"#,
+    ));
+    let mut session = EditorSession::from_docx_bytes(&docx).unwrap();
+    let eq_para = session.doc().story(StoryId::Body).unwrap().blocks[0].id();
+    let draw_para = session.doc().story(StoryId::Body).unwrap().blocks[1].id();
+
+    // After 0-byte equation, viewer offset 2 ("ab|") maps to doc offset 5 (end of "b").
+    let eq_end = TextPlace {
+        story: TextStory::Body,
+        at: StoryOffset {
+            paragraph: 0,
+            offset: 2,
+        },
+        line_end: false,
+    };
+    assert_eq!(
+        session.text_place_to_doc_position(eq_end),
+        Some(DocPosition::new(StoryId::Body, eq_para, 5))
+    );
+
+    // E53: selection covering the equation refuses with EditRefusal::OpaqueNode(Equation).
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::new(
+            DocPosition::new(StoryId::Body, eq_para, 1),
+            DocPosition::new(StoryId::Body, eq_para, 4),
+        )))
+        .unwrap();
+    assert_eq!(
+        session.dispatch(EditorCommand::InsertText("z".to_owned())),
+        Err(EditRefusal::OpaqueNode(
+            f_office::editable::OpaqueKind::Equation
+        ))
+    );
+
+    // E55: caret before drawing (viewer 1) vs after drawing (viewer 4 = one U+FFFC step).
+    let after_draw_place = session
+        .doc_position_to_text_place(DocPosition::new(StoryId::Body, draw_para, 4))
+        .unwrap();
+    assert_eq!(after_draw_place.at.offset, 4);
+
+    // E54: Backspace right after the inline drawing deletes the whole drawing in one undo step.
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::collapsed(
+            DocPosition::new(StoryId::Body, draw_para, 4),
+        )))
+        .unwrap();
+    session.dispatch(EditorCommand::DeleteBackward).unwrap();
+    assert_eq!(
+        session
+            .doc()
+            .paragraph(StoryId::Body, draw_para)
+            .unwrap()
+            .plain_text(),
+        "ab"
+    );
+    assert!(session.can_undo());
+    session.dispatch(EditorCommand::Undo).unwrap();
+    assert_eq!(
+        session
+            .doc()
+            .paragraph(StoryId::Body, draw_para)
+            .unwrap()
+            .plain_text(),
+        "a\u{FFFC}b"
+    );
+}
+
+#[test]
+fn selection_format_resolves_blank_doc_default_font_and_size() {
+    let mut session = EditorSession::blank().unwrap();
+    let normal = session.selection_format();
+    assert!(normal.font_family.is_some());
+    assert_eq!(normal.font_size_half_pt, Some(22));
+
+    session
+        .dispatch(EditorCommand::ApplyStyle(BuiltInStyle::Heading1))
+        .unwrap();
+    let h1 = session.selection_format();
+    assert_eq!(h1.font_family, normal.font_family);
+    assert_eq!(h1.font_size_half_pt, Some(32));
+
+    session
+        .dispatch(EditorCommand::ApplyStyle(BuiltInStyle::Title))
+        .unwrap();
+    assert_eq!(session.selection_format().font_size_half_pt, Some(56));
+}

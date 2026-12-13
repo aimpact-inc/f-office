@@ -122,6 +122,13 @@ impl StoryTree {
     }
 }
 
+/// Run-level defaults (font family and size) captured from `<w:rPr>` in `styles.xml`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StyleRunDefaults {
+    pub(crate) font_family: Option<String>,
+    pub(crate) font_size_half_pt: Option<u32>,
+}
+
 /// Paragraph spacing values captured from `<w:spacing>` inside `styles.xml` or `docDefaults`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ParagraphSpacing {
@@ -130,11 +137,12 @@ pub(crate) struct ParagraphSpacing {
     pub(crate) space_after_twips: Option<u32>,
 }
 
-/// One paragraph style entry in `word/styles.xml` for spacing inheritance.
+/// One paragraph style entry in `word/styles.xml` for spacing and run-default inheritance.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StyleSpacingEntry {
     pub(crate) based_on: Option<String>,
     pub(crate) spacing: ParagraphSpacing,
+    pub(crate) run_defaults: StyleRunDefaults,
 }
 
 /// Resolved effective paragraph spacing (direct -> style chain -> `docDefaults` -> OOXML default).
@@ -145,11 +153,12 @@ pub(crate) struct ResolvedParagraphSpacing {
     pub(crate) space_after_twips: u32,
 }
 
-/// Parsed paragraph-spacing inheritance table from `word/styles.xml`.
+/// Parsed paragraph-spacing and run-default inheritance table from `word/styles.xml`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StyleSpacingTable {
     pub(crate) default_para_style: Option<String>,
     pub(crate) doc_defaults: ParagraphSpacing,
+    pub(crate) doc_defaults_run: StyleRunDefaults,
     pub(crate) styles: BTreeMap<String, StyleSpacingEntry>,
 }
 
@@ -192,6 +201,41 @@ impl StyleSpacingTable {
             space_before_twips: before.or(self.doc_defaults.space_before_twips).unwrap_or(0),
             space_after_twips: after.or(self.doc_defaults.space_after_twips).unwrap_or(0),
         }
+    }
+
+    /// Resolves effective `(font_family, font_size_half_pt)` for `run` inside `para` by walking
+    /// direct run props -> paragraph style `basedOn` chain -> `docDefaults/rPrDefault`.
+    pub(crate) fn resolve_run(
+        &self,
+        para: &ParagraphProps,
+        run: &RunProps,
+    ) -> (Option<String>, Option<u32>) {
+        let mut family = run.font_family.as_deref();
+        let mut size = run.font_size_half_pt;
+
+        let mut current = para
+            .style_id
+            .as_deref()
+            .or(self.default_para_style.as_deref());
+        let mut depth = 0usize;
+        while let Some(id) = current {
+            if depth >= crate::params::MAX_STYLE_CHAIN || (family.is_some() && size.is_some()) {
+                break;
+            }
+            depth += 1;
+            let Some(entry) = self.styles.get(id) else {
+                break;
+            };
+            family = family.or(entry.run_defaults.font_family.as_deref());
+            size = size.or(entry.run_defaults.font_size_half_pt);
+            current = entry.based_on.as_deref();
+        }
+
+        let resolved_family = family
+            .or(self.doc_defaults_run.font_family.as_deref())
+            .map(str::to_owned);
+        let resolved_size = size.or(self.doc_defaults_run.font_size_half_pt);
+        (resolved_family, resolved_size)
     }
 }
 
@@ -386,8 +430,8 @@ impl EditableDoc {
             .map_or(0, |tree| tree.blocks.len())
     }
 
-    /// Maps an editable paragraph `(story, id)` to its 0-based paragraph index in
-    /// `Document::story_text` order (accounting for paragraphs inside opaque tables and SDTs).
+    /// Maps a block `(story, id)` to its 0-based paragraph index in `Document::story_text` order
+    /// (accounting for paragraphs inside opaque tables and SDTs).
     #[must_use]
     pub fn story_paragraph_index(&self, story: StoryId, id: NodeId) -> Option<usize> {
         let tree = self.stories.get(&story)?;
@@ -401,7 +445,37 @@ impl EditableDoc {
                     para_idx += 1;
                 }
                 BlockNode::Opaque(o) => {
+                    if o.id == id {
+                        return Some(para_idx);
+                    }
                     para_idx += query::count_opaque_story_paragraphs(o);
+                }
+            }
+        }
+        None
+    }
+
+    /// Resolves a 0-based `Document::story_text` paragraph index in `story` back to its owning
+    /// top-level [`BlockNode`] (either an editable paragraph or an opaque block such as a table
+    /// or block-level locked SDT).
+    #[must_use]
+    pub fn block_at_story_index(&self, story: StoryId, para_index: usize) -> Option<&BlockNode> {
+        let tree = self.stories.get(&story)?;
+        let mut cursor = 0usize;
+        for block in &tree.blocks {
+            match block {
+                BlockNode::Paragraph(_) => {
+                    if cursor == para_index {
+                        return Some(block);
+                    }
+                    cursor += 1;
+                }
+                BlockNode::Opaque(o) => {
+                    let count = query::count_opaque_story_paragraphs(o);
+                    if para_index < cursor + count {
+                        return Some(block);
+                    }
+                    cursor += count;
                 }
             }
         }
@@ -416,25 +490,9 @@ impl EditableDoc {
         story: StoryId,
         para_index: usize,
     ) -> Option<&ParagraphNode> {
-        let tree = self.stories.get(&story)?;
-        let mut cursor = 0usize;
-        for block in &tree.blocks {
-            match block {
-                BlockNode::Paragraph(p) => {
-                    if cursor == para_index {
-                        return Some(p);
-                    }
-                    cursor += 1;
-                }
-                BlockNode::Opaque(o) => {
-                    let count = query::count_opaque_story_paragraphs(o);
-                    if para_index < cursor + count {
-                        return None;
-                    }
-                    cursor += count;
-                }
-            }
+        match self.block_at_story_index(story, para_index)? {
+            BlockNode::Paragraph(p) => Some(p),
+            BlockNode::Opaque(_) => None,
         }
-        None
     }
 }

@@ -16,7 +16,8 @@ use super::nodes::{
     TrackedRunNode, VerticalAlign,
 };
 use super::{
-    EditableDoc, EditableError, ParagraphSpacing, StoryTree, StyleSpacingEntry, StyleSpacingTable,
+    EditableDoc, EditableError, ParagraphSpacing, StoryTree, StyleRunDefaults, StyleSpacingEntry,
+    StyleSpacingTable,
 };
 use crate::ns::{C, DGM, M, R, STRICT_ALIASES, W};
 
@@ -61,10 +62,26 @@ fn parse_style_spacing(package: &Package, main_part: &str) -> StyleSpacingTable 
         return table;
     };
     table.doc_defaults = read_doc_defaults_spacing(&doc, root);
+    table.doc_defaults_run = read_doc_defaults_run(&doc, root);
     for style in doc.child_elements(root) {
         insert_paragraph_style_spacing(&doc, style, &mut table);
     }
     table
+}
+
+fn read_doc_defaults_run(doc: &Document, root: XmlNodeId) -> StyleRunDefaults {
+    doc.child(root, W, "docDefaults")
+        .and_then(|defaults| doc.child(defaults, W, "rPrDefault"))
+        .and_then(|rpr_def| doc.child(rpr_def, W, "rPr"))
+        .map_or_default(|rpr| read_style_run_defaults(doc, rpr))
+}
+
+fn read_style_run_defaults(doc: &Document, rpr: XmlNodeId) -> StyleRunDefaults {
+    let parsed = parse_run_props(doc, "", rpr);
+    StyleRunDefaults {
+        font_family: parsed.font_family,
+        font_size_half_pt: parsed.font_size_half_pt,
+    }
 }
 
 fn numbering_part_bytes(package: &Package, main_part: &str) -> Option<std::sync::Arc<[u8]>> {
@@ -114,9 +131,17 @@ fn insert_paragraph_style_spacing(doc: &Document, style: XmlNodeId, table: &mut 
         .child(style, W, "pPr")
         .and_then(|ppr| doc.child(ppr, W, "spacing"))
         .map_or_default(|el| read_spacing_element(doc, el));
-    table
-        .styles
-        .insert(style_id.to_owned(), StyleSpacingEntry { based_on, spacing });
+    let run_defaults = doc
+        .child(style, W, "rPr")
+        .map_or_default(|el| read_style_run_defaults(doc, el));
+    table.styles.insert(
+        style_id.to_owned(),
+        StyleSpacingEntry {
+            based_on,
+            spacing,
+            run_defaults,
+        },
+    );
 }
 
 /// Parses an OOXML paragraph fragment (`<w:p>...</w:p>`) for internal clipboard import.

@@ -39,7 +39,13 @@ impl EditableDoc {
             } else {
                 para.text_len()
             };
+            let before_len = run_samples.len();
             collect_run_samples(para, from, to, &mut run_samples, &mut active_link);
+            for sample in run_samples.get_mut(before_len..).into_iter().flatten() {
+                let (family, size) = self.style_spacing.resolve_run(&para.props, sample);
+                sample.font_family = family;
+                sample.font_size_half_pt = size;
+            }
         }
 
         Ok(build_selection_format(

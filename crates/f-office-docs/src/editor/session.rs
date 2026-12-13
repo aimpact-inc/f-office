@@ -347,24 +347,30 @@ impl EditorSession {
     }
 
     /// Maps an [`EditableDoc`] [`DocPosition`] to a viewer [`TextPlace`] for [`crate::Viewer`],
-    /// counting paragraphs in exact `Document::story_text` order (including table cell paragraphs).
+    /// counting paragraphs in exact `Document::story_text` order (including table cell paragraphs),
+    /// list-label prefixes, and per-opaque inline node rendered spans.
     #[must_use]
     pub fn doc_position_to_text_place(&self, pos: DocPosition) -> Option<TextPlace> {
         let para_idx = self.doc.story_paragraph_index(pos.story, pos.node_id)?;
-        let para = self.doc.paragraph(pos.story, pos.node_id)?;
-        let extra = self
-            .ime
-            .as_ref()
-            .filter(|ime| {
-                ime.replace_range.anchor.story == pos.story
-                    && (ime.replace_range.anchor.node_id == pos.node_id
-                        || ime.replace_range.focus.node_id == pos.node_id)
-            })
-            .map_or(0, |ime| ime.text.len());
-        let max_len = para.text_len().saturating_add(extra);
-        let prefix = self.doc.list_label_prefix_bytes(pos.story, pos.node_id);
-        let offset =
-            u32::try_from(prefix.saturating_add(pos.offset.min(max_len))).unwrap_or(u32::MAX);
+        let offset = match self.doc.block(pos.story, pos.node_id)? {
+            f_office::editable::BlockNode::Paragraph(para) => {
+                let extra = self
+                    .ime
+                    .as_ref()
+                    .filter(|ime| {
+                        ime.replace_range.anchor.story == pos.story
+                            && (ime.replace_range.anchor.node_id == pos.node_id
+                                || ime.replace_range.focus.node_id == pos.node_id)
+                    })
+                    .map_or(0, |ime| ime.text.len());
+                let max_len = para.text_len().saturating_add(extra);
+                let clamped = pos.offset.min(max_len);
+                let prefix = self.doc.list_label_prefix_bytes(pos.story, pos.node_id);
+                let viewer_off = para.doc_offset_to_viewer_offset(clamped);
+                u32::try_from(prefix.saturating_add(viewer_off)).unwrap_or(u32::MAX)
+            }
+            f_office::editable::BlockNode::Opaque(_) => 0,
+        };
         Some(TextPlace {
             story: story_id_to_text_story(pos.story),
             at: StoryOffset {
@@ -376,22 +382,28 @@ impl EditorSession {
     }
 
     /// Maps a viewer [`TextPlace`] back to a stable [`DocPosition`] inside [`EditableDoc`],
-    /// accounting for table cell paragraphs in `Document::story_text` order.
+    /// accounting for table cell paragraphs, list-label prefixes, opaque inline node spans, and
+    /// non-table opaque blocks (e.g. block-level locked SDTs).
     #[must_use]
     pub fn text_place_to_doc_position(&self, place: TextPlace) -> Option<DocPosition> {
         let story_id = self.resolve_story_id(place.story)?;
-        let para = self
+        match self
             .doc
-            .paragraph_at_story_index(story_id, place.at.paragraph)?;
-        let text = para.plain_text();
-        let prefix = self.doc.list_label_prefix_bytes(story_id, para.id);
-        let mut offset = (place.at.offset as usize)
-            .saturating_sub(prefix)
-            .min(text.len());
-        while offset > 0 && !text.is_char_boundary(offset) {
-            offset -= 1;
+            .block_at_story_index(story_id, place.at.paragraph)?
+        {
+            f_office::editable::BlockNode::Paragraph(para) => {
+                let prefix = self.doc.list_label_prefix_bytes(story_id, para.id);
+                let viewer_off = (place.at.offset as usize).saturating_sub(prefix);
+                let offset = para.viewer_offset_to_doc_offset(viewer_off);
+                Some(DocPosition::new(story_id, para.id, offset))
+            }
+            f_office::editable::BlockNode::Opaque(opaque) => {
+                if opaque.kind == f_office::editable::OpaqueKind::Table {
+                    return None;
+                }
+                Some(DocPosition::new(story_id, opaque.id, 0))
+            }
         }
-        Some(DocPosition::new(story_id, para.id, offset))
     }
 
     /// Maps an [`EditableDoc`] [`DocRange`] to a viewer [`TextRange`].
@@ -1140,6 +1152,13 @@ impl EditorSession {
             };
         };
         let text = para.plain_text();
+        if !text.is_char_boundary(pos.offset) {
+            return if backward {
+                self.handle_delete_backward()
+            } else {
+                self.handle_delete_forward()
+            };
+        }
         let target_offset = if backward {
             prev_word_boundary(&text, pos.offset)
         } else {
@@ -1385,12 +1404,15 @@ impl EditorSession {
             return self.pending_format.clone();
         }
         if !self.selection.is_collapsed() {
-            // E39: typing over a selection takes the formatting of the first selected character.
-            let sample_range = self
+            // E39: typing over a selection takes the direct run formatting of the first selected
+            // character (without stamping inherited style font/size defaults as direct overrides).
+            let pos = self
                 .first_selected_char_range()
-                .unwrap_or(DocRange::collapsed(self.selection.anchor));
-            let fmt = self.doc.selection_format(sample_range).ok()?;
-            return Some(run_props_from_selection_format(&fmt));
+                .map_or(self.selection.anchor, |r| r.anchor);
+            let para = self.doc.paragraph(pos.story, pos.node_id)?;
+            let mut props = para.direct_run_props_at(pos.offset);
+            props.rpr_change = None;
+            return Some(props);
         }
         None
     }
@@ -1653,29 +1675,6 @@ fn overlay_pending_font_and_color(fmt: &mut SelectionFormat, pending: &RunProps)
     }
     if pending.highlight.is_some() {
         fmt.highlight = pending.highlight;
-    }
-}
-
-fn run_props_from_selection_format(fmt: &SelectionFormat) -> RunProps {
-    RunProps {
-        style_id: None,
-        font_family: fmt.font_family.clone(),
-        font_size_half_pt: fmt.font_size_half_pt,
-        bold: (fmt.bold == TriState::On).then_some(true),
-        italic: (fmt.italic == TriState::On).then_some(true),
-        underline: (fmt.underline == TriState::On).then_some(true),
-        strike: (fmt.strike == TriState::On).then_some(true),
-        vertical_align: if fmt.superscript == TriState::On {
-            Some(VerticalAlign::Superscript)
-        } else if fmt.subscript == TriState::On {
-            Some(VerticalAlign::Subscript)
-        } else {
-            None
-        },
-        color_hex: fmt.text_color_hex.clone(),
-        highlight: fmt.highlight,
-        rpr_change: None,
-        raw_extras: Vec::new(),
     }
 }
 
