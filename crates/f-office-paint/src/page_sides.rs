@@ -61,20 +61,37 @@ impl PageSides {
         Length::from_units(self.step)
     }
 
-    /// The side that the writer writes for a page's side of `length`. A page side lies within
-    /// [`Length::FILE_LIMIT`], as every page of the DOCX layout does, since its reader bounds
-    /// the page size there, so the rounding fits an `i64`.
+    /// The side that the writer writes for a page's side of `length`. A page side that a file
+    /// gives lies within [`Length::FILE_LIMIT`], since the reader bounds the page size there,
+    /// and within it the rounding fits an `i64`. A length beyond it is no page that the writer
+    /// writes, such as the endless page on which a layout places a story before its lines go
+    /// onto the real page, and stays as it is.
     #[must_use]
     pub const fn side(self, length: Length) -> Length {
+        if length.units() > Length::FILE_LIMIT || length.units() < -Length::FILE_LIMIT {
+            return length;
+        }
         let steps = match self.fraction_bits {
             None => div_round(length.units(), self.step),
             Some(bits) => {
                 let one = 1_i64 << bits;
-                let fixed = div_round(length.units() * one, Length::UNITS_PER_POINT);
-                div_round(fixed * Length::UNITS_PER_POINT, self.step * one)
+                let fixed = half_up(length.units() * one, Length::UNITS_PER_POINT);
+                half_up(fixed * Length::UNITS_PER_POINT, self.step * one)
             }
         };
         Length::from_units(steps * self.step)
+    }
+}
+
+/// `numerator / denominator` to the nearest whole number, a half up, for a positive
+/// denominator, without doubling the numerator: a numerator near the largest `i64` of the
+/// fixed point of a side at [`Length::FILE_LIMIT`] stays within it.
+const fn half_up(numerator: i64, denominator: i64) -> i64 {
+    let whole = numerator.div_euclid(denominator);
+    if numerator.rem_euclid(denominator) >= denominator - numerator.rem_euclid(denominator) {
+        whole + 1
+    } else {
+        whole
     }
 }
 
@@ -119,6 +136,19 @@ mod tests {
         for twips in (1..=31_680).filter(|twips| twips % 12 != 6) {
             assert_eq!(dots(fixed, twips), dots(nearest, twips), "{twips}");
         }
+    }
+
+    #[test]
+    fn keeps_a_length_beyond_the_file_limit_as_it_is() {
+        let fixed = fixed_dots();
+        let endless = Length::from_units(i64::MAX / 4);
+        assert_eq!(fixed.side(endless), endless);
+        assert_eq!(PageSides::new(fixed.step()).unwrap().side(endless), endless);
+        let largest = Length::from_units(i64::MAX);
+        assert_eq!(fixed.side(largest), largest);
+        // The file limit itself is a side that a file can give, and it takes its whole steps.
+        let limit = fixed.side(Length::from_units(Length::FILE_LIMIT));
+        assert_eq!(limit.units() % fixed.step().units(), 0);
     }
 
     #[test]
