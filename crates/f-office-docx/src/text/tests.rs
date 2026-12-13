@@ -3010,7 +3010,10 @@ fn the_line_fit_in_whole_parts_counts_the_spacing_of_each_cell_at_its_nearest_pa
     shaper.measure(&props, " ", &mut spaces);
     let space = spaces.first_mut().expect("a space");
     shaper.balance_space(space);
-    assert_eq!(space.advance, Length::from_points(5).unwrap() + condensed * 2);
+    assert_eq!(
+        space.advance,
+        Length::from_points(5).unwrap() + condensed * 2
+    );
     assert_eq!(space.fit_rounding, 2 * point / 5);
 }
 

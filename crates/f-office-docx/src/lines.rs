@@ -3434,7 +3434,8 @@ impl Breaker<'_> {
             let rounding = self.split_rounding(cluster.iter().map(fit_rounding).sum());
             if placed > 0
                 && !ends_within(
-                    self.x + self.counted + cluster_adv + pad - end_gap + end_kern
+                    self.x + self.counted + cluster_adv + pad - end_gap
+                        + end_kern
                         + cluster_counted
                         - self.width(),
                     rounding,

@@ -1819,8 +1819,7 @@ impl<'a> Shaper<'a> {
             let delta = (glyph.run_spacing * cells).max(-target);
             glyph.spacing = Length::ZERO;
             let counted = if delta == glyph.run_spacing * cells {
-                self.settings
-                    .spacing_fit_rounding(glyph.run_spacing, cells)
+                self.settings.spacing_fit_rounding(glyph.run_spacing, cells)
             } else {
                 0
             };
@@ -1828,7 +1827,8 @@ impl<'a> Shaper<'a> {
         };
         self.kern_glyph(glyph, final_advance - glyph.advance);
         let own = target.units();
-        glyph.fit_rounding = self.settings.fit_rounding(|| Some(((own, 1), own))) + spacing_rounding;
+        glyph.fit_rounding =
+            self.settings.fit_rounding(|| Some(((own, 1), own))) + spacing_rounding;
         if use_average_width && glyph.space == SpaceKind::Free {
             glyph.space = if widened || mark_unwidened {
                 SpaceKind::Balanced
