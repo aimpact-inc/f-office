@@ -611,13 +611,9 @@ pub enum ScriptMark {
         /// the math font's drops from it.
         boxed: bool,
     },
-    /// The start of a base that is a box, whose scripts keep the math font's drops from its top
-    /// and its bottom: a base that holds a radical, a fraction or a bar structure, or one that
-    /// ends in delimiters (`delimited`), which is a box only when they grow.
-    BoxStart {
-        /// Whether the base is a box only when its closing delimiter draws a grown glyph.
-        delimited: bool,
-    },
+    /// The start of a base that is a box, or may be one, whose scripts keep the math font's drops
+    /// from its top and its bottom.
+    BoxStart(BaseBox),
     /// The end of an n-ary operator inside a line, before its limits, which stand beside it as
     /// scripts and are the two parts of a stack when `stacked` is set. The limits of an
     /// integral move away from the operator's ink by the math font's drops (`drops`); those of
@@ -648,6 +644,19 @@ pub enum ScriptMark {
     PreEnd,
     /// The end of the scripts.
     After,
+}
+
+/// Which kind of base of scripts is a box ([`ScriptMark::BoxStart`]), whose scripts keep the math
+/// font's drops from the top and the bottom of all its glyphs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BaseBox {
+    /// A base that holds a radical, a fraction, a script or an overbar structure, always a box.
+    Structure,
+    /// A base that ends in delimiters, a box only when its closing delimiter draws a grown glyph.
+    Delimited,
+    /// A base that ends in a run of normal text (`m:nor`), a box only when the font of that text
+    /// has no `MATH` table.
+    NormalText,
 }
 
 /// Which of the scripts after a base a script is.

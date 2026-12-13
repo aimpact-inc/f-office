@@ -9,9 +9,9 @@ use f_office_xml::{Document, NodeId};
 use f_office_units::Length;
 
 use crate::body::{
-    BarSide, BorderBoxFlags, CellJustification, Content, DEFAULT_ACCENT, DEFAULT_GROUP_CHR,
-    GridKind, GroupChrPlacement, LimitSide, MatrixBase, MatrixSettings, RowSpacing, Run,
-    RunWrapper, ScriptMark, read_break, read_symbol_char,
+    BarSide, BaseBox, BorderBoxFlags, CellJustification, Content, DEFAULT_ACCENT,
+    DEFAULT_GROUP_CHR, GridKind, GroupChrPlacement, LimitSide, MatrixBase, MatrixSettings,
+    RowSpacing, Run, RunWrapper, ScriptMark, read_break, read_symbol_char,
 };
 use crate::ns::{M, W};
 use crate::on_off;
@@ -1531,7 +1531,8 @@ fn parse_pre_scripts(reader: &mut PartReader, node: NodeId, script: MathScript) 
     let control = make_control(reader, settings, script);
     let step = steps_in(reader, settings, script);
     let (boxed, delimited) = match box_start(doc, node) {
-        Some(ScriptMark::BoxStart { delimited }) => (true, delimited),
+        Some(ScriptMark::BoxStart(BaseBox::Structure)) => (true, false),
+        Some(ScriptMark::BoxStart(BaseBox::Delimited)) => (true, true),
         _ => (false, false),
     };
     let lower_script = step(MathStep::Subscript);
@@ -1559,6 +1560,9 @@ fn parse_pre_scripts(reader: &mut PartReader, node: NodeId, script: MathScript) 
     }
 }
 
+/// The start of the base (`m:e`) of the script structure `node` when the base is a box, or may
+/// be one ([`BaseBox`]): when it holds a structure that is a box, or ends in delimiters or in a
+/// run of normal text.
 fn box_start(doc: &Document, node: NodeId) -> Option<ScriptMark> {
     let base = doc.child(node, M, "e")?;
     let structures: Vec<(&str, NodeId)> = doc
@@ -1573,12 +1577,16 @@ fn box_start(doc: &Document, node: NodeId) -> Option<ScriptMark> {
         "bar" => overbar(doc, child),
         _ => false,
     };
-    if structures.iter().any(boxes) {
-        Some(ScriptMark::BoxStart { delimited: false })
+    let kind = if structures.iter().any(boxes) {
+        BaseBox::Structure
     } else {
-        (structures.last().map(|&(name, _)| name) == Some("d"))
-            .then_some(ScriptMark::BoxStart { delimited: true })
-    }
+        match structures.last() {
+            Some(&("d", _)) => BaseBox::Delimited,
+            Some(&("r", run)) if is_normal_run(doc, run) => BaseBox::NormalText,
+            _ => return None,
+        }
+    };
+    Some(ScriptMark::BoxStart(kind))
 }
 
 fn overbar(doc: &Document, node: NodeId) -> bool {

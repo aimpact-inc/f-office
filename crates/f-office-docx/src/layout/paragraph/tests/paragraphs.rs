@@ -5170,14 +5170,15 @@ fn starts_scripts_by_the_corners_of_their_base_and_leaves_a_space_after_them() {
 }
 
 #[test]
-fn raises_the_superscript_of_a_base_of_normal_text_by_the_box_of_its_run() {
+fn raises_the_superscript_of_a_base_that_ends_in_normal_text_by_the_box_of_the_base() {
     use testing::FakeMathText;
-    // At 10 pt, a base with the superscript 2. The glyph C reaches 7 pt up, and the glyph g of
-    // normal text 5 pt. A base that ends in a run of normal text (`m:nor`) in a font without a
-    // `MATH` table is a box around that run, so the superscript's baseline stands at most
-    // 290/1000 of the base's size below the top of the run's ink, 4.1 pt above the baseline
-    // when the run holds C. A base of a math run, or of normal text in the math font, is no box,
-    // and its superscript keeps its own shift.
+    // At 10 pt, a base with the superscript 2. The glyph C, of a math run or of normal text,
+    // reaches 7 pt up, and the glyph g of normal text 5 pt. A base that ends in a run of normal
+    // text (`m:nor`) in a font without a `MATH` table is a box around all its glyphs, so the
+    // superscript's baseline stands at most 290/1000 of the base's size below the top of the
+    // base's ink, 4.1 pt above the baseline when the base holds C. A base that ends in a math
+    // run, or in normal text in the math font, is no box, and its superscript keeps its own
+    // shift, as the box of g alone gives it too.
     let rise = |base: &str| {
         let equation = format!(
             "<m:sSup><m:e>{base}</m:e><m:sup>{}</m:sup></m:sSup>",
@@ -5192,7 +5193,10 @@ fn raises_the_superscript_of_a_base_of_normal_text_by_the_box_of_its_run() {
     for (base, raised) in [
         (normal("C"), true),
         (normal("Cg"), true),
-        (normal("C") + &normal("g"), false),
+        (normal("C") + &normal("g"), true),
+        (math_run("C") + &normal("g"), true),
+        (normal("g"), false),
+        (normal("C") + &math_run("x"), false),
         (
             r#"<m:r><m:rPr><m:nor/></m:rPr><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/></w:rPr><m:t>C</m:t></m:r>"#.to_owned(),
             false,

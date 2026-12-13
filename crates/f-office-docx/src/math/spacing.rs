@@ -7,9 +7,9 @@
 //! `m:oMath` continuation) is resolved purely from the typed IR in [`super::atoms`].
 
 use crate::body::{
-    AccentMark, BarMark, CellJustification, Content, GridKind, GroupChrMark, GrownMark, LimitMark,
-    MathBoxMark, MatrixMark, NaryMark, ROOT_SIGN, RadicalMark, Run, ScriptMark, ScriptSide,
-    SlashKind, SlashMark, StackMark, mark_change,
+    AccentMark, BarMark, BaseBox, CellJustification, Content, GridKind, GroupChrMark, GrownMark,
+    LimitMark, MathBoxMark, MatrixMark, NaryMark, ROOT_SIGN, RadicalMark, Run, ScriptMark,
+    ScriptSide, SlashKind, SlashMark, StackMark, mark_change,
 };
 use crate::props::{Limit, MathScript, MathStyle};
 use crate::text::OPERATOR_BREAK_SPACE;
@@ -2076,6 +2076,9 @@ fn emit_script_part(
     state.after_grown_end = GrownEnd::None;
 }
 
+/// Marks the start of a script base: the start of a base that may be a box, after which the
+/// base's first run takes no space for a grown delimiter before it, unless the base is a box only
+/// by its last run of normal text; else the box edge after an operand.
 fn emit_script_box_start(
     control: &ControlStyle,
     box_start: Option<ScriptMark>,
@@ -2084,7 +2087,9 @@ fn emit_script_box_start(
 ) {
     if let Some(start) = box_start {
         runs.push(control.mark(Content::Scripts(start)));
-        state.after_grown_end = GrownEnd::None;
+        if start != ScriptMark::BoxStart(BaseBox::NormalText) {
+            state.after_grown_end = GrownEnd::None;
+        }
     } else if state.after_operand() {
         runs.push(control.mark(Content::MathBox(MathBoxMark::BoxEdge)));
     }

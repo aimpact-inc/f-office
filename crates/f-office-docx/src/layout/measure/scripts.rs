@@ -10,21 +10,21 @@ use f_office_units::Length;
 
 use super::gap_minimums;
 use super::structures::{close_italic_box, ending_glyph};
-use crate::body::{BarSide, ScriptMark, ScriptSide};
+use crate::body::{BarSide, BaseBox, ScriptMark, ScriptSide};
 use crate::grid::Device;
 use crate::lines::Piece;
 use crate::params;
 use crate::props::RunProps;
-use crate::text::Shaper;
+use crate::text::{Glyph, Shaper};
 
 /// The scripts of a base whose end is still to come: the index of the base's last glyph among a
 /// paragraph's pieces, if the base ends in a glyph; the italic correction that the base holds as
 /// its own when it ends in an overbar; whether the scripts are the parts of a
 /// stack; whether a glyph of the same equation follows them; and the side of the script being
 /// measured, with the index of its first piece; the pieces of the subscript of a stack once
-/// it is measured; the pieces of the base when it is a box, and whether it is one only by its
-/// delimiters; and, for the limits of an n-ary operator, whether they take the drops from the
-/// operator's ink.
+/// it is measured; the index of the first piece of a base that may be a box, with its kind, and
+/// the pieces of the base once it ends as a box; and, for the limits of an n-ary operator,
+/// whether they take the drops from the operator's ink.
 pub(in crate::layout) struct OpenScripts {
     base: Option<usize>,
     held: Length,
@@ -32,7 +32,8 @@ pub(in crate::layout) struct OpenScripts {
     script: Option<(ScriptSide, usize)>,
     subscript: Option<Range<usize>>,
     superscript: Option<Range<usize>>,
-    base_box: Option<(Range<usize>, bool)>,
+    box_start: Option<(usize, BaseBox)>,
+    base_box: Option<Range<usize>>,
     pre_base: Option<(usize, bool)>,
     limits: Option<Drops>,
 }
@@ -47,6 +48,7 @@ impl OpenScripts {
             script: None,
             subscript: None,
             superscript: None,
+            box_start: None,
             base_box: None,
             pre_base: None,
             limits: None,
@@ -83,10 +85,10 @@ pub(in crate::layout) fn mark(
     props: &RunProps,
 ) {
     match mark {
-        ScriptMark::BoxStart { delimited } => {
+        ScriptMark::BoxStart(kind) => {
             close_italic_box(shaper, pieces);
             let mut scripts = OpenScripts::new(None, false);
-            scripts.base_box = Some((pieces.len()..pieces.len(), delimited));
+            scripts.box_start = Some((pieces.len(), kind));
             open.push(scripts);
         }
         ScriptMark::Base {
@@ -213,11 +215,12 @@ fn after(
 
 /// Opens the scripts of a base whose end has come, the last of `pieces`, which are `stacked`. A
 /// base that may be a box (`boxed`) ends the scripts that its start opened, whose box then runs
-/// to the base's end; a base that ends in delimiters is a box only when its last glyph, the
-/// closing delimiter, draws a grown glyph ([`Shaper::draws_grown_glyph`]). A base whose last
+/// from the base's start to its end when the base is one ([`BaseBox`]): a base that ends in
+/// delimiters when its last glyph, the closing delimiter, draws a grown glyph
+/// ([`Shaper::draws_grown_glyph`]), and a base that ends in a run of normal text when its last
+/// glyph is normal text in a font without a `MATH` table ([`plain_text`]). A base whose last
 /// glyph stands on the structure's baseline at another size than the structure's control size
-/// (`props`) is also a box around that glyph, and a base that ends in a run of normal text
-/// (`m:nor`) in a font without a `MATH` table on that baseline a box around that run's glyphs.
+/// (`props`) is otherwise a box around that glyph.
 fn end_base(
     shaper: &mut Shaper,
     (open, pieces): (&mut Vec<OpenScripts>, &[Piece]),
@@ -225,20 +228,25 @@ fn end_base(
     props: &RunProps,
 ) {
     let raw_base = ending_glyph(pieces);
-    let grown = match raw_base.and_then(|at| pieces.get(at)) {
-        Some(Piece::Glyph(glyph)) => shaper.draws_grown_glyph(glyph),
-        _ => false,
+    let last = match raw_base.and_then(|at| pieces.get(at)) {
+        Some(Piece::Glyph(glyph)) => Some(glyph),
+        _ => None,
     };
+    let opened = open
+        .last()
+        .filter(|_| boxed)
+        .and_then(|scripts| scripts.box_start)
+        .filter(|&(_, kind)| match kind {
+            BaseBox::Structure => true,
+            BaseBox::Delimited => last.is_some_and(|glyph| shaper.draws_grown_glyph(glyph)),
+            BaseBox::NormalText => last.is_some_and(|glyph| plain_text(shaper, glyph)),
+        })
+        .map(|(start, _)| start..pieces.len());
     let sized = sized_base_box(shaper, pieces, raw_base, props);
     let base = raw_base.filter(|&at| on_structure_baseline(shaper, pieces, at, props));
     if let Some(scripts) = open.last_mut().filter(|_| boxed) {
         *scripts = OpenScripts {
-            base_box: scripts
-                .base_box
-                .as_ref()
-                .filter(|(_, delimited)| !delimited || grown)
-                .map(|(r, delimited)| (r.start..pieces.len(), *delimited))
-                .or(sized),
+            base_box: opened.or(sized),
             ..OpenScripts::new(base, stacked)
         };
     } else {
@@ -246,6 +254,16 @@ fn end_base(
         scripts.base_box = sized;
         open.push(scripts);
     }
+}
+
+/// Whether `glyph` is normal text (`m:nor`) in a font without a `MATH` table, whose face is not
+/// that of a math run.
+fn plain_text(shaper: &Shaper, glyph: &Glyph) -> bool {
+    shaper
+        .faces()
+        .get(glyph.face)
+        .is_some_and(|face| !face.math.is_equation())
+        && !shaper.has_math_table(glyph.face)
 }
 
 /// Whether the glyph piece at `at` stands on the structure's control baseline (not shifted as a
@@ -272,47 +290,26 @@ fn on_structure_baseline(
     glyph_rise == ctrl_rise
 }
 
-/// The box of a script base's last glyphs on the structure's baseline: the last glyph alone when
-/// it stands there at a different size than the structure's control face (`props`), and the
-/// glyphs of the base's last run when that run is normal text (`m:nor`) in a font without a
-/// `MATH` table, whose face is not that of a math run.
+/// The single-glyph box of a script base's last glyph when it stands on the structure's baseline
+/// at a different size than the structure's control face (`props`).
 fn sized_base_box(
     shaper: &mut Shaper,
     pieces: &[Piece],
     base: Option<usize>,
     props: &RunProps,
-) -> Option<(Range<usize>, bool)> {
+) -> Option<Range<usize>> {
     let at = base?;
-    let (ctrl_rise, ctrl_size) = shaper
-        .face(props, true)
-        .and_then(|face| shaper.faces().get(face))
-        .map(|face| (face.rise, face.size))?;
-    // Whether the piece at `i` is a glyph on the structure's baseline, and if so whether it
-    // stands at another size and whether it is normal text in a font without a `MATH` table.
-    let kind = |i: usize| {
-        let Some(Piece::Glyph(glyph)) = pieces.get(i) else {
-            return None;
-        };
-        let face = shaper.faces().get(glyph.face)?;
-        (face.rise == ctrl_rise).then(|| {
-            let normal = !face.math.is_equation() && !shaper.has_math_table(glyph.face);
-            (face.size != ctrl_size, normal)
-        })
+    let Some(Piece::Glyph(glyph)) = pieces.get(at) else {
+        return None;
     };
-    let (sized, normal) = kind(at)?;
-    if normal {
-        let run = |i: usize| match pieces.get(i) {
-            Some(Piece::Glyph(glyph)) => glyph.place.run,
-            _ => None,
-        };
-        let start = (0..at)
-            .rev()
-            .take_while(|&i| kind(i).is_some_and(|(_, normal)| normal) && run(i) == run(at))
-            .last()
-            .unwrap_or(at);
-        return Some((start..at + 1, false));
-    }
-    sized.then_some((at..at + 1, false))
+    let (glyph_rise, glyph_size) = shaper
+        .faces()
+        .get(glyph.face)
+        .map(|face| (face.rise, face.size))?;
+    let ctrl_face = shaper
+        .face(props, true)
+        .and_then(|face| shaper.faces().get(face))?;
+    (glyph_rise == ctrl_face.rise && glyph_size != ctrl_face.size).then_some(at..at + 1)
 }
 
 /// Ends the script whose end has come ([`end_script`]), drops the subscript of a base without a
@@ -391,7 +388,7 @@ fn end_attached(
 ) {
     let script = scripts.script;
     end_script((shaper, device), pieces, scripts);
-    if let (Some(script), Some((base, _))) = (script, scripts.base_box.clone()) {
+    if let (Some(script), Some(base)) = (script, scripts.base_box.clone()) {
         keep_from_box((shaper, device), pieces, (base, script), props);
     }
 }

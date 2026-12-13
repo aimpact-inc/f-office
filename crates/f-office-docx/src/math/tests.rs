@@ -3,9 +3,9 @@ use super::{
     display_alignment, holds_only_equations, read,
 };
 use crate::body::{
-    BarMark, BarSide, CellJustification, Content, GapMinimum, GridKind, GrownMark, MathBoxMark,
-    MatrixBase, MatrixMark, MatrixSettings, NaryMark, RadicalMark, RowSpacing, Run, ScriptMark,
-    ScriptSide, StackMark,
+    BarMark, BarSide, BaseBox, CellJustification, Content, GapMinimum, GridKind, GrownMark,
+    MathBoxMark, MatrixBase, MatrixMark, MatrixSettings, NaryMark, RadicalMark, RowSpacing, Run,
+    ScriptMark, ScriptSide, StackMark,
 };
 use crate::enumerations::assert_names;
 use crate::ns::{M, W};
@@ -1370,14 +1370,16 @@ fn marks_the_base_and_each_script_of_a_structure_of_scripts() {
 }
 
 #[test]
-fn marks_a_base_that_holds_a_radical_or_ends_in_delimiters_as_a_box() {
+fn marks_a_base_that_holds_a_radical_or_ends_in_delimiters_or_normal_text_as_a_box() {
     // x squared, (x) squared, then the square root of x squared: the letter is no box, the
-    // delimiters are one when they grow, and the root is one.
+    // delimiters are one when they grow, and the root is one. A base that ends in a run of normal
+    // text is one when the text's font has no `MATH` table, and normal text before a math run
+    // makes no box.
     let squared = |base: &str| {
         format!("<m:sSup><m:e>{base}</m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>")
     };
     let read = marked_runs(&format!(
-        "{}{}{}{}{}",
+        "{}{}{}{}{}{}{}",
         squared("<m:r><m:t>x</m:t></m:r>"),
         squared("<m:d><m:e><m:r><m:t>x</m:t></m:r></m:e></m:d>"),
         squared(
@@ -1386,14 +1388,16 @@ fn marks_a_base_that_holds_a_radical_or_ends_in_delimiters_as_a_box() {
         squared(
             "<m:bar><m:barPr><m:pos m:val=\"top\"/></m:barPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:bar>"
         ),
+        squared("<m:r><m:t>x</m:t></m:r><m:r><m:rPr><m:nor/></m:rPr><m:t>C</m:t></m:r>"),
+        squared("<m:r><m:rPr><m:nor/></m:rPr><m:t>C</m:t></m:r><m:r><m:t>x</m:t></m:r>"),
         squared("<m:bar><m:e><m:r><m:t>x</m:t></m:r></m:e></m:bar>"),
     ));
     let marks: Vec<_> = read
         .iter()
         .filter_map(|r| match r.content.first() {
-            Some(Content::Scripts(
-                mark @ (ScriptMark::BoxStart { .. } | ScriptMark::Base { .. }),
-            )) => Some(*mark),
+            Some(Content::Scripts(mark @ (ScriptMark::BoxStart(_) | ScriptMark::Base { .. }))) => {
+                Some(*mark)
+            }
             _ => None,
         })
         .collect();
@@ -1402,18 +1406,21 @@ fn marks_a_base_that_holds_a_radical_or_ends_in_delimiters_as_a_box() {
         followed,
         boxed,
     };
-    let start = |delimited| ScriptMark::BoxStart { delimited };
+    let start = ScriptMark::BoxStart;
     assert_eq!(
         marks,
         [
             base(false, true),
-            start(true),
+            start(BaseBox::Delimited),
             base(true, true),
-            start(false),
+            start(BaseBox::Structure),
             base(true, true),
             // An overbar is a box, and an underbar, the default, is none.
-            start(false),
+            start(BaseBox::Structure),
             base(true, true),
+            start(BaseBox::NormalText),
+            base(true, true),
+            base(false, true),
             base(false, false),
         ]
     );
@@ -3548,16 +3555,16 @@ fn boxes_nested_script_bases_and_marks_inner_scripts_followed() {
     let marks: Vec<_> = read
         .iter()
         .filter_map(|r| match r.content.first() {
-            Some(Content::Scripts(
-                mark @ (ScriptMark::BoxStart { .. } | ScriptMark::Base { .. }),
-            )) => Some(*mark),
+            Some(Content::Scripts(mark @ (ScriptMark::BoxStart(_) | ScriptMark::Base { .. }))) => {
+                Some(*mark)
+            }
             _ => None,
         })
         .collect();
     assert_eq!(
         marks,
         [
-            ScriptMark::BoxStart { delimited: false },
+            ScriptMark::BoxStart(BaseBox::Structure),
             ScriptMark::Base {
                 stacked: false,
                 followed: true,
