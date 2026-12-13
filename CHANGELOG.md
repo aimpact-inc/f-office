@@ -9,7 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Fixed
 
 - **3-D column charts that leave their tilt or turn out, on Word for Windows (`f-office-docx`)**: A 3-D column or bar chart whose view does not give its tilt or its turn now takes Word's default view, the tilt 15 and the turn 20, in a document that Word 2007 or an earlier Word saved, and 0 in other documents, as Word for Windows draws it. A chart whose view does not say whether its axes are at right angles now has right-angle axes in documents of later Words, so F-Office draws it.
-- **The first glyph of text after an equation on Word for Windows (`f-office-docx`)**: The first glyph of text that follows an inline equation on its line now goes to the dot of the equation's first glyph plus the exact distance between the two, rounded to the nearest device dot, and the glyphs after it count from it, as Word for Windows draws them. Before, it stepped from the equation's last glyph and often lay one dot off.
+- **The first glyph of an equation after text on Word for Windows (`f-office-docx`)**: The first glyph of an inline equation that follows text on its line now goes to the device dot nearest to its exact place counted from the dot where the device's glyph steps last started again, as Word for Windows draws it. Before, it went to the dot nearest to its exact place counted from the line's start, and lay one dot off Word's on some lines with text before the equation.
 
 ## [0.9.1] - 2026-12-13
 
