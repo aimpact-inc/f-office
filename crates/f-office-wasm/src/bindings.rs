@@ -229,6 +229,98 @@ impl JsRenderer {
             .map_err(|error| js(&error))
     }
 
+    /// Lays out a DOCX file into pages using a single JSON `OpenOptions` payload (`target`,
+    /// `now`, `limits`, `markupMode`, `installedFonts`).
+    ///
+    /// # Errors
+    ///
+    /// Throws when `options_json` is invalid or the DOCX file cannot be read.
+    #[wasm_bindgen(js_name = openDocxWithOptions)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen gives an optional JavaScript string only as an owned String"
+    )]
+    pub fn open_docx_with_options(
+        &self,
+        docx: &[u8],
+        options_json: Option<String>,
+    ) -> Result<JsDocument, JsError> {
+        crate::options::options_from_json(options_json.as_deref())
+            .and_then(|options| self.0.open_docx(docx, &options))
+            .map(JsDocument)
+            .map_err(|error| js(&error))
+    }
+
+    /// Lays out a DOCX file from a JavaScript random-access byte source using a single JSON
+    /// `OpenOptions` payload (`target`, `now`, `limits`, `markupMode`, `installedFonts`).
+    ///
+    /// # Errors
+    ///
+    /// Throws when `byteLength` or `options_json` is invalid, or the DOCX file cannot be read.
+    #[wasm_bindgen(js_name = openDocxSourceWithOptions)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen passes JS closures and optional strings by value"
+    )]
+    pub fn open_docx_source_with_options(
+        &self,
+        byte_length: f64,
+        read_at: Function,
+        options_json: Option<String>,
+    ) -> Result<JsDocument, JsError> {
+        let len = js_byte_length(byte_length)?;
+        let source = Arc::new(JsRandomAccessSource::new(len, read_at));
+        crate::options::options_from_json(options_json.as_deref())
+            .and_then(|options| self.0.open_docx_source(source, &options))
+            .map(JsDocument)
+            .map_err(|error| js(&error))
+    }
+
+    /// Returns the fonts that a DOCX file asks for, configured by a single JSON `OpenOptions`
+    /// payload (`target`, `installedFonts`, etc.).
+    ///
+    /// # Errors
+    ///
+    /// Throws when `options_json` is invalid or the DOCX file cannot be read.
+    #[wasm_bindgen(js_name = fontsNeededWithOptions)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen gives an optional JavaScript string only as an owned String"
+    )]
+    pub fn fonts_needed_with_options(
+        docx: &[u8],
+        options_json: Option<String>,
+    ) -> Result<Vec<JsFontNeed>, JsError> {
+        crate::options::options_from_json(options_json.as_deref())
+            .and_then(|options| Renderer::fonts_needed(docx, &options))
+            .map(|needs| needs.into_iter().map(JsFontNeed).collect())
+            .map_err(|error| js(&error))
+    }
+
+    /// Returns the fonts that a DOCX file asks for from a JavaScript random-access byte source,
+    /// configured by a single JSON `OpenOptions` payload (`target`, `installedFonts`, etc.).
+    ///
+    /// # Errors
+    ///
+    /// Throws when `byteLength` or `options_json` is invalid, or the DOCX file cannot be read.
+    #[wasm_bindgen(js_name = fontsNeededSourceWithOptions)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen passes JS closures and optional strings by value"
+    )]
+    pub fn fonts_needed_source_with_options(
+        byte_length: f64,
+        read_at: Function,
+        options_json: Option<String>,
+    ) -> Result<Vec<JsFontNeed>, JsError> {
+        let len = js_byte_length(byte_length)?;
+        let source = Arc::new(JsRandomAccessSource::new(len, read_at));
+        crate::options::options_from_json(options_json.as_deref())
+            .and_then(|options| Renderer::fonts_needed_source(source, &options))
+            .map(|needs| needs.into_iter().map(JsFontNeed).collect())
+            .map_err(|error| js(&error))
+    }
+
     /// Returns the IDs of the targets that `openDocx` and `fontsNeeded` accept.
     #[must_use]
     pub fn targets() -> Vec<String> {

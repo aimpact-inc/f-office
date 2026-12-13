@@ -34,9 +34,9 @@ type WorkerPayload =
   | { op: "init"; source?: WasmInitSource }
   | { op: "addFont"; data: Uint8Array }
   | { op: "addArtPictures"; data: Uint8Array }
-  | { op: "fontsNeeded"; docx: Uint8Array; target?: TargetId }
-  | { op: "fontsNeededFile"; file: Blob; target?: TargetId }
-  | { op: "fontsNeededOpfs"; path: string; target?: TargetId }
+  | { op: "fontsNeeded"; docx: Uint8Array; target?: TargetId | OpenOptions }
+  | { op: "fontsNeededFile"; file: Blob; target?: TargetId | OpenOptions }
+  | { op: "fontsNeededOpfs"; path: string; target?: TargetId | OpenOptions }
   | { op: "targets" }
   | { op: "openDocx"; docx: Uint8Array; options?: OpenOptions }
   | { op: "openDocxFile"; file: Blob; options?: OpenOptions }
@@ -92,11 +92,20 @@ export interface WorkerDocumentInfo {
 export interface WorkerRendererClient {
   init(source?: WasmInitSource): Promise<void>;
   targets(): Promise<TargetId[]>;
-  fontsNeeded(docx: Uint8Array, target?: TargetId): Promise<FontNeed[]>;
+  fontsNeeded(
+    docx: Uint8Array,
+    targetOrOptions?: TargetId | OpenOptions,
+  ): Promise<FontNeed[]>;
   /** Lists fonts requested by a `File`/`Blob` using zero-copy `FileReaderSync` slicing. */
-  fontsNeededFile(file: Blob, target?: TargetId): Promise<FontNeed[]>;
+  fontsNeededFile(
+    file: Blob,
+    targetOrOptions?: TargetId | OpenOptions,
+  ): Promise<FontNeed[]>;
   /** Lists fonts requested by a DOCX file in Origin Private File System (OPFS). */
-  fontsNeededOpfs(path: string, target?: TargetId): Promise<FontNeed[]>;
+  fontsNeededOpfs(
+    path: string,
+    targetOrOptions?: TargetId | OpenOptions,
+  ): Promise<FontNeed[]>;
   addFont(data: Uint8Array): Promise<number>;
   addArtPictures(data: Uint8Array): Promise<number>;
   openDocx(docx: Uint8Array, options?: OpenOptions): Promise<WorkerDocumentInfo>;

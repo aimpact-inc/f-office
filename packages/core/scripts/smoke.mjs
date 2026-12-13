@@ -25,6 +25,7 @@ const {
   Renderer,
   callTool,
   createMemorySource,
+  loadFontsFor,
   loadFontsForCall,
   toolNeeds,
   wasmMemoryBytes,
@@ -87,7 +88,7 @@ function makeZip(entries) {
   return new Uint8Array(Buffer.concat([...locals, ...centrals, eocd]));
 }
 
-const sampleDocx = makeZip([
+const sampleEntries = [
   [
     "[Content_Types].xml",
     '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
@@ -100,7 +101,8 @@ const sampleDocx = makeZip([
     "word/document.xml",
     '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="48"/></w:rPr><w:t>Hello F-Office</w:t></w:r></w:p></w:body></w:document>',
   ],
-]);
+];
+const sampleDocx = makeZip(sampleEntries);
 
 await init();
 assert.ok(wasmMemoryBytes() > 0, "expected wasmMemoryBytes() > 0 after init()");
@@ -114,6 +116,90 @@ const renderer = new Renderer();
 try {
   const carlito = readFileSync(path.join(repoDir, "tests", "fonts", "Carlito-Regular.ttf"));
   assert.equal(renderer.addFont(new Uint8Array(carlito)), 1);
+
+  // Carlito can stand in for Calibri, but word-win does not list Carlito itself; Andalus is
+  // listed as lacking with Arial as its Word-for-Windows substitute.
+  const customDocx = makeZip(
+    sampleEntries.map(([name, xml]) => [name, xml.replaceAll("Calibri", "Carlito")]),
+  );
+  const andalusDocx = makeZip(
+    sampleEntries.map(([name, xml]) => [name, xml.replaceAll("Calibri", "Andalus")]),
+  );
+  const installedFonts = ["Carlito", "carlito", "calibri", "  "];
+  const defaultAndalusNeeds = Renderer.fontsNeeded(andalusDocx);
+  const customAndalusNeeds = Renderer.fontsNeeded(andalusDocx, { installedFonts: ["andalus"] });
+  const customAndalusSourceNeeds = Renderer.fontsNeededSource(
+    createMemorySource(andalusDocx),
+    { installedFonts: ["andalus"] },
+  );
+  assert.deepEqual(customAndalusSourceNeeds, customAndalusNeeds);
+  const defaultAndalusNeed = defaultAndalusNeeds.find((need) => need.family === "Andalus");
+  assert.ok(defaultAndalusNeed, "expected Andalus need under default target");
+  assert.ok(
+    defaultAndalusNeed.tried.includes("Arial"),
+    "default word-win target should include Arial substitute for lacking Andalus",
+  );
+  const customAndalusNeed = customAndalusNeeds.find((need) => need.family === "Andalus");
+  assert.ok(customAndalusNeed, "expected Andalus need with installedFonts");
+  assert.equal(customAndalusNeed.tried[0], "Andalus");
+  assert.ok(
+    !customAndalusNeed.tried.includes("Arial"),
+    "installedFonts should remove Arial substitute for Andalus",
+  );
+
+  function needsCarlito(doc) {
+    try {
+      return doc.fontNeeds().some((need) => need.family === "Carlito");
+    } finally {
+      doc.free();
+    }
+  }
+  assert.equal(needsCarlito(renderer.openDocx(customDocx, { installedFonts })), false);
+  assert.equal(
+    needsCarlito(renderer.openDocx(customDocx, { installedFonts, limits: "mobile" })),
+    false,
+  );
+  assert.equal(
+    needsCarlito(renderer.openDocxSource(createMemorySource(customDocx), { installedFonts })),
+    false,
+  );
+  // Opening again without installedFonts restores the default word-win listing.
+  assert.equal(needsCarlito(renderer.openDocx(customDocx)), true);
+
+  // Pass 1 of loadFontsFor must forward installedFonts to Renderer.fontsNeeded.
+  const freshRenderer = new Renderer();
+  try {
+    const requestedAndalus = [];
+    await loadFontsFor(
+      freshRenderer,
+      andalusDocx,
+      async (family) => {
+        requestedAndalus.push(family);
+        return null;
+      },
+      { installedFonts: ["andalus"] },
+    );
+    assert.ok(
+      !requestedAndalus.includes("Arial"),
+      `expected Pass 1 with installedFonts not to request Arial, got ${requestedAndalus}`,
+    );
+
+    const requested = [];
+    const loaded = await loadFontsFor(
+      freshRenderer,
+      customDocx,
+      async (family) => {
+        requested.push(family);
+        return family.toLowerCase() === "carlito" ? new Uint8Array(carlito) : null;
+      },
+      { installedFonts },
+    );
+    assert.ok(requested.includes("Carlito"), `expected Pass 1 to request Carlito, got ${requested}`);
+    assert.deepEqual(loaded, ["Carlito"]);
+    assert.equal(needsCarlito(freshRenderer.openDocx(customDocx, { installedFonts })), false);
+  } finally {
+    freshRenderer.free();
+  }
 
   const doc = renderer.openDocx(sampleDocx, { target: "word-win", limits: "mobile" });
   try {

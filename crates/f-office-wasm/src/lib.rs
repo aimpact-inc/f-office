@@ -22,6 +22,7 @@ mod bindings;
 mod content;
 mod docs_bindings;
 mod document;
+mod options;
 mod review;
 mod search;
 mod session;
@@ -35,6 +36,7 @@ pub use crate::bindings::{
 pub use crate::content::{OutlineEntry, RunGlyph, TextRun};
 pub use crate::docs_bindings::{JsDrawing, JsSession};
 pub use crate::document::{Document, Error, Renderer, options, options_at, options_with_markup};
+pub use crate::options::{LimitProfile, OpenOptions, options_from_json};
 pub use crate::review::{EditedDocx, comments_json, parse_markup_mode, revisions_json};
 pub use crate::search::{PageRect, SearchMatch, SearchOptions, SearchRange};
 pub use crate::session::{

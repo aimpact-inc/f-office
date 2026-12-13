@@ -22,6 +22,7 @@ use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
 
 use crate::font_choice::{SymbolFonts, TargetFileMetrics};
+use f_office_fonts::FamilyName;
 use f_office_fonts::environment::{EnvironmentError, FontEnvironment};
 use f_office_paint::{
     AlphaMix, ColorEffectsOrder, DashedLines, JpegQuality, JpegSample, JpegShare, LinearLimit,
@@ -988,8 +989,8 @@ impl Profile {
     /// whatever its PostScript name.
     pub fn added_families(&self) -> impl Iterator<Item = &str> {
         (self.merged.layer.configuration.fonts.installed.iter())
-            .filter(|(_, installed)| **installed)
-            .map(|(family, _)| family.as_str())
+            .filter(|(family, installed)| **installed && !family.trim().is_empty())
+            .map(|(family, _)| family.trim())
     }
 
     /// The families that draw families on this computer by the configuration (`fonts.use`),
@@ -1081,21 +1082,63 @@ fn environment(
             .clone();
     }
     let mut table = merged.layer.fonts.clone();
+    let normalized = normalized_installed(installed);
     if environment_table(name)?.available.is_empty() {
-        table.available.clear();
-        for (family, _) in installed.iter().filter(|(_, installed)| !**installed) {
-            table.lacking.entry(family.clone()).or_default();
-        }
+        apply_installed_without_listing(&mut table, normalized);
     } else {
-        table.available.extend(
-            installed
-                .iter()
-                .map(|(family, installed)| (family.clone(), *installed)),
-        );
+        apply_installed_with_listing(&mut table, normalized);
     }
     fonts::environment(&table)
         .map(Arc::new)
         .map_err(Error::Environment)
+}
+
+/// Normalizes configured `fonts.installed` entries: trims whitespace, ignores blank names, and
+/// collapses ASCII case-insensitive duplicates using [`FamilyName`].
+fn normalized_installed(installed: &BTreeMap<String, bool>) -> BTreeMap<FamilyName, bool> {
+    let mut normalized = BTreeMap::new();
+    for (family, &is_installed) in installed {
+        let trimmed = family.trim();
+        if !trimmed.is_empty() {
+            normalized.insert(FamilyName::new(trimmed.to_owned()), is_installed);
+        }
+    }
+    normalized
+}
+
+/// Applies normalized `fonts.installed` overrides to a target with a full font listing, matching
+/// existing `table.available` spellings case-insensitively so duplicates never fail validation.
+fn apply_installed_with_listing(table: &mut Table, normalized: BTreeMap<FamilyName, bool>) {
+    for (name, is_installed) in normalized {
+        let key = table
+            .available
+            .keys()
+            .find(|existing| FamilyName::new(existing.as_str()) == name)
+            .cloned()
+            .unwrap_or_else(|| name.as_str().to_owned());
+        table.available.insert(key, is_installed);
+    }
+}
+
+/// Applies normalized `fonts.installed` overrides to a target without a full font listing,
+/// matching existing `table.lacking` spellings case-insensitively.
+fn apply_installed_without_listing(table: &mut Table, normalized: BTreeMap<FamilyName, bool>) {
+    table.available.clear();
+    for (name, is_installed) in normalized {
+        if is_installed {
+            table
+                .lacking
+                .retain(|existing, _| FamilyName::new(existing.as_str()) != name);
+        } else if !table
+            .lacking
+            .keys()
+            .any(|existing| FamilyName::new(existing.as_str()) == name)
+        {
+            table
+                .lacking
+                .insert(name.as_str().to_owned(), fonts::LackingEntry::default());
+        }
+    }
 }
 
 /// The advances of the rule of glyph steps that `quirks` names, with their numbers from

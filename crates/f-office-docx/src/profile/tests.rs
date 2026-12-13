@@ -774,6 +774,50 @@ fn takes_a_removed_family_as_one_that_the_target_lacks() {
 }
 
 #[test]
+fn matches_installed_fonts_case_insensitively_and_ignores_duplicates_and_blanks() {
+    // Adding built-in Calibri in another case and duplicate spellings of Carlito must not fail
+    // with EnvironmentError::Repeated; blank/whitespace names are ignored.
+    let added = configured(
+        "word-win",
+        r#"{"fonts":{"installed":{"calibri":true,"Carlito":true,"carlito":true,"":true,"   ":true}}}"#,
+    )
+    .unwrap();
+    let fonts = added.font_environment();
+    assert!(!fonts.lacks("Calibri"));
+    assert!(!fonts.lacks("Carlito"));
+    assert!(!fonts.lacks("CARLITO"));
+
+    // Removing an existing built-in family using a different case removes the target's entry.
+    let removed = configured("word-win", r#"{"fonts":{"installed":{"arial":false}}}"#).unwrap();
+    assert!(removed.font_environment().lacks("Arial"));
+    assert!(removed.font_environment().lacks("arial"));
+
+    // Installing a lacking family using lowercase marks it present.
+    let lowercase = configured("word-win", r#"{"fonts":{"installed":{"andalus":true}}}"#).unwrap();
+    assert!(!lowercase.font_environment().lacks("Andalus"));
+    assert_eq!(
+        lowercase.font_environment().family_substitute("Andalus"),
+        None
+    );
+}
+
+#[test]
+fn matches_installed_fonts_case_insensitively_without_full_listing() {
+    // `word-mac` has no full available listing; removing an already-lacking family or duplicate
+    // spellings in another case must not fail, and installing a lacking family clears it.
+    let still_lacking = configured(
+        "word-mac",
+        r#"{"fonts":{"installed":{"kaiti":false,"CustomFont":false,"customfont":false," ":false}}}"#,
+    )
+    .unwrap();
+    assert!(still_lacking.font_environment().lacks("KaiTi"));
+    assert!(still_lacking.font_environment().lacks("CustomFont"));
+
+    let installed = configured("word-mac", r#"{"fonts":{"installed":{"kaiti":true}}}"#).unwrap();
+    assert!(!installed.font_environment().lacks("KaiTi"));
+}
+
+#[test]
 fn refuses_a_layer_that_is_not_one() {
     for json in [
         r#"{"colour":{"red":{"value":1}}}"#,

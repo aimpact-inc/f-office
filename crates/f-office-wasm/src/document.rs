@@ -55,6 +55,8 @@ pub enum Error {
     Time(String),
     /// The markup mode name is not one of `no-markup`, `simple-markup`, `all-markup` or `original`.
     MarkupMode(String),
+    /// The JSON open options payload could not be parsed or contained an unknown field.
+    Options(String),
     /// Applying an edit list failed.
     Edit(String),
     /// Computing a redline diff failed.
@@ -86,6 +88,7 @@ impl fmt::Display for Error {
                 f,
                 "unknown markup mode {mode:?}: use no-markup, simple-markup, all-markup or original"
             ),
+            Self::Options(message) => write!(f, "invalid open options: {message}"),
             Self::Edit(message) => write!(f, "cannot apply edits: {message}"),
             Self::Redline(message) => write!(f, "cannot redline documents: {message}"),
             Self::Busy => f.write_str("the fonts are in use by another call"),
@@ -108,6 +111,7 @@ impl std::error::Error for Error {
             | Self::HyphenationLanguage(_)
             | Self::Time(_)
             | Self::MarkupMode(_)
+            | Self::Options(_)
             | Self::Edit(_)
             | Self::Redline(_)
             | Self::Busy => None,

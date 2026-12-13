@@ -104,7 +104,17 @@ export {
   type OpfsSyncAccessHandle,
 } from "./source.js";
 
-const DEFAULT_TARGET: TargetId = "word-win";
+function serializeOpenOptions(
+  targetOrOptions?: TargetId | OpenOptions,
+): string | undefined {
+  if (targetOrOptions === undefined) {
+    return undefined;
+  }
+  if (typeof targetOrOptions === "string") {
+    return JSON.stringify({ target: targetOrOptions });
+  }
+  return JSON.stringify(targetOrOptions);
+}
 
 let initPromise: Promise<void> | null = null;
 let wasmMemory: WebAssembly.Memory | null = null;
@@ -449,28 +459,35 @@ export class Renderer implements Disposable {
 
   /**
    * Lists fonts requested by a DOCX file before any font is added.
-   * Defaults to `"word-win"`.
+   * Accepts a target ID string (default `"word-win"`) or an `OpenOptions` object
+   * (for example `{ target: "word-win", installedFonts: ["Carlito"] }`).
    */
   static fontsNeeded(
     docx: Uint8Array,
-    target: TargetId = DEFAULT_TARGET,
+    targetOrOptions?: TargetId | OpenOptions,
   ): FontNeed[] {
-    return unwrapFontNeeds(RawRenderer.fontsNeeded(docx, target));
+    return unwrapFontNeeds(
+      RawRenderer.fontsNeededWithOptions(
+        docx,
+        serializeOpenOptions(targetOrOptions),
+      ),
+    );
   }
 
   /**
    * Lists fonts requested by a DOCX file read lazily from a random-access `ByteSource` without
    * copying the archive into WebAssembly linear memory.
+   * Accepts a target ID string (default `"word-win"`) or an `OpenOptions` object.
    */
   static fontsNeededSource(
     source: ByteSource,
-    target: TargetId = DEFAULT_TARGET,
+    targetOrOptions?: TargetId | OpenOptions,
   ): FontNeed[] {
     return unwrapFontNeeds(
-      RawRenderer.fontsNeededSource(
+      RawRenderer.fontsNeededSourceWithOptions(
         source.byteLength,
         (offset: number, length: number) => source.readAt(offset, length),
-        target,
+        serializeOpenOptions(targetOrOptions),
       ),
     );
   }
@@ -491,13 +508,10 @@ export class Renderer implements Disposable {
 
   /** Lays out a DOCX file with the fonts currently added to this renderer. */
   openDocx(docx: Uint8Array, options?: OpenOptions): Document {
-    const target = options?.target ?? DEFAULT_TARGET;
-    const now = options?.now;
-    const markupMode = options?.markupMode;
-    const raw =
-      options?.limits === "mobile"
-        ? this.#raw.openDocxMobile(docx, target, now, markupMode)
-        : this.#raw.openDocx(docx, target, now, markupMode);
+    const raw = this.#raw.openDocxWithOptions(
+      docx,
+      serializeOpenOptions(options),
+    );
     return new Document(raw);
   }
 
@@ -507,17 +521,10 @@ export class Renderer implements Disposable {
    * the full archive into WebAssembly linear memory.
    */
   openDocxSource(source: ByteSource, options?: OpenOptions): Document {
-    const target = options?.target ?? DEFAULT_TARGET;
-    const now = options?.now;
-    const mobile = options?.limits === "mobile";
-    const markupMode = options?.markupMode;
-    const raw = this.#raw.openDocxSource(
+    const raw = this.#raw.openDocxSourceWithOptions(
       source.byteLength,
       (offset: number, length: number) => source.readAt(offset, length),
-      target,
-      now,
-      mobile,
-      markupMode,
+      serializeOpenOptions(options),
     );
     return new Document(raw);
   }
@@ -631,13 +638,12 @@ export async function loadFontsFor(
   fetchFont: FontFetcher,
   options?: OpenOptions,
 ): Promise<string[]> {
-  const target = options?.target ?? DEFAULT_TARGET;
   const attempted = new Set<string>();
   const added: string[] = [];
 
   await fetchFontNeeds(
     renderer,
-    Renderer.fontsNeeded(docx, target),
+    Renderer.fontsNeeded(docx, options),
     fetchFont,
     attempted,
     added,

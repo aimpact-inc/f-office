@@ -36,6 +36,17 @@ const pdfBytes = doc.writePdf();
 
 If your environment does not support `using` (`Symbol.dispose`), call `page.free()`, `doc.free()`, and `renderer.free()` in `finally` blocks.
 
+## Custom fonts
+
+`addFont` loads the font bytes, while the Word target separately decides which font families are installed on the machine. If a document uses a family outside the target's default font list, pass `installedFonts` in `OpenOptions`:
+
+```ts
+renderer.addFont(carlitoBytes);
+using doc = renderer.openDocx(docxBytes, { installedFonts: ["Carlito"] });
+```
+
+Pass family names (not filenames); matching is ASCII case-insensitive. `installedFonts` applies to that single call without altering defaults for later documents, and works consistently across `openDocx`, `openDocxSource`, `Renderer.fontsNeeded`, `Renderer.fontsNeededSource`, `loadFontsFor`, and the Web Worker client. When loading fonts on demand, pass the same `OpenOptions` to `loadFontsFor` and `openDocx`.
+
 ## Web Worker usage
 
 Keep layout and rasterization off the main browser thread using `@f-office/core/worker`:

@@ -22,6 +22,11 @@ export interface OpenOptions {
   /** Word target whose layout to reproduce. Defaults to `"word-win"`. */
   target?: TargetId;
   /**
+   * Additional font families installed on the target machine for this document only.
+   * Supply their font files separately with `Renderer.addFont` or `loadFontsFor`.
+   */
+  installedFonts?: readonly string[];
+  /**
    * Local clock timestamp (`YYYY-MM-DDTHH:MM:SSZ`) for `DATE` and `TIME` fields.
    * When omitted, fields show the cached result stored in the DOCX file.
    */
