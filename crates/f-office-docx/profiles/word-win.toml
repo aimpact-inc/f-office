@@ -259,6 +259,13 @@ value = "A4"
 [quirks.SmallPageSides]
 value = "Raised"
 
+# The theme of the default template of Word for Windows without a signed-in account is the
+# Office theme of 2013 to 2022, with Calibri and Calibri Light: a document without default run
+# properties and without a theme part draws its text in Calibri, and its theme colors take the
+# colors of that theme.
+[quirks.TemplateTheme]
+value = "Office2013"
+
 # Each glyph of a line goes one step after the glyph before: the distance between the two
 # plus 0.005 pt, rounded to the nearest dot. The glyph moves a dot when its right edge would
 # end more than 0.18 pt (1.5 dots) past its exact right edge, or 0.18 pt or more short of it.

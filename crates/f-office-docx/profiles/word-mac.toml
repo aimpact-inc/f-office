@@ -818,8 +818,7 @@ value = "AsWritten"
 
 # The theme of Word for Mac's default template is the Office theme since 2023, with Aptos and
 # Aptos Display: a document without default run properties and without a theme part draws its
-# text in Aptos. Word for Windows, which inherits this value, does the same, and gives such a
-# document's theme colors the colors of that theme.
+# text in Aptos, and its theme colors take the colors of that theme.
 [quirks.TemplateTheme]
 value = "Office2023"
 
