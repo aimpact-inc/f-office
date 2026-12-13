@@ -315,11 +315,7 @@ impl Layout<'_> {
                     &self.device,
                     (x, placed.advance, size, stretch),
                     (
-                        (
-                            is_trailing_space(&placed.piece),
-                            glyph.ch,
-                            self.writer_char(&glyph),
-                        ),
+                        self.glyph_chars(&placed.piece, &glyph),
                         glyph.side,
                         starts,
                         self.shaper.drawn_id(&glyph).1,
@@ -1028,6 +1024,13 @@ impl Layout<'_> {
             .get(glyph.face)
             .is_some_and(|face| face.math.is_equation());
         self.device.writer_equation_kind(glyph.ch, math)
+    }
+
+    /// Whether the piece `piece` is a space that trails off its line, the character of `glyph`
+    /// and the character that the PDF writer writes for it ([`Self::writer_char`]), as
+    /// [`EdgeGlyphs::place`] takes them.
+    fn glyph_chars(&self, piece: &Piece, glyph: &crate::text::Glyph) -> (bool, char, char) {
+        (is_trailing_space(piece), glyph.ch, self.writer_char(glyph))
     }
 
     /// The character that `TextObjects` reads for `glyph`: in a run with an active character
