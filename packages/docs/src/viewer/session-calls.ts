@@ -75,6 +75,7 @@ export type Session = {
     primary: boolean,
     pointer: string,
     shift: boolean,
+    command: boolean,
     time: number,
     hit: string,
   ) => string;
@@ -133,6 +134,7 @@ function pointerCall(session: Session, input: PointerInput): string {
         input.primary,
         input.pointer,
         input.shift,
+        input.command,
         input.time,
         input.hit,
       );

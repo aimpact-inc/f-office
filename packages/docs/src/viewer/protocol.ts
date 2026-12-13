@@ -286,6 +286,7 @@ export type PointerInput =
       primary: boolean;
       pointer: PointerKind;
       shift: boolean;
+      command: boolean;
       time: number;
       hit: HitKind;
     }

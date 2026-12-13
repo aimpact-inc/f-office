@@ -3,7 +3,7 @@
 //! the platform's; the core decides what each event does, from the time that each event
 //! carries, since it has no clock of its own.
 
-use crate::Viewer;
+use crate::{Unit, Viewer};
 
 /// The longest time between two presses of quick clicks, in milliseconds, unless the shell
 /// gives the system's own ([`Viewer::set_click_time`]).
@@ -55,6 +55,8 @@ pub struct Down {
     pub pointer: PointerKind,
     /// Whether Shift was held.
     pub shift: bool,
+    /// Whether the command key was held: Ctrl, or Cmd on a Mac.
+    pub command: bool,
     /// The time in milliseconds, on the shell's clock.
     pub time: f64,
     /// Where it landed.
@@ -152,8 +154,8 @@ pub(crate) struct Click {
 
 impl Viewer {
     /// Takes a raw event of the pointer. A press of the main button of a mouse or a pen on a
-    /// page is the viewer's: a double or a triple click, or a press with Shift on a selection,
-    /// selects at once; another press selects only once it moves by more than [`DRAG_START`],
+    /// page is the viewer's: a double or a triple click, a click with the command key, which
+    /// selects a sentence, or a press with Shift on a selection, selects at once; another press selects only once it moves by more than [`DRAG_START`],
     /// and its release without that move clears the selection. A touch on a page selects the
     /// word under it when held still for [`LONG_PRESS`], and clears the selection as a tap; a
     /// touch that moves is the browser's. A press on a handle of the selection, with any
@@ -205,8 +207,9 @@ impl Viewer {
     fn click(&mut self, down: Down) -> Input {
         let clicks = self.count_clicks(down.at, down.time);
         let extend = down.shift && self.selection.is_some();
-        if extend || clicks > 1 || self.caret_mode {
-            self.pointer_down(down.at, clicks, extend);
+        let unit = Unit::of_press(clicks, down.command);
+        if extend || unit != Unit::Grapheme || self.caret_mode {
+            self.pointer_down(down.at, unit, extend);
             Input::selecting(down.time)
         } else {
             Input::Pending { at: down.at }
@@ -227,7 +230,7 @@ impl Viewer {
             (anchor, focus)
         };
         self.selection = Some(if start { (last, first) } else { (first, last) });
-        self.pointer_down(caret, 1, true);
+        self.pointer_down(caret, Unit::Grapheme, true);
         Input::Selecting {
             time: down.time,
             offset: (caret.0 - down.at.0, caret.1 - down.at.1),
@@ -256,7 +259,7 @@ impl Viewer {
     fn moved(&mut self, at: (f64, f64), time: f64) {
         match self.input {
             Input::Pending { at: start } if distance(at, start) > DRAG_START => {
-                self.pointer_down(start, 1, false);
+                self.pointer_down(start, Unit::Grapheme, false);
                 self.input = Input::selecting(time);
             }
             Input::Touching { at: start, .. } if distance(at, start) > TOUCH_STILL => {
@@ -266,7 +269,7 @@ impl Viewer {
                 at: start,
                 time: began,
             } if time - began >= LONG_PRESS => {
-                self.pointer_down(start, 2, false);
+                self.pointer_down(start, Unit::Word, false);
                 self.input = Input::selecting(time);
             }
             _ => {}

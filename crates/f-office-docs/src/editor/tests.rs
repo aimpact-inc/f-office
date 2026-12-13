@@ -324,6 +324,7 @@ fn viewer_caret_mode_and_hit_test() {
         primary: true,
         pointer: PointerKind::Mouse,
         shift: false,
+        command: false,
         time: 10.0,
         hit: HitKind::Page,
     }));

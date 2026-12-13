@@ -1,11 +1,11 @@
-//! The units by which a selection grows: grapheme clusters, words and paragraphs.
+//! The units by which a selection grows: grapheme clusters, words, sentences and paragraphs.
 
 use std::fmt;
 use std::rc::Rc;
 
 use icu_provider_blob::BlobDataProvider;
-use icu_segmenter::options::WordBreakInvariantOptions;
-use icu_segmenter::{GraphemeClusterSegmenter, WordSegmenter};
+use icu_segmenter::options::{SentenceBreakInvariantOptions, WordBreakInvariantOptions};
+use icu_segmenter::{GraphemeClusterSegmenter, SentenceSegmenter, WordSegmenter};
 
 use super::{StoryOffset, TextPlace, Texts, text_offset};
 
@@ -142,15 +142,20 @@ pub enum Unit {
     Grapheme,
     /// A word and the spaces after it, as a double click selects.
     Word,
+    /// A sentence and the spaces after it, as a click with the command key selects.
+    Sentence,
     /// A paragraph, as a triple click selects.
     Paragraph,
 }
 
 impl Unit {
-    /// The unit of a press that is the `clicks`th of quick clicks in one place.
+    /// The unit of a press that is the `clicks`th of quick clicks in one place, with the
+    /// command key held or not: one click selects a sentence with the command key, and a
+    /// grapheme cluster without it.
     #[must_use]
-    pub const fn of_clicks(clicks: u32) -> Self {
+    pub const fn of_press(clicks: u32, command: bool) -> Self {
         match clicks {
+            0 | 1 if command => Self::Sentence,
             0 | 1 => Self::Grapheme,
             2 => Self::Word,
             _ => Self::Paragraph,
@@ -191,8 +196,26 @@ fn word_around(words: &Words, text: &str, offset: usize) -> (usize, usize) {
     (start, end)
 }
 
+/// The sentence around the byte `offset` of `text` by Unicode's sentence rules, which end a
+/// sentence after the spaces that follow it: the sentence that holds the offset, or the last
+/// one at the end.
+fn sentence_around(text: &str, offset: usize) -> (usize, usize) {
+    let bounds: Vec<usize> = SentenceSegmenter::new(SentenceBreakInvariantOptions::default())
+        .segment_str(text)
+        .collect();
+    let mut sentences = bounds.iter().zip(bounds.iter().skip(1));
+    let last = sentences.clone().next_back();
+    sentences
+        .find(|&(_, &end)| offset < end)
+        .or(last)
+        .map_or((offset, offset), |(&start, &end)| (start, end))
+}
+
 impl Texts {
-    /// The range of `unit` that holds `place`: the place itself for a grapheme cluster.
+    /// The range of `unit` that holds `place`: the place itself for a grapheme cluster. A
+    /// paragraph, and the last sentence of a paragraph, end at the start of the next
+    /// paragraph, as Unicode's sentence rules count a paragraph's end in the sentence before
+    /// it.
     pub(crate) fn unit_range(&self, place: TextPlace, unit: Unit) -> (StoryOffset, StoryOffset) {
         let at = place.at;
         let paragraph = |offset: usize| StoryOffset {
@@ -200,24 +223,31 @@ impl Texts {
             offset: text_offset(offset),
         };
         let text = self.paragraph_text(place.story, at.paragraph);
+        let next = at.paragraph + 1;
+        let end_of_paragraph = if next < self.paragraphs(place.story).len() {
+            StoryOffset {
+                paragraph: next,
+                offset: 0,
+            }
+        } else {
+            paragraph(text.len())
+        };
         match unit {
             Unit::Grapheme => (at, at),
             Unit::Word => {
                 let (start, end) = word_around(&self.words, text, at.offset as usize);
                 (paragraph(start), paragraph(end))
             }
-            Unit::Paragraph => {
-                let next = at.paragraph + 1;
-                let end = if next < self.paragraphs(place.story).len() {
-                    StoryOffset {
-                        paragraph: next,
-                        offset: 0,
-                    }
+            Unit::Sentence => {
+                let (start, end) = sentence_around(text, at.offset as usize);
+                let end = if end < text.len() {
+                    paragraph(end)
                 } else {
-                    paragraph(text.len())
+                    end_of_paragraph
                 };
-                (paragraph(0), end)
+                (paragraph(start), end)
             }
+            Unit::Paragraph => (paragraph(0), end_of_paragraph),
         }
     }
 }

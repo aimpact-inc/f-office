@@ -91,6 +91,7 @@ fn drag(viewer: &mut Viewer, page: usize, at: (f64, f64), to: (f64, f64)) {
         primary: true,
         pointer: PointerKind::Mouse,
         shift: false,
+        command: false,
         time: 0.0,
         hit: HitKind::Page,
     }));

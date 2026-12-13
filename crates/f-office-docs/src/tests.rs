@@ -2,7 +2,7 @@
 
 use f_office::{LineTextEnd, TextStory};
 
-use super::{DrawRequest, Frame, GAP, OutlineEntry, PIXELS_PER_POINT, Viewer, Zoom};
+use super::{DrawRequest, Frame, GAP, OutlineEntry, PIXELS_PER_POINT, Unit, Viewer, Zoom};
 use crate::text::tests::{chars, line, paragraph};
 
 /// A US Letter page, 816 by 1,056 CSS pixels at 100%.
@@ -324,7 +324,7 @@ fn selects_text_from_a_press_to_a_drag_and_copies_it() {
     assert!(viewer.has_page_text(0));
     // From just after the middle of "H" to just after the middle of "o", 5 points each.
     let press = over(&mut viewer, 0, (75.0, 105.0));
-    viewer.pointer_down(press, 1, false);
+    viewer.pointer_down(press, Unit::Grapheme, false);
     let drag = over(&mut viewer, 0, (95.0, 105.0));
     viewer.pointer_move(drag.0, drag.1);
     viewer.pointer_up();
@@ -334,7 +334,7 @@ fn selects_text_from_a_press_to_a_drag_and_copies_it() {
     viewer.pointer_move(0.0, 0.0);
     assert_eq!(viewer.selected_text(), "ello");
     // A press without a drag selects nothing.
-    viewer.pointer_down(drag, 1, false);
+    viewer.pointer_down(drag, Unit::Grapheme, false);
     assert_eq!(viewer.selected_text(), "");
     assert_eq!(viewer.frame().selection, []);
 }
@@ -343,7 +343,7 @@ fn selects_text_from_a_press_to_a_drag_and_copies_it() {
 fn selects_a_word_on_a_double_click_and_extends_by_words() {
     let mut viewer = with_text(1, "Hello big World");
     let press = over(&mut viewer, 0, (79.0, 105.0));
-    viewer.pointer_down(press, 2, false);
+    viewer.pointer_down(press, Unit::Word, false);
     assert_eq!(viewer.selected_text(), "Hello ");
     // A drag into "big" takes the whole word and its space.
     let drag = over(&mut viewer, 0, (113.0, 105.0));
@@ -351,7 +351,7 @@ fn selects_a_word_on_a_double_click_and_extends_by_words() {
     assert_eq!(viewer.selected_text(), "Hello big ");
     viewer.pointer_up();
     // A triple click takes the paragraph.
-    viewer.pointer_down(press, 3, false);
+    viewer.pointer_down(press, Unit::Paragraph, false);
     assert_eq!(viewer.selected_text(), "Hello big World");
 }
 
@@ -361,7 +361,7 @@ fn gives_the_carets_of_the_selections_ends() {
     assert_eq!(viewer.frame().selection_ends, [None, None]);
     // "big " runs from 102 to 122 points.
     let word = over(&mut viewer, 0, (110.0, 105.0));
-    viewer.pointer_down(word, 2, false);
+    viewer.pointer_down(word, Unit::Word, false);
     viewer.pointer_up();
     let frame = viewer.frame();
     let page = frame.pages[0].place;
@@ -385,10 +385,10 @@ fn gives_the_carets_of_the_selections_ends() {
 fn extends_the_selection_with_shift_and_clears_it_off_the_text() {
     let mut viewer = with_text(2, "Hello World");
     let press = over(&mut viewer, 0, (75.0, 105.0));
-    viewer.pointer_down(press, 1, false);
+    viewer.pointer_down(press, Unit::Grapheme, false);
     viewer.pointer_up();
     let shifted = over(&mut viewer, 0, (100.0, 105.0));
-    viewer.pointer_down(shifted, 1, true);
+    viewer.pointer_down(shifted, Unit::Grapheme, true);
     viewer.pointer_up();
     assert_eq!(viewer.selected_text(), "ello ");
     let (anchor, focus) = viewer.selection().unwrap();
@@ -398,7 +398,7 @@ fn extends_the_selection_with_shift_and_clears_it_off_the_text() {
     // A press on a page whose text the viewer lacks selects nothing.
     let mut bare = self::viewer(1);
     let anywhere = over(&mut bare, 0, (100.0, 100.0));
-    bare.pointer_down(anywhere, 1, false);
+    bare.pointer_down(anywhere, Unit::Grapheme, false);
     assert_eq!(bare.selection(), None);
 }
 
@@ -406,7 +406,7 @@ fn extends_the_selection_with_shift_and_clears_it_off_the_text() {
 fn keeps_a_drag_from_the_body_out_of_the_header() {
     let mut viewer = with_text(1, "Hello World");
     let press = over(&mut viewer, 0, (100.0, 105.0));
-    viewer.pointer_down(press, 1, false);
+    viewer.pointer_down(press, Unit::Grapheme, false);
     let head = over(&mut viewer, 0, (73.0, 45.0));
     viewer.pointer_move(head.0, head.1);
     let (anchor, focus) = viewer.selection().unwrap();
@@ -420,7 +420,7 @@ fn keeps_a_drag_from_the_body_out_of_the_header() {
     // Ctrl+A selects the story of the last press: the header after a press in it.
     viewer.select_all();
     assert_eq!(viewer.selected_text(), "Hello World");
-    viewer.pointer_down(head, 1, false);
+    viewer.pointer_down(head, Unit::Grapheme, false);
     viewer.select_all();
     assert_eq!(viewer.selected_text(), "Head");
 }
@@ -429,7 +429,7 @@ fn keeps_a_drag_from_the_body_out_of_the_header() {
 fn scrolls_while_a_drag_stays_near_the_bottom_edge() {
     let mut viewer = with_text(3, "Hello World");
     let press = over(&mut viewer, 0, (75.0, 105.0));
-    viewer.pointer_down(press, 1, false);
+    viewer.pointer_down(press, Unit::Grapheme, false);
     assert!(!viewer.drag_scroll(16.0));
     viewer.pointer_move(400.0, 590.0);
     let top = viewer.frame().scroll.1;

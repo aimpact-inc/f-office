@@ -639,11 +639,11 @@ impl Viewer {
         true
     }
 
-    /// Starts a selection at the point `x`, `y` of the viewport for a press that is the
-    /// `clicks`th of quick clicks in one place ([`Viewer::pointer`] decides when). It selects the unit of the clicks there ([`Unit::of_clicks`]), or
-    /// with `extend` moves the focus of the selection there. A press away from the text clears
-    /// the selection.
-    pub(crate) fn pointer_down(&mut self, (x, y): (f64, f64), clicks: u32, extend: bool) {
+    /// Starts a selection at the point `x`, `y` of the viewport for a press that selects by
+    /// `unit` ([`Viewer::pointer`] decides it with [`Unit::of_press`]): it selects the range of
+    /// the unit there, or with `extend` moves the focus of the selection there. A press away
+    /// from the text clears the selection.
+    pub(crate) fn pointer_down(&mut self, (x, y): (f64, f64), unit: Unit, extend: bool) {
         self.goal_x = None;
         let kept = self.selection.filter(|_| extend);
         let place = match kept {
@@ -660,7 +660,6 @@ impl Viewer {
         let (unit, anchor) = if let Some((anchor, _)) = kept {
             (Unit::Grapheme, (anchor, anchor))
         } else {
-            let unit = Unit::of_clicks(clicks);
             (unit, self.unit_places(place, unit))
         };
         self.pressed_story = place.story;
@@ -848,7 +847,7 @@ impl Viewer {
         };
         match unit {
             Unit::Grapheme => (place, place),
-            Unit::Word | Unit::Paragraph => (at(start), at(end)),
+            Unit::Word | Unit::Sentence | Unit::Paragraph => (at(start), at(end)),
         }
     }
 

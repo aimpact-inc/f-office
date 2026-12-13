@@ -398,7 +398,7 @@ fn selects_the_text_of_the_pages_that_it_shows_with_a_drag() {
     let on = at(&frame, 0, (40.0, 50.0));
     assert!(session.over_text(on).unwrap());
     assert!(!session.over_text(at(&frame, 0, (180.0, 50.0))).unwrap());
-    let press = |at| down(at, true, "mouse", false, 0.0, "page").unwrap();
+    let press = |at| down(at, true, "mouse", false, false, 0.0, "page").unwrap();
     session.pointer(press(at(&frame, 0, (20.0, 50.0)))).unwrap();
     let to = |at, time| PointerEvent::Move { at, time };
     let handled = session.pointer(to(at(&frame, 0, (190.0, 50.0)), 16.0));
@@ -431,7 +431,7 @@ fn gives_the_carets_of_the_selection_and_moves_an_end_by_its_handle() {
     let on = at(&frame, 0, (40.0, 50.0));
     for time in [0.0, 100.0] {
         session
-            .pointer(down(on, true, "pen", false, time, "page").unwrap())
+            .pointer(down(on, true, "pen", false, false, time, "page").unwrap())
             .unwrap();
         session
             .pointer(PointerEvent::Up {
@@ -455,6 +455,7 @@ fn gives_the_carets_of_the_selection_and_moves_an_end_by_its_handle() {
         at(&frame, 0, (60.0, 80.0)),
         true,
         "touch",
+        false,
         false,
         100.0,
         "end-handle",
@@ -481,7 +482,7 @@ fn selects_a_word_on_another_page_and_the_whole_body() {
     let frame = json(&session.frame().unwrap());
     let on = at(&frame, 1, (40.0, 50.0));
     for time in [0.0, 100.0] {
-        let press = down(on, true, "pen", false, time, "page").unwrap();
+        let press = down(on, true, "pen", false, false, time, "page").unwrap();
         session.pointer(press).unwrap();
         session
             .pointer(PointerEvent::Up {
@@ -574,26 +575,27 @@ fn names_the_kinds_of_a_press() {
         primary: false,
         pointer: PointerKind::Touch,
         shift: true,
+        command: true,
         time: 3.0,
         hit: HitKind::ScrollBar,
     };
     assert_eq!(
-        down((1.0, 2.0), false, "touch", true, 3.0, "scroll-bar").unwrap(),
+        down((1.0, 2.0), false, "touch", true, true, 3.0, "scroll-bar").unwrap(),
         PointerEvent::Down(touch)
     );
     for hit in ["gap", "start-handle", "end-handle"] {
         assert!(
-            down((0.0, 0.0), true, "pen", false, 0.0, hit).is_ok(),
+            down((0.0, 0.0), true, "pen", false, false, 0.0, hit).is_ok(),
             "{hit}"
         );
     }
-    let error = down((0.0, 0.0), true, "finger", false, 0.0, "page").unwrap_err();
+    let error = down((0.0, 0.0), true, "finger", false, false, 0.0, "page").unwrap_err();
     assert_eq!(
         error.to_string(),
         r#""finger" is no pointer kind or hit kind: use mouse, pen or touch and page, gap, scroll-bar, start-handle or end-handle"#
     );
     assert!(matches!(
-        down((0.0, 0.0), true, "mouse", false, 0.0, "margin"),
+        down((0.0, 0.0), true, "mouse", false, false, 0.0, "margin"),
         Err(Error::Input(name)) if name == "margin"
     ));
 }

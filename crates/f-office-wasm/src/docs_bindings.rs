@@ -432,8 +432,9 @@ impl JsSession {
     }
 
     /// Takes a press at the viewport's point `x`, `y` at `time` milliseconds: whether of the
-    /// `primary` button, by a `pointer` of kind `mouse`, `pen` or `touch`, with `shift`, on a
-    /// `hit` of kind `page`, `gap`, `scroll-bar`, `start-handle` or `end-handle`. Returns what it did, as JSON
+    /// `primary` button, by a `pointer` of kind `mouse`, `pen` or `touch`, with `shift` and with
+    /// the `command` key (Ctrl, or Cmd on a Mac), on a `hit` of kind `page`, `gap`,
+    /// `scroll-bar`, `start-handle` or `end-handle`. Returns what it did, as JSON
     /// ([`handled_json`]).
     ///
     /// # Errors
@@ -451,10 +452,11 @@ impl JsSession {
         primary: bool,
         pointer: &str,
         shift: bool,
+        command: bool,
         time: f64,
         hit: &str,
     ) -> Result<String, JsError> {
-        let event = down((x, y), primary, pointer, shift, time, hit).map_err(js)?;
+        let event = down((x, y), primary, pointer, shift, command, time, hit).map_err(js)?;
         self.pointer(event)
     }
 

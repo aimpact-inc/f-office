@@ -346,12 +346,36 @@ fn selects_a_word_with_the_spaces_after_it_and_a_paragraph_with_its_end() {
 }
 
 #[test]
-fn selects_by_the_unit_of_the_number_of_clicks() {
-    let units: Vec<Unit> = (1..=4).map(Unit::of_clicks).collect();
+fn selects_a_sentence_with_the_spaces_after_it_and_the_last_with_the_paragraph_end() {
+    let mut texts = Texts::new(1);
+    texts.set_story(
+        BODY,
+        vec![
+            paragraph("First one. Second one.  Third"),
+            paragraph("Next"),
+        ],
+    );
+    let sentence =
+        |paragraph, offset| texts.unit_range(place(paragraph, offset, false), Unit::Sentence);
+    assert_eq!(sentence(0, 3), (at(0, 0), at(0, 11)));
+    assert_eq!(sentence(0, 11), (at(0, 11), at(0, 24)));
+    assert_eq!(sentence(0, 23), (at(0, 11), at(0, 24)));
+    assert_eq!(sentence(0, 26), (at(0, 24), at(1, 0)));
+    assert_eq!(sentence(0, 29), (at(0, 24), at(1, 0)));
+    assert_eq!(sentence(1, 2), (at(1, 0), at(1, 4)));
+}
+
+#[test]
+fn selects_by_the_unit_of_the_number_of_clicks_and_the_command_key() {
+    let units: Vec<Unit> = (1..=4)
+        .map(|clicks| Unit::of_press(clicks, false))
+        .collect();
     assert_eq!(
         units,
         [Unit::Grapheme, Unit::Word, Unit::Paragraph, Unit::Paragraph]
     );
+    let units: Vec<Unit> = (1..=3).map(|clicks| Unit::of_press(clicks, true)).collect();
+    assert_eq!(units, [Unit::Sentence, Unit::Word, Unit::Paragraph]);
 }
 
 #[test]

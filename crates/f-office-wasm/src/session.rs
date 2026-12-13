@@ -1177,7 +1177,8 @@ fn link_json(link: &StoryLink) -> Value {
 mod tests;
 
 /// A press as the shell names it: its `pointer` kind is `mouse`, `pen` or `touch`, and its
-/// `hit` kind `page`, `gap`, `scroll-bar`, `start-handle` or `end-handle`.
+/// `hit` kind `page`, `gap`, `scroll-bar`, `start-handle` or `end-handle`; `shift` and
+/// `command` say whether Shift and the command key (Ctrl, or Cmd on a Mac) were held.
 ///
 /// # Errors
 ///
@@ -1187,6 +1188,7 @@ pub fn down(
     primary: bool,
     pointer: &str,
     shift: bool,
+    command: bool,
     time: f64,
     hit: &str,
 ) -> Result<PointerEvent, Error> {
@@ -1209,6 +1211,7 @@ pub fn down(
         primary,
         pointer,
         shift,
+        command,
         time,
         hit,
     }))

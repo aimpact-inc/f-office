@@ -12,6 +12,7 @@ fn down(at: (f64, f64), time: f64) -> PointerEvent {
         primary: true,
         pointer: PointerKind::Mouse,
         shift: false,
+        command: false,
         time,
         hit: HitKind::Page,
     })
@@ -150,6 +151,34 @@ fn press(at: (f64, f64)) -> Down {
         PointerEvent::Down(pressed) => pressed,
         _ => unreachable!(),
     }
+}
+
+#[test]
+fn selects_a_sentence_at_once_for_a_click_with_the_command_key_and_drags_by_sentences() {
+    let mut viewer = with_text(2, "One two. Three four. Five.");
+    let origin = over(&mut viewer, 0, (0.0, 105.0));
+    // Each character is 5 points wide from 72 points: the middle of character `index`.
+    let character = |index: f64| (origin.0 + (74.5 + 5.0 * index) * PIXELS_PER_POINT, origin.1);
+    let command = |at, time| {
+        PointerEvent::Down(Down {
+            command: true,
+            time,
+            ..press(at)
+        })
+    };
+    viewer.pointer(command(character(11.0), 0.0));
+    assert_eq!(viewer.selected_text(), "Three four. ");
+    viewer.pointer(up(character(11.0), 50.0));
+    assert_eq!(viewer.selected_text(), "Three four. ");
+    // The last sentence of a paragraph takes the paragraph's end.
+    viewer.pointer(command(character(22.0), 1000.0));
+    viewer.pointer(up(character(22.0), 1050.0));
+    assert_eq!(viewer.selected_text(), "Five.\n");
+    // A drag from a sentence to the one before it selects both.
+    viewer.pointer(command(character(11.0), 2000.0));
+    viewer.pointer(moved(character(1.0), 2016.0));
+    viewer.pointer(up(character(1.0), 2032.0));
+    assert_eq!(viewer.selected_text(), "One two. Three four. ");
 }
 
 #[test]

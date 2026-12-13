@@ -1,4 +1,6 @@
+import { commandIsCmd } from "./commands.js";
 import type { Clock } from "./gesture.js";
+import { followKey } from "./links.js";
 import type { Anchor, HitKind, PointerInput, PointerKind } from "./protocol.js";
 
 /** What the pointer tells its viewer, each point in CSS pixels of the viewport. */
@@ -75,7 +77,8 @@ function follows(down: Down): boolean {
  * captured; a touch on a page stays the browser's, with no `preventDefault` and no capture, so
  * that it scrolls, and the browser's cancel then ends it. Any other press is the browser's
  * alone. A touch opens no context menu. The moves without a press go to `hover`, for the
- * cursor. A press that follows a link (`follow`) is no press of the core.
+ * cursor. A press that follows a link (`follow`) is no press of the core; another press with
+ * the command key (Cmd on a Mac, Ctrl elsewhere) selects a sentence.
  */
 export function listenToPointer(
   scroller: HTMLElement,
@@ -83,6 +86,7 @@ export function listenToPointer(
   clock: Clock,
 ): void {
   const view = scroller.ownerDocument.defaultView;
+  const mac = commandIsCmd(view?.navigator.userAgent ?? "");
   let pointer: Anchor = [0, 0];
   let pressed = false;
   let hovering = false;
@@ -140,6 +144,7 @@ export function listenToPointer(
       primary: event.button === 0,
       pointer: kindOf(event.pointerType),
       shift: event.shiftKey,
+      command: followKey(event, mac),
       time: clock.now(),
       hit: hitOf(scroller, event.target, pointer),
     } as const;
