@@ -2237,18 +2237,35 @@ fn a_space_in_a_run_with_an_active_border_stands_as_the_edge_of_the_equation() {
 fn an_operator_after_a_bordered_space_keeps_the_class_that_the_operand_beyond_it_gives() {
     // After an operand and a space whose run border frames it, a minus sign stays binary: it has
     // no space before it, as at the edge, the space after it, and no thin space before a grown
-    // delimiter after it. At the start of the equation it is unary, and takes that thin space.
+    // delimiter after it. Such a space of normal text counts as an operand for it, and one of a
+    // math run is read past, so that after a relation or at the start of the equation the sign
+    // is unary and takes that thin space.
     let framed = |text: &str| normal_run_with(FRAMED, text);
+    let framed_math = |text: &str| math_run_with(FRAMED, text);
     let run = |text: &str| math_run_with("", text);
     let (before, start, end) = (GrownMark::SpaceBefore, GrownMark::Start, GrownMark::End);
-    assert_eq!(
-        grown_marks(&(run("u") + &framed(" ") + &run("\u{2212}") + GROWN)),
-        [start, end]
-    );
-    assert_eq!(
-        grown_marks(&(framed(" ") + &run("\u{2212}") + GROWN)),
-        [before, start, end]
-    );
+    let cases = [
+        (
+            run("u") + &framed_math(" ") + &run("\u{2212}") + GROWN,
+            vec![start, end],
+        ),
+        (framed(" ") + &run("\u{2212}") + GROWN, vec![start, end]),
+        (
+            run("u=") + &framed(" ") + &run("\u{2212}") + GROWN,
+            vec![start, end],
+        ),
+        (
+            framed_math(" ") + &run("\u{2212}") + GROWN,
+            vec![before, start, end],
+        ),
+        (
+            run("u=") + &framed_math(" ") + &run("\u{2212}") + GROWN,
+            vec![before, start, end],
+        ),
+    ];
+    for (xml, expected) in &cases {
+        assert_eq!(&grown_marks(xml), expected, "{xml}");
+    }
     let edged = text(&runs(&(run("u") + &framed(" ") + &run("\u{2212}v"))));
     let after_edge = edged.split_once(' ').map(|(_, after)| after.to_owned());
     let space = crate::text::OPERATOR_BREAK_SPACE;
@@ -2257,15 +2274,18 @@ fn an_operator_after_a_bordered_space_keeps_the_class_that_the_operand_beyond_it
 
 #[test]
 fn a_comma_takes_the_bordered_space_after_it() {
-    // A comma before a space of its run whose border frames it takes the space, as it takes a
-    // literal space after it, and the edge leaves neither a space after the comma nor a thin
-    // space beside the grown delimiters.
+    // A comma before the spaces of its run whose border frames it takes them all, and the edge
+    // leaves neither a space after the comma nor a thin space beside the grown delimiters.
     let framed_math = |text: &str| math_run_with(FRAMED, text);
     let (start, end) = (GrownMark::Start, GrownMark::End);
     let xml = GROWN.to_owned() + &framed_math(", ") + GROWN;
     assert_eq!(grown_marks(&xml), [start, end, start, end]);
-    let shown = text(&runs(&(framed_math("x, ") + &math_run_with("", "y"))));
-    assert!(!shown.contains(' '), "{shown}");
+    for spaces in [" ", "  "] {
+        let shown = text(&runs(
+            &(framed_math(&format!("x,{spaces}")) + &math_run_with("", "y")),
+        ));
+        assert!(!shown.contains(' '), "{shown}");
+    }
 }
 
 #[test]

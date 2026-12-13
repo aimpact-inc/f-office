@@ -152,8 +152,9 @@ enum Preceding {
     /// an operand.
     NormalSpace,
     /// The literal spaces of a run whose border shows or frames it, after which the math starts
-    /// as at the start of the equation, but for an operator after an operand beyond them
-    /// (`beyond_operand`), which keeps the class of one between operands.
+    /// as at the start of the equation, but for an operator after them when they are normal text
+    /// or an operand comes before them (`beyond_operand`), which keeps the class of one between
+    /// operands.
     Edge { beyond_operand: bool },
 }
 
@@ -232,9 +233,10 @@ impl PrevState {
 
     /// Updates state after the literal spaces of a run whose border shows or frames it, which
     /// stand as an edge of the equation: the math after them starts as at the equation's start,
-    /// and an operand before them is kept for the class of an operator after them.
-    fn on_edge(&mut self) {
-        let beyond_operand = self.after_operand();
+    /// and an operand before them, or the spaces themselves when they are normal text
+    /// (`normal`), count for the class of an operator after them.
+    fn on_edge(&mut self, normal: bool) {
+        let beyond_operand = normal || self.after_operand();
         *self = Self {
             preceding: Preceding::Edge { beyond_operand },
             ..Self::default()
@@ -564,22 +566,17 @@ fn emit_item(
 }
 
 /// Emits the literal spaces `run` of a run whose border shows or frames it, as an edge of the
-/// equation. A comma or a period of a math run right before them takes the first space, as it
-/// takes a literal space after it, and the edge leaves it no spacing.
+/// equation. A comma or a period of a math run right before them takes them all, and the edge
+/// leaves it no spacing.
 fn emit_edge(run: &Run, state: &mut PrevState, runs: &mut Vec<Run>) {
     let after_mark = matches!(
         state.trailing_punct,
         TrailingPunct::Comma | TrailingPunct::Period
     );
-    state.on_edge();
-    let mut out = run.clone();
-    if after_mark && let Some(Content::Text(text)) = out.content.first_mut() {
-        text.remove(0);
-        if text.is_empty() {
-            return;
-        }
+    state.on_edge(is_normal_text(run));
+    if !after_mark {
+        runs.push(run.clone());
     }
-    runs.push(out);
 }
 
 fn emit_normal_run(
