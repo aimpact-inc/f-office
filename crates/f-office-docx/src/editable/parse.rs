@@ -15,7 +15,9 @@ use super::nodes::{
     ParagraphNode, ParagraphProps, PropertyChange, RunNode, RunProps, StoryId, TabKind, TabStop,
     TrackedRunNode, VerticalAlign,
 };
-use super::{EditableDoc, EditableError, StoryTree};
+use super::{
+    EditableDoc, EditableError, ParagraphSpacing, StoryTree, StyleSpacingEntry, StyleSpacingTable,
+};
 use crate::ns::{C, DGM, M, R, STRICT_ALIASES, W};
 
 /// Parses a DOCX package byte slice into an [`EditableDoc`].
@@ -29,16 +31,92 @@ pub(super) fn parse_docx(bytes: &[u8]) -> Result<EditableDoc, EditableError> {
     stories.insert(StoryId::Body, body_story);
 
     parse_linked_stories(&package, &main_part, &mut stories, &mut next_id)?;
+    let style_spacing = std::sync::Arc::new(parse_style_spacing(&package, &main_part));
+    let numbering_xml = numbering_part_bytes(&package, &main_part);
 
     Ok(EditableDoc {
         original_bytes: std::sync::Arc::<[u8]>::from(bytes),
         stories,
         page_setup,
+        style_spacing,
+        numbering_xml,
         section_dirty: false,
         next_node_id: next_id,
         revision: 0,
         track_changes: None,
     })
+}
+
+/// Parses paragraph-spacing inheritance chains from `word/styles.xml` (if present).
+fn parse_style_spacing(package: &Package, main_part: &str) -> StyleSpacingTable {
+    let mut table = StyleSpacingTable::default();
+    let styles_part = related_part_path(package, main_part, "/styles", "word/styles.xml");
+    let Some(bytes) = package.part(&styles_part) else {
+        return table;
+    };
+    let Ok(doc) = Document::parse_with_aliases(bytes, &package.limits().xml, STRICT_ALIASES) else {
+        return table;
+    };
+    let Ok(root) = doc.root() else {
+        return table;
+    };
+    table.doc_defaults = read_doc_defaults_spacing(&doc, root);
+    for style in doc.child_elements(root) {
+        insert_paragraph_style_spacing(&doc, style, &mut table);
+    }
+    table
+}
+
+fn numbering_part_bytes(package: &Package, main_part: &str) -> Option<std::sync::Arc<[u8]>> {
+    let path = related_part_path(package, main_part, "/numbering", "word/numbering.xml");
+    package.part(&path).map(std::sync::Arc::<[u8]>::from)
+}
+
+fn related_part_path(package: &Package, main_part: &str, suffix: &str, fallback: &str) -> String {
+    package
+        .relationships(main_part)
+        .ok()
+        .and_then(|rels| {
+            rels.relationships
+                .iter()
+                .find(|rel| !rel.external && rel.rel_type.ends_with(suffix))
+                .map(|rel| rel.target.clone())
+        })
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
+fn read_doc_defaults_spacing(doc: &Document, root: XmlNodeId) -> ParagraphSpacing {
+    doc.child(root, W, "docDefaults")
+        .and_then(|defaults| doc.child(defaults, W, "pPrDefault"))
+        .and_then(|ppr_def| doc.child(ppr_def, W, "pPr"))
+        .and_then(|ppr| doc.child(ppr, W, "spacing"))
+        .map_or_default(|spacing| read_spacing_element(doc, spacing))
+}
+
+fn insert_paragraph_style_spacing(doc: &Document, style: XmlNodeId, table: &mut StyleSpacingTable) {
+    if !doc.is(style, W, "style") || doc.attribute(style, Some(W), "type") != Some("paragraph") {
+        return;
+    }
+    let Some(style_id) = doc.attribute(style, Some(W), "styleId") else {
+        return;
+    };
+    if doc
+        .attribute(style, Some(W), "default")
+        .is_some_and(crate::on_off::on_only_for_1_or_true)
+    {
+        table.default_para_style = Some(style_id.to_owned());
+    }
+    let based_on = doc
+        .child(style, W, "basedOn")
+        .and_then(|el| doc.attribute(el, Some(W), "val"))
+        .map(str::to_owned);
+    let spacing = doc
+        .child(style, W, "pPr")
+        .and_then(|ppr| doc.child(ppr, W, "spacing"))
+        .map_or_default(|el| read_spacing_element(doc, el));
+    table
+        .styles
+        .insert(style_id.to_owned(), StyleSpacingEntry { based_on, spacing });
 }
 
 /// Parses an OOXML paragraph fragment (`<w:p>...</w:p>`) for internal clipboard import.
@@ -674,24 +752,35 @@ fn apply_ppr_child(doc: &Document, raw: &str, child: XmlNodeId, props: &mut Para
     }
 }
 
-/// Parses `<w:spacing>` attributes.
-fn parse_spacing(doc: &Document, node: XmlNodeId, props: &mut ParagraphProps) {
-    props.space_before_twips = doc
+/// Parses `<w:spacing>` attributes into a [`ParagraphSpacing`] record.
+fn read_spacing_element(doc: &Document, node: XmlNodeId) -> ParagraphSpacing {
+    let space_before_twips = doc
         .attribute(node, Some(W), "before")
         .and_then(|v| v.parse::<u32>().ok());
-    props.space_after_twips = doc
+    let space_after_twips = doc
         .attribute(node, Some(W), "after")
         .and_then(|v| v.parse::<u32>().ok());
-    if let Some(line) = doc
+    let line_spacing = doc
         .attribute(node, Some(W), "line")
         .and_then(|v| v.parse::<u32>().ok())
-    {
-        props.line_spacing = Some(match doc.attribute(node, Some(W), "lineRule") {
+        .map(|line| match doc.attribute(node, Some(W), "lineRule") {
             Some("exact") => LineSpacing::Exact { twips: line },
             Some("atLeast") => LineSpacing::AtLeast { twips: line },
             _ => LineSpacing::Auto { lines_240: line },
         });
+    ParagraphSpacing {
+        line_spacing,
+        space_before_twips,
+        space_after_twips,
     }
+}
+
+/// Parses `<w:spacing>` attributes.
+fn parse_spacing(doc: &Document, node: XmlNodeId, props: &mut ParagraphProps) {
+    let parsed = read_spacing_element(doc, node);
+    props.space_before_twips = parsed.space_before_twips;
+    props.space_after_twips = parsed.space_after_twips;
+    props.line_spacing = parsed.line_spacing;
 }
 
 /// Parses `<w:ind>` attributes.

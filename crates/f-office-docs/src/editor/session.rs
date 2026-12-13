@@ -362,7 +362,9 @@ impl EditorSession {
             })
             .map_or(0, |ime| ime.text.len());
         let max_len = para.text_len().saturating_add(extra);
-        let offset = u32::try_from(pos.offset.min(max_len)).unwrap_or(u32::MAX);
+        let prefix = self.doc.list_label_prefix_bytes(pos.story, pos.node_id);
+        let offset =
+            u32::try_from(prefix.saturating_add(pos.offset.min(max_len))).unwrap_or(u32::MAX);
         Some(TextPlace {
             story: story_id_to_text_story(pos.story),
             at: StoryOffset {
@@ -382,7 +384,10 @@ impl EditorSession {
             .doc
             .paragraph_at_story_index(story_id, place.at.paragraph)?;
         let text = para.plain_text();
-        let mut offset = (place.at.offset as usize).min(text.len());
+        let prefix = self.doc.list_label_prefix_bytes(story_id, para.id);
+        let mut offset = (place.at.offset as usize)
+            .saturating_sub(prefix)
+            .min(text.len());
         while offset > 0 && !text.is_char_boundary(offset) {
             offset -= 1;
         }
@@ -1060,7 +1065,19 @@ impl EditorSession {
             return Ok(None);
         };
         if para.props.num_id.is_some() {
+            // Word rules E05/E06: first Backspace removes only the bullet/number marker while
+            // keeping the list text's left indent; a second Backspace clears the indent.
+            let level = i32::from(para.props.num_level.unwrap_or(0));
+            let kept_indent = para
+                .props
+                .indent_left_twips
+                .unwrap_or_else(|| (level + 1) * 720);
             self.doc.apply_list(DocRange::collapsed(pos), None, 0)?;
+            self.doc
+                .apply_paragraph_format(DocRange::collapsed(pos), |p| {
+                    p.indent_left_twips = Some(kept_indent);
+                    p.indent_first_line_twips = None;
+                })?;
             self.commit_mutation(snap, DocRange::collapsed(pos), None);
             return Ok(Some(CommandOutcome::DocumentChanged {
                 revision: self.revision,
@@ -1369,11 +1386,59 @@ impl EditorSession {
         }
         if !self.selection.is_collapsed() {
             // E39: typing over a selection takes the formatting of the first selected character.
-            let fmt = self
-                .doc
-                .selection_format(DocRange::collapsed(self.selection.anchor))
-                .ok()?;
+            let sample_range = self
+                .first_selected_char_range()
+                .unwrap_or(DocRange::collapsed(self.selection.anchor));
+            let fmt = self.doc.selection_format(sample_range).ok()?;
             return Some(run_props_from_selection_format(&fmt));
+        }
+        None
+    }
+
+    /// Returns a single-character [`DocRange`] covering the first selected character of
+    /// `self.selection` (handling both forward and backward selections and selections starting at
+    /// the end of a paragraph).
+    fn first_selected_char_range(&self) -> Option<DocRange> {
+        let story = self.selection.anchor.story;
+        let tree = self.doc.story(story)?;
+        let a_idx = tree
+            .blocks
+            .iter()
+            .position(|b| b.id() == self.selection.anchor.node_id)?;
+        let f_idx = tree
+            .blocks
+            .iter()
+            .position(|b| b.id() == self.selection.focus.node_id)?;
+        let (start_idx, start_off, end_idx, end_off) =
+            if (a_idx, self.selection.anchor.offset) <= (f_idx, self.selection.focus.offset) {
+                (
+                    a_idx,
+                    self.selection.anchor.offset,
+                    f_idx,
+                    self.selection.focus.offset,
+                )
+            } else {
+                (
+                    f_idx,
+                    self.selection.focus.offset,
+                    a_idx,
+                    self.selection.anchor.offset,
+                )
+            };
+        for idx in start_idx..=end_idx {
+            let Some(f_office::editable::BlockNode::Paragraph(para)) = tree.blocks.get(idx) else {
+                continue;
+            };
+            let from = if idx == start_idx { start_off } else { 0 };
+            let text = para.plain_text();
+            let to = if idx == end_idx { end_off } else { text.len() };
+            if from < to
+                && let Some(ch) = text.get(from..to).and_then(|s| s.chars().next())
+            {
+                let start_pos = DocPosition::new(story, para.id, from);
+                let end_pos = DocPosition::new(story, para.id, from + ch.len_utf8());
+                return Some(DocRange::new(start_pos, end_pos));
+            }
         }
         None
     }

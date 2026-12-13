@@ -45,6 +45,7 @@ impl EditableDoc {
         Ok(build_selection_format(
             &run_samples,
             &para_samples,
+            &self.style_spacing,
             active_link,
         ))
     }
@@ -317,6 +318,7 @@ fn link_at_offset(para: &ParagraphNode, offset: usize) -> Option<(String, Option
 fn build_selection_format(
     runs: &[RunProps],
     paras: &[&super::nodes::ParagraphProps],
+    style_spacing: &super::StyleSpacingTable,
     active_link: Option<(String, Option<String>)>,
 ) -> SelectionFormat {
     let (active_link_url, link_tooltip) = match active_link {
@@ -324,6 +326,9 @@ fn build_selection_format(
         None => (None, None),
     };
     let first_para = paras.first().copied();
+    let resolved_spacing: Vec<super::ResolvedParagraphSpacing> =
+        paras.iter().map(|p| style_spacing.resolve(p)).collect();
+    let first_spacing = resolved_spacing.first().copied();
     let style = uniform_opt(paras, |p| {
         p.style_id
             .as_deref()
@@ -345,11 +350,11 @@ fn build_selection_format(
         highlight: uniform_opt(runs, |r| r.highlight),
         style,
         alignment: uniform_opt(paras, |p| Some(p.alignment.unwrap_or(Alignment::Left))),
-        line_spacing: uniform_opt(paras, |p| p.line_spacing),
-        has_space_before: first_para.is_some_and(|p| p.space_before_twips.unwrap_or(0) > 0),
-        has_space_after: first_para.is_some_and(|p| p.space_after_twips.unwrap_or(0) > 0),
-        space_before_twips: uniform_opt(paras, |p| Some(p.space_before_twips.unwrap_or(0))),
-        space_after_twips: uniform_opt(paras, |p| Some(p.space_after_twips.unwrap_or(0))),
+        line_spacing: uniform_opt(&resolved_spacing, |s| Some(s.line_spacing)),
+        has_space_before: first_spacing.is_some_and(|s| s.space_before_twips > 0),
+        has_space_after: first_spacing.is_some_and(|s| s.space_after_twips > 0),
+        space_before_twips: uniform_opt(&resolved_spacing, |s| Some(s.space_before_twips)),
+        space_after_twips: uniform_opt(&resolved_spacing, |s| Some(s.space_after_twips)),
         list_kind: uniform_opt(paras, |p| p.list_kind()),
         list_level: uniform_opt(paras, |p| p.num_level),
         indent_left_twips: uniform_opt(paras, |p| Some(p.indent_left_twips.unwrap_or(0))),
@@ -756,4 +761,97 @@ fn decode_basic_entities(s: &str) -> String {
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&nbsp;", "\u{00A0}")
+}
+
+impl EditableDoc {
+    /// Returns the UTF-8 byte length of the rendered list label prefix (e.g. `"•\t"` = 4 bytes,
+    /// `"1.\t"` = 3 bytes) that `TextMap` / `Viewer` prepends to the paragraph text of a list
+    /// item, or `0` for non-list paragraphs.
+    #[must_use]
+    pub fn list_label_prefix_bytes(&self, story: StoryId, node_id: super::NodeId) -> usize {
+        let Some(target) = self.paragraph(story, node_id) else {
+            return 0;
+        };
+        if target
+            .props
+            .num_id
+            .and_then(std::num::NonZeroU32::new)
+            .is_none()
+        {
+            return 0;
+        }
+        let Some(tree) = self.stories.get(&story) else {
+            return 0;
+        };
+        let mut numbering = self.load_numbering();
+        for block in &tree.blocks {
+            let BlockNode::Paragraph(p) = block else {
+                continue;
+            };
+            let label = p
+                .props
+                .num_id
+                .and_then(std::num::NonZeroU32::new)
+                .and_then(|num_id| {
+                    let level = usize::from(p.props.num_level.unwrap_or(0));
+                    numbering.next_label(Some((num_id, level)), None)
+                });
+            if p.id == node_id {
+                let has_first_indent = p.props.indent_first_line_twips.is_some_and(|v| v != 0);
+                return label
+                    .as_ref()
+                    .map_or(0, |lbl| label_prefix_byte_len(lbl, has_first_indent));
+            }
+        }
+        0
+    }
+
+    fn load_numbering(&self) -> crate::numbering::Numbering {
+        let Ok(profile) = crate::Options::default().profile() else {
+            return crate::numbering::Numbering::default();
+        };
+        let settings = profile.reader_settings();
+        let Some(bytes) = self.numbering_xml.as_deref() else {
+            return crate::numbering::Numbering::without_part(settings);
+        };
+        let Ok(doc) = f_office_xml::Document::parse_with_aliases(
+            bytes,
+            &f_office_xml::Limits::default(),
+            crate::ns::STRICT_ALIASES,
+        ) else {
+            return crate::numbering::Numbering::without_part(settings);
+        };
+        let Ok(root) = doc.root() else {
+            return crate::numbering::Numbering::without_part(settings);
+        };
+        let ids = crate::body::ParagraphIds::default();
+        let mut warnings = f_office_warnings::Warnings::new();
+        let mut reading = crate::parts::Reading::new(&mut warnings, &ids, settings);
+        crate::parts::read_with(&doc, ("word/numbering.xml", root), &mut reading, |r, n| {
+            crate::numbering::Numbering::read(r, n, settings)
+        })
+    }
+}
+
+/// Exact UTF-8 byte length that `layout/measure.rs` + `layout/line_text.rs` prepend for `label`.
+fn label_prefix_byte_len(label: &crate::numbering::Label, has_first_indent: bool) -> usize {
+    const OBJECT_LEN: usize = '\u{FFFC}'.len_utf8();
+    let label_bytes = if label.picture {
+        OBJECT_LEN
+    } else {
+        label
+            .text
+            .chars()
+            .filter_map(crate::text::public_text_char)
+            .map(char::len_utf8)
+            .sum()
+    };
+    let suffix_bytes = match label.suffix {
+        crate::numbering::Suffix::Tab => {
+            usize::from(label.picture || !label.text.is_empty() || has_first_indent)
+        }
+        crate::numbering::Suffix::Space | crate::numbering::Suffix::Legacy { .. } => OBJECT_LEN,
+        crate::numbering::Suffix::Nothing => 0,
+    };
+    label_bytes + suffix_bytes
 }

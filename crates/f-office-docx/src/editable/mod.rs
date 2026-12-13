@@ -122,12 +122,87 @@ impl StoryTree {
     }
 }
 
+/// Paragraph spacing values captured from `<w:spacing>` inside `styles.xml` or `docDefaults`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ParagraphSpacing {
+    pub(crate) line_spacing: Option<LineSpacing>,
+    pub(crate) space_before_twips: Option<u32>,
+    pub(crate) space_after_twips: Option<u32>,
+}
+
+/// One paragraph style entry in `word/styles.xml` for spacing inheritance.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StyleSpacingEntry {
+    pub(crate) based_on: Option<String>,
+    pub(crate) spacing: ParagraphSpacing,
+}
+
+/// Resolved effective paragraph spacing (direct -> style chain -> `docDefaults` -> OOXML default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResolvedParagraphSpacing {
+    pub(crate) line_spacing: LineSpacing,
+    pub(crate) space_before_twips: u32,
+    pub(crate) space_after_twips: u32,
+}
+
+/// Parsed paragraph-spacing inheritance table from `word/styles.xml`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StyleSpacingTable {
+    pub(crate) default_para_style: Option<String>,
+    pub(crate) doc_defaults: ParagraphSpacing,
+    pub(crate) styles: BTreeMap<String, StyleSpacingEntry>,
+}
+
+impl StyleSpacingTable {
+    /// Resolves effective `(line_spacing, space_before_twips, space_after_twips)` for `para`.
+    pub(crate) fn resolve(&self, para: &ParagraphProps) -> ResolvedParagraphSpacing {
+        let mut line = para.line_spacing;
+        let mut before = para.space_before_twips;
+        let mut after = para.space_after_twips;
+
+        let mut current = para
+            .style_id
+            .as_deref()
+            .or(self.default_para_style.as_deref());
+        let mut depth = 0usize;
+        while let Some(id) = current {
+            if depth >= crate::params::MAX_STYLE_CHAIN {
+                break;
+            }
+            depth += 1;
+            let Some(entry) = self.styles.get(id) else {
+                break;
+            };
+            line = line.or(entry.spacing.line_spacing);
+            before = before.or(entry.spacing.space_before_twips);
+            after = after.or(entry.spacing.space_after_twips);
+            current = entry.based_on.as_deref();
+        }
+
+        let single_240 = u32::try_from(
+            crate::params::SPACING_LINE_UNIT.units() / f_office_units::Length::UNITS_PER_TWIP,
+        )
+        .unwrap_or(0);
+        ResolvedParagraphSpacing {
+            line_spacing: line
+                .or(self.doc_defaults.line_spacing)
+                .unwrap_or(LineSpacing::Auto {
+                    lines_240: single_240,
+                }),
+            space_before_twips: before.or(self.doc_defaults.space_before_twips).unwrap_or(0),
+            space_after_twips: after.or(self.doc_defaults.space_after_twips).unwrap_or(0),
+        }
+    }
+}
+
 /// Pure-Rust, OOXML-shaped editable document with lossless selective serialization.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditableDoc {
     pub(crate) original_bytes: Arc<[u8]>,
     pub(crate) stories: BTreeMap<StoryId, StoryTree>,
     pub(crate) page_setup: PageSetup,
+    pub(crate) style_spacing: Arc<StyleSpacingTable>,
+    pub(crate) numbering_xml: Option<Arc<[u8]>>,
     pub(crate) section_dirty: bool,
     pub(crate) next_node_id: u64,
     pub(crate) revision: u64,

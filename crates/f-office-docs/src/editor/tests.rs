@@ -234,7 +234,8 @@ fn list_toggles_and_doc_position_text_place_roundtrip() {
     let place = session.doc_position_to_text_place(pos).unwrap();
     assert_eq!(place.story, f_office::TextStory::Body);
     assert_eq!(place.at.paragraph, 0);
-    assert_eq!(place.at.offset, 10);
+    // Numbered list label "1.\t" (3 bytes) precedes "First item" (10 bytes) in Viewer text.
+    assert_eq!(place.at.offset, 13);
     let back = session.text_place_to_doc_position(place).unwrap();
     assert_eq!(back, pos);
 }
@@ -707,5 +708,227 @@ fn paste_multiline_plain_at_bold_caret_keeps_bold_on_all_lines() {
     assert_eq!(
         bold_texts_in_body(&session),
         ["Head line1", "line2", "line3"]
+    );
+}
+
+#[test]
+fn backspace_after_empty_paragraph_keeps_heading() {
+    let mut session = EditorSession::blank().unwrap();
+    session.dispatch(EditorCommand::SplitParagraph).unwrap();
+    session
+        .dispatch(EditorCommand::ApplyStyle(BuiltInStyle::Heading1))
+        .unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("Head".to_owned()))
+        .unwrap();
+    let head_id = session.selection().focus.node_id;
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::collapsed(
+            DocPosition::new(StoryId::Body, head_id, 0),
+        )))
+        .unwrap();
+    session.dispatch(EditorCommand::DeleteBackward).unwrap();
+
+    assert_eq!(session.doc().body_block_count(), 1);
+    assert_eq!(session.doc().plain_text(StoryId::Body), "Head");
+    assert_eq!(
+        session.selection_format().style,
+        Some(BuiltInStyle::Heading1)
+    );
+}
+
+#[test]
+fn backspace_at_list_item_removes_marker_keeps_indent_then_outdents_then_joins() {
+    let mut session = EditorSession::blank().unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("Before".to_owned()))
+        .unwrap();
+    session.dispatch(EditorCommand::SplitParagraph).unwrap();
+    session.dispatch(EditorCommand::ToggleBulletedList).unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("Item".to_owned()))
+        .unwrap();
+    let item_id = session.selection().focus.node_id;
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::collapsed(
+            DocPosition::new(StoryId::Body, item_id, 0),
+        )))
+        .unwrap();
+
+    // E05: first Backspace removes bullet marker while preserving list left indent.
+    session.dispatch(EditorCommand::DeleteBackward).unwrap();
+    assert_eq!(session.doc().body_block_count(), 2);
+    assert_eq!(session.selection_format().list_kind, None);
+    assert_eq!(session.selection_format().indent_left_twips, Some(720));
+
+    // E06: second Backspace clears left indent without joining yet.
+    session.dispatch(EditorCommand::DeleteBackward).unwrap();
+    assert_eq!(session.doc().body_block_count(), 2);
+    assert_eq!(session.selection_format().indent_left_twips, Some(0));
+
+    // E06: third Backspace joins into the preceding paragraph.
+    session.dispatch(EditorCommand::DeleteBackward).unwrap();
+    assert_eq!(session.doc().body_block_count(), 1);
+    assert_eq!(session.doc().plain_text(StoryId::Body), "BeforeItem");
+}
+
+#[test]
+fn typing_over_selection_takes_first_selected_character_format() {
+    let mut session = EditorSession::blank().unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("abcd".to_owned()))
+        .unwrap();
+    let para_id = session.selection().focus.node_id;
+    // Make only 'b' bold (offset 1..2), leaving 'a' and 'c' plain.
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::new(
+            DocPosition::new(StoryId::Body, para_id, 1),
+            DocPosition::new(StoryId::Body, para_id, 2),
+        )))
+        .unwrap();
+    session.dispatch(EditorCommand::ToggleBold).unwrap();
+
+    // Forward selection "bc" (1..3): typing "x" must take 'b' (bold), not 'a' (plain).
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::new(
+            DocPosition::new(StoryId::Body, para_id, 1),
+            DocPosition::new(StoryId::Body, para_id, 3),
+        )))
+        .unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("x".to_owned()))
+        .unwrap();
+    assert_eq!(session.doc().plain_text(StoryId::Body), "axd");
+    assert_eq!(bold_texts_in_body(&session), ["x"]);
+
+    // Backward selection (3..1) over "xd" after undo also takes first selected char 'b' (bold).
+    session.dispatch(EditorCommand::Undo).unwrap();
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::new(
+            DocPosition::new(StoryId::Body, para_id, 3),
+            DocPosition::new(StoryId::Body, para_id, 1),
+        )))
+        .unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("y".to_owned()))
+        .unwrap();
+    assert_eq!(session.doc().plain_text(StoryId::Body), "ayd");
+    assert_eq!(bold_texts_in_body(&session), ["y"]);
+}
+
+fn assert_resolved_spacing(
+    fmt: &SelectionFormat,
+    expected_line: Option<LineSpacing>,
+    expected_before: Option<u32>,
+    expected_after: Option<u32>,
+    expected_flags: (bool, bool),
+) {
+    assert_eq!(fmt.line_spacing, expected_line);
+    assert_eq!(
+        (fmt.space_before_twips, fmt.space_after_twips),
+        (expected_before, expected_after)
+    );
+    assert_eq!((fmt.has_space_before, fmt.has_space_after), expected_flags);
+}
+
+#[test]
+fn selection_format_resolves_style_inherited_spacing() {
+    let mut session = EditorSession::blank().unwrap();
+    // BlankDocument Normal inherits docDefaults: line=259 (auto), before=0, after=160.
+    assert_resolved_spacing(
+        &session.selection_format(),
+        Some(LineSpacing::Auto { lines_240: 259 }),
+        Some(0),
+        Some(160),
+        (false, true),
+    );
+
+    // Heading1 defines before=240, after=80 and inherits line=259 from Normal -> docDefaults.
+    session
+        .dispatch(EditorCommand::ApplyStyle(BuiltInStyle::Heading1))
+        .unwrap();
+    assert_resolved_spacing(
+        &session.selection_format(),
+        Some(LineSpacing::Auto { lines_240: 259 }),
+        Some(240),
+        Some(80),
+        (true, true),
+    );
+
+    // Title overrides line=240 (single) and after=0.
+    session
+        .dispatch(EditorCommand::ApplyStyle(BuiltInStyle::Title))
+        .unwrap();
+    assert_resolved_spacing(
+        &session.selection_format(),
+        Some(LineSpacing::Auto { lines_240: 240 }),
+        Some(0),
+        Some(0),
+        (false, false),
+    );
+
+    // Mixed spacing across two paragraphs returns None for differing fields.
+    session
+        .dispatch(EditorCommand::InsertText("Heading".to_owned()))
+        .unwrap();
+    session.dispatch(EditorCommand::SplitParagraph).unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("Body".to_owned()))
+        .unwrap();
+    session.dispatch(EditorCommand::SelectAll).unwrap();
+    assert_resolved_spacing(
+        &session.selection_format(),
+        None,
+        Some(0),
+        None,
+        (false, false),
+    );
+}
+
+#[test]
+fn doc_position_text_place_mapping_accounts_for_list_label_prefix() {
+    use crate::{StoryOffset, TextPlace};
+    use f_office::TextStory;
+
+    let mut session = EditorSession::blank().unwrap();
+    session.dispatch(EditorCommand::ToggleBulletedList).unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("Milk".to_owned()))
+        .unwrap();
+    let bullet_id = session.selection().focus.node_id;
+
+    // Bullet label in BlankDocument is "•\t" (3 + 1 = 4 UTF-8 bytes): "Mi|lk" (doc 2) -> viewer 6.
+    let milk_mid = DocPosition::new(StoryId::Body, bullet_id, 2);
+    let place = session.doc_position_to_text_place(milk_mid).unwrap();
+    assert_eq!(place.at.offset, 6);
+    assert_eq!(session.text_place_to_doc_position(place), Some(milk_mid));
+
+    // Clicking inside the bullet label prefix (viewer offset 1) clamps to doc offset 0.
+    let inside_bullet = TextPlace {
+        story: TextStory::Body,
+        at: StoryOffset {
+            paragraph: 0,
+            offset: 1,
+        },
+        line_end: false,
+    };
+    assert_eq!(
+        session.text_place_to_doc_position(inside_bullet),
+        Some(DocPosition::new(StoryId::Body, bullet_id, 0))
+    );
+
+    // First numbered list entry has "1.\t" (3 bytes): "Fi|rst" (doc 2) -> viewer 5.
+    session.dispatch(EditorCommand::SplitParagraph).unwrap();
+    session.dispatch(EditorCommand::ToggleNumberedList).unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("First".to_owned()))
+        .unwrap();
+    let num_id = session.selection().focus.node_id;
+    let numbered_pos = DocPosition::new(StoryId::Body, num_id, 2);
+    let num_place = session.doc_position_to_text_place(numbered_pos).unwrap();
+    assert_eq!(num_place.at.offset, 5);
+    assert_eq!(
+        session.text_place_to_doc_position(num_place),
+        Some(numbered_pos)
     );
 }

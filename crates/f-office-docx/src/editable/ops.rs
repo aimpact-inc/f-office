@@ -647,20 +647,32 @@ impl EditableDoc {
     }
 
     /// Deletes across multiple paragraphs and merges the trailing paragraph into the first.
+    ///
+    /// When an empty leading paragraph is deleted into a following styled or non-empty paragraph
+    /// (Word rule E02: `¶ ‸Head¶` + Backspace), the surviving paragraph adopts the trailing
+    /// paragraph's properties so the heading or paragraph style is preserved.
     fn delete_multi_paragraph(
         &mut self,
         span: OrderedSpan,
         tracking: Option<&TrackingAuthor>,
     ) -> Result<(), EditRefusal> {
-        let trailing_children = {
+        let (trailing_children, end_props) = {
             let end_para = self.paragraph_mut_by_idx(span.story, span.end_idx)?;
             let (_, right) = split_inlines_at(&end_para.children, span.end_offset)?;
-            right
+            (right, end_para.props.clone())
         };
         let first_len = self.paragraph_len_at(span.story, span.start_idx)?;
         {
             let start_para = self.paragraph_mut_by_idx(span.story, span.start_idx)?;
+            let adopt_end_props = first_len == 0
+                && span.start_offset == 0
+                && (!trailing_children.is_empty()
+                    || (start_para.props.is_empty() && !end_props.is_empty()));
             delete_in_para(start_para, span.start_offset, first_len, tracking)?;
+            if adopt_end_props {
+                start_para.props = end_props;
+                start_para.raw_xml = None;
+            }
             start_para.children.extend(trailing_children);
             start_para.children = normalize_inlines(std::mem::take(&mut start_para.children));
             start_para.dirty = true;
