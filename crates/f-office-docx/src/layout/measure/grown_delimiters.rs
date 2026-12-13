@@ -16,23 +16,26 @@ use crate::props::RunProps;
 use crate::text::Shaper;
 
 /// The grown delimiters of a paragraph so far: those whose end is still to come, the index of
-/// the thin space before the next one's start, and whether the content of the last one that
-/// ended counts as a subformula.
+/// the thin space before the next one's start, whether the content of the last one that ended
+/// counts as a subformula, and the index of the piece right after that one's end.
 #[derive(Default)]
 pub(in crate::layout) struct Grown {
     open: Vec<OpenGrown>,
     space: Option<usize>,
     sub_formula: bool,
+    ended: Option<usize>,
 }
 
 /// A grown delimiter whose end is still to come: the index of its first piece among a
-/// paragraph's pieces, its characters so far, the index of the thin space before it, the index
-/// of the first piece of the nested delimiter that has started and not ended, and the ink of each
-/// nested delimiter so far, from its lowest to its highest point.
+/// paragraph's pieces, its characters so far, the index of the thin space before it, whether
+/// that space follows a delimiter whose content counts as a subformula and so keeps its width,
+/// the index of the first piece of the nested delimiter that has started and not ended, and the
+/// ink of each nested delimiter so far, from its lowest to its highest point.
 struct OpenGrown {
     start: usize,
     characters: Vec<Character>,
     space: Option<usize>,
+    kept: bool,
     nested_from: Option<usize>,
     nested: Vec<(Length, Length)>,
 }
@@ -48,7 +51,9 @@ struct Character {
 /// Places a mark of a grown delimiter in a paragraph's `pieces`, with the properties `props`
 /// of its run. At the delimiter's end, each of its characters draws its grown glyph
 /// ([`Shaper::grow`]) for the ink of the delimiter's other pieces, its content, and the thin
-/// spaces before and after it lose their width unless that content counts as a subformula.
+/// spaces before and after it lose their width unless that content counts as a subformula. A
+/// thin space between two delimiters is after the first and before the second, and keeps its
+/// width when either content counts as one.
 pub(in crate::layout) fn mark(
     (shaper, device): (&mut Shaper, Device),
     (grown, pieces): (&mut Grown, &mut Vec<Piece>),
@@ -57,13 +62,17 @@ pub(in crate::layout) fn mark(
 ) {
     match mark {
         GrownMark::SpaceBefore => grown.space = pieces.len().checked_sub(1),
-        GrownMark::Start => grown.open.push(OpenGrown {
-            start: pieces.len(),
-            characters: Vec::new(),
-            space: grown.space.take(),
-            nested_from: None,
-            nested: Vec::new(),
-        }),
+        GrownMark::Start => {
+            let space = grown.space.take();
+            grown.open.push(OpenGrown {
+                start: pieces.len(),
+                characters: Vec::new(),
+                space,
+                kept: grown.sub_formula && space.is_some() && space == grown.ended,
+                nested_from: None,
+                nested: Vec::new(),
+            });
+        }
         GrownMark::NestedStart | GrownMark::NestedEnd => {
             if let Some(open) = grown.open.last_mut() {
                 nest((shaper, device), (open, pieces), mark);
@@ -82,7 +91,8 @@ pub(in crate::layout) fn mark(
         GrownMark::End => {
             if let Some(open) = grown.open.pop() {
                 grown.sub_formula = grow((shaper, device), pieces, &open);
-                if !grown.sub_formula {
+                grown.ended = Some(pieces.len());
+                if !grown.sub_formula && !open.kept {
                     hide(pieces, open.space);
                 }
             }
