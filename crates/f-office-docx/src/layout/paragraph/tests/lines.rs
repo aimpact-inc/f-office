@@ -648,6 +648,43 @@ fn rounds_the_space_before_a_grid_line_with_its_steps_part() {
 }
 
 #[test]
+fn puts_a_grid_line_that_nearly_fills_its_steps_no_lower_than_from_their_bottom() {
+    // Single lines of the fake font at 12 pt (40 dots above the baseline and 10 below, 50 in
+    // all) on a grid of 243 twips, 49,766 parts of 1/4096 pt, 50.625 dots, below a top margin
+    // of 1,440 twips, 300 dots, each in its own paragraph without a space before. The steps
+    // round to 51 dots, one more than the line's 50, so from the top of its steps the baseline
+    // lies 40 + 1 (half of that dot, away from zero) = 41 dots down, and the line's 10 dots
+    // below it end at 51, past the steps' exact bottom. From that bottom, the baseline lies
+    // 50.625 - 10 = 40.625 dots below the top: the bottom part is -0.375. Each line takes the
+    // higher of the dot of its top and the nearest dot of its top and that part. `a` at 300:
+    // 300 + 41 = 341. `b` at 350.625: from the top 351, from the bottom 350.249, on 350: 391,
+    // where the pitch alone gives 392. `c` at 401.249: 401 both ways, 442. `d` at 451.874: 452
+    // and 451.498, on 451: 492, where the pitch alone gives 493.
+    let line = |text: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:spacing w:line="240" w:lineRule="auto" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
+        )
+    };
+    let section = r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:docGrid w:type="lines" w:linePitch="243"/></w:sectPr>"#;
+    let body = line("a") + &line("b") + &line("c") + &line("d") + section;
+    for (variant, places) in [
+        (GridStepsTop::PitchTies, [341, 392, 442, 493]),
+        (GridStepsTop::FixedPointSum, [341, 391, 442, 492]),
+    ] {
+        let target = on_base_with(|profile| {
+            profile
+                .with_variant(TwipLengthUnit::Nearest4096ths)
+                .with_variant(GridSingleLine::PartsRounded)
+                .with_variant(variant)
+        });
+        let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
+        for (text, place) in ['a', 'b', 'c', 'd'].into_iter().zip(places) {
+            assert_eq!(at(&list, text).1, place, "{variant:?} {text}");
+        }
+    }
+}
+
+#[test]
 fn puts_the_baseline_of_an_at_least_line_up_from_its_rounded_bottom() {
     // Lines of the fake font at 10 pt with a minimum of 14.1 pt (282 twips), above their
     // single line of 10 pt. The first line's bottom at 1,722 twips (358.75 device dots)

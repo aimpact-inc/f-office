@@ -897,7 +897,8 @@ value = "PartsRounded"
 # alignment), a half down the page. A single line's baseline lies the nearest dot of the space
 # and its exact place in its steps below that dot, a half down the page; another line's steps
 # start the space below it in whole dots, a half up the page. Without such a sum, as the pitch
-# says.
+# says. A single line lies no lower than its place from the bottom of its steps, their exact
+# height less its whole dots below its baseline, at the nearest dot.
 [quirks.GridStepsTop]
 value = "FixedPointSum"
 

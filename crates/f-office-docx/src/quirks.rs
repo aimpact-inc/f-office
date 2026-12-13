@@ -3264,7 +3264,11 @@ pub enum GridStepsTop {
     /// that bottom, the part by which the centered place lies past its nearest dot, and where an
     /// odd number, the part by which the steps lie past their whole dots. Another line's steps
     /// start the space before below that dot, in whole dots, a half up the page. Where the
-    /// cursor has none, as `PitchTies`.
+    /// cursor has none, as `PitchTies`. A single line lies no lower than its place from the
+    /// bottom of its steps, their exact height less its whole dots below its baseline: at the
+    /// nearest dot of its exact place plus the part by which that bottom place lies past its
+    /// place in whole dots from the top, a half down the page, and below a space before at the
+    /// dot of its box top plus the nearest dot of the space and the lower of the two parts.
     ///
     /// - class: undocumented
     /// - status: measured

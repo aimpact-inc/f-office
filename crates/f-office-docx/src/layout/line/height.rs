@@ -92,14 +92,26 @@ pub(in crate::layout) struct LineBox {
 pub(in crate::layout) struct GridPlace {
     /// How the page rounds the top of its steps and their height.
     pub(in crate::layout) ties: GridTies,
-    /// Its steps part ([`steps_part`]): the part of a dot, in 1/[`STEPS_PARTS`] of a half-EMU,
-    /// by which the exact place of a single line's baseline in its steps lies past its whole
-    /// dots below their top, which the paragraph's own space before above the steps rounds
-    /// with ([`spaced_dots`]). `None` for another line.
-    pub(in crate::layout) part: Option<i64>,
+    /// The parts of a dot of a single line in its steps ([`steps_parts`]), which place it from
+    /// the top and from the bottom of its steps. `None` for another line.
+    pub(in crate::layout) parts: Option<StepsParts>,
 }
 
-/// The parts of a half-EMU in which a steps part counts ([`GridPlace::part`]): halves of
+/// The parts of a dot, in 1/[`STEPS_PARTS`] of a half-EMU, by which a single line on a line
+/// grid lies in its steps ([`steps_parts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::layout) struct StepsParts {
+    /// Its steps part: the part by which the exact place of the line's baseline in its steps
+    /// lies past its whole dots below their top, which the paragraph's own space before above
+    /// the steps rounds with ([`spaced_dots`]).
+    pub(in crate::layout) top: i64,
+    /// Its bottom part: the part by which the line's baseline placed from the bottom of its
+    /// steps, their exact height less its whole dots below the baseline, lies past its whole
+    /// dots below their top. The line lies no lower than that place ([`steps_top`]).
+    pub(in crate::layout) bottom: i64,
+}
+
+/// The parts of a half-EMU in which a steps part counts ([`StepsParts`]): halves of
 /// [`REST_PARTS`], so that half of a length of whole parts of a point is whole.
 pub(in crate::layout) const STEPS_PARTS: i64 = 2 * REST_PARTS;
 
@@ -719,14 +731,14 @@ impl Layout<'_> {
             let whole = self.device.count(grown, ties.pitch());
             let added = self.device.dots(whole) - parts;
             let baseline = above + self.device.snap_half_away(added.div_toward_zero(2));
-            let part = steps_part(
+            let parts = steps_parts(
                 &self.device,
                 (pitch, grown, whole),
                 (height, rest),
-                (above, parts),
+                (above, parts, baseline),
                 ties,
             );
-            (grown, baseline, Some(GridPlace { ties, part }))
+            (grown, baseline, Some(GridPlace { ties, parts }))
         } else if n == LINE || excess > Length::ZERO {
             let grown = pitch * steps(height).max(1);
             (grown, baseline + (grown - height).div_toward_zero(2), None)
@@ -747,7 +759,7 @@ impl Layout<'_> {
                 let added =
                     self.device.dots(self.device.count(grown, ties.pitch())) - (above + below);
                 let baseline = above + self.device.snap_half_away(added.div_toward_zero(2));
-                return (grown, baseline, Some(GridPlace { ties, part: None }));
+                return (grown, baseline, Some(GridPlace { ties, parts: None }));
             }
             let baseline = text_baseline(&self.device, (ascent, descent), n, spaced)
                 + (grown - text).div_toward_zero(2);
@@ -2659,32 +2671,45 @@ fn own_box_baseline(
 /// lies whole dots down. With a twips rest under [`GridTies::FixedPointSum`], the top of the
 /// line's box, above that space, takes the dot nearest to the sum there (the line's rest less
 /// the space's), at half a dot the one on the side of its rest and without a rest a half down
-/// the page, and the steps start the dots of the space with the line's steps part below it
-/// ([`spaced_dots`]). Otherwise the nearest dot of the exact place, a half as the pitch says.
+/// the page, and the steps start the dots of the space with the lower of the line's steps part
+/// and its bottom part below it ([`spaced_dots`]). Otherwise the nearest dot of the exact place,
+/// a half as the pitch says. A single line that has its steps parts ([`StepsParts`]) takes the
+/// higher of that dot and its place from the bottom of its steps: the nearest dot of `top` and
+/// its bottom part, a half down the page.
 fn steps_top(
     device: &Device,
     (exact_top, top, before): (Length, ExactPlace, Length),
     twips: Option<i64>,
     grid: GridPlace,
 ) -> Length {
-    match grid.ties {
+    let from_top = match grid.ties {
         // quirk: GridStepsTop::FixedPointSum (src/quirks.rs)
         GridTies::FixedPointSum(_) if twips.is_some() => {
             // The cursor holds a twips rest only below lengths of whole twips, the space among
             // them.
             let space = twips_rest(device, before).unwrap_or(0);
             let box_top = ExactPlace::carried(top.at - before, top.rest - space);
-            box_top.summed_dot(device) + spaced_dots(device, (before, space), grid.part)
+            let part = grid.parts.map(|parts| parts.top.min(parts.bottom));
+            box_top.summed_dot(device) + spaced_dots(device, (before, space), part)
         }
         GridTies::Pitch(pitch) | GridTies::FixedPointSum(pitch) => {
             device.dots(device.count(exact_top, pitch))
         }
+    };
+    match grid.parts {
+        Some(parts) => {
+            let exact = i128::from(top.at.units()) * i128::from(REST_PARTS) + i128::from(top.rest);
+            let from_bottom =
+                device.dots(nearest_dots(device, exact * 2 + i128::from(parts.bottom)));
+            from_top.min(from_bottom)
+        }
+        None => from_top,
     }
 }
 
 /// The whole dots below the dot of a grid line's box top at which its steps start, below its
 /// paragraph's own space before `before` of the twips rest `space`, for a line of the steps
-/// part `part` ([`GridPlace::part`]): the nearest dot of the sum of the space, as the device
+/// part `part` ([`StepsParts`]): the nearest dot of the sum of the space, as the device
 /// enters it, and that part, a half down the page, so that the baseline lies at the dot of the
 /// space and its exact place in the steps. Without a steps part, the space alone in whole
 /// dots, a half up the page.
@@ -2696,24 +2721,26 @@ fn spaced_dots(device: &Device, (before, space): (Length, i64), part: Option<i64
     device.dots(nearest_dots(device, entered * 2 + i128::from(part)))
 }
 
-/// The steps part ([`GridPlace::part`]) of a single line on a line grid of `pitch` whose steps
-/// of the height `grown` the device rounds to `whole` dots, with its single height `height` and
-/// its height rest `rest`, its rounded part above the baseline `above` and its rounded parts
-/// `parts`, under [`GridTies::FixedPointSum`] where the device enters the steps in whole parts
-/// of a point. Centered in its steps, the line's top lies half of what the steps add to its
-/// single height below their top, and its bottom one single height lower. Where its whole dots,
-/// from the nearest dot of that top, a half down the page, end an even number of dots from the
-/// first whole dot at or below that bottom, the part is the one by which its centered place,
+/// The steps parts ([`StepsParts`]) of a single line on a line grid of `pitch` whose steps of
+/// the height `grown` the device rounds to `whole` dots, with its single height `height` and its
+/// height rest `rest`, its rounded part above the baseline `above`, its rounded parts `parts`
+/// and its baseline `baseline` whole dots below the steps' top, under
+/// [`GridTies::FixedPointSum`] where the device enters the steps in whole parts of a point.
+/// Centered in its steps, the line's top lies half of what the steps add to its single height
+/// below their top, and its bottom one single height lower. Where its whole dots, from the
+/// nearest dot of that top, a half down the page, end an even number of dots from the first
+/// whole dot at or below that bottom, the steps part is the one by which its centered place,
 /// `above` below that top, lies past its nearest dot, a half down the page; where an odd number,
-/// the one by which the steps' exact height lies past their `whole` dots. `None` for other ties
-/// and other steps.
-fn steps_part(
+/// the one by which the steps' exact height lies past their `whole` dots. The bottom part is the
+/// steps' exact height less the line's whole dots below its baseline and less `baseline`. `None`
+/// for other ties and other steps.
+fn steps_parts(
     device: &Device,
     (pitch, grown, whole): (Length, Length, i64),
     (height, rest): (Length, i64),
-    (above, parts): (Length, Length),
+    (above, parts, baseline): (Length, Length, Length),
     ties: GridTies,
-) -> Option<i64> {
+) -> Option<StepsParts> {
     // quirk: GridStepsTop::FixedPointSum (src/quirks.rs)
     let GridTies::FixedPointSum(_) = ties else {
         return None;
@@ -2723,16 +2750,20 @@ fn steps_part(
     let steps = in_parts(grown) + i128::from(steps_rest) * 2;
     let single = in_parts(height) + i128::from(rest) * 2;
     // Both lengths are whole halves of STEPS_PARTS, so half of their difference is whole.
-    let top = (steps - single) / 2;
-    let ends = nearest_dots(device, top) + device.count(parts, Rounding::HalfUp)
-        - ceiling_dots(device, top + single);
+    let centered_top = (steps - single) / 2;
+    let ends = nearest_dots(device, centered_top) + device.count(parts, Rounding::HalfUp)
+        - ceiling_dots(device, centered_top + single);
     let past = if ends % 2 == 0 {
-        let centered = in_parts(above) + top;
+        let centered = in_parts(above) + centered_top;
         centered - in_parts(device.dots(nearest_dots(device, centered)))
     } else {
         steps - in_parts(device.dots(whole))
     };
-    i64::try_from(past).ok()
+    let bottom = steps - in_parts(parts - above) - in_parts(baseline);
+    Some(StepsParts {
+        top: i64::try_from(past).ok()?,
+        bottom: i64::try_from(bottom).ok()?,
+    })
 }
 
 /// The nearest whole dot of the place `place`, in 1/[`STEPS_PARTS`] of a half-EMU, a half down
@@ -2838,8 +2869,11 @@ fn centered_baseline(
     let top = ExactPlace::carried(exact_top, rest + twips.unwrap_or(0));
     if let Some(grid) = size.grid_place {
         // The middle of a centered line takes the space in whole dots alone, without its steps
-        // part.
-        let grid = GridPlace { part: None, ..grid };
+        // parts.
+        let grid = GridPlace {
+            parts: None,
+            ..grid
+        };
         let at = steps_top(device, (exact_top, top, space.length()), twips, grid);
         return Some(at + device.snap(size.baseline - face.middle) + face.pixels);
     }
