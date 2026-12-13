@@ -1,9 +1,9 @@
 //! The delimiters of equations (`m:d`) that grow around content that is not line high: on a
 //! target whose quirk variant is `GrownDelimiters::Variant`, once a delimiter's content is
 //! measured, each of its characters draws the vertical variant of its glyph that reaches the
-//! need of the content's ink about the math axis, or the parts of the glyph's assembly when no
-//! variant reaches it, and the thin spaces beside it keep their width only when that content
-//! counts as a subformula.
+//! need of the content's ink about the math axis, each bar structure in it with the white space
+//! of its box, or the parts of the glyph's assembly when no variant reaches it, and the thin
+//! spaces beside it keep their width only when that content counts as a subformula.
 
 use f_office_units::Length;
 
@@ -145,7 +145,9 @@ pub(in crate::layout) fn hide(pieces: &mut [Piece], at: Option<usize>) {
 /// Draws the grown glyph of each character of the delimiter `grown`, whose pieces end at the
 /// end of `pieces`. The need of each character is twice the larger of the content's ink above
 /// and below the math axis at the character's size and drawn baseline, the content being the
-/// delimiter's pieces other than its characters, each glyph at its drawn baseline; the largest
+/// delimiter's pieces other than its characters, each glyph at its drawn baseline and each bar
+/// of a bar structure with the white space that its box holds above an overbar and below an
+/// underbar ([`gap_minimums::with_bar_boxes`]); the largest
 /// such need of a delimiter nested in it, by its box, goes with it ([`Shaper::grow`]). A
 /// character that draws a glyph assembly gets the other parts after its glyph, each moved back
 /// to the glyph's place, and then a move to the end of the widest part. A delimiter whose
@@ -166,7 +168,8 @@ fn grow(
     let mut from = grown.start;
     let ends = characters.iter().map(|c| c.at).chain([pieces.len()]);
     for end in ends {
-        let part = gap_minimums::ink(shaper, &device, pieces.get(from..end).unwrap_or(&[]));
+        let part =
+            gap_minimums::with_bar_boxes(shaper, &device, pieces.get(from..end).unwrap_or(&[]));
         ink = match (ink, part) {
             (Some((low, high)), Some((l, h))) => Some((low.min(l), high.max(h))),
             (found, None) | (None, found) => found,

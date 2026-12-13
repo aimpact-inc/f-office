@@ -178,8 +178,12 @@ pub enum Piece {
 /// The structure whose line a `Piece::Vinculum` draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VinculumOf {
-    /// The bar of a radical or of a bar structure, whose thickness is a rule thickness of the
-    /// math font and takes whole dots as the target's `MathBarDots` says.
+    /// The bar of a radical, whose thickness is a rule thickness of the math font and takes
+    /// whole dots as the target's `MathBarDots` says.
+    Radical,
+    /// The bar of a bar structure (`m:bar`), whose thickness takes whole dots as a radical's
+    /// does. Its structure's box holds the white space above an overbar (`clear`) and below an
+    /// underbar (the room below it).
     Bar,
     /// A side or a strike of a border box (`m:borderBox`), whose thickness takes the nearest
     /// dot.

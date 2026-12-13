@@ -84,7 +84,7 @@ pub(in crate::layout) fn mark(
                     thickness: Length::ZERO,
                     beyond: (Length::ZERO, Length::ZERO),
                     clear: Length::ZERO,
-                    of: VinculumOf::Bar,
+                    of: VinculumOf::Radical,
                 });
             }
         }
@@ -123,7 +123,7 @@ fn end((shaper, device): (&mut Shaper, Device), pieces: &mut Vec<Piece>, radical
             thickness: lengths.rule,
             beyond: (Length::ZERO, Length::ZERO),
             clear: lengths.extra_ascender,
-            of: VinculumOf::Bar,
+            of: VinculumOf::Radical,
         };
     }
     let Some(degree) = radical.degree.clone() else {

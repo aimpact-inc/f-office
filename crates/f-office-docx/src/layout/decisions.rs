@@ -1074,11 +1074,12 @@ pub(in crate::layout) fn check_box_side(
 /// dot or the nearest 1/64 of a dot and then the nearest dot.
 pub(in crate::layout) const fn vinculum_rounding(quirks: &Quirks, of: VinculumOf) -> LineRounding {
     match (of, quirks.math_bar_dots) {
-        (VinculumOf::BorderBox, _) | (VinculumOf::Bar, MathBarDots::Nearest) => {
-            LineRounding::Nearest
-        }
+        (VinculumOf::BorderBox, _)
+        | (VinculumOf::Radical | VinculumOf::Bar, MathBarDots::Nearest) => LineRounding::Nearest,
         // quirk: MathBarDots::SixtyFourths (src/quirks.rs)
-        (VinculumOf::Bar, MathBarDots::SixtyFourths) => LineRounding::SixtyFourths,
+        (VinculumOf::Radical | VinculumOf::Bar, MathBarDots::SixtyFourths) => {
+            LineRounding::SixtyFourths
+        }
     }
 }
 

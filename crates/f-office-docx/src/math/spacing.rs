@@ -2399,7 +2399,10 @@ fn classify_after_items(after: &[MathItem]) -> AfterRun {
         let op = if in_base { leads(c) } else { operator(c) };
         !op && (c != ' ' || !next_non_space_is_operator_item(next_item))
     });
-    if next_info.is_some_and(|(c, _)| c == ' ') {
+    // A space that starts the base of a script after the run is math of the structure: the
+    // comma and the space that end the run take the thin space before it, and the space stays
+    // a plain space of the base.
+    if next_info.is_some_and(|(c, in_base)| c == ' ' && !in_base) {
         AfterRun::Space {
             ellipsis_takes_thin,
         }

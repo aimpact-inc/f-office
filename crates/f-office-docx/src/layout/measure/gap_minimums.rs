@@ -8,7 +8,7 @@ use f_office_units::Length;
 
 use crate::body::GapMinimum;
 use crate::grid::Device;
-use crate::lines::Piece;
+use crate::lines::{Piece, VinculumOf};
 use crate::params;
 use crate::text::{FaceIndex, Shaper};
 
@@ -117,6 +117,18 @@ pub(super) fn exact_ink(shaper: &Shaper, pieces: &[Piece]) -> Option<(Length, Le
     extent(shaper, Place::Exact, pieces, Clear::Never)
 }
 
+/// The lowest and the highest point of the content `pieces` of a delimiter above the line's
+/// baseline, as its growth measures it: their ink ([`ink`]), with the white space that the box
+/// of each bar structure among them holds above an overbar and below an underbar, a radical's
+/// bar by its ink; none when nothing among them has ink.
+pub(super) fn with_bar_boxes(
+    shaper: &Shaper,
+    device: &Device,
+    pieces: &[Piece],
+) -> Option<(Length, Length)> {
+    extent(shaper, Place::Drawn(device), pieces, Clear::BarBoxes)
+}
+
 /// The lowest and the highest point of the box of `pieces` above the line's baseline: their ink
 /// ([`ink`]), with the white space above a bar that the box of its structure holds, as a
 /// radical's does; none when nothing among them has ink.
@@ -145,32 +157,47 @@ pub(super) fn boxed_on_line(
     )
 }
 
-/// Which bars of an extent hold the white space above them that the box of their structure
-/// holds: none, as the ink has it, every one, or those whose runs lie in a part of a fraction
-/// or outside one, as the value says.
+/// Which bars of an extent hold the white space that the box of their structure holds: none,
+/// as the ink has it; the white space above every bar; the white space above those whose runs
+/// lie in a part of a fraction or outside one, as the value says; or the white space above and
+/// below the bars of bar structures alone.
 #[derive(Clone, Copy)]
 enum Clear {
     Never,
     Every,
     InFraction(bool),
+    BarBoxes,
 }
 
 impl Clear {
-    /// Whether a bar whose run has the face `face` holds the white space above it.
-    fn holds(self, shaper: &Shaper, face: FaceIndex) -> bool {
+    /// The white space below and above a bar that the extent holds, of `below` and `above`,
+    /// the white space that the box of its structure holds below and above it: the bar draws
+    /// the line of `of`, and its run has the face `face`.
+    fn held(
+        self,
+        shaper: &Shaper,
+        (face, of): (FaceIndex, VinculumOf),
+        (below, above): (Length, Length),
+    ) -> (Length, Length) {
+        let none = Length::ZERO;
         match self {
-            Self::Never => false,
-            Self::Every => true,
-            Self::InFraction(inside) => shaper
-                .faces()
-                .get(face)
-                .is_some_and(|f| f.math.in_fraction == inside),
+            Self::Never => (none, none),
+            Self::Every => (none, above),
+            Self::InFraction(inside) => {
+                let on_side = shaper
+                    .faces()
+                    .get(face)
+                    .is_some_and(|f| f.math.in_fraction == inside);
+                (none, if on_side { above } else { none })
+            }
+            Self::BarBoxes if of == VinculumOf::Bar => (below, above),
+            Self::BarBoxes => (none, none),
         }
     }
 }
 
-/// The ink of `pieces`, with the white space above the bars that `clear` names, each piece at
-/// its `place`.
+/// The ink of `pieces`, with the white space of the boxes of the bars that `clear` names, each
+/// piece at its `place`.
 fn extent(
     shaper: &Shaper,
     place: Place,
@@ -186,15 +213,13 @@ fn extent(
                     face,
                     top,
                     thickness,
+                    beyond: (_, below),
                     clear: above,
+                    of,
                     ..
                 } if *thickness > Length::ZERO => {
-                    let above = if clear.holds(shaper, *face) {
-                        *above
-                    } else {
-                        Length::ZERO
-                    };
-                    (*face, (*top - *thickness, *top + above))
+                    let (below, above) = clear.held(shaper, (*face, *of), (*below, *above));
+                    (*face, (*top - *thickness - below, *top + above))
                 }
                 _ => return None,
             };

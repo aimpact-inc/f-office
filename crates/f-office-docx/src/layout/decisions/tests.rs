@@ -767,14 +767,13 @@ fn rounds_a_math_bar_by_its_variant_and_a_border_box_line_to_the_nearest_dot() {
         let profile = Profile::of(target).unwrap();
         let sixty_fourths = profile.with_variant(MathBarDots::SixtyFourths).quirks();
         let nearest = profile.with_variant(MathBarDots::Nearest).quirks();
-        assert_eq!(
-            vinculum_rounding(&sixty_fourths, VinculumOf::Bar),
-            LineRounding::SixtyFourths
-        );
-        assert_eq!(
-            vinculum_rounding(&nearest, VinculumOf::Bar),
-            LineRounding::Nearest
-        );
+        for of in [VinculumOf::Radical, VinculumOf::Bar] {
+            assert_eq!(
+                vinculum_rounding(&sixty_fourths, of),
+                LineRounding::SixtyFourths
+            );
+            assert_eq!(vinculum_rounding(&nearest, of), LineRounding::Nearest);
+        }
         for quirks in [&sixty_fourths, &nearest] {
             assert_eq!(
                 vinculum_rounding(quirks, VinculumOf::BorderBox),

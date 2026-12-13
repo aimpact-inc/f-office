@@ -306,7 +306,8 @@ pub(super) fn math_size_and_rise(
     // A fraction's denominator, and every part inside it, is cramped, and so is the element
     // of a radical.
     let mut cramped = script.is_cramped();
-    for (step, control_size) in script.steps_with_control_sizes() {
+    for (index, (step, control_size)) in script.steps_with_control_sizes().enumerate() {
+        style = script.text_step(index, style);
         in_fraction |= matches!(
             step,
             MathStep::Numerator
@@ -331,7 +332,7 @@ pub(super) fn math_size_and_rise(
         );
         style = script.step_style(style, step);
     }
-    let size = style.size(full);
+    let size = script.text_step(script.depth(), style).size(full);
     // A delimiter of `m:d` and an n-ary operator inside a line stand with the middle of their
     // glyph's ink on the math axis.
     rise += script

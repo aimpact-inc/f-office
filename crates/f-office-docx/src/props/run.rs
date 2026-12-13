@@ -782,8 +782,8 @@ pub(crate) enum SmallFractions {
     On,
 }
 
-/// Whether an equation is inline or a display (`m:oMathPara`), and whether an enclosing
-/// multi-element delimiter has stepped a display's outermost style down to [`MathStyle::Text`].
+/// Whether an equation is inline or a display (`m:oMathPara`), and whether a multi-element
+/// delimiter that holds the part has stepped the display's style down to [`MathStyle::Text`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum EquationMode {
     /// Inline equation (`m:oMath` outside `m:oMathPara`).
@@ -791,9 +791,11 @@ enum EquationMode {
     Inline,
     /// Display equation (`m:oMathPara`) in [`MathStyle::Display`].
     Display,
-    /// Display equation stepped down to [`MathStyle::Text`] while keeping `m:smallFrac=off`
-    /// full-size fraction sizing.
-    DisplayText,
+    /// Display equation whose part lies in the elements of a multi-element delimiter that
+    /// stands `from` steps deep: from that step inward, [`MathStyle::Display`] steps down to
+    /// [`MathStyle::Text`], while the structures around the delimiter keep their style, and
+    /// `m:smallFrac=off` keeps its full-size fraction sizing.
+    DisplayText { from: usize },
 }
 
 /// The parts of an equation that a run lies in, from the outermost: scripts (`m:sup` and
@@ -1014,20 +1016,37 @@ impl MathScript {
         !matches!(self.mode, EquationMode::Inline)
     }
 
-    /// Steps the outermost style of a display equation down to [`MathStyle::Text`] (as inside
-    /// a multi-element delimiter) while keeping [`Self::is_display`] for `m:smallFrac` sizing.
+    /// The part inside the elements of a multi-element delimiter at this part's depth: in a
+    /// display, its style steps down from [`MathStyle::Display`] to [`MathStyle::Text`] from
+    /// here inward ([`Self::text_step`]), and the structures around the delimiter keep theirs,
+    /// while [`Self::is_display`] holds for `m:smallFrac` sizing. A delimiter further in keeps
+    /// the step of the outer one.
     #[must_use]
-    pub(crate) const fn in_text_style(mut self) -> Self {
+    pub(crate) fn in_text_style(mut self) -> Self {
         if matches!(self.mode, EquationMode::Display) {
-            self.mode = EquationMode::DisplayText;
+            self.mode = EquationMode::DisplayText { from: self.depth() };
         }
         self
+    }
+
+    /// The style `style` that the part has before its step `index` (counted from 0 at the
+    /// outermost), or after its last step when `index` is its depth: [`MathStyle::Text`] in
+    /// place of [`MathStyle::Display`] from the step of a multi-element delimiter that holds
+    /// it ([`Self::in_text_style`]) inward.
+    #[must_use]
+    pub(crate) fn text_step(self, index: usize, style: MathStyle) -> MathStyle {
+        match self.mode {
+            EquationMode::DisplayText { from } if index >= from && style == MathStyle::Display => {
+                MathStyle::Text
+            }
+            _ => style,
+        }
     }
 
     /// The outermost style before any step of this script, reduced by any negative `m:argSz`.
     #[must_use]
     pub(crate) fn outermost_style(self) -> MathStyle {
-        let mut style = if matches!(self.mode, EquationMode::Display) {
+        let mut style = if self.is_display() {
             MathStyle::Display
         } else {
             MathStyle::Text
@@ -1086,12 +1105,17 @@ impl MathScript {
     }
 
     /// The style of the run's part: display or text style at the outermost level (including any
-    /// negative `m:argSz` reduction), and the style that each step in gives.
+    /// negative `m:argSz` reduction), the style that each step in gives, and the step of a
+    /// multi-element delimiter that holds it ([`Self::text_step`]).
     #[must_use]
     pub fn style(self) -> MathStyle {
-        self.steps().fold(self.outermost_style(), |style, step| {
-            self.step_style(style, step)
-        })
+        let style = self
+            .steps()
+            .enumerate()
+            .fold(self.outermost_style(), |style, (index, step)| {
+                self.step_style(self.text_step(index, style), step)
+            });
+        self.text_step(self.depth(), style)
     }
 
     /// The steps from the outermost.
