@@ -111,6 +111,7 @@ impl Layout<'_> {
             mark: false,
             right_to_left: None,
             starts_at_indent: false,
+            centered: false,
             segment_rest: Length::ZERO,
             line_steps: if steps_alone {
                 super::LineSteps::Alone

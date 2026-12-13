@@ -5163,6 +5163,25 @@ pub enum RightToLeftEndSpace {
 }
 quirk!(RightToLeftEndSpace: ParagraphLevel, RunLevelBesideLeftToRight);
 
+/// Where the right-to-left text of a line that is not centered ends, at its visual right, when
+/// a space at the end of its paragraph follows it in reading order, on a target whose device
+/// steps glyphs by whole dots (`layout::line`). A line whose spaces take the steps of a
+/// paragraph justified with kashidas or in the Thai way ends on the nearest dot under both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RightToLeftTrailingSpaceEnd {
+    /// Where the device's steps put the space, from the text's last glyph in reading order.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    StepsPlace,
+    /// On the nearest dot of the text's exact end, as when the paragraph mark follows it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    NearestDot,
+}
+quirk!(RightToLeftTrailingSpaceEnd: StepsPlace, NearestDot);
+
 /// The dot of the right edge of a line's space, up to which a centered or a right-aligned line
 /// moves where the quirk `AlignedEnds::OnDots` starts it on a dot (`layout::line`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9588,6 +9607,8 @@ pub struct Quirks {
     pub(crate) right_to_left_centered_line: RightToLeftCenteredLine,
     /// See [`RightToLeftEndSpace`].
     pub(crate) right_to_left_end_space: RightToLeftEndSpace,
+    /// See [`RightToLeftTrailingSpaceEnd`].
+    pub(crate) right_to_left_trailing_space_end: RightToLeftTrailingSpaceEnd,
     /// See [`AlignedLineEdge`].
     pub(crate) aligned_line_edge: AlignedLineEdge,
     /// See [`PageOffsetSizes`].
@@ -10151,6 +10172,7 @@ pub const NAMES: &[&str] = &[
     RightToLeftCount::NAME,
     RightToLeftCenteredLine::NAME,
     RightToLeftEndSpace::NAME,
+    RightToLeftTrailingSpaceEnd::NAME,
     AlignedLineEdge::NAME,
     PageOffsetSizes::NAME,
     PageOffsetProduct::NAME,
@@ -10583,6 +10605,7 @@ impl Quirks {
             right_to_left_count: one(variant)?,
             right_to_left_centered_line: one(variant)?,
             right_to_left_end_space: one(variant)?,
+            right_to_left_trailing_space_end: one(variant)?,
             aligned_line_edge: one(variant)?,
             page_offset_sizes: one(variant)?,
             page_offset_product: one(variant)?,
@@ -10983,6 +11006,7 @@ impl Quirks {
             chosen(self.right_to_left_count),
             chosen(self.right_to_left_centered_line),
             chosen(self.right_to_left_end_space),
+            chosen(self.right_to_left_trailing_space_end),
             chosen(self.aligned_line_edge),
             chosen(self.page_offset_sizes),
             chosen(self.page_offset_product),

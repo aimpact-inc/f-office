@@ -1008,6 +1008,9 @@ value = "Exact"
 [quirks.RightToLeftEndSpace]
 value = "ParagraphLevel"
 
+[quirks.RightToLeftTrailingSpaceEnd]
+value = "StepsPlace"
+
 [quirks.RightToLeftLineStart]
 value = "Exact"
 

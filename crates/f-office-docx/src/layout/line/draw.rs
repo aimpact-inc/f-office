@@ -3218,6 +3218,10 @@ struct EdgeGlyphs {
     trails_at: Option<Length>,
     /// Visual right edge of a trailing right-to-left stretch ending at the paragraph mark.
     rtl_mark_end: Option<Length>,
+    /// Whether a right-to-left stretch that a space at the end of its paragraph follows in
+    /// reading order ends on the nearest dot of its exact end, as at the paragraph mark
+    /// ([`Device::ends_right_to_left_before_trailing_space_on_dot`]).
+    trailing_space_on_dot: bool,
     /// How the device draws the glyph that comes next, when it is the last visible glyph of a
     /// filled justified line with a space after it ([`LastGlyph`]).
     last_glyph: Option<LastGlyph>,
@@ -3283,6 +3287,8 @@ impl EdgeGlyphs {
             .flatten();
         edge_steps.rtl_end_excess = origin.rtl_end_excess;
         edge_steps.word_steps = WordSteps::of(origin.line_steps, origin.right_to_left.is_none());
+        edge_steps.trailing_space_on_dot =
+            device.ends_right_to_left_before_trailing_space_on_dot(origin.centered);
         edge_steps.edge.hands_on_start(origin.starts_at_indent);
         if origin.line_steps != super::LineSteps::Checked {
             // A limit and a segment as long as the longest length of a file: no glyph of the
@@ -3657,6 +3663,9 @@ impl EdgeGlyphs {
                     device.snap(read)
                 }
             }
+            // A space at the end of the paragraph after the stretch in reading order ends it as
+            // the paragraph mark does, on a line that is not centered, where the device says so.
+            (After::Glyph(_, _, true), _) if self.trailing_space_on_dot => device.snap(read),
             (After::Glyph(advance, after, _), _) => {
                 let mut ahead = self.edge;
                 after.place(&mut ahead, device, numbers, (read, advance))
@@ -4889,6 +4898,7 @@ mod tests {
             mark: false,
             right_to_left: None,
             starts_at_indent: false,
+            centered: false,
             segment_rest: Length::ZERO,
             line_steps: super::super::LineSteps::Checked,
             rtl_end_excess: 0,
@@ -5582,6 +5592,49 @@ mod tests {
         assert_eq!(at_other, at_mark);
         assert_eq!(at_tab[2] + dot * 10, device.snap(base + short * 3));
         assert_eq!(Some(at_other[2] + dot * 10), line_end);
+    }
+
+    #[test]
+    fn ends_rtl_stretch_before_a_trailing_space_on_the_nearest_dot_where_the_device_says_so() {
+        use super::{After, RightToLeftPlaces, Stretch};
+        use crate::quirks::RightToLeftSteps;
+
+        let (device, _, step) = end_move_device_with(|p| p.with_variant(RightToLeftSteps::Nearest));
+        let dot = device.dots(1);
+        // Three glyphs each 0.35 dot shorter than 10 dots: the steps of the space after them in
+        // reading order put it 1.05 dots right of their exact end, at `530d`, and the nearest
+        // dot of that end is `529d`, where the paragraph mark puts the stretch's edge.
+        let short = Length::from_units(dot.units() * 10 - dot.units() * 35 / 100);
+        let space = Length::from_units(dot.units() * 5 - dot.units() * 35 / 100);
+        let base = dot * 500;
+        let run = |next: After, on_dot: bool| -> Vec<Length> {
+            let stretch = Stretch {
+                glyphs: (0..3)
+                    .map(|i| {
+                        let x = base + short * i64::try_from(i).unwrap();
+                        test_stretch_glyph(i, 2 - i, 1, x, short, step)
+                    })
+                    .collect(),
+                next,
+            };
+            let mut edge = EdgeGlyphs::new(&device);
+            edge.trailing_space_on_dot = on_dot;
+            let mut places = RightToLeftPlaces::of(3);
+            edge.place_stretch(&device, &stretch, &mut places);
+            (0..3).map(|i| places.place(i).unwrap()).collect()
+        };
+
+        let at_mark = run(After::Mark, false);
+        let on_dot = run(After::Glyph(space, step, true), true);
+        let at_steps = run(After::Glyph(space, step, true), false);
+        assert_eq!(on_dot, at_mark);
+        assert_eq!(on_dot[2] + dot * 10, device.snap(base + short * 3));
+        assert_eq!(at_steps[2], on_dot[2] + dot);
+        // A space that does not end the paragraph keeps its steps' place under both.
+        assert_eq!(
+            run(After::Glyph(space, step, false), true),
+            run(After::Glyph(space, step, false), false)
+        );
     }
 
     #[test]

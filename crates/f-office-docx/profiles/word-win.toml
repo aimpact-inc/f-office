@@ -837,6 +837,12 @@ value = "OnDots"
 [quirks.RightToLeftEndSpace]
 value = "RunLevelBesideLeftToRight"
 
+# The right-to-left text of a line that is not centered, followed in reading order by a space at
+# the end of its paragraph, ends at its visual right on the nearest dot of its exact end, as
+# when the paragraph mark follows it, and not where the device's steps put the space.
+[quirks.RightToLeftTrailingSpaceEnd]
+value = "NearestDot"
+
 [quirks.RightToLeftLineStart]
 value = "WholeDots"
 

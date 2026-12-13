@@ -4,7 +4,9 @@
 use f_office_units::Length;
 
 use super::{ColumnEdges, Device};
-use crate::quirks::{AlignedEnds, DeviceAdvance, RightToLeftLineEdge, SpacedLastGlyph};
+use crate::quirks::{
+    AlignedEnds, DeviceAdvance, RightToLeftLineEdge, RightToLeftTrailingSpaceEnd, SpacedLastGlyph,
+};
 
 impl Device {
     /// The last visible glyph of a filled justified line, `last`, when the device can move it
@@ -121,6 +123,20 @@ impl Device {
         start
     }
 
+    /// Whether the right-to-left text of a line ends at its visual right on the nearest dot of
+    /// its exact end when a space at the end of its paragraph follows it in reading order, as
+    /// when the paragraph mark follows it: under `RightToLeftTrailingSpaceEnd::NearestDot`, on
+    /// a line that is not `centered`. Else it ends where the device's steps put the space.
+    #[must_use]
+    pub const fn ends_right_to_left_before_trailing_space_on_dot(self, centered: bool) -> bool {
+        // quirk: RightToLeftTrailingSpaceEnd (src/quirks.rs)
+        !centered
+            && matches!(
+                self.quirks.right_to_left_trailing_space_end,
+                RightToLeftTrailingSpaceEnd::NearestDot
+            )
+    }
+
     /// How far a last right-to-left line's exact start shifts when its `inset` from the column's
     /// right edge snaps on its own under `RightToLeftLineEdge::FromColumnRight`, zero under
     /// `AsAligned`.
@@ -136,7 +152,18 @@ mod tests {
     use f_office_units::Length;
 
     use crate::grid::Device;
-    use crate::quirks::{LineStartHalves, RightToLeftLineEdge};
+    use crate::quirks::{LineStartHalves, RightToLeftLineEdge, RightToLeftTrailingSpaceEnd};
+
+    #[test]
+    fn ends_right_to_left_text_before_a_trailing_space_on_a_dot_off_centered_lines() {
+        let mut device = Device::per_inch(600).unwrap();
+        device.quirks.right_to_left_trailing_space_end = RightToLeftTrailingSpaceEnd::NearestDot;
+        assert!(device.ends_right_to_left_before_trailing_space_on_dot(false));
+        assert!(!device.ends_right_to_left_before_trailing_space_on_dot(true));
+        device.quirks.right_to_left_trailing_space_end = RightToLeftTrailingSpaceEnd::StepsPlace;
+        assert!(!device.ends_right_to_left_before_trailing_space_on_dot(false));
+        assert!(!device.ends_right_to_left_before_trailing_space_on_dot(true));
+    }
 
     #[test]
     fn snaps_right_to_left_last_line_inset_under_from_column_right() {
