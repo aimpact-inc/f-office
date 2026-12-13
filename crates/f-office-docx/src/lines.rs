@@ -390,10 +390,7 @@ impl Fit {
     /// line fit counts both, with `rounding`.
     #[must_use]
     pub fn fits(&self) -> bool {
-        i128::from((self.end - self.width - self.over).units())
-            * i128::from(crate::params::ADVANCE_PARTS_PER_POINT)
-            + i128::from(self.rounding)
-            <= 0
+        ends_within(self.end - self.width - self.over, self.rounding)
     }
 }
 
@@ -2513,8 +2510,10 @@ impl Breaker<'_> {
         {
             return i;
         }
-        if self.x + visible > self.width() + self.trailing_trim_over(word)
-            && self.line.placed.is_empty()
+        if !ends_within(
+            self.x + visible - self.width() - self.trailing_trim_over(word),
+            self.split_rounding(rounding),
+        ) && self.line.placed.is_empty()
             && !Self::has_fit_text(word)
             && self.frame.word_overflow == WordOverflow::Split
         {
@@ -3400,10 +3399,20 @@ impl Breaker<'_> {
         }
     }
 
-    /// Places as many glyphs of an overlong word as fit, and at least one. The line ends when
-    /// the rest of the word goes to the next line. A word that is placed whole, such as one
-    /// inline picture wider than the line, keeps the line open, so that a paragraph that ends
-    /// there gets no empty line after it.
+    /// What the line fit counts beside the advances when it tests whether a piece of an overlong
+    /// word fits on its line, its width without the room of a tab, with `rounding` for the piece
+    /// ([`fit_rounding`]): what it counts for the pieces placed since the line's last tab
+    /// ([`Self::placed_rounding`]) and for the piece, less what the width gains
+    /// ([`Self::twips_rounding`]).
+    fn split_rounding(&self, rounding: i64) -> i64 {
+        self.placed_rounding() + rounding - self.twips_rounding(self.width())
+    }
+
+    /// Places as many glyphs of an overlong word as fit, and at least one, each cluster tested
+    /// as the line fit counts it ([`ends_within`]). The line ends when the rest of the word goes
+    /// to the next line. A word that is placed whole, such as one inline picture wider than the
+    /// line, keeps the line open, so that a paragraph that ends there gets no empty line after
+    /// it.
     fn place_split(&mut self, word: &[Piece]) -> usize {
         let mut placed = 0;
         while placed < word.len() {
@@ -3422,9 +3431,14 @@ impl Breaker<'_> {
                 _ => Length::ZERO,
             };
             let pad = border_extra(self.active_border, cluster);
+            let rounding = self.split_rounding(cluster.iter().map(fit_rounding).sum());
             if placed > 0
-                && self.x + self.counted + cluster_adv + pad - end_gap + end_kern + cluster_counted
-                    > self.width()
+                && !ends_within(
+                    self.x + self.counted + cluster_adv + pad - end_gap + end_kern
+                        + cluster_counted
+                        - self.width(),
+                    rounding,
+                )
             {
                 break;
             }
@@ -4295,6 +4309,16 @@ const fn fit_difference(piece: &Piece) -> Length {
     }
 }
 
+/// Whether text that ends `past` beyond its limit fits, as the target's line fit counts both,
+/// with `rounding`, what the fit counts beside the advances less what it counts beside the
+/// limit, as a numerator over `params::ADVANCE_PARTS_PER_POINT` in half-EMUs ([`Fit::rounding`]):
+/// it ends at most at the limit so counted.
+fn ends_within(past: Length, rounding: i64) -> bool {
+    i128::from(past.units()) * i128::from(crate::params::ADVANCE_PARTS_PER_POINT)
+        + i128::from(rounding)
+        <= 0
+}
+
 /// What a `length` of whole twips gains at its nearest whole part of
 /// `params::ADVANCE_PARTS_PER_POINT` of a point, a half up, as a numerator over
 /// `params::ADVANCE_PARTS_PER_POINT` in half-EMUs; nothing for another length.
@@ -4897,6 +4921,41 @@ mod tests {
         let mut pieces = measured_words(a, b, rounding);
         pieces[1] = Piece::Tab(None);
         texts(&break_lines(&pieces, &f))
+    }
+
+    #[test]
+    fn splits_a_word_wider_than_its_line_by_the_parts_that_the_fit_counts() {
+        // "abc" ends at a line of 14 twips, 17,780 half-EMUs, exactly; the fit takes the line at
+        // its nearest whole part, 0.2 of a part short of it, so "c" goes to the next line.
+        let word = |width: i64, fit_width: FitWidth| {
+            let mut pieces = glyphs("abc");
+            for (piece, advance) in pieces.iter_mut().zip([5_000, 5_000, 7_780]) {
+                if let Piece::Glyph(glyph) = piece {
+                    glyph.advance = Length::from_units(advance);
+                }
+            }
+            let mut f = frame(width);
+            f.breaking.fit_width = fit_width;
+            texts(&break_lines(&pieces, &f))
+        };
+        assert_eq!(word(17_780, FitWidth::NearestPart), ["ab", "c"]);
+        assert_eq!(word(17_780, FitWidth::Exact), ["abc"]);
+        // On a line of 7 twips the fit's nearest part lies about 2.48 half-EMUs past the width,
+        // so a word that ends 2 half-EMUs past the width fits whole, and one that ends 3 past it
+        // splits after the glyph that ends before the fit's width.
+        let split = |advances: [i64; 3]| {
+            let mut pieces = glyphs("abc");
+            for (piece, advance) in pieces.iter_mut().zip(advances) {
+                if let Piece::Glyph(glyph) = piece {
+                    glyph.advance = Length::from_units(advance);
+                }
+            }
+            let mut f = frame(8_890);
+            f.breaking.fit_width = FitWidth::NearestPart;
+            texts(&break_lines(&pieces, &f))
+        };
+        assert_eq!(split([3_000, 3_000, 2_892]), ["abc"]);
+        assert_eq!(split([3_000, 3_000, 2_893]), ["ab", "c"]);
     }
 
     #[test]
