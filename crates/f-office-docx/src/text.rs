@@ -370,6 +370,23 @@ enum OthersFamily {
     Letters,
 }
 
+/// The properties in which the layout looks for the face of the other characters of the complex
+/// script text of a run whose complex script properties are `complex`, in the family `family`:
+/// that family's own name, or the complex script properties themselves.
+fn others_props(complex: RunProps, family: &OthersFamily) -> RunProps {
+    match family {
+        OthersFamily::Named(family) => {
+            let font = Some(FontRef::Name(family.as_str().to_owned()));
+            RunProps {
+                font_ascii: font.clone(),
+                font_hansi: font,
+                ..complex
+            }
+        }
+        OthersFamily::Latin | OthersFamily::Letters => complex,
+    }
+}
+
 /// The face of the other characters of the complex script text of a run whose complex script
 /// font is missing, those that are not letters of a complex script, where it differs from the
 /// letters' face ([`Shaper::complex_others_face`]).
@@ -740,6 +757,21 @@ fn slot_props(props: &RunProps, slot: FaceSlot) -> (Cow<'_, RunProps>, bool, Scr
         FaceSlot::Other | FaceSlot::SmallOther => (Cow::Borrowed(props), false, Script::Latin),
         FaceSlot::Complex => (Cow::Owned(props.complex_script()), true, Script::Complex),
         FaceSlot::EastAsian => (Cow::Owned(props.east_asian()), true, Script::EastAsian),
+    }
+}
+
+/// The faces, in order, in which the layout looks for `ch`, which a face of the family `family`
+/// and the classification of the pair lacks: the substitute of list labels where `label` says
+/// that the text is a list label's and labels have one for `ch`, else the table of substitute
+/// faces, with its Latin faces where `latin` says so.
+fn block_substitutes(
+    face: (&str, Option<f_office_fonts::FaceClassification>),
+    (ch, latin): (char, bool),
+    label: bool,
+) -> Vec<FamilyName> {
+    match label.then(|| substitute::label_substitute(ch)).flatten() {
+        Some(substitute) => vec![substitute],
+        None => substitute::substitutes(face, ch, latin),
     }
 }
 
@@ -1318,6 +1350,28 @@ impl<'a> Shaper<'a> {
         text: &str,
         out: &mut Vec<ScannedNeed>,
     ) {
+        self.collect_needs(props, (text, false), out);
+    }
+
+    /// Collects the font needs of the text of a list label with `props`, as
+    /// [`Self::measure_label`] measures it: with the substitute faces of labels.
+    pub(crate) fn collect_label_needs(
+        &self,
+        props: &RunProps,
+        text: &str,
+        out: &mut Vec<ScannedNeed>,
+    ) {
+        self.collect_needs(props, (text, true), out);
+    }
+
+    /// The needs of [`Self::collect_run_needs`] of `text`, of a list label where `label` says
+    /// so.
+    fn collect_needs(
+        &self,
+        props: &RunProps,
+        (text, label): (&str, bool),
+        out: &mut Vec<ScannedNeed>,
+    ) {
         let mut push = |need: Option<ScannedNeed>| {
             if let Some(need) = need {
                 push_need(out, need);
@@ -1350,8 +1404,39 @@ impl<'a> Shaper<'a> {
             let cs = props.complex_script();
             push(self.need_for_slot(font_slot(&cs, true), &cs, Script::Complex));
         }
-        self.push_glyph_needs(props, text, out);
+        self.push_complex_others_needs(props, (text, label), out);
+        self.push_glyph_needs(props, (text, label), out);
         self.push_split_needs(props, text, out);
+    }
+
+    /// Adds to `out` the need of the face of the other characters of the complex script text
+    /// `text` of a run with `props`, those that are not letters of a complex script, where the
+    /// run's complex script face stands in for its font, which the caller lacks, and the target
+    /// draws them in another face ([`Self::complex_others_face`]); `label` says whether the
+    /// text is a list label's.
+    fn push_complex_others_needs(
+        &self,
+        props: &RunProps,
+        (text, label): (&str, bool),
+        out: &mut Vec<ScannedNeed>,
+    ) {
+        if !props.uses_complex_formatting() || text.chars().all(complex_script) {
+            return;
+        }
+        let complex = props.complex_script();
+        let standing = self
+            .find(font_slot(&complex, true), &complex, Script::Complex)
+            .is_some_and(|(_, origin)| origin != FaceOrigin::Own);
+        if !standing || self.settings.missing_complex_others(|| Some(())).is_none() {
+            return;
+        }
+        let family = self.complex_others_family(&complex, label);
+        let others = others_props(complex, &family);
+        if let Some(need) =
+            self.need_for_slot(font_slot(&others, true), &others, Script::ComplexOthers)
+        {
+            push_need(out, need);
+        }
     }
 
     /// Adds to `out` the needs of the fonts that the characters of `text` take when a run
@@ -1377,8 +1462,14 @@ impl<'a> Shaper<'a> {
     /// faces of the table of substitute faces for the character, in order, up to the first one
     /// that the caller has with a glyph for it, each with the style of the slot. A slot of
     /// which the caller has no face adds none: its own need names its font, and the scan with
-    /// the caller's fonts, once it has that face, looks at its glyphs.
-    fn push_glyph_needs(&self, props: &RunProps, text: &str, out: &mut Vec<ScannedNeed>) {
+    /// the caller's fonts, once it has that face, looks at its glyphs. `label` says whether the
+    /// text is a list label's, which takes the substitute faces of labels.
+    fn push_glyph_needs(
+        &self,
+        props: &RunProps,
+        (text, label): (&str, bool),
+        out: &mut Vec<ScannedNeed>,
+    ) {
         if props.hidden.unwrap_or(false) {
             return;
         }
@@ -1386,7 +1477,7 @@ impl<'a> Shaper<'a> {
         for (slot, chars) in chars_by_slot(text, flags) {
             let (base, ascii, script) = slot_props(props, slot);
             if let Some((chosen, _)) = self.find(font_slot(&base, ascii), &base, script) {
-                self.push_slot_glyph_needs((chosen.font, &base), slot, &chars, out);
+                self.push_slot_glyph_needs((chosen.font, &base), (slot, label), &chars, out);
             }
         }
     }
@@ -1395,12 +1486,12 @@ impl<'a> Shaper<'a> {
     /// the fonts in which the layout looks for it that the caller has no face of, in the
     /// layout's order up to the first that has a glyph for it: in the East Asian slot of a face
     /// that does not keep East Asian characters, the substitute of that slot; for a character
-    /// that the face lacks, the table of substitute faces, and in the East Asian slot then
-    /// Word's East Asian fallback list.
+    /// that the face lacks, the table of substitute faces (of a list label's where `label` says
+    /// so), and in the East Asian slot then Word's East Asian fallback list.
     fn push_slot_glyph_needs(
         &self,
         (font, base): (FontId, &RunProps),
-        slot: FaceSlot,
+        (slot, label): (FaceSlot, bool),
         chars: &std::collections::BTreeSet<char>,
         out: &mut Vec<ScannedNeed>,
     ) {
@@ -1423,7 +1514,7 @@ impl<'a> Shaper<'a> {
                 || (by_block && {
                     let latin = latin_substitutes(slot, ch);
                     look(
-                        &substitute::substitutes((&family, class), ch, latin),
+                        &block_substitutes((&family, class), (ch, latin), label),
                         ch,
                         out,
                     )
@@ -2193,21 +2284,9 @@ impl<'a> Shaper<'a> {
             return None;
         }
         let complex = props.complex_script();
-        let family = self.complex_others_family(&complex);
-        let face = match &family {
-            OthersFamily::Named(family) => {
-                let font = Some(FontRef::Name(family.as_str().to_owned()));
-                let props = RunProps {
-                    font_ascii: font.clone(),
-                    font_hansi: font,
-                    ..complex
-                };
-                self.face_at(&props, true, false, Script::ComplexOthers)?
-            }
-            OthersFamily::Latin | OthersFamily::Letters => {
-                self.face_at(&complex, true, false, Script::ComplexOthers)?
-            }
-        };
+        let family = self.complex_others_family(&complex, self.label);
+        let others = others_props(complex, &family);
+        let face = self.face_at(&others, true, false, Script::ComplexOthers)?;
         let font = |face: FaceIndex| self.faces().get(face).map(|f| f.font);
         (font(face) != font(letters)).then_some(if family == OthersFamily::Letters {
             OthersFace::Fitted(face)
@@ -2243,8 +2322,9 @@ impl<'a> Shaper<'a> {
     }
 
     /// The family of the other characters of the complex script text of a run whose complex
-    /// script properties are `complex`, and whose font is missing.
-    fn complex_others_family(&self, complex: &RunProps) -> OthersFamily {
+    /// script properties are `complex`, and whose font is missing; `label` says whether the run
+    /// is a list label's.
+    fn complex_others_family(&self, complex: &RunProps, label: bool) -> OthersFamily {
         let Some(name) = self.asked_family(font_slot(complex, true), complex) else {
             return OthersFamily::Latin;
         };
@@ -2253,7 +2333,7 @@ impl<'a> Shaper<'a> {
             let themed = self.theme.latin.minor.is_some();
             let unread = || (FontEntry::Absent, None, None);
             OthersFamily::Named(self.settings.missing_font_fallback(themed, &family, unread))
-        } else if self.label && self.table.names_no_latin_code_page(&family) {
+        } else if label && self.table.names_no_latin_code_page(&family) {
             OthersFamily::Named(LAST_RESORT)
         } else if complex
             .bidi_code_page_bit()
@@ -4235,14 +4315,8 @@ impl<'a> Shaper<'a> {
         let font = self.faces().get(face)?.font;
         let family = self.fonts.layout_family(font).unwrap_or_default();
         let latin = latin_substitutes(slot, ch);
-        let substitutes = match self
-            .label
-            .then(|| substitute::label_substitute(ch))
-            .flatten()
-        {
-            Some(label) => vec![label],
-            None => substitute::substitutes((&family, self.fonts.classification(font)), ch, latin),
-        };
+        let class = self.fonts.classification(font);
+        let substitutes = block_substitutes((&family, class), (ch, latin), self.label);
         let mut missed = Vec::new();
         for substitute in &substitutes {
             if let Some(found) = self.substitute_face(substitute, slot, props, ch, &mut missed) {

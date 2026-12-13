@@ -1671,6 +1671,48 @@ fn draws_the_other_characters_of_a_missing_complex_font_in_the_face_of_its_latin
 }
 
 #[test]
+fn the_scan_names_the_face_of_the_other_characters_where_the_layout_looks_for_it() {
+    use crate::props::FontRef;
+    use crate::quirks::MissingComplexFont::ByFontTable;
+    use crate::quirks::MissingComplexOthers::LatinFallback;
+    use crate::quirks::MissingFontFallback;
+    let table = font_table(&[("Arabic Pages", entry_parts("B2", "auto", Some("00000040")))]);
+    let theme = calibri_theme();
+    let props = RunProps {
+        font_ascii: Some(FontRef::Name("Latin".into())),
+        font_cs: Some(Box::new(FontRef::Name("Arabic Pages".into()))),
+        rtl: Some(true),
+        ..RunProps::default()
+    };
+    let settings = super::ShaperSettings::base_with(|p| {
+        p.with_variant(ByFontTable)
+            .with_variant(MissingFontFallback::ByFontTable)
+            .with_variant(LatinFallback)
+    });
+    // The caller lacks Times New Roman, which the hyphen, the full stop and the space of a label
+    // take where the missing font's entry lacks the code page 1252, and not those of text.
+    let fonts = Only(&["Latin", "Arial", "Calibri", "Cambria"]);
+    let mut shaper = super::Shaper::new(&fonts, &theme, &table, &settings);
+    let text = "\u{05D0}-. \u{05D0}";
+    let names_last_resort = |asked: &Option<String>| asked.as_deref() == Some("Times New Roman");
+    for label in [false, true] {
+        let mut needs = Vec::new();
+        if label {
+            shaper.measure_label(&props, text, &mut Vec::new());
+            shaper.collect_label_needs(&props, text, &mut needs);
+        } else {
+            shaper.measure(&props, text, &mut Vec::new());
+            shaper.collect_run_needs(&props, text, &mut needs);
+        }
+        let noted =
+            (shaper.take_notes().faceless.keys()).any(|(asked, _)| names_last_resort(asked));
+        assert_eq!(noted, label, "label {label}");
+        let named = needs.iter().any(|(asked, _, _)| names_last_resort(asked));
+        assert_eq!(named, noted, "label {label}");
+    }
+}
+
+#[test]
 fn draws_the_other_characters_in_the_letters_face_where_the_entry_names_the_language_code_page() {
     use crate::props::BidiScript::{Arabic, Hebrew, Other};
     use crate::props::FontRef;

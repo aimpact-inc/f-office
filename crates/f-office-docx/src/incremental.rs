@@ -354,7 +354,7 @@ fn collect_list_label_needs(
     let rtl = para_props.bidi.unwrap_or(false);
     let label_props = list_label_props(shaper, &label, mark_run, rtl);
     if !label.picture && !label.text.is_empty() {
-        shaper.collect_run_needs(&label_props, &label.text, &mut out.text);
+        shaper.collect_label_needs(&label_props, &label.text, &mut out.text);
     }
     if label.suffix == Suffix::Space {
         shaper.collect_run_needs(&label_space_props(&label_props), " ", &mut out.text);
