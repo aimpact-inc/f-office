@@ -5011,7 +5011,7 @@ impl<'a> Shaper<'a> {
     /// `above` above `axis` and `below` below `axis`.
     ///
     /// Chooses the first vertical variant of the slash whose height reaches `(above + below)`
-    /// less `params::MATH_DELIMITER_SHORTFALL` (and at least one em when `skewed`), or else the
+    /// less `params::MATH_FRACTION_SLASH_SHORTFALL` (and at least one em when `skewed`), or else the
     /// tallest variant. For a linear fraction, centers the variant's ink vertically on `axis`
     /// and keeps the base glyph's line room when the base glyph is drawn. For a skewed fraction,
     /// splits the variant's ink height about `axis` in the ratio of `above` to `below` and takes
@@ -5032,7 +5032,7 @@ impl<'a> Shaper<'a> {
             return;
         };
         let span = above + below;
-        let (shortfall, shortfall_em) = crate::params::MATH_DELIMITER_SHORTFALL;
+        let (shortfall, shortfall_em) = crate::params::MATH_FRACTION_SLASH_SHORTFALL;
         let least = (span - (f.size * shortfall).div_round(shortfall_em)).max(Length::ZERO);
         let mut least_units = f_office_units::div_round(least.units() * em, f.size.units().max(1));
         if skewed {
