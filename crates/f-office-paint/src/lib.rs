@@ -42,6 +42,7 @@ mod decode;
 pub mod files;
 pub mod image_header;
 mod image_store;
+mod page_sides;
 mod page_sizes;
 pub mod paper_forms;
 mod sink;
@@ -59,6 +60,7 @@ pub use image_store::{
 
 #[cfg(feature = "decode")]
 pub use decode::{converts_inks, decode, decode_file, decode_file_with_inks, without_profile};
+pub use page_sides::PageSides;
 pub use page_sizes::{GivenSize, PageSizes};
 pub use sink::{PageSink, Painted};
 
@@ -1756,7 +1758,7 @@ pub const STRETCH_HEIGHTS: usize = 16;
 /// which writer it uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Writer {
-    page_step: i64,
+    page_sides: PageSides,
     vertical_stretch: i64,
     glyph_stretch_step: Option<Length>,
     stretch_offset: Fraction,
@@ -2074,13 +2076,13 @@ const DEFAULT_LINEAR_LIMIT: LinearLimit = match NonZeroU32::new(1 << 17) {
 };
 
 impl Writer {
-    /// A writer that rounds the page size to whole steps of `page_step`, or `None` when the
-    /// step is not positive.
+    /// A writer that rounds the page size to the nearest whole step of `page_step`, a half
+    /// step up, or `None` when the step is not positive ([`Self::with_page_sides`]).
     #[must_use]
     pub const fn new(page_step: Length) -> Option<Self> {
-        if page_step.units() > 0 {
+        if let Some(page_sides) = PageSides::new(page_step) {
             Some(Self {
-                page_step: page_step.units(),
+                page_sides,
                 vertical_stretch: 0,
                 glyph_stretch_step: None,
                 stretch_offset: (0, 1),
@@ -2548,13 +2550,28 @@ impl Writer {
         self.page_offsets(width, height, orientation)
     }
 
-    /// The page side that the writer writes: `length` rounded to the nearest whole step, a half
-    /// step up. A page side lies within [`Length::FILE_LIMIT`], as every page of the DOCX layout
-    /// does, since its reader bounds the page size there, so the rounding fits an `i64`.
+    /// The page side that the writer writes for a side of `length`, as its page sides say
+    /// ([`PageSides::side`]).
     #[must_use]
     pub const fn page_side(&self, length: Length) -> Length {
-        let step = self.page_step;
-        Length::from_units(div_round(length.units(), step) * step)
+        self.page_sides.side(length)
+    }
+
+    /// The same writer, which writes the sides of a page as `sides` says, in their steps: the
+    /// page box, and the page's side that the page offset reads. A new writer writes the
+    /// nearest whole step of its page step to the exact side.
+    #[must_use]
+    pub const fn with_page_sides(self, sides: PageSides) -> Self {
+        Self {
+            page_sides: sides,
+            ..self
+        }
+    }
+
+    /// How the writer writes the sides of a page ([`Self::with_page_sides`]).
+    #[must_use]
+    pub const fn page_sides(&self) -> PageSides {
+        self.page_sides
     }
 
     /// Gives every page of a display list the size that the writer writes, and places its
@@ -2566,7 +2583,7 @@ impl Writer {
         for page in &mut list.pages {
             page.width = self.page_side(page.width);
             page.height = self.page_side(page.height);
-            let extra = self.vertical_stretch * self.page_step;
+            let extra = self.vertical_stretch * self.page_sides.step().units();
             let stretch = (extra != 0 && page.height.units() > 0).then(|| {
                 let (factor, offset) = self.stretch_factor(page.height);
                 Stretch {

@@ -60,10 +60,14 @@ pub struct Device {
     /// How far a synthetic italic glyph leans: a step up the glyph goes this part of the step
     /// to the right (`layout.italic_slant_parts`), or the glyph stands upright for `None`.
     italic_slant_parts: Option<NonZeroU32>,
-    /// The page that the layout draws, on whose size the PDF writer's offset of a text object's
-    /// start may depend ([`f_office_paint::WriterOffset::on_page`]), or none before a layout
-    /// gives the device its page ([`Self::with_page`]).
+    /// The page that the layout draws, with the sides that the PDF writer writes, on which the
+    /// writer's offset of a text object's start may depend
+    /// ([`f_office_paint::WriterOffset::on_page`]), or none before a layout gives the device its
+    /// page ([`Self::with_page`]).
     page: Option<PageSize>,
+    /// How the PDF writer writes a page's sides ([`f_office_paint::Writer::page_sides`]), or
+    /// `None` for a device outside a profile, whose page keeps its exact sides.
+    page_sides: Option<f_office_paint::PageSides>,
     /// Whether glyphs stay at their places on the device, without the PDF writer's
     /// adjustments ([`TextObject::draw`]), for a tool's measurement; never set by a profile.
     writer_off: bool,
@@ -260,6 +264,7 @@ impl Device {
             bold_stroke_parts: None,
             italic_slant_parts: None,
             page: None,
+            page_sides: None,
             writer_off: false,
         })
     }
@@ -673,15 +678,31 @@ impl Device {
     }
 
     /// The same device, drawing a page `width` wide and `height` high in a section of
-    /// `orientation`.
+    /// `orientation`, whose sides the PDF writer writes as the device's page sides say
+    /// ([`Self::with_page_sides`]).
     #[must_use]
     pub const fn with_page(self, width: Length, height: Length, orientation: Orientation) -> Self {
+        let (width, height) = match self.page_sides {
+            Some(sides) => (sides.side(width), sides.side(height)),
+            None => (width, height),
+        };
         Self {
             page: Some(PageSize {
                 width,
                 height,
                 orientation,
             }),
+            ..self
+        }
+    }
+
+    /// The same device, whose pages take the sides that a PDF writer of `sides` writes
+    /// ([`Self::with_page`]), so that the writer's offset of a text object's start reads the
+    /// page's side as the writer's page box gives it.
+    #[must_use]
+    pub const fn with_page_sides(self, sides: f_office_paint::PageSides) -> Self {
+        Self {
+            page_sides: Some(sides),
             ..self
         }
     }

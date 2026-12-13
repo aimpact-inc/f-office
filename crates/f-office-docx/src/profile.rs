@@ -26,7 +26,7 @@ use f_office_fonts::FamilyName;
 use f_office_fonts::environment::{EnvironmentError, FontEnvironment};
 use f_office_paint::{
     AlphaMix, ColorEffectsOrder, DashedLines, JpegQuality, JpegSample, JpegShare, LinearLimit,
-    PaletteDensity, PictureCrop, PictureDensity, Writer, WriterOffset,
+    PageSides, PaletteDensity, PictureCrop, PictureDensity, Writer, WriterOffset,
 };
 use f_office_units::Length;
 
@@ -769,6 +769,7 @@ impl Profile {
         let file_metrics =
             Arc::new(TargetFileMetrics::of(&own.fonts.file_metrics).map_err(Error::Value)?);
         let text = |value: &Option<String>, key| value.clone().ok_or(Error::Missing(key));
+        let written = profile_writer(writer, offsets)?;
         Ok(Self {
             id: text(&own.id, "id")?,
             version: match own.version {
@@ -780,8 +781,8 @@ impl Profile {
             builds: text(&own.builds, "builds")?,
             renderer: text(&own.renderer, "renderer")?,
             environment_name,
-            device,
-            writer: profile_writer(writer, offsets)?,
+            device: device.with_page_sides(written.page_sides()),
+            writer: written,
             reader: crate::reader::settings::ReaderSettings::of(&quirks)
                 .with_number_separators(number_separators),
             quirks,
@@ -1216,6 +1217,25 @@ const DASHED_LINES: [(&str, DashedLines); 2] = [
     ("whole_line", DashedLines::WholeLine),
 ];
 
+/// The names of the ways in which a writer takes a page's side to its page steps
+/// (`writer.page_sides`): the exact side, or the side in points held first in binary fixed
+/// point with the bits of fraction of the start of a line (`params::LINE_START_FRACTION_BITS`).
+const PAGE_SIDES: [(&str, Option<u32>); 2] = [
+    ("nearest", None),
+    ("fixed_point", Some(crate::params::LINE_START_FRACTION_BITS)),
+];
+
+/// The page sides of `writer.page_sides` in steps of 1/`steps` inch ([`PAGE_SIDES`]).
+fn page_sides(writer: &WriterTable, steps: i64) -> Result<PageSides, Error> {
+    let nearest = writer_of(steps)?.page_sides();
+    match variant(writer.page_sides.as_ref(), "page_sides", &PAGE_SIDES)? {
+        None => Ok(nearest),
+        Some(bits) => nearest
+            .with_fixed_points(bits)
+            .ok_or(Error::Value("page_sides")),
+    }
+}
+
 /// A linear limit of one measure, from its count.
 type LinearLimitOf = fn(NonZeroU32) -> LinearLimit;
 
@@ -1335,6 +1355,7 @@ fn profile_writer(
     // A count of decimals: any number that its type holds.
     let any: fn(i64) -> bool = |_| true;
     let steps = positive(writer.page_steps_per_inch.as_ref(), "page_steps_per_inch")?;
+    let page_sides = page_sides(writer, steps)?;
     let stretch = whole(
         writer.vertical_stretch_steps.as_ref(),
         "vertical_stretch_steps",
@@ -1382,6 +1403,7 @@ fn profile_writer(
     let linear_limit = linear_limit(writer)?;
     let dashed_lines = variant(writer.dashed_lines.as_ref(), "dashed_lines", &DASHED_LINES)?;
     Ok(writer_of(steps)?
+        .with_page_sides(page_sides)
         .with_vertical_stretch(stretch)
         .with_glyph_stretch_step(glyph_step)
         .ok_or(Error::Value("glyph_stretch_steps_per_inch"))?

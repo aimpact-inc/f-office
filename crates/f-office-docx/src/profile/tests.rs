@@ -90,6 +90,40 @@ fn check_target(target: Target, (id, inherits, a4_width, dot): (&str, Option<&st
 }
 
 #[test]
+fn writes_a_page_side_on_a_half_dot_as_its_target_writes_it() {
+    // 7,938 twips are 396.9 pt and 3,307.5 dots of 1/600 inch, 11,910 twips 595.5 pt and
+    // 4,962.5 dots: Word for Windows's writer takes the points in fixed point first, so that
+    // 0.9 pt past a whole point goes down and 0.5 pt up.
+    let profile = Profile::of("word-win".parse().unwrap()).unwrap();
+    let writer = profile.writer();
+    let dots = |twips: i64| {
+        let side = writer.page_side(Length::from_twips(twips).unwrap());
+        side.units() / writer.page_sides().step().units()
+    };
+    assert_eq!(
+        (dots(7_938), dots(11_910), dots(11_907)),
+        (3_307, 4_963, 4_961)
+    );
+    // The layout device gives a text object's start the same written sides.
+    let (exact, written) = (
+        (
+            Length::from_twips(7_938).unwrap(),
+            Length::from_twips(11_910).unwrap(),
+        ),
+        (
+            writer.page_side(Length::from_twips(7_938).unwrap()),
+            writer.page_side(Length::from_twips(11_910).unwrap()),
+        ),
+    );
+    let device = profile.device();
+    assert_eq!(
+        device.with_page(exact.0, exact.1, Orientation::Portrait),
+        device.with_page(written.0, written.1, Orientation::Portrait)
+    );
+    assert_ne!(exact, written);
+}
+
+#[test]
 fn writes_jpeg_pictures_again_only_where_the_writer_does() {
     // Word for Windows and Word for the web write every JPEG picture again at quality 75; Word
     // for Mac keeps the files.

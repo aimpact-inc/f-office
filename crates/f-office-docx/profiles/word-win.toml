@@ -47,6 +47,13 @@ value = "ComputesFieldsAndNumbers"
 [writer.page_steps_per_inch]
 value = 600
 
+# The writer takes a page's side in points to the nearest 1/65,536 pt first, a half up, and
+# that to the nearest step: a side that ends exactly half a step past a whole step goes up when
+# its points end 0.1, 0.3 or 0.5 pt past a whole point and down at 0.7 or 0.9 pt, so that a page
+# 396.9 pt wide is 3,307 dots and one 595.5 pt wide 4,963 dots. The page offset reads that side.
+[writer.page_sides]
+value = "fixed_point"
+
 # The writer writes each place across and down the page in whole steps of 1/3000 inch (0.024
 # pt) as if the page were c steps wider and taller, c from the page's paper form
 # (`quirks.PageOffsetSizes`): a dot k of 1/600 inch becomes 5 k + round(round(16 k c / D) / 16)

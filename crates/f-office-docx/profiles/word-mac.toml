@@ -37,6 +37,10 @@ value = "off"
 [writer.page_steps_per_inch]
 value = 300
 
+# The writer rounds the exact side to the nearest step, a half step up.
+[writer.page_sides]
+value = "nearest"
+
 # The writer places every point where the layout puts it: its PDFs map device dots to points
 # exactly.
 [writer.vertical_stretch_steps]

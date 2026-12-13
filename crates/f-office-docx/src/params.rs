@@ -2083,7 +2083,8 @@ pub const TEXT_OBJECT_GLYPHS: usize = 125;
 /// up, and that number to the nearest dot, a half up. So a length in whole twips that ends
 /// exactly half a dot past a whole dot goes the way that the first step rounded it. With 8 or 12
 /// bits every whole number of twips up to 31,680 gets the same dot. The rounded top of a line of
-/// single spacing goes to its dot the same way (`TopHalves::FixedPoint`).
+/// single spacing goes to its dot the same way (`TopHalves::FixedPoint`), and so does a page's
+/// side that the PDF writer writes (`writer.page_sides` `"fixed_point"`).
 ///
 /// - unit: bits
 /// - status: measured

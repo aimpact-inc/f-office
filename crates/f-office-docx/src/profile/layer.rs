@@ -337,6 +337,8 @@ keyed_table! {
     Writer {
         /// The page size rounds to this many steps to the inch.
         page_steps_per_inch: i64,
+        /// How the writer takes a page's side to its page steps.
+        page_sides: String,
         /// The steps of the writer's vertical stretch.
         vertical_stretch_steps: i64,
         /// The steps to the inch of a glyph's stretch, or `"off"` for the exact stretch.
