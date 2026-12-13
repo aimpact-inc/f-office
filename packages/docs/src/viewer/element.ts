@@ -59,9 +59,6 @@ const DOCUMENT_MESSAGES: ReadonlySet<FromWorker["kind"]> = new Set([
 /** How long the viewer waits after its engine is ready, or after an open, before the font
  * source fetches ahead the fonts that most documents take. */
 const WARM_AFTER_MS = 1000;
-/** The most rounds of fonts that an open fetches after the fonts of its scan, for the characters
- * that the faces of the rounds before lack. */
-const FONT_ROUNDS = 2;
 
 /** Whether the reader's browser asks pages to save data (the Save-Data setting). */
 function savesData(): boolean {
@@ -643,20 +640,23 @@ export class FOfficeViewer extends BaseElement {
    * worker's scan with them names, before the open: the fonts in which the layout looks for a
    * character that the doc's faces lack, which only a scan with those faces finds, so that the
    * first layout has them and page 1 draws once. The fetch adds no progress of its own, so the
-   * progress does not go back. A file that a round brings can lack a character too, so the
-   * rounds go on while they bring files, at most `FONT_ROUNDS` times. When a fetch fails, the
-   * doc opens without its files, and the late faces of its layout can still bring them.
+   * progress does not go back. A file that a round brings can lack a character too, and the
+   * layout then looks in the next family of its list, so the rounds go on while the worker
+   * names faces and the source brings files. The worker names each face of a doc once, so a
+   * list that takes one family a round ends before the open, and a face that the source's file
+   * does not give ends the rounds. When a fetch fails, the doc opens without its files, and the
+   * late faces of its layout can still bring them.
    */
   async #moreFonts(fonts: ArrayBuffer[], seq: number): Promise<void> {
     let files = fonts;
-    for (let round = 0; ; round += 1) {
+    for (;;) {
       const more = await this.#channel.ask(
         "needs",
         { kind: "fonts", fonts: files },
         files,
       );
       if (seq !== this.#openSeq || more.kind !== "needs") return;
-      if (more.needs.length === 0 || round === FONT_ROUNDS) return;
+      if (more.needs.length === 0) return;
       files = await this.#source()(more.needs).catch(() => []);
       if (seq !== this.#openSeq || files.length === 0) return;
     }
@@ -669,7 +669,8 @@ export class FOfficeViewer extends BaseElement {
     const seq = this.#openSeq;
     this.#source()(needs)
       .then((fonts) => {
-        if (seq !== this.#openSeq || !this.#opened || fonts.length === 0) return;
+        if (seq !== this.#openSeq || !this.#opened || fonts.length === 0)
+          return;
         this.#channel.post({ kind: "add-fonts", layout, fonts }, fonts);
       })
       .catch(() => undefined);
