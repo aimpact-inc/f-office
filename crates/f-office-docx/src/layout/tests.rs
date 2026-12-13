@@ -4312,41 +4312,49 @@ fn snaps_inline_picture_line_clip_edges_to_device_dots() {
     assert_eq!(clip_y_bounds(2, "LineBox"), None);
 }
 
+/// The signature and header of a PNG file of 20 by 20 pixels: enough for the layout to read the
+/// picture's size.
+const PNG_20_PIXELS: &[u8] = &[
+    0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0,
+    20, 0, 0, 0, 20, 8, 2, 0, 0, 0, 0, 0, 0, 0,
+];
+
+/// The display list of a document whose body is `body` on a Letter page with margins of 1 in,
+/// with the relationship `p1` to the PNG file [`PNG_20_PIXELS`], laid out with `options`.
+fn layout_with_picture(body: &str, options: &crate::Options) -> f_office_paint::DisplayList {
+    let xml = format!(
+        r#"{body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>"#
+    );
+    let bytes = crate::testing::docx(&xml)
+        .relationship(crate::testing::DOCUMENT, "p1", "image", "media/p.png")
+        .part("word/media/p.png", PNG_20_PIXELS.to_vec())
+        .zip()
+        .unwrap();
+    let package = f_office_opc::Package::open(&bytes, &f_office_opc::Limits::default()).unwrap();
+    crate::layout(
+        &package,
+        (&super::testing::Fake, &crate::ArtPictures::new()),
+        options,
+    )
+    .unwrap()
+    .value
+}
+
 #[test]
 fn clips_inline_pictures_to_paragraph_band_with_borders_and_to_cell_box_in_tables() {
     use f_office_paint::{GroupPlaces, Item};
 
-    const PNG: &[u8] = &[
-        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0,
-        0, 20, 0, 0, 0, 20, 8, 2, 0, 0, 0, 0, 0, 0, 0,
-    ];
     let pic = |cy_emu: u32| {
         format!(
             r#"<w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:inline><wp:extent cx="914400" cy="{cy_emu}"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="p1"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
         )
     };
     let page_clip_ys = |body: &str| -> Vec<(Length, Length)> {
-        let xml = format!(
-            r#"{body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>"#
-        );
-        let bytes = crate::testing::docx(&xml)
-            .relationship(crate::testing::DOCUMENT, "p1", "image", "media/p.png")
-            .part("word/media/p.png", PNG.to_vec())
-            .zip()
-            .unwrap();
-        let package =
-            f_office_opc::Package::open(&bytes, &f_office_opc::Limits::default()).unwrap();
         let mut options = crate::Options::default();
         options.configuration.printer.dots_per_inch = std::num::NonZeroU32::new(600);
         options.overrides =
             crate::profile::Overrides::default().with_quirk("InlinePictureClip", "LineBox");
-        let list = crate::layout(
-            &package,
-            (&super::testing::Fake, &crate::ArtPictures::new()),
-            &options,
-        )
-        .unwrap()
-        .value;
+        let list = layout_with_picture(body, &options);
         list.pages()[0]
             .items()
             .iter()
@@ -4418,10 +4426,6 @@ fn clips_inline_pictures_to_paragraph_band_with_borders_and_to_cell_box_in_table
 fn cuts_no_inline_vml_picture_at_its_line_its_frame_or_its_cell() {
     use f_office_paint::Item;
 
-    const PNG: &[u8] = &[
-        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0,
-        0, 20, 0, 0, 0, 20, 8, 2, 0, 0, 0, 0, 0, 0, 0,
-    ];
     // A picture 1 in square, in a line of exactly 20 pt that it reaches far above.
     let drawingml = r#"<w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="p1"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#;
     let shape = r#"<v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:72pt;height:72pt"><v:imagedata r:id="p1"/></v:shape>"#;
@@ -4439,34 +4443,21 @@ fn cuts_no_inline_vml_picture_at_its_line_its_frame_or_its_cell() {
     fn clipped(items: &[Item], under: bool, found: &mut Vec<bool>) {
         for item in items {
             match item {
-                Item::Image(_) => found.push(under),
+                Item::Image(image) => found.push(under || image.clip.is_some()),
                 Item::Group(group) => clipped(&group.items, under || group.clip.is_some(), found),
                 _ => {}
             }
         }
     }
     let pictures_clipped = |body: &str| -> Vec<bool> {
-        let xml = format!(
-            r#"{body}<w:p><w:r><w:t>D</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>"#
-        );
-        let bytes = crate::testing::docx(&xml)
-            .relationship(crate::testing::DOCUMENT, "p1", "image", "media/p.png")
-            .part("word/media/p.png", PNG.to_vec())
-            .zip()
-            .unwrap();
-        let package =
-            f_office_opc::Package::open(&bytes, &f_office_opc::Limits::default()).unwrap();
         let mut options = crate::Options::default();
         options.overrides = crate::profile::Overrides::default()
             .with_quirk("InlinePictureClip", "LineBox")
             .with_quirk("CellClip", "InsideLines");
-        let list = crate::layout(
-            &package,
-            (&super::testing::Fake, &crate::ArtPictures::new()),
+        let list = layout_with_picture(
+            &format!("{body}<w:p><w:r><w:t>D</w:t></w:r></w:p>"),
             &options,
-        )
-        .unwrap()
-        .value;
+        );
         let mut found = Vec::new();
         clipped(list.pages()[0].items(), false, &mut found);
         found
