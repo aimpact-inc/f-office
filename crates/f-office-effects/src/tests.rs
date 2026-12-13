@@ -715,13 +715,13 @@ fn column_chart() -> ColumnChart {
             (whole(50), whole(150)),
             whole(150),
             (whole(25), whole(75)),
-            [[68, 114, 196], [52, 86, 149], [42, 72, 126]],
+            [68, 114, 196],
         ),
         Column::new(
             (whole(250), whole(350)),
             whole(50),
             (whole(25), whole(75)),
-            [[237, 125, 49], [181, 94, 36], [151, 80, 30]],
+            [237, 125, 49],
         ),
     ];
     chart
@@ -797,7 +797,7 @@ fn pixel_at(pixels: &[u8], width: u32, (column, row): (usize, usize)) -> Vec<u8>
 }
 
 #[test]
-fn draws_the_columns_faces_over_the_gridlines_in_their_tones() {
+fn draws_the_columns_faces_over_the_gridlines_in_their_light() {
     // The box of 351 × 200 pixels and one more: the figure fills the picture across at a scale
     // of 352/465 and down at 201/265, and a point at depth d behind the front lands d/2 right
     // and d/2 up of its place on the front (the turn and the tilt are 30 degrees).
@@ -811,8 +811,9 @@ fn draws_the_columns_faces_over_the_gridlines_in_their_tones() {
     // across and 197.21 down.
     assert_eq!(front_place(&picture, (0, 0)), (3, 197));
     let pixel = |half_pixels| pixel_at(&pixels, width, front_place(&picture, half_pixels));
-    // The middle of the first column's front, (100, 75), 25 deep: its color, opaque.
-    assert_eq!(pixel((225, 175)), [68, 114, 196, 255]);
+    // The middle of the first column's front, (100, 75), 25 deep: its fill 4472C4 in a front's
+    // light, 4472C5, opaque.
+    assert_eq!(pixel((225, 175)), [68, 114, 197, 255]);
     // Above the first column's front, on its top face: (100, 150) at depth 50.
     assert_eq!(pixel((250, 350)), [52, 86, 149, 255]);
     // Right of the first column's front, on its side: (150, 75) at depth 50.
@@ -919,31 +920,21 @@ fn draws_stacked_columns_with_zero_cap_walls_and_box_shares_in() {
         WallSurface::new(Some([192, 192, 192]), Some((px(2), [128, 128, 128]))),
     ];
     chart.columns = vec![
-        Column::new(
-            (px(80), px(160)),
-            px(80),
-            (px(25), px(75)),
-            [[68, 114, 196], [52, 87, 149], [44, 73, 125]],
-        ),
-        Column::new(
-            (px(80), px(160)),
-            px(60),
-            (px(25), px(75)),
-            [[237, 125, 49], [181, 95, 37], [152, 80, 31]],
-        )
-        .with_bottom(px(80)),
+        Column::new((px(80), px(160)), px(80), (px(25), px(75)), [68, 114, 196]),
+        Column::new((px(80), px(160)), px(60), (px(25), px(75)), [237, 125, 49])
+            .with_bottom(px(80)),
         // Zero-height segment paints its flat top cap over the lower segment.
         Column::new(
             (px(220), px(300)),
             px(100),
             (px(25), px(75)),
-            [[68, 114, 196], [52, 87, 149], [44, 73, 125]],
+            [68, 114, 196],
         ),
         Column::new(
             (px(220), px(300)),
             PixelLength::ZERO,
             (px(25), px(75)),
-            [[237, 125, 49], [181, 95, 37], [152, 80, 31]],
+            [237, 125, 49],
         )
         .with_bottom(px(100)),
     ];
@@ -966,13 +957,15 @@ fn draws_stacked_columns_with_zero_cap_walls_and_box_shares_in() {
             front_place(&picture, (x * 2, y * 2)),
         )
     };
-    // Back wall fill right of columns (x=360, y=150) has back wall color [192, 192, 192].
-    assert_eq!(sample(360, 150), [192, 192, 192, 255]);
-    // Lower stacked segment front (x=120, y=40) has blue, upper segment front (x=120, y=120) has orange.
-    assert_eq!(sample(120, 40), [68, 114, 196, 255]);
-    assert_eq!(sample(120, 120), [237, 125, 49, 255]);
-    // Zero-height segment's flat top cap paints orange top tone [181, 95, 37] over the blue column.
-    assert_eq!(sample(270, 110), [181, 95, 37, 255]);
+    // The back wall right of the columns (x=360, y=150) is its fill C0C0C0 in a front's light,
+    // C1C1C1 in steps.
+    assert_eq!(sample(360, 150), [193, 193, 193, 255]);
+    // The lower stacked segment's front (x=120, y=40) is blue in a front's light, the upper
+    // segment's front (x=120, y=120) orange.
+    assert_eq!(sample(120, 40), [68, 114, 197, 255]);
+    assert_eq!(sample(120, 120), [237, 126, 48, 255]);
+    // The zero-height segment's flat top cap paints the orange top over the blue column.
+    assert_eq!(sample(270, 110), [181, 94, 36, 255]);
 }
 
 fn rect_outline(x0: i64, y0: i64, x1: i64, y1: i64) -> Outline {

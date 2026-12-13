@@ -50,11 +50,10 @@ use crate::chart::{
 };
 use crate::layout::{Layout, decisions};
 use crate::params::{
-    CHART_AXIS_STEPS, CHART_COLUMN_3D_CATEGORY_DROP, CHART_COLUMN_3D_COLOR_STEPS,
-    CHART_COLUMN_3D_FRONT_TONE, CHART_COLUMN_3D_LINE_TONE, CHART_COLUMN_3D_LINE_WIDTH,
-    CHART_COLUMN_3D_MARGIN, CHART_COLUMN_3D_PIXELS_PER_INCH, CHART_COLUMN_3D_PLOT_MOVES,
-    CHART_COLUMN_3D_ROOM, CHART_COLUMN_3D_SIDE_TONE, CHART_COLUMN_3D_TOP_TONE,
-    CHART_COLUMN_3D_VALUE_BASELINE_DESCENTS, CHART_PLOT_RIGHT,
+    CHART_AXIS_STEPS, CHART_COLUMN_3D_CATEGORY_DROP, CHART_COLUMN_3D_LINE_TONE,
+    CHART_COLUMN_3D_LINE_WIDTH, CHART_COLUMN_3D_MARGIN, CHART_COLUMN_3D_PIXELS_PER_INCH,
+    CHART_COLUMN_3D_PLOT_MOVES, CHART_COLUMN_3D_ROOM, CHART_COLUMN_3D_VALUE_BASELINE_DESCENTS,
+    CHART_PLOT_RIGHT,
 };
 
 /// The form of a 3-D column or horizontal bar chart passed through layout helpers: whether its
@@ -510,15 +509,15 @@ impl Layout<'_> {
         ColumnPicture::placed(plot, scene)
     }
 
-    /// The shaded floor, left side wall, and back wall surfaces of a 3-D column chart: the floor
-    /// lit as a column's top, the side wall as its right side and the back wall as its front.
+    /// The floor, left side wall, and back wall surfaces of a 3-D column chart: each fill over
+    /// white, which the figure lights, and each outline in its tone.
     fn wall_surfaces(&self, walls: &[WallLook; 3]) -> Option<[WallSurface; 3]> {
         let theme = &self.shaper.theme().shapes;
-        let surface = |wall: &WallLook, fill_tone: (i64, i64)| -> Option<WallSurface> {
+        let surface = |wall: &WallLook| -> Option<WallSurface> {
             let fill = match &wall.fill {
                 Some(color) => {
                     let (rgb, alpha) = color.resolve(&theme.colors)?;
-                    Some(stepped(on_white(rgb, alpha), fill_tone))
+                    Some(channels(on_white(rgb, alpha)))
                 }
                 None => None,
             };
@@ -538,9 +537,9 @@ impl Layout<'_> {
             Some(WallSurface::new(fill, border))
         };
         Some([
-            surface(&walls[0], CHART_COLUMN_3D_TOP_TONE)?,
-            surface(&walls[1], CHART_COLUMN_3D_SIDE_TONE)?,
-            surface(&walls[2], CHART_COLUMN_3D_FRONT_TONE)?,
+            surface(&walls[0])?,
+            surface(&walls[1])?,
+            surface(&walls[2])?,
         ])
     }
 
@@ -704,7 +703,7 @@ impl ColumnFronts<'_> {
                 (pixels(left)?, pixels(right)?),
                 pixels(bar_height)?,
                 (pixels(front)?, pixels(front + depth)?),
-                face_colors(fill, shape),
+                channels(fill),
             )
             .with_bottom(pixels(bottom)?)
             .with_shape(shape),
@@ -984,37 +983,9 @@ fn sin_length(length: Length, degrees: i64) -> Option<Length> {
     Some(Length::from_units(units))
 }
 
-/// The colors of the front, the top and the right side of a column of `fill`: a box's flat
-/// faces keep the fill at their tones in steps, and a column of another shape lights its fill
-/// itself.
-fn face_colors(fill: Rgb, shape: ColumnShape) -> [[u8; 3]; 3] {
-    if shape == ColumnShape::Box {
-        [
-            stepped(fill, CHART_COLUMN_3D_FRONT_TONE),
-            stepped(fill, CHART_COLUMN_3D_TOP_TONE),
-            stepped(fill, CHART_COLUMN_3D_SIDE_TONE),
-        ]
-    } else {
-        [channels(fill); 3]
-    }
-}
-
 /// The red, green and blue of `color`.
 const fn channels(color: Rgb) -> [u8; 3] {
     [color.r, color.g, color.b]
-}
-
-/// `color` at the share `tone` of each channel as a lit face keeps it: the channel's step is
-/// the whole part of the share of [`CHART_COLUMN_3D_COLOR_STEPS`] steps for a full channel, at
-/// most all of them, and comes back as the nearest level, a half rounded down.
-pub(super) fn stepped(color: Rgb, (numerator, denominator): (i64, i64)) -> [u8; 3] {
-    let steps = CHART_COLUMN_3D_COLOR_STEPS;
-    let full = i64::from(u8::MAX);
-    channels(color).map(|channel| {
-        let step = (i64::from(channel) * numerator * steps / (denominator * full)).min(steps);
-        let level = (step * full + steps / 2 - 1) / steps;
-        u8::try_from(level).unwrap_or(u8::MAX)
-    })
 }
 
 /// `color` at the share `tone` of each channel, rounded to the nearest, at most 255.

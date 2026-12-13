@@ -18,7 +18,7 @@
 //! width; a pyramid takes the light of a box column whose depth is as long as its width, with
 //! the directions of its faces in the chart.
 
-use super::{Faces, Projection, pixels};
+use super::{Faces, Projection, UP, Vector, dot, pixels, unit};
 use crate::samples::CornerLight;
 use crate::{Column, ColumnShape, DEGREE, trig};
 
@@ -49,24 +49,17 @@ const FACET: i64 = 10 * DEGREE;
 /// The facets of a round column's side on each side of its back: half of a full turn.
 const HALF_FACETS: i64 = 18;
 
-/// A point or a direction in the chart before the projection: across to the right, up, and in
-/// depth away from the viewer.
-type Vector = [f64; 3];
-
-/// The direction straight up.
-const UP: Vector = [0.0, 1.0, 0.0];
-
 /// The surface of one triangle: its corners in the chart and the directions of the surface
 /// there.
 type Corners = [(Vector, Vector); 3];
 
 /// Adds the faces of `column`, a column of a shape other than a box, that face the viewer
-/// seen through `projection`, each lit from its front color.
+/// seen through `projection`, each lit from its fill.
 pub(super) fn push(projection: &Projection, faces: &mut Faces, column: &Column) {
     let Some(place) = Place::of(column) else {
         return;
     };
-    let fill = column.colors[0];
+    let fill = column.fill;
     let view = projection.depth_step;
     let drawn = match column.shape {
         ColumnShape::Box => Vec::new(),
@@ -389,21 +382,6 @@ impl Light {
     }
 }
 
-/// The dot product of `a` and `b`.
-fn dot(a: Vector, b: Vector) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-/// `vector` made of length one; a vector of no length stays as it is.
-fn unit(vector: Vector) -> Vector {
-    let length = dot(vector, vector).sqrt();
-    if length == 0.0 {
-        vector
-    } else {
-        vector.map(|part| part / length)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -536,7 +514,7 @@ mod tests {
                 (whole(50), whole(150)),
                 whole(100),
                 (whole(25), whole(125)),
-                [fill, [0, 0, 0], [0, 0, 0]],
+                fill,
             )
             .with_shape(ColumnShape::Cylinder),
         ];

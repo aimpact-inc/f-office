@@ -2,10 +2,34 @@
 //! column, each over what comes before it, in an oblique projection: a box column's right
 //! side, top and front, or the lit surface of a round or pointed column.
 
+mod light;
 mod shapes;
 
 use crate::samples::{CornerLight, Projected, Triangle, TriangleFill};
 use crate::{ColumnChart, ColumnShape, PicturePoint, PixelLength, SUBPIXELS, Share, WHOLE, trig};
+use light::{FRONT, FlatLight, SIDE, TOP};
+
+/// A point or a direction in the chart before the projection: across to the right, up, and in
+/// depth away from the viewer.
+type Vector = [f64; 3];
+
+/// The direction straight up.
+const UP: Vector = [0.0, 1.0, 0.0];
+
+/// The dot product of `a` and `b`.
+fn dot(a: Vector, b: Vector) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// `vector` made of length one; a vector of no length stays as it is.
+fn unit(vector: Vector) -> Vector {
+    let length = dot(vector, vector).sqrt();
+    if length == 0.0 {
+        vector
+    } else {
+        vector.map(|part| part / length)
+    }
+}
 
 /// The figure of a chart in a picture: the scales from the chart's pixels to the picture's
 /// across and down, where the floor's front left corner lands, and the steps of one unit of
@@ -107,13 +131,19 @@ pub(crate) fn front_point(
 /// when the chart has no front.
 pub(crate) fn triangles(size: (u32, u32), chart: &ColumnChart) -> Option<Vec<Triangle>> {
     let projection = Projection::of(size, chart)?;
+    let light = FlatLight::of(projection.depth_step);
     let mut faces = Faces::default();
     let (width, height, depth) = (
         pixels(chart.front_width),
         pixels(chart.front_height),
         pixels(chart.floor_depth),
     );
-    push_walls(&projection, &mut faces, chart, (width, height, depth));
+    push_walls(
+        (&projection, &light),
+        &mut faces,
+        chart,
+        (width, height, depth),
+    );
     for line in &chart.gridlines {
         let up = pixels(line.height);
         let half = projection.scale.1 * pixels(line.width) / 2.0;
@@ -133,14 +163,16 @@ pub(crate) fn triangles(size: (u32, u32), chart: &ColumnChart) -> Option<Vec<Tri
         faces.line((back_bottom, back_top), half, line.color);
     }
     for column in &chart.columns {
-        push_column(&projection, &mut faces, column);
+        push_column((&projection, &light), &mut faces, column);
     }
     Some(faces.triangles)
 }
 
-/// Paints the back wall, left side wall, and floor quads and borders before gridlines and columns.
+/// Paints the back wall, left side wall, and floor quads and borders before gridlines and columns,
+/// each fill in the light of the face that the wall faces like: the back wall a front's, the side
+/// wall a right side's and the floor a top's.
 fn push_walls(
-    projection: &Projection,
+    (projection, light): (&Projection, &FlatLight),
     faces: &mut Faces,
     chart: &ColumnChart,
     (width, height, depth): (f64, f64, f64),
@@ -150,6 +182,7 @@ fn push_walls(
     let surfaces = [
         (
             back,
+            FRONT,
             [
                 at(0.0, 0.0, depth),
                 at(width, 0.0, depth),
@@ -159,6 +192,7 @@ fn push_walls(
         ),
         (
             side,
+            SIDE,
             [
                 at(0.0, 0.0, 0.0),
                 at(0.0, 0.0, depth),
@@ -168,6 +202,7 @@ fn push_walls(
         ),
         (
             floor,
+            TOP,
             [
                 at(0.0, 0.0, 0.0),
                 at(width, 0.0, 0.0),
@@ -176,9 +211,9 @@ fn push_walls(
             ],
         ),
     ];
-    for (surface, [c0, c1, c2, c3]) in surfaces {
+    for (surface, normal, [c0, c1, c2, c3]) in surfaces {
         if let Some(fill) = surface.fill {
-            faces.quad([c0, c1, c2, c3], fill);
+            faces.quad([c0, c1, c2, c3], light.face(normal, fill));
         }
         if let Some((stroke_w, color)) = surface.border {
             let half = projection.scale.1 * pixels(stroke_w) / 2.0;
@@ -189,8 +224,13 @@ fn push_walls(
     }
 }
 
-/// Paints one 3-D column segment from `column.bottom` to `column.bottom + column.height`.
-fn push_column(projection: &Projection, faces: &mut Faces, column: &crate::Column) {
+/// Paints one 3-D column segment from `column.bottom` to `column.bottom + column.height`: a
+/// box's right side, top and front each in the light of its direction.
+fn push_column(
+    (projection, light): (&Projection, &FlatLight),
+    faces: &mut Faces,
+    column: &crate::Column,
+) {
     if column.shape != ColumnShape::Box {
         shapes::push(projection, faces, column);
         return;
@@ -200,7 +240,8 @@ fn push_column(projection: &Projection, faces: &mut Faces, column: &crate::Colum
     let bottom = pixels(column.bottom);
     let height = pixels(column.height);
     let top = bottom + height;
-    let [front_color, top_color, side_color] = column.colors;
+    let [front_color, top_color, side_color] =
+        [FRONT, TOP, SIDE].map(|normal| light.face(normal, column.fill));
     let at = |across, up, depth| projection.project((across, up, depth));
     if height > 0.0 {
         faces.quad(

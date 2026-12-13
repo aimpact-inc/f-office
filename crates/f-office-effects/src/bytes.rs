@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// The first bytes of a picture.
-const MARK: &[u8; 5] = b"FEFP1";
+const MARK: &[u8; 5] = b"FEFP2";
 
 /// The kind of a pie's scene.
 const PIE: u8 = 1;
@@ -169,9 +169,7 @@ fn write_columns(chart: &ColumnChart, out: &mut Vec<u8>) {
         ] {
             out.extend(length.0.to_le_bytes());
         }
-        for color in column.colors {
-            out.extend(color);
-        }
+        out.extend(column.fill);
         write_column_shape(column.shape, out);
     }
 }
@@ -648,10 +646,10 @@ fn read_columns(input: &mut Input) -> Option<ColumnChart> {
         .map(|_| {
             let [left, right, bottom, height, front, back] =
                 [(); 6].map(|()| input.i64().map(PixelLength));
-            let colors = [input.take::<3>()?, input.take::<3>()?, input.take::<3>()?];
+            let fill = input.take::<3>()?;
             let shape = read_column_shape(input)?;
             Some(
-                Column::new((left?, right?), height?, (front?, back?), colors)
+                Column::new((left?, right?), height?, (front?, back?), fill)
                     .with_bottom(bottom?)
                     .with_shape(shape),
             )

@@ -427,7 +427,9 @@ pub struct ColumnChart {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WallSurface {
-    /// The wall's shaded fill color, or `None` for no fill.
+    /// The wall's fill, which the figure lights as the face that the wall faces like: the back
+    /// wall as a box's front, the side wall as its right side and the floor as its top; or
+    /// `None` for no fill.
     pub fill: Option<[u8; 3]>,
     /// The border stroke `(width, color)`, or `None` for no border.
     pub border: Option<(PixelLength, [u8; 3])>,
@@ -526,23 +528,22 @@ pub struct Column {
     pub front: PixelLength,
     /// The depth of its back, from the floor's front edge.
     pub back: PixelLength,
-    /// The colors of its front, its top and its right side. A shape other than
-    /// [`ColumnShape::Box`] lights the front's color, its fill, by the direction of its surface
-    /// at each point and leaves the other two unused.
-    pub colors: [[u8; 3]; 3],
+    /// Its fill, which the figure lights: each face of a box by its direction, and the surface
+    /// of another shape by its direction at each point.
+    pub fill: [u8; 3],
     /// Its shape in its box.
     pub shape: ColumnShape,
 }
 
 impl Column {
     /// A box column from `left` to `right` across, `height` high from the floor, from the depth
-    /// `front` to `back`, with the colors of its front, its top and its right side.
+    /// `front` to `back`, of the fill `fill`.
     #[must_use]
     pub const fn new(
         (left, right): (PixelLength, PixelLength),
         height: PixelLength,
         (front, back): (PixelLength, PixelLength),
-        colors: [[u8; 3]; 3],
+        fill: [u8; 3],
     ) -> Self {
         Self {
             left,
@@ -551,7 +552,7 @@ impl Column {
             height,
             front,
             back,
-            colors,
+            fill,
             shape: ColumnShape::Box,
         }
     }
@@ -577,7 +578,7 @@ impl Column {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ColumnShape {
-    /// The box, its front, top and right side each in its own color.
+    /// The box, its front, top and right side each in the light of its direction.
     #[default]
     Box,
     /// The elliptic cylinder on the base ellipse, as high as the box.
