@@ -302,6 +302,15 @@ pub(super) struct SplitCell {
     fn_note_floors: Vec<(usize, Length)>,
 }
 
+/// Output of [`Layout::split_cells`]: the part's fills entry before each cell's part on this
+/// page, the cells, the range of each one's items in the items for the next page, and those items.
+struct SplitParts {
+    fills: Vec<Option<FillsEntry>>,
+    cells: Vec<SplitCell>,
+    ranges: Vec<Range<usize>>,
+    carried: Vec<Item>,
+}
+
 /// Output of a single `split_cells_with_fn_caps` pass before committing its trial.
 struct SplitPass {
     trial: crate::layout::output::WarningsTrial,
@@ -486,7 +495,12 @@ impl Layout<'_> {
     ) -> SplitPass {
         loop {
             let trial = self.output.start_trial();
-            let (fills, cells, ranges, carried) = {
+            let SplitParts {
+                fills,
+                cells,
+                ranges,
+                carried,
+            } = {
                 let here = shape.part_slots(index, above);
                 let slots = &*here;
                 let border = Shape::top_part(slots);
@@ -821,11 +835,15 @@ impl Layout<'_> {
         let next = self.next_area_top() + border;
         // The test asks only about the first break, so the later pages have no limit.
         let mut limits = PartLimits::fixed(limit, next, NO_LIMIT, self.notes_height());
-        let (_, mut cells, _, _) = self.split_cells(slots, merges, (top + border, &limits));
+        let mut cells = self
+            .split_cells(slots, merges, (top + border, &limits))
+            .cells;
         if let Some((0, cap)) = next_legacy_fn_cap(&cells, &limits.fn_caps) {
             self.rewind(&mark);
             limits.set_cap(0, cap);
-            (_, cells, _, _) = self.split_cells(slots, merges, (top + border, &limits));
+            cells = self
+                .split_cells(slots, merges, (top + border, &limits))
+                .cells;
         }
         self.rewind(&mark);
         keeps_lines(&cells)
@@ -1041,20 +1059,15 @@ impl Layout<'_> {
 
     /// Lays out the cells of a row that splits, as [`Self::split_cell`] does, and gives the
     /// part's fills entry before each cell's part on this page ([`Self::part_fills`]), the
-    /// cells, the range of each one's items in the items for the next page, and those items.
-    /// A cell that continues a region whose content goes on on the next page carries that
+    /// cells, the range of each one's items in the items for the next page, and those items
+    /// ([`SplitParts`]). A cell that continues a region whose content goes on on the next page carries that
     /// content there.
     fn split_cells(
         &mut self,
         slots: &[Slot],
         merges: &Merges,
         (top, limits): (Length, &PartLimits),
-    ) -> (
-        Vec<Option<FillsEntry>>,
-        Vec<SplitCell>,
-        Vec<Range<usize>>,
-        Vec<Item>,
-    ) {
+    ) -> SplitParts {
         let (y, y_rest, y_twips, column, previous) = (
             self.y,
             self.y_rest,
@@ -1082,7 +1095,12 @@ impl Layout<'_> {
         }
         (self.y, self.y_rest, self.column, self.previous) = (y, y_rest, column, previous);
         self.set_twips(y_twips);
-        (fills, cells, ranges, carried)
+        SplitParts {
+            fills,
+            cells,
+            ranges,
+            carried,
+        }
     }
 
     /// Gives the records of the lines that the regions open above a row of `slots` carry on

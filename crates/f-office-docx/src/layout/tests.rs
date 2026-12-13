@@ -4430,6 +4430,17 @@ fn clips_inline_pictures_to_paragraph_band_with_borders_and_to_cell_box_in_table
 fn cuts_no_inline_vml_picture_at_its_line_its_frame_or_its_cell() {
     use f_office_paint::Item;
 
+    // Whether each picture of the page lies under a clip, of its own or of a group around it.
+    fn clipped(items: &[Item], under: bool, found: &mut Vec<bool>) {
+        for item in items {
+            match item {
+                Item::Image(image) => found.push(under || image.clip.is_some()),
+                Item::Group(group) => clipped(&group.items, under || group.clip.is_some(), found),
+                _ => {}
+            }
+        }
+    }
+
     // A picture 1 in square, in a line of exactly 20 pt that it reaches far above.
     let drawingml = drawingml_picture_run(914_400);
     let shape = r#"<v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:72pt;height:72pt"><v:imagedata r:id="p1"/></v:shape>"#;
@@ -4443,21 +4454,13 @@ fn cuts_no_inline_vml_picture_at_its_line_its_frame_or_its_cell() {
             r#"<w:tbl><w:tblPr><w:tblW w:w="4320" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="4320"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4320" w:type="dxa"/></w:tcPr><w:p>{exact}{run}</w:p></w:tc></w:tr></w:tbl>"#
         )
     };
-    // Whether each picture of the page lies under a clip, of its own or of a group around it.
-    fn clipped(items: &[Item], under: bool, found: &mut Vec<bool>) {
-        for item in items {
-            match item {
-                Item::Image(image) => found.push(under || image.clip.is_some()),
-                Item::Group(group) => clipped(&group.items, under || group.clip.is_some(), found),
-                _ => {}
-            }
-        }
-    }
     let pictures_clipped = |body: &str| -> Vec<bool> {
-        let mut options = crate::Options::default();
-        options.overrides = crate::profile::Overrides::default()
-            .with_quirk("InlinePictureClip", "LineBox")
-            .with_quirk("CellClip", "InsideLines");
+        let options = crate::Options {
+            overrides: crate::profile::Overrides::default()
+                .with_quirk("InlinePictureClip", "LineBox")
+                .with_quirk("CellClip", "InsideLines"),
+            ..crate::Options::default()
+        };
         let list = layout_with_picture(
             &format!("{body}<w:p><w:r><w:t>D</w:t></w:r></w:p>"),
             &options,
