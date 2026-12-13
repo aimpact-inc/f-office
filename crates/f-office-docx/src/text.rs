@@ -5491,17 +5491,7 @@ impl<'a> Shaper<'a> {
                 },
             )
         });
-        // An alternate that the caller has and that is not made for East Asian text draws no
-        // text of a missing font whose entry names an East Asian set, where the target passes
-        // over it; the font then gives way to the face of the set by the entry's class.
-        let passed = matches!(set, Some(MissingFontSet::Set(_)))
-            && alternate.is_some_and(|alternate| {
-                self.settings.passes_alternate(|| {
-                    self.fonts
-                        .substitute(alternate, false, false)
-                        .is_some_and(|face| !face.metrics.east_asian)
-                })
-            });
+        let passed = self.passes_alternate(set.as_ref(), alternate);
         let alternate = alternate.filter(|_| !passed);
         let charset = family.zip(set.as_ref()).and_then(|(family, set)| {
             let MissingFontSet::Set(set) = *set else {
@@ -5566,6 +5556,26 @@ impl<'a> Shaper<'a> {
                 FaceSource::Fallback(Cow::Owned(fallback)),
                 FaceSource::Fallback(Cow::Owned(LAST_RESORT)),
             ])
+    }
+
+    /// Whether a missing font that its font table entry or name gives `set` passes over its
+    /// alternate name `alternate`: where the set is an East Asian set, the caller has the
+    /// alternate, its face is not made for East Asian text and the target passes over such an
+    /// alternate (`LatinAlternate`). The font then gives way to the face of the set by the
+    /// entry's class ([`latin_alternate_face`]).
+    fn passes_alternate(
+        &self,
+        set: Option<&MissingFontSet>,
+        alternate: Option<&FamilyName>,
+    ) -> bool {
+        matches!(set, Some(MissingFontSet::Set(_)))
+            && alternate.is_some_and(|alternate| {
+                self.settings.passes_alternate(|| {
+                    self.fonts
+                        .substitute(alternate, false, false)
+                        .is_some_and(|face| !face.metrics.east_asian)
+                })
+            })
     }
 
     /// The font of the complex script text of the missing font `family` where the target

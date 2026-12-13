@@ -1219,7 +1219,7 @@ impl crate::Fonts for EastAsianOnly {
 /// The indexes of the fonts that a Latin letter and a Chinese character of a run in the missing
 /// font `name` take under `variant`, from fonts of which all but Times New Roman are made for East
 /// Asian text, and a font table whose entries name an East Asian set, a font class and an
-/// alternate: Times New Roman, SimSun, or a font that the fonts lack.
+/// alternate: `Times New Roman`, `SimSun`, or a font that the fonts lack.
 fn latin_alternate_drawn(variant: crate::quirks::LatinAlternate, name: &str) -> Vec<u32> {
     use std::fmt::Write as _;
     const EAST_ASIAN: [&str; 7] = [
@@ -1277,6 +1277,11 @@ fn passes_over_an_alternate_not_made_for_east_asian_text_to_the_face_of_the_set_
     assert_eq!(drawn("JisNone"), [4, 4]);
     assert_eq!(drawn("HangulSwiss"), [5, 5]);
     assert_eq!(drawn("Big5Modern"), [6, 6]);
+}
+
+#[test]
+fn draws_an_east_asian_alternate_and_counts_a_missing_one_as_none_where_latin_ones_pass() {
+    let drawn = |name| latin_alternate_drawn(crate::quirks::LatinAlternate::ClassFace, name);
     // A font made for East Asian text draws the text, also of another set.
     assert_eq!(drawn("JisOtherSet"), [1, 1]);
     // A missing alternate counts as none: the face of the set without an alternate.

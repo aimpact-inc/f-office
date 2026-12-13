@@ -8777,13 +8777,14 @@ pub enum LatinAlternate {
     Drawn,
     /// An alternate whose face states no East Asian code page draws no text, and the missing
     /// font gives way, for its Latin and its East Asian text, to a face of the set by the entry's
-    /// font class: for Shift JIS, BIZ UDMincho Medium, Yu Gothic, MS Mincho, HGGyoshotai and
-    /// HGSoeiKakupoptai for `roman`, `swiss`, `modern`, `script` and `decorative`, and Klee One
-    /// for `auto` and no class; for Hangul, Batang, Dotum and BatangChe for `roman`, `swiss` and
-    /// `modern`, Batang for `script` and `decorative`, and Nanum Brush Script for `auto` and no
-    /// class; for GB 2312 and Big5, Microsoft YaHei and Microsoft JhengHei for `swiss`, SimHei and
-    /// MingLiU for `modern`, and SimSun and PMingLiU for every other class. An alternate that the
-    /// caller lacks counts as none, and one made for East Asian text draws the text.
+    /// font class: for Shift JIS, `BIZ UDMincho Medium`, `Yu Gothic`, `MS Mincho`,
+    /// `HGGyoshotai` and `HGSoeiKakupoptai` for `roman`, `swiss`, `modern`, `script` and
+    /// `decorative`, and `Klee One` for `auto` and no class; for Hangul, `Batang`, `Dotum` and
+    /// `BatangChe` for `roman`, `swiss` and `modern`, `Batang` for `script` and `decorative`, and
+    /// `Nanum Brush Script` for `auto` and no class; for GB 2312 and Big5, `Microsoft YaHei` and
+    /// `Microsoft JhengHei` for `swiss`, `SimHei` and `MingLiU` for `modern`, and `SimSun` and
+    /// `PMingLiU` for every other class. An alternate that the caller lacks counts as none, and
+    /// one made for East Asian text draws the text.
     ///
     /// - class: undocumented
     /// - status: measured
