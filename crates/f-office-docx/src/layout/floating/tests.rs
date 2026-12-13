@@ -3011,3 +3011,45 @@ fn cuts_the_dashes_of_a_line_at_a_text_box_clip_as_its_filled_rectangles() {
     );
     assert_eq!(wrapped.get(1..), Some([path].as_slice()));
 }
+
+#[test]
+fn a_grid_line_meets_wraps_over_its_text_from_mode_15() {
+    // Under a 15 pt line grid a 16 pt line takes two steps (30 pt), and its text (baseline and
+    // descent) ends about 23 pt below its top. A square wrap as wide as the page whose top lies
+    // 26 pt below the paragraph's top leaves the line above it in mode 15 and pushes it below
+    // in mode 14. An exact line of 30 pt meets the wrap over its whole height in both modes.
+    const SINGLE: &str = r#"<w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr>"#;
+    const EXACT_30: &str =
+        r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="600" w:lineRule="exact"/></w:pPr>"#;
+    let y_of = |spacing: &str, mode: u32| {
+        let shape = AnchoredShape {
+            across: ("page", 0),
+            down: ("paragraph", 26 * 12_700),
+            size: (7_772_400, 914_400),
+            wrap: r#"<wp:wrapSquare wrapText="bothSides"/>"#,
+            outline: None,
+            text: None,
+        };
+        let body = format!(
+            concat!(
+                r#"<w:p>{}<w:r>{}</w:r><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t>x</w:t></w:r></w:p>"#,
+                r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:docGrid w:type="lines" w:linePitch="300"/></w:sectPr>"#,
+            ),
+            spacing,
+            shape.drawing()
+        );
+        let pass = pass_with(
+            &body,
+            (NORMAL, Some(mode)),
+            None,
+            Numbering::default(),
+            on_base_with(|p| p.with_variant(LineWrapBand::SingleLine)),
+        );
+        find(&pass.list, 'x').2
+    };
+    let first_line = du(1440 + 30 * 20);
+    assert!(y_of(SINGLE, 15) < first_line);
+    assert!(y_of(SINGLE, 14) > first_line);
+    assert!(y_of(EXACT_30, 15) > first_line);
+    assert_eq!(y_of(EXACT_30, 15), y_of(EXACT_30, 14));
+}

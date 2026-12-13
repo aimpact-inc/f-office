@@ -2726,7 +2726,19 @@ impl Layout<'_> {
     /// of the page: its height, or its single line where the target tests that
     /// (`decisions::line_wrap_band`).
     pub(super) fn wrap_band(&self, size: &super::line::height::LineBox) -> Length {
-        decisions::line_wrap_band(&self.context.quirks, (size.height, size.step()))
+        // From compatibility mode 15, a line that a line grid makes taller than its text meets
+        // the wraps over its text, down to its baseline and descent, without the rest of the
+        // grid's steps below.
+        let single = if !size.multiple
+            && self.uses_modern_floating_layout()
+            && self.grid_pitch.is_some()
+            && size.from_bottom == super::line::height::FromBottom::No
+        {
+            (size.baseline + size.descent).min(size.height)
+        } else {
+            size.step()
+        };
+        decisions::line_wrap_band(&self.context.quirks, (size.height, single))
     }
 
     /// In compatibility modes below 15, returns the vertical position to which a body paragraph
