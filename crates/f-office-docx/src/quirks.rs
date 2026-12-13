@@ -7311,6 +7311,26 @@ pub enum ChartMissingFlags {
 }
 quirk!(ChartMissingFlags: Unknown, BySavingApplication);
 
+/// How a 3-D column chart reads a **tilt** (`c:rotX`) or a **turn** (`c:rotY`) that its
+/// `c:view3D` does not write, or writes without a value, by the **saving application** of its
+/// document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChartViewAngles {
+    /// Not known: such a tilt or turn reads as 0.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    Unknown,
+    /// Such a tilt or turn reads as Word's default view, the tilt 15 and the turn 20, in a
+    /// document that Word 2007 or an earlier Word saved, and as 0 in every other document.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    BySavingApplication,
+}
+quirk!(ChartViewAngles: Unknown, BySavingApplication);
+
 /// How a bar or column chart assigns style colors when `c:varyColors` is not explicitly off
 /// (`0` or `false`): whether omitted or on `c:varyColors` still colors multi-series charts by
 /// series and single-series charts by category (with category legend entries).
@@ -9881,6 +9901,8 @@ pub struct Quirks {
     pub(crate) chart_label_keys: ChartLabelKeys,
     /// See [`ChartMissingFlags`].
     pub(crate) chart_missing_flags: ChartMissingFlags,
+    /// See [`ChartViewAngles`].
+    pub(crate) chart_view_angles: ChartViewAngles,
     /// See [`ChartBarVaryColors`].
     pub(crate) chart_bar_vary_colors: ChartBarVaryColors,
     /// See [`ChartDoughnuts`].
@@ -10336,6 +10358,7 @@ pub const NAMES: &[&str] = &[
     ChartLabelWrap::NAME,
     ChartLabelKeys::NAME,
     ChartMissingFlags::NAME,
+    ChartViewAngles::NAME,
     ChartBarVaryColors::NAME,
     ChartDoughnuts::NAME,
     ChartComboCharts::NAME,
@@ -10771,6 +10794,7 @@ impl Quirks {
             chart_label_wrap: one(variant)?,
             chart_label_keys: one(variant)?,
             chart_missing_flags: one(variant)?,
+            chart_view_angles: one(variant)?,
             chart_bar_vary_colors: one(variant)?,
             chart_doughnuts: one(variant)?,
             chart_combo_charts: one(variant)?,
@@ -11174,6 +11198,7 @@ impl Quirks {
             chosen(self.chart_label_wrap),
             chosen(self.chart_label_keys),
             chosen(self.chart_missing_flags),
+            chosen(self.chart_view_angles),
             chosen(self.chart_bar_vary_colors),
             chosen(self.chart_doughnuts),
             chosen(self.chart_combo_charts),

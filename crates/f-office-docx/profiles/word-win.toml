@@ -1609,6 +1609,12 @@ value = "Squares"
 [quirks.ChartMissingFlags]
 value = "BySavingApplication"
 
+# A 3-D column chart's tilt (c:rotX) or turn (c:rotY) that its c:view3D leaves out, or writes
+# without a value, reads as 15 and 20 in a document that Word 2007 or an earlier Word saved
+# (docProps/app.xml), and as 0 in every other document.
+[quirks.ChartViewAngles]
+value = "BySavingApplication"
+
 # Multi-series bar and column charts ignore omitted/on c:varyColors and take style colors by
 # series; single-series bare bar and column charts with omitted/on c:varyColors vary each bar
 # by point fill or category style color and list categories in forward order in the legend.

@@ -73,9 +73,8 @@ pub(super) struct Solid {
     /// The shape of each series' columns, in the order of the series: the series' own
     /// `c:shape`, else the group's, else a box.
     shapes: Vec<BarShape>,
-    /// The chart's view, `None` when it is not one of right-angle axes with a tilt and a
-    /// turn from 0 to a quarter turn.
-    view: Option<ColumnView>,
+    /// The chart's view as it writes it, `None` when its axes are not at right angles.
+    view: Option<WrittenView>,
     /// The floor, side wall, and back wall looks (`[floor, sideWall, backWall]`), or `None` when
     /// any wall writes an unsupported fill or line kind (gradient, pattern, picture, dashed, or
     /// compound stroke).
@@ -95,6 +94,22 @@ pub(crate) struct ColumnView {
     /// The front height of the 3-D walls as a percentage of the front width (`c:hPercent`), or
     /// `None` when `c:hPercent` is omitted (auto-sized to the plot box height).
     pub(crate) height_percent: Option<i64>,
+}
+
+/// The view of a 3-D column chart with right-angle axes as its `c:view3D` writes it, before
+/// the target reads the tilt or the turn that it leaves out.
+#[derive(Clone, Copy, Debug)]
+struct WrittenView {
+    /// The tilt (`c:rotX`) in degrees, `None` when the view does not write it or writes it
+    /// without a value.
+    tilt: Option<i64>,
+    /// The turn (`c:rotY`) in degrees, `None` when the view does not write it or writes it
+    /// without a value.
+    turn: Option<i64>,
+    /// The depth of a column as a percentage of its width (`c:depthPercent`).
+    depth: i64,
+    /// The front height of the 3-D walls as a percentage of the front width (`c:hPercent`).
+    height_percent: Option<i64>,
 }
 
 impl Solid {
@@ -121,7 +136,7 @@ impl Solid {
         Self {
             gap_depth,
             shapes,
-            view: view.and_then(|view| ColumnView::read(reader, view)),
+            view: view.and_then(|view| WrittenView::read(reader, view)),
             walls: walls.map(Box::new),
         }
     }
@@ -152,8 +167,11 @@ impl Solid {
         let shaped = boxes || (!horizontal && stacking == Some(BarStacking::Clustered));
         let drawn =
             rules.draws_columns_3d() && shaped && (!horizontal || rules.draws_horizontal_bars());
+        let view = self
+            .view
+            .and_then(|view| view.seen(rules.missing_view_degrees()));
         // quirk: ChartColumns3D::Picture (src/quirks.rs)
-        match (self.view, stacking, &self.walls) {
+        match (view, stacking, &self.walls) {
             (Some(view), Some(stacking), Some(walls)) if drawn => Ok(ChartGroup::Columns3D {
                 horizontal,
                 gap,
@@ -168,15 +186,14 @@ impl Solid {
     }
 }
 
-impl ColumnView {
-    /// Reads the view `node`, or `None` when its axes are not at right angles, its tilt or turn
-    /// lies outside 0 to a quarter turn, or its `depthPercent` / `hPercent` is out of range.
+impl WrittenView {
+    /// Reads the view `node`, or `None` when its axes are not at right angles (`c:rAngAx`, read
+    /// as the part reads a missing chart flag) or its `hPercent` is out of range.
     fn read(reader: &mut PartReader, node: NodeId) -> Option<Self> {
-        if !Flag::of(reader.doc, node, "rAngAx").is_on() {
+        if !Flag::of(reader.doc, node, "rAngAx").reads_on(reader.missing_chart_flags(), false) {
             return None;
         }
-        let mut angle =
-            |name: &str| read_value(reader, node, name, |v| v.parse::<i64>().ok()).unwrap_or(0);
+        let mut angle = |name: &str| read_value(reader, node, name, |v| v.parse::<i64>().ok());
         let (tilt, turn) = (angle("rotX"), angle("rotY"));
         let depth = read_value(
             reader,
@@ -194,15 +211,31 @@ impl ColumnView {
         } else {
             None
         };
-        let within = |value: i64| (0..=LARGEST_ANGLE).contains(&value);
-        (within(tilt)
-            && within(turn)
-            && (CHART_DEPTH_PERCENTS.0..=CHART_DEPTH_PERCENTS.1).contains(&depth))
-        .then_some(Self {
+        Some(Self {
             tilt,
             turn,
             depth,
             height_percent,
+        })
+    }
+
+    /// The view seen with the tilt and the turn in degrees of `missing` where it leaves one out,
+    /// or `None` when its tilt or turn lies outside 0 to a quarter turn or its depth is out of
+    /// range.
+    fn seen(self, missing: (i64, i64)) -> Option<ColumnView> {
+        let (tilt, turn) = (
+            self.tilt.unwrap_or(missing.0),
+            self.turn.unwrap_or(missing.1),
+        );
+        let within = |value: i64| (0..=LARGEST_ANGLE).contains(&value);
+        (within(tilt)
+            && within(turn)
+            && (CHART_DEPTH_PERCENTS.0..=CHART_DEPTH_PERCENTS.1).contains(&self.depth))
+        .then_some(ColumnView {
+            tilt,
+            turn,
+            depth: self.depth,
+            height_percent: self.height_percent,
         })
     }
 }

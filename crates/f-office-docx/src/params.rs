@@ -607,6 +607,14 @@ pub const CHART_LABEL_KEY_GAP: Length = point_parts(230, PERCENT);
 /// - status: measured
 pub const EARLY_WORD_VERSION: u32 = 12;
 
+/// The tilt (`c:rotX`) and the turn (`c:rotY`), in degrees, that a 3-D column chart of a
+/// document that Word 2007 or an earlier Word saved takes when its `c:view3D` does not write
+/// them or writes them without a value: Word's default view.
+///
+/// - unit: degrees
+/// - status: measured
+pub const CHART_EARLY_WORD_VIEW: (i64, i64) = (15, 20);
+
 /// The distance from the plot area's right edge to the chart frame's right edge.
 ///
 /// - unit: points

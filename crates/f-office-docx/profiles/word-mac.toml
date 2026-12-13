@@ -1420,6 +1420,11 @@ value = "Unknown"
 [quirks.ChartMissingFlags]
 value = "Unknown"
 
+# A 3-D column chart's tilt or turn that its c:view3D leaves out, or writes without a value,
+# reads as 0.
+[quirks.ChartViewAngles]
+value = "Unknown"
+
 # Bare bar and column charts take style colors only when c:varyColors is written off.
 [quirks.ChartBarVaryColors]
 value = "Unknown"

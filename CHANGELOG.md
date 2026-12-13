@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- **3-D column charts that leave their tilt or turn out, on Word for Windows (`f-office-docx`)**: A 3-D column or bar chart whose view does not give its tilt or its turn now takes Word's default view, the tilt 15 and the turn 20, in a document that Word 2007 or an earlier Word saved, and 0 in other documents, as Word for Windows draws it. A chart whose view does not say whether its axes are at right angles now has right-angle axes in documents of later Words, so F-Office draws it.
+
 ## [0.9.1] - 2026-12-13
 
 ### Added

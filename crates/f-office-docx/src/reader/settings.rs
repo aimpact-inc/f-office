@@ -26,9 +26,9 @@ use crate::configuration::NumberSeparators;
 use crate::numbering::{Form, Format};
 use crate::params::{
     A4_PAGE_SIZE, AUTHOR_COLORS, BALLOON_FILL, BALLOON_LINE, BUILT_IN_LIST_INDENT,
-    FIRST_LEVEL_OCTET, FNV_32, LIST_LEVELS, MOVE_COLOR, ORDERED_AUTHOR_COLORS,
-    ORDERED_AUTHOR_FILLS, SMALLEST_PAGE_SIDE, TEXT_BUFFER_MARK_LENGTH, UNNUMBERED_LEVEL_OCTETS,
-    VML_PICTURE_SCALE_STEPS, VML_ROOM_PIXELS_PER_INCH,
+    CHART_EARLY_WORD_VIEW, FIRST_LEVEL_OCTET, FNV_32, LIST_LEVELS, MOVE_COLOR,
+    ORDERED_AUTHOR_COLORS, ORDERED_AUTHOR_FILLS, SMALLEST_PAGE_SIDE, TEXT_BUFFER_MARK_LENGTH,
+    UNNUMBERED_LEVEL_OCTETS, VML_PICTURE_SCALE_STEPS, VML_ROOM_PIXELS_PER_INCH,
 };
 use crate::picture::Shape;
 use crate::properties::SavingApplication;
@@ -40,13 +40,13 @@ use crate::quirks::{
     ChartHorizontalBars, ChartLabelFormats, ChartLabelKeys, ChartLineStrokes, ChartLowLabels,
     ChartMarkerLooks, ChartMissingFlags, ChartPieExplosion, ChartPies, ChartPies3D, ChartPlotArea,
     ChartPointLabels, ChartScatter, ChartSmoothLines, ChartStackedBars, ChartStyleLook,
-    ChartTitlePlaceholder, ChartTitleText, CommentBuffer, ContinuousSectionEnd, ElementsInText,
-    FieldBuffer, FourComponentInks, HeaderFieldResults, InlineVmlSize, InsertionRevision,
-    LargeGapBorders, LinkedStyles, ListLevelReading, Markup, MoveMarks, NumberForms,
-    OwnSeparatorSpacing, PageWithoutSection, ParagraphStyleReference, ParagraphsInText,
-    PictureAspect, PicturePageBorders, PictureTurns, Quirks, RepeatedNoteId, RunStyleReference,
-    SavedDateWithoutPicture, SectionEndFoot, SmallPageSides, TemplateTheme, TocLinkStyle,
-    UnderlineForms, VmlPictureRoom, VmlPreviewRoom, VmlTextPath, ZeroFontSize,
+    ChartTitlePlaceholder, ChartTitleText, ChartViewAngles, CommentBuffer, ContinuousSectionEnd,
+    ElementsInText, FieldBuffer, FourComponentInks, HeaderFieldResults, InlineVmlSize,
+    InsertionRevision, LargeGapBorders, LinkedStyles, ListLevelReading, Markup, MoveMarks,
+    NumberForms, OwnSeparatorSpacing, PageWithoutSection, ParagraphStyleReference,
+    ParagraphsInText, PictureAspect, PicturePageBorders, PictureTurns, Quirks, RepeatedNoteId,
+    RunStyleReference, SavedDateWithoutPicture, SectionEndFoot, SmallPageSides, TemplateTheme,
+    TocLinkStyle, UnderlineForms, VmlPictureRoom, VmlPreviewRoom, VmlTextPath, ZeroFontSize,
 };
 use crate::reader::PartReader;
 use crate::styles::{Styles, TemplateStyles, Theme};
@@ -813,8 +813,10 @@ pub(crate) struct PlotRules {
     point_labels: ChartPointLabels,
     label_keys: ChartLabelKeys,
     missing_flags: ChartMissingFlags,
-    /// The application that saved the document, which the quirk `ChartMissingFlags` reads;
-    /// [`SavingApplication::Other`] until the reading names the document's.
+    view_angles: ChartViewAngles,
+    /// The application that saved the document, which the quirks `ChartMissingFlags` and
+    /// `ChartViewAngles` read; [`SavingApplication::Other`] until the reading names the
+    /// document's.
     saving_application: SavingApplication,
     bar_vary_colors: ChartBarVaryColors,
     doughnuts: ChartDoughnuts,
@@ -853,6 +855,7 @@ impl PlotRules {
             point_labels: quirks.chart_point_labels,
             label_keys: quirks.chart_label_keys,
             missing_flags: quirks.chart_missing_flags,
+            view_angles: quirks.chart_view_angles,
             saving_application: SavingApplication::Other,
             bar_vary_colors: quirks.chart_bar_vary_colors,
             doughnuts: quirks.chart_doughnuts,
@@ -891,6 +894,7 @@ impl PlotRules {
             point_labels: ChartPointLabels::Unknown,
             label_keys: ChartLabelKeys::Unknown,
             missing_flags: ChartMissingFlags::Unknown,
+            view_angles: ChartViewAngles::Unknown,
             saving_application: SavingApplication::Other,
             bar_vary_colors: ChartBarVaryColors::Unknown,
             doughnuts: ChartDoughnuts::Unknown,
@@ -1148,6 +1152,21 @@ impl PlotRules {
         }
     }
 
+    /// The tilt and the turn in degrees that a 3-D column chart of the document takes when its
+    /// `c:view3D` does not write them or writes them without a value: under
+    /// `ChartViewAngles::BySavingApplication`, Word's default view in a document that Word 2007
+    /// or an earlier Word saved and 0 in every other, and under `Unknown` 0.
+    pub(crate) const fn missing_view_degrees(self) -> (i64, i64) {
+        match self.view_angles {
+            ChartViewAngles::Unknown => (0, 0),
+            // quirk: ChartViewAngles::BySavingApplication (src/quirks.rs)
+            ChartViewAngles::BySavingApplication => match self.saving_application {
+                SavingApplication::EarlyWord => CHART_EARLY_WORD_VIEW,
+                SavingApplication::Other => (0, 0),
+            },
+        }
+    }
+
     /// These rules for a document that `saving_application` saved.
     pub(crate) const fn with_saving_application(
         self,
@@ -1165,6 +1184,15 @@ impl PlotRules {
     pub(crate) const fn with_missing_flags(self, missing_flags: ChartMissingFlags) -> Self {
         Self {
             missing_flags,
+            ..self
+        }
+    }
+
+    /// These rules with the quirk `ChartViewAngles` at `view_angles`, as the tests choose it.
+    #[cfg(test)]
+    pub(crate) const fn with_view_angles(self, view_angles: ChartViewAngles) -> Self {
+        Self {
+            view_angles,
             ..self
         }
     }

@@ -3055,6 +3055,67 @@ fn columns_3d_chart(view: &str, group: &str, walls: &str) -> String {
         .replace(r#"<c:overlap val="-27"/>"#, group)
 }
 
+#[test]
+fn reads_a_missing_tilt_and_turn_of_3d_columns_as_the_saving_application_says() {
+    use crate::properties::SavingApplication;
+    use crate::quirks::{ChartColumns3D, ChartMissingFlags, ChartViewAngles};
+    let view_of = |inside: &str, saving, (angles, flags)| {
+        let xml = columns_3d_chart(&format!("<c:view3D>{inside}</c:view3D>"), "", "");
+        let doc = parse(&xml);
+        let rules = crate::reader::settings::PlotRules::with_area(ChartPlotArea::FontLines)
+            .with_columns_3d(ChartColumns3D::Picture)
+            .with_view_angles(angles)
+            .with_missing_flags(flags)
+            .with_saving_application(saving);
+        let mut reader = PartReader::new(&doc).with_missing_chart_flags(rules.missing_flags());
+        match super::read(&mut reader, doc.root().unwrap(), rules).map(|part| part.columns.group) {
+            Ok(ChartGroup::Columns3D { view, .. }) => Some((view.tilt, view.turn)),
+            _ => None,
+        }
+    };
+    let measured = (
+        ChartViewAngles::BySavingApplication,
+        ChartMissingFlags::BySavingApplication,
+    );
+    let (early, other) = (SavingApplication::EarlyWord, SavingApplication::Other);
+    let right = r#"<c:depthPercent val="100"/><c:rAngAx val="1"/>"#;
+    let with = |angles: &str| format!("{angles}{right}");
+    // Word 2007 and earlier: the tilt 15 and the turn 20 for a missing value or one without a
+    // value.
+    assert_eq!(view_of(right, early, measured), Some((15, 20)));
+    assert_eq!(
+        view_of(&with(r#"<c:rotX val="30"/>"#), early, measured),
+        Some((30, 20))
+    );
+    assert_eq!(
+        view_of(&with(r#"<c:rotY val="40"/>"#), early, measured),
+        Some((15, 40))
+    );
+    assert_eq!(
+        view_of(&with("<c:rotX/><c:rotY/>"), early, measured),
+        Some((15, 20))
+    );
+    // Every other document: 0.
+    assert_eq!(view_of(right, other, measured), Some((0, 0)));
+    assert_eq!(
+        view_of(&with(r#"<c:rotX val="30"/>"#), other, measured),
+        Some((30, 0))
+    );
+    assert_eq!(
+        view_of(&with("<c:rotX/><c:rotY/>"), other, measured),
+        Some((0, 0))
+    );
+    // A missing c:rAngAx reads as a missing chart flag: on in a later document, and off, in
+    // perspective, in an early one.
+    let turned = r#"<c:rotX val="15"/><c:rotY val="20"/><c:depthPercent val="100"/>"#;
+    assert_eq!(view_of(turned, other, measured), Some((15, 20)));
+    assert_eq!(view_of(turned, early, measured), None);
+    // The earlier reading: 0, and a missing c:rAngAx off, whatever saved the document.
+    let unknown = (ChartViewAngles::Unknown, ChartMissingFlags::Unknown);
+    assert_eq!(view_of(right, early, unknown), Some((0, 0)));
+    assert_eq!(view_of(turned, other, unknown), None);
+}
+
 /// A view of right-angle axes, tilted 15 and turned 20 degrees, with columns as deep as wide.
 const RIGHT_ANGLE_VIEW: &str = r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:depthPercent val="100"/><c:rAngAx val="1"/></c:view3D>"#;
 
