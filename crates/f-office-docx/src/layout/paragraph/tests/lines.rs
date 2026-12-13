@@ -542,26 +542,12 @@ fn puts_a_grid_steps_top_on_half_a_dot_on_the_side_of_its_fixed_point_sum() {
     // = 346, and 368 + 53 = 421 below. In 1/4096 pt the margin is 287,539.2, which a device
     // that adds lengths of whole twips in them holds as 287,539, below the half, and the steps
     // add no rest: the tops go up, to 292 and 367, and the baselines to 345 and 420.
-    let line = |text: &str| {
-        format!(
-            r#"<w:p><w:pPr><w:spacing w:line="240" w:lineRule="auto" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
-        )
-    };
-    let section = r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1404" w:right="1440" w:bottom="1440" w:left="1440"/><w:docGrid w:type="lines" w:linePitch="360"/></w:sectPr>"#;
-    let body = line("a") + &line("b") + section;
-    for (variant, (first, second)) in [
-        (GridStepsTop::PitchTies, (346, 421)),
-        (GridStepsTop::FixedPointSum, (345, 420)),
+    for (variant, places) in [
+        (GridStepsTop::PitchTies, [346, 421]),
+        (GridStepsTop::FixedPointSum, [345, 420]),
     ] {
-        let target = on_base_with(|profile| {
-            profile
-                .with_variant(TwipLengthUnit::Nearest4096ths)
-                .with_variant(GridSingleLine::PartsRounded)
-                .with_variant(variant)
-        });
-        let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
-        assert_eq!(at(&list, 'a').1, first, "{variant:?}");
-        assert_eq!(at(&list, 'b').1, second, "{variant:?}");
+        let found = grid_baselines(&[('a', 0), ('b', 0)], 24, (1404, 360), variant);
+        assert_eq!(found, places, "{variant:?}");
     }
 }
 
@@ -576,26 +562,12 @@ fn starts_the_steps_of_a_grid_line_below_a_space_before_at_the_dot_of_its_box_to
     // top goes down the page, to 383, and the baseline lies at 436. From the box top's dot, the
     // steps start the space below it in whole dots, a half up the page, 7: at 382, and the
     // baseline lies at 435.
-    let line = |text: &str, before: u32| {
-        format!(
-            r#"<w:p><w:pPr><w:spacing w:before="{before}" w:line="240" w:lineRule="auto" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
-        )
-    };
-    let section = r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:docGrid w:type="lines" w:linePitch="360"/></w:sectPr>"#;
-    let body = line("a", 0) + &line("b", 36) + section;
     for (variant, second) in [
         (GridStepsTop::PitchTies, 436),
         (GridStepsTop::FixedPointSum, 435),
     ] {
-        let target = on_base_with(|profile| {
-            profile
-                .with_variant(TwipLengthUnit::Nearest4096ths)
-                .with_variant(GridSingleLine::PartsRounded)
-                .with_variant(variant)
-        });
-        let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
-        assert_eq!(at(&list, 'a').1, 353, "{variant:?}");
-        assert_eq!(at(&list, 'b').1, second, "{variant:?}");
+        let found = grid_baselines(&[('a', 0), ('b', 36)], 24, (1440, 360), variant);
+        assert_eq!(found, [353, second], "{variant:?}");
     }
 }
 
@@ -621,29 +593,14 @@ fn rounds_the_space_before_a_grid_line_with_its_steps_part() {
     //   below the centered bottom at 51.042, so the part is again that of the centered place,
     //   42.375 past 42, 0.375. The space of 20 twips, 4.167 dots, rounds with it to 5:
     //   360 + 5 + 43 = 408, where the space alone gives 407.
-    let line = |text: &str, size: u32, before: u32| {
-        format!(
-            r#"<w:p><w:pPr><w:spacing w:before="{before}" w:line="240" w:lineRule="auto" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="{size}"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
-        )
-    };
-    for (size, pitch, before, (first, second)) in [
-        (24, 270, 21, (343, 404)),
-        (24, 360, 22, (353, 432)),
-        (20, 290, 20, (343, 408)),
+    for (size, pitch, before, places) in [
+        (24, 270, 21, [343, 404]),
+        (24, 360, 22, [353, 432]),
+        (20, 290, 20, [343, 408]),
     ] {
-        let target = on_base_with(|profile| {
-            profile
-                .with_variant(TwipLengthUnit::Nearest4096ths)
-                .with_variant(GridSingleLine::PartsRounded)
-                .with_variant(GridStepsTop::FixedPointSum)
-        });
-        let section = format!(
-            r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:docGrid w:type="lines" w:linePitch="{pitch}"/></w:sectPr>"#
-        );
-        let body = line("a", size, 0) + &line("b", size, before) + &section;
-        let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
-        assert_eq!(at(&list, 'a').1, first, "{pitch}");
-        assert_eq!(at(&list, 'b').1, second, "{pitch}");
+        let lines = [('a', 0), ('b', before)];
+        let found = grid_baselines(&lines, size, (1440, pitch), GridStepsTop::FixedPointSum);
+        assert_eq!(found, places, "{pitch}");
     }
 }
 
@@ -660,28 +617,45 @@ fn puts_a_grid_line_that_nearly_fills_its_steps_no_lower_than_from_their_bottom(
     // 300 + 41 = 341. `b` at 350.625: from the top 351, from the bottom 350.249, on 350: 391,
     // where the pitch alone gives 392. `c` at 401.249: 401 both ways, 442. `d` at 451.874: 452
     // and 451.498, on 451: 492, where the pitch alone gives 493.
-    let line = |text: &str| {
-        format!(
-            r#"<w:p><w:pPr><w:spacing w:line="240" w:lineRule="auto" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
-        )
-    };
-    let section = r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:docGrid w:type="lines" w:linePitch="243"/></w:sectPr>"#;
-    let body = line("a") + &line("b") + &line("c") + &line("d") + section;
+    let lines = [('a', 0), ('b', 0), ('c', 0), ('d', 0)];
     for (variant, places) in [
         (GridStepsTop::PitchTies, [341, 392, 442, 493]),
         (GridStepsTop::FixedPointSum, [341, 391, 442, 492]),
     ] {
-        let target = on_base_with(|profile| {
-            profile
-                .with_variant(TwipLengthUnit::Nearest4096ths)
-                .with_variant(GridSingleLine::PartsRounded)
-                .with_variant(variant)
-        });
-        let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
-        for (text, place) in ['a', 'b', 'c', 'd'].into_iter().zip(places) {
-            assert_eq!(at(&list, text).1, place, "{variant:?} {text}");
-        }
+        let found = grid_baselines(&lines, 24, (1440, 243), variant);
+        assert_eq!(found, places, "{variant:?}");
     }
+}
+
+/// The baselines in device dots of single lines of the fake font at `size` half points, each
+/// `(text, space before in twips)` in a paragraph of its own, on a line grid of `pitch` twips
+/// below a top margin of `margin` twips, with lengths of whole twips at their nearest 1/4096 pt,
+/// the line's parts rounded and the grid steps' top `variant`.
+fn grid_baselines(
+    lines: &[(char, u32)],
+    size: u32,
+    (margin, pitch): (u32, u32),
+    variant: GridStepsTop,
+) -> Vec<i64> {
+    let mut body: String = lines
+        .iter()
+        .map(|(text, before)| {
+            format!(
+                r#"<w:p><w:pPr><w:spacing w:before="{before}" w:line="240" w:lineRule="auto" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="{size}"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
+            )
+        })
+        .collect();
+    body += &format!(
+        r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="{margin}" w:right="1440" w:bottom="1440" w:left="1440"/><w:docGrid w:type="lines" w:linePitch="{pitch}"/></w:sectPr>"#
+    );
+    let target = on_base_with(|profile| {
+        profile
+            .with_variant(TwipLengthUnit::Nearest4096ths)
+            .with_variant(GridSingleLine::PartsRounded)
+            .with_variant(variant)
+    });
+    let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
+    lines.iter().map(|(text, _)| at(&list, *text).1).collect()
 }
 
 #[test]
