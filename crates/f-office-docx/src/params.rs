@@ -706,18 +706,33 @@ pub const CHART_COLUMN_3D_VALUE_BASELINE_DESCENTS: i64 = 2;
 /// - status: fitted
 pub const CHART_COLUMN_3D_CATEGORY_DROP: Length = emus(1_524);
 
-/// The share of its fill that the top of a 3-D column shows: a numerator and a denominator.
+/// The steps in which the picture of a 3-D column chart keeps each channel of a lit face's
+/// color, from none to a full channel.
 ///
-/// - unit: share
+/// - unit: steps
 /// - status: measured
-pub const CHART_COLUMN_3D_TOP_TONE: (i64, i64) = (762, 1_000);
+pub const CHART_COLUMN_3D_COLOR_STEPS: i64 = 128;
 
-/// The share of its fill that the right side of a 3-D column shows: a numerator and a
-/// denominator.
+/// The share of its fill that the front of a 3-D box column and the back wall show: a
+/// numerator and a denominator.
 ///
 /// - unit: share
 /// - status: measured
-pub const CHART_COLUMN_3D_SIDE_TONE: (i64, i64) = (640, 1_000);
+pub const CHART_COLUMN_3D_FRONT_TONE: (i64, i64) = (1_008_340, 1_000_000);
+
+/// The share of its fill that the top of a 3-D box column and the floor show: a numerator and
+/// a denominator.
+///
+/// - unit: share
+/// - status: measured
+pub const CHART_COLUMN_3D_TOP_TONE: (i64, i64) = (764_966, 1_000_000);
+
+/// The share of its fill that the right side of a 3-D box column and the side wall show: a
+/// numerator and a denominator.
+///
+/// - unit: share
+/// - status: measured
+pub const CHART_COLUMN_3D_SIDE_TONE: (i64, i64) = (643_375, 1_000_000);
 
 /// The share of its color that a gridline on the walls of a 3-D column chart shows: a
 /// numerator and a denominator.
