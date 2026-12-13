@@ -144,7 +144,7 @@ enum Spacing {
 
 fn spacing_class(ch: char, side: crate::text::FontSide) -> Spacing {
     match ch {
-        '\u{30FC}' => Spacing::Other,
+        '\u{30FB}' | '\u{30FC}' => Spacing::Other,
         '\u{3100}'..='\u{312F}' | '\u{3300}'..='\u{33FF}' => Spacing::EastAsian,
         ch if CharacterClass::EastAsianSpacing.contains(ch) => Spacing::EastAsian,
         '0'..='9' => Spacing::Digit,
@@ -5606,6 +5606,7 @@ mod tests {
             ('\u{338F}', EastAsian, Spacing::EastAsian), // ㎏
             ('\u{3105}', EastAsian, Spacing::EastAsian), // ㄅ
             ('\u{30FC}', EastAsian, Spacing::Other),     // ー
+            ('\u{30FB}', EastAsian, Spacing::Other),     // ・
             ('\u{3007}', EastAsian, Spacing::Other),     // 〇
             ('\u{2103}', EastAsian, Spacing::Other),     // ℃
             ('\u{03B2}', Other, Spacing::Latin),         // β unhinted
