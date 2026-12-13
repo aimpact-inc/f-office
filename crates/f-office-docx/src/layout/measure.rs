@@ -360,6 +360,7 @@ impl From<crate::text::FontSide> for SpanSide {
             // East Asian sub-pieces do not reset here.
             crate::text::FontSide::Other | crate::text::FontSide::EastAsian => Self::Other,
             crate::text::FontSide::HighAnsi => Self::HighAnsi,
+            crate::text::FontSide::ComplexScript => Self::Complex,
         }
     }
 }

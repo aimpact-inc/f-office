@@ -220,11 +220,11 @@ const fn letter_for_chinese(ch: char) -> bool {
 /// Asian side for the middle dot, the section sign and every character outside Latin-1 but the
 /// Latin letters and Greek Extended. A space is `Other` when `ascii_hansi_differ` (so transitions
 /// between High ANSI and ASCII spaces start a text object) and `Open` otherwise. A complex script
-/// character is `Open`. With the hint, the other characters of Latin-1, the Latin letters outside
-/// it and Greek Extended ([`open_with_hint`]) take the side that `hint` gives them (with
-/// non-East-Asian characters taking `HighAnsi` when `ascii_hansi_differ`), and stay open where
-/// `has_glyph` says that the face of that side has no glyph for them: Word then draws them in
-/// another face.
+/// character is `ComplexScript`, and every character of a run with complex formatting is `Open`.
+/// With the hint, the other characters of Latin-1, the Latin letters outside it and Greek
+/// Extended ([`open_with_hint`]) take the side that `hint` gives them (with non-East-Asian
+/// characters taking `HighAnsi` when `ascii_hansi_differ`), and stay open where `has_glyph` says
+/// that the face of that side has no glyph for them: Word then draws them in another face.
 pub(super) fn font_side(
     ch: char,
     all_complex: bool,
@@ -232,8 +232,11 @@ pub(super) fn font_side(
     ascii_hansi_differ: bool,
     has_glyph: impl FnOnce(FontSide) -> bool,
 ) -> FontSide {
-    if all_complex || complex_script(ch) {
+    if all_complex {
         return FontSide::Open;
+    }
+    if complex_script(ch) {
+        return FontSide::ComplexScript;
     }
     if ch == ' ' {
         return if ascii_hansi_differ {

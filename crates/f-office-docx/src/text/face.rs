@@ -626,8 +626,8 @@ impl RunDirection {
     }
 }
 
-/// The side of the border between a run's font slots (East Asian, High ANSI and ASCII/other)
-/// that a character lies on (its font side). The PDF writer of a target with
+/// The side of the border between a run's font slots (East Asian, High ANSI, complex script and
+/// ASCII/other) that a character lies on (its font side). The PDF writer of a target with
 /// `FontSideChange::StartsObject` starts a text object where the side changes, also when both
 /// slots resolve to one face.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -637,11 +637,17 @@ pub enum FontSide {
     /// A character that the run's High ANSI font draws when the run's ASCII and High ANSI font
     /// slots differ.
     HighAnsi,
+    /// A character of a run without complex script formatting that the run's complex script
+    /// font draws: a complex script character, and a neutral character that stays in the
+    /// Arabic text of the run.
+    ComplexScript,
     /// A character that the run's other fonts draw (or its ASCII font, including U+0020 spaces,
-    /// when its ASCII and High ANSI slots differ).
+    /// when its ASCII and High ANSI slots differ, or when they lie next to the run's complex
+    /// script text outside its Arabic text).
     Other,
-    /// A space (when ASCII and High ANSI slots match), a complex script character, or another
-    /// character that no rule puts on a side.
+    /// A space (when ASCII and High ANSI slots match and no complex script text lies next to
+    /// it), every character of a run with complex script formatting, or another character that
+    /// no rule puts on a side.
     #[default]
     Open,
 }

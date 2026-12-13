@@ -909,6 +909,25 @@ struct Stretch {
     script: ShapedScript,
 }
 
+/// Puts the spaces of a run's glyphs `measured` that no rule gives a side and that lie next to
+/// the run's complex script text, past the spaces between them, on the other side: the run's
+/// ASCII font draws them, apart from the complex script font of that text. Other spaces keep
+/// their side.
+fn side_spaces_by_complex_script(measured: &mut [Glyph]) {
+    fn pass<'a>(glyphs: impl Iterator<Item = &'a mut Glyph>) {
+        let mut after_complex_script = false;
+        for glyph in glyphs {
+            if glyph.ch != ' ' {
+                after_complex_script = glyph.side == FontSide::ComplexScript;
+            } else if after_complex_script && glyph.side == FontSide::Open {
+                glyph.side = FontSide::Other;
+            }
+        }
+    }
+    pass(measured.iter_mut());
+    pass(measured.iter_mut().rev());
+}
+
 /// Neutral characters (spaces and non-mirrored punctuation) that stay inside an Arabic
 /// shaped stretch when they share its face, so OpenType `GPOS`/`GSUB` lookups referencing
 /// `space` or punctuation apply across Arabic words.
@@ -2850,12 +2869,15 @@ impl<'a> Shaper<'a> {
         let mut ahead = stretches.iter().peekable();
         let mut shaped_end = 0;
         let mut format_characters = FormatCharacters::default();
+        // The places of the glyphs of the run's Arabic text among the run's glyphs.
+        let mut arabic = Vec::new();
         for (index, &original) in chars.iter().enumerate() {
             let starts = ahead.next_if(|stretch| {
                 count_stretch_look();
                 stretch.range.start == index
             });
             if let Some(stretch) = starts {
+                let first = out.len().saturating_sub(start);
                 self.measure_stretch(
                     &chars,
                     (stretch, measure),
@@ -2863,6 +2885,9 @@ impl<'a> Shaper<'a> {
                     props,
                     (out, &mut format_characters, char_offsets.as_mut()),
                 );
+                if stretch.script == ShapedScript::Arabic {
+                    arabic.push(first..out.len().saturating_sub(start));
+                }
                 shaped_end = stretch.range.end;
             }
             if index < shaped_end {
@@ -2907,7 +2932,7 @@ impl<'a> Shaper<'a> {
             out.get_mut(start..).unwrap_or_default(),
         );
         format_characters.fit_marks(&faces, all_complex, out, start);
-        self.finish_run(props, out.get_mut(start..).unwrap_or_default());
+        self.finish_run(props, out.get_mut(start..).unwrap_or_default(), &arabic);
     }
 
     /// Emits one unshaped character glyph into `out` when a face covers it.
@@ -3024,8 +3049,15 @@ impl<'a> Shaper<'a> {
         }
     }
 
-    /// Applies the run's direction, optional ligatures and spacing to its measured glyphs.
-    fn finish_run(&self, props: &RunProps, measured: &mut [Glyph]) {
+    /// Applies the run's direction, font sides, optional ligatures and spacing to its measured
+    /// glyphs, where `arabic` holds the places in `measured` of the glyphs of the run's Arabic
+    /// text, whose neutral characters lie on the complex script side with its letters.
+    fn finish_run(
+        &self,
+        props: &RunProps,
+        measured: &mut [Glyph],
+        arabic: &[std::ops::Range<usize>],
+    ) {
         // A page number that Word computes has the direction that the reader of fields gives
         // it, in place of that of its own run.
         // Such a number keeps its UAX 9 classes with every bidi language.
@@ -3038,7 +3070,7 @@ impl<'a> Shaper<'a> {
         let split_latin = ascii_hansi_differ(props);
         // The font of the run's East Asian face, found when a character first asks for it.
         let mut east_asian: Option<Option<FontId>> = None;
-        for glyph in measured.iter_mut() {
+        for (index, glyph) in measured.iter_mut().enumerate() {
             glyph.direction = direction;
             glyph.east_asian_language = props.east_asian_language;
             let (ch, face) = (glyph.ch, glyph.face);
@@ -3046,9 +3078,15 @@ impl<'a> Shaper<'a> {
                 FontSide::EastAsian => east_asian
                     .get_or_insert_with(|| self.east_asian_font(props))
                     .is_some_and(|font| self.fonts.glyph(font, ch).is_some()),
-                FontSide::HighAnsi | FontSide::Other | FontSide::Open => self.has_glyph(face, ch),
+                FontSide::HighAnsi | FontSide::ComplexScript | FontSide::Other | FontSide::Open => {
+                    self.has_glyph(face, ch)
+                }
             };
-            glyph.side = font_side(ch, all_complex, hint, split_latin, has_glyph);
+            glyph.side = if !all_complex && arabic.iter().any(|text| text.contains(&index)) {
+                FontSide::ComplexScript
+            } else {
+                font_side(ch, all_complex, hint, split_latin, has_glyph)
+            };
             let face_size = self
                 .faces()
                 .get(face)
@@ -3062,6 +3100,7 @@ impl<'a> Shaper<'a> {
                 glyph.punctuation_half = PunctuationHalf::Absent;
             }
         }
+        side_spaces_by_complex_script(measured);
         Self::mark_form_blanks(props.form_text, measured);
         self.finish_math_spaces(props.math, measured);
         // Character spacing keeps the letters apart.
