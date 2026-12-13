@@ -394,13 +394,9 @@ value = "Always"
 # The device's steps start again at the first glyph of an equation's math text after other text,
 # which goes to the dot nearest to its exact place counted from the dot of the glyph that started
 # the steps last, on every line; the glyphs after it step from it, and the edge check counts from
-# its dot.
+# its dot. The text after the equation steps from the glyph before.
 [quirks.EquationTextStarts]
 value = "FromLastStart"
-
-# The first glyph of text after an equation's math text steps from the equation's last glyph.
-[quirks.EquationTextEnds]
-value = "Stepped"
 
 # The PDF writer counts the glyphs of a text object of right-to-left text in reading order, from
 # the right end of the text and from each run or text piece, and starts the next object, left

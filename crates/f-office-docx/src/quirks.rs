@@ -807,13 +807,6 @@ pub enum EquationTextStarts {
     /// - class: undocumented
     /// - status: derived
     Stepped,
-    /// The steps start again there, as at a line's first glyph: it goes to the dot nearest to its
-    /// exact place, and the glyphs after it step from it. The text after an equation steps from
-    /// its last glyph.
-    ///
-    /// - class: undocumented
-    /// - status: derived
-    AtEquation,
     /// The steps start again there: it goes to the dot nearest to its exact place counted from
     /// the dot of the glyph that started the steps last, the line's first glyph or a later one
     /// where they started again, and the glyphs after it step from it, with the edge check
@@ -824,28 +817,7 @@ pub enum EquationTextStarts {
     /// - status: derived
     FromLastStart,
 }
-quirk!(EquationTextStarts: Stepped, AtEquation, FromLastStart);
-
-/// Where the device puts the first glyph of text after an equation's math text on its line
-/// (`grid::EdgeSteps`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EquationTextEnds {
-    /// It steps from the equation's last glyph, as a glyph of other text. This keeps F-Office's
-    /// existing places rather than asserting a behavior of the targets that choose it.
-    ///
-    /// - class: undocumented
-    /// - status: derived
-    Stepped,
-    /// The steps start again there: it goes to the dot nearest to its place counted from the
-    /// dot of the equation's first glyph, which is that dot and the exact distance from that
-    /// glyph, and the glyphs after it step from it, with the edge check counting their exact
-    /// places from its dot.
-    ///
-    /// - class: undocumented
-    /// - status: derived
-    FromEquationStart,
-}
-quirk!(EquationTextEnds: Stepped, FromEquationStart);
+quirk!(EquationTextStarts: Stepped, FromLastStart);
 
 /// The order in which the PDF writer counts the glyphs and leading spaces of right-to-left
 /// text when starting text objects (`grid::TextObjects`).
@@ -9614,8 +9586,6 @@ pub struct Quirks {
     pub(crate) equation_end_italic: EquationEndItalic,
     /// See [`EquationTextStarts`].
     pub(crate) equation_text_starts: EquationTextStarts,
-    /// See [`EquationTextEnds`].
-    pub(crate) equation_text_ends: EquationTextEnds,
     /// See [`RightToLeftObjectCount`].
     pub(crate) right_to_left_object_count: RightToLeftObjectCount,
     /// See [`HyperlinkObjects`].
@@ -10251,7 +10221,6 @@ pub const NAMES: &[&str] = &[
     DisplayStarts::NAME,
     EquationEndItalic::NAME,
     EquationTextStarts::NAME,
-    EquationTextEnds::NAME,
     RightToLeftObjectCount::NAME,
     HyperlinkObjects::NAME,
     FieldBuffer::NAME,
@@ -10689,7 +10658,6 @@ impl Quirks {
             display_starts: one(variant)?,
             equation_end_italic: one(variant)?,
             equation_text_starts: one(variant)?,
-            equation_text_ends: one(variant)?,
             right_to_left_object_count: one(variant)?,
             hyperlink_objects: one(variant)?,
             field_buffer: one(variant)?,
@@ -11095,7 +11063,6 @@ impl Quirks {
             chosen(self.display_starts),
             chosen(self.equation_end_italic),
             chosen(self.equation_text_starts),
-            chosen(self.equation_text_ends),
             chosen(self.right_to_left_object_count),
             chosen(self.hyperlink_objects),
             chosen(self.field_buffer),

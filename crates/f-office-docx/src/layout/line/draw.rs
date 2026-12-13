@@ -173,9 +173,7 @@ impl Layout<'_> {
 
     /// Tells the device's steps where `glyph` goes when it is the first glyph of an equation's
     /// math text after spaces of the equation (`Device::after_equation_spaces`) or after other
-    /// text (`Device::after_text`), or the first glyph of text after an equation
-    /// (`Device::after_equation`), marks an equation's first glyph for the text after it
-    /// (`EdgeSteps::at_equation_start`), and keeps in `edge_steps` what `glyph` is.
+    /// text (`Device::after_text`), and keeps in `edge_steps` what `glyph` is.
     fn step_equation_space(&self, edge_steps: &mut EdgeGlyphs, glyph: &crate::text::Glyph) {
         let math = self
             .shaper
@@ -194,13 +192,6 @@ impl Layout<'_> {
             }
             (DrawnBefore::Text, DrawnBefore::Equation | DrawnBefore::EquationSpace) => {
                 self.device.after_text(edge);
-                edge.at_equation_start();
-            }
-            (DrawnBefore::Nothing, DrawnBefore::Equation | DrawnBefore::EquationSpace) => {
-                edge.at_equation_start();
-            }
-            (DrawnBefore::Equation | DrawnBefore::EquationSpace, DrawnBefore::Text) => {
-                self.device.after_equation(edge);
             }
             _ => {}
         }

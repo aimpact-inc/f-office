@@ -215,22 +215,6 @@ pub struct EdgeSteps {
     /// Leading shift (`<= 0`) of the next glyph (e.g., compressed opening punctuation mark),
     /// stepped in whole dots apart from its unshrunk box start `x - leading_shift`.
     leading_shift: Length,
-    /// The dot of the first glyph of the equation drawn last less its exact place
-    /// ([`Self::at_equation_start`]).
-    equation_start: EquationStart,
-}
-
-/// The dot of the first glyph of an equation's math text less its exact place, which the text
-/// after the equation can count its place from ([`EdgeSteps::restart_after_equation`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum EquationStart {
-    /// No equation's first glyph was placed on the line.
-    #[default]
-    None,
-    /// The next glyph is the first glyph of an equation's math text.
-    Next,
-    /// The first glyph of the equation drawn last went to its exact place and this distance.
-    Placed(Length),
 }
 
 /// Accumulated state of a `FORMDROPDOWN` form field's entry while its glyphs are being placed.
@@ -528,24 +512,6 @@ impl EdgeSteps {
     /// check's count of the shares that [`Self::with_counted_share`] gives goes on past it.
     pub const fn restart(&mut self) {
         self.previous = None;
-    }
-
-    /// Says that the next glyph is the first glyph of an equation's math text: the steps keep
-    /// its dot less its exact place for the text after the equation
-    /// ([`Self::restart_after_equation`]).
-    pub const fn at_equation_start(&mut self) {
-        self.equation_start = EquationStart::Next;
-    }
-
-    /// Starts again at the first glyph of text after an equation, with its place counted from
-    /// the dot of the equation's first glyph: it goes to the dot nearest to its exact place moved
-    /// by that glyph's dot less its exact place, and the glyphs after it step from it. Without
-    /// such a glyph on the line, it goes to the dot nearest to its exact place.
-    pub const fn restart_after_equation(&mut self) {
-        self.previous = None;
-        if let EquationStart::Placed(moved) = self.equation_start {
-            self.nudge = moved;
-        }
     }
 
     /// Starts again at the next glyph, at the dot nearest to its exact place as the edge check
@@ -1013,9 +979,6 @@ impl EdgeSteps {
                 }
             }
         };
-        if self.equation_start == EquationStart::Next {
-            self.equation_start = EquationStart::Placed(at - lead_dots - x_box);
-        }
         self.previous = Some((x, at));
         at
     }
@@ -1618,47 +1581,6 @@ pub(in crate::grid) mod tests {
         assert_eq!(at, u(unit * 10));
         let end = edge.end(&device, u(start + unit * 52 + unit * 2 / 10));
         assert_eq!(end, Some(u(unit * 62)));
-    }
-
-    #[test]
-    fn counts_the_text_after_an_equation_from_the_dot_of_its_first_glyph() {
-        let device = Device::per_inch(600).unwrap();
-        let unit = device.dots(1).units();
-        let u = Length::from_units;
-        // The places of the text after an equation whose first glyph lies 0.447 dots below the
-        // dot nearest to it, at 41.553 dots, with the text after it at 178.369 dots, as the
-        // steps start again at both glyphs: `from_equation` counts from that dot.
-        let places = |from_equation: bool| {
-            let mut edge = EdgeSteps::default();
-            edge.place(&device, NUMBERS_AT_600_DPI, u(unit * 10), u(unit * 5));
-            edge.restart();
-            edge.at_equation_start();
-            let equation = edge.place(
-                &device,
-                NUMBERS_AT_600_DPI,
-                u(unit * 41 + unit * 553 / 1000),
-                u(unit * 5),
-            );
-            if from_equation {
-                edge.restart_after_equation();
-            } else {
-                edge.restart();
-            }
-            let text = edge.place(
-                &device,
-                NUMBERS_AT_600_DPI,
-                u(unit * 178 + unit * 369 / 1000),
-                u(unit * 5),
-            );
-            (equation, text)
-        };
-        // The equation's first glyph goes to dot 42 under both.
-        assert_eq!(places(true).0, u(unit * 42));
-        assert_eq!(places(false).0, u(unit * 42));
-        // From the equation's dot, the text lies 136.816 dots on, at dot 179; its exact place
-        // alone rounds to dot 178.
-        assert_eq!(places(true).1, u(unit * 179));
-        assert_eq!(places(false).1, u(unit * 178));
     }
 
     #[test]

@@ -357,26 +357,13 @@ impl Device {
     }
 
     /// Tells `edge` where the first glyph of an equation's math text after a glyph of other text
-    /// goes: one step after the glyph before, where the steps start again
-    /// ([`EdgeSteps::restart`]), or where they start again at its place counted from the glyph
-    /// that started them last ([`EdgeSteps::restart_from_last_start`]).
+    /// goes: one step after the glyph before, or where the steps start again at its place
+    /// counted from the glyph that started them last ([`EdgeSteps::restart_from_last_start`]).
     pub(crate) fn after_text(self, edge: &mut EdgeSteps) {
         // quirk: EquationTextStarts (src/quirks.rs)
         match self.quirks.equation_text_starts {
             crate::quirks::EquationTextStarts::Stepped => {}
-            crate::quirks::EquationTextStarts::AtEquation => edge.restart(),
             crate::quirks::EquationTextStarts::FromLastStart => edge.restart_from_last_start(),
-        }
-    }
-
-    /// Tells `edge` where the first glyph of text after an equation's math text goes: one step
-    /// after the equation's last glyph, or where the steps start again with its place counted
-    /// from the dot of the equation's first glyph ([`EdgeSteps::restart_after_equation`]).
-    pub(crate) fn after_equation(self, edge: &mut EdgeSteps) {
-        // quirk: EquationTextEnds (src/quirks.rs)
-        match self.quirks.equation_text_ends {
-            crate::quirks::EquationTextEnds::Stepped => {}
-            crate::quirks::EquationTextEnds::FromEquationStart => edge.restart_after_equation(),
         }
     }
 
