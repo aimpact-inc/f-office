@@ -2278,38 +2278,31 @@ fn an_operator_after_a_bordered_space_takes_the_class_of_one_after_an_operand() 
 }
 
 #[test]
-fn spaces_of_normal_text_at_the_end_of_their_part_end_it() {
-    // Spaces of normal text after the last other content of their part, with a run border or
-    // without one, stand as an edge: a grown delimiter before them takes no thin space after it,
-    // and a relation before them no space after it, as at the end of the equation. Their width
-    // stays. Normal text with a letter after its space is an operand.
+fn a_bordered_space_at_the_end_of_its_part_stands_as_an_edge() {
+    // A space of a run whose border frames it, after the last other content of its part, stands
+    // as an edge: a grown delimiter before it takes no thin space after it, and a relation before
+    // it no space after it, as at the end of the equation. Its width stays. A space of normal
+    // text without a border there is normal text, an operand.
     let normal = |text: &str| normal_run_with("", text);
     let framed = |text: &str| normal_run_with(FRAMED, text);
     let run = |text: &str| math_run_with("", text);
     let (start, end, after) = (GrownMark::Start, GrownMark::End, GrownMark::SpaceAfter);
     let cases = [
         (GROWN.to_owned() + &framed(" "), vec![start, end]),
-        (GROWN.to_owned() + &normal(" "), vec![start, end]),
-        (
-            GROWN.to_owned() + &normal(" ") + &framed("  "),
-            vec![start, end],
-        ),
+        (GROWN.to_owned() + &normal(" "), vec![start, end, after]),
+        (GROWN.to_owned() + &normal("  "), vec![start, end, after]),
         (GROWN.to_owned() + &normal(" v"), vec![start, end, after]),
-        (
-            GROWN.to_owned() + &normal(" ") + &run("v"),
-            vec![start, end, after],
-        ),
     ];
     for (xml, expected) in &cases {
         assert_eq!(&grown_marks(xml), expected, "{xml}");
     }
     assert_eq!(
-        text(&runs(&(run("u=") + &normal(" ")))),
+        text(&runs(&(run("u=") + &framed(" ")))),
         "\u{1D462}\u{a0}\u{200a}= "
     );
     assert_eq!(
-        text(&runs(&(run("u=") + &framed(" ")))),
-        "\u{1D462}\u{a0}\u{200a}= "
+        text(&runs(&(run("u=") + &normal(" ")))),
+        "\u{1D462}\u{a0}\u{200a}=\u{200a}\u{E0A0} "
     );
 }
 

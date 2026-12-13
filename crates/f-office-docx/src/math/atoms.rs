@@ -57,11 +57,9 @@ pub(super) enum MathItem {
     /// Explicit break (`w:br` or `w:cr`) inside an `<m:r>`, carrying the math run's properties
     /// so an empty broken line keeps its math font height.
     Break(Box<Run>),
-    /// Literal spaces that stand as an edge of the equation, as the item of a math run or of
-    /// normal text that they would be otherwise: the spacing on each side of them is that of an
-    /// edge. They are the spaces of a run whose border shows or frames the run (`w:bdr`) after
-    /// other content of their part, and the spaces of normal text after the last other content of
-    /// their part.
+    /// The literal spaces of a run whose border shows or frames the run (`w:bdr`), after other
+    /// content of their part, as the item of a math run or of normal text that they would be
+    /// without the border: the spacing on each side of them is that of an edge of the equation.
     Edge(Box<MathItem>),
     /// An isolated `m:oMath` inside an `m:oMathPara`.
     Equation(Box<MathPart>, MathScript),
@@ -359,21 +357,6 @@ impl MathItem {
             self,
             Self::Structure(s) if matches!(s.kind, StructureKind::Fraction(_))
         )
-    }
-
-    /// Whether this item is normal text (`m:nor`) of literal spaces only.
-    pub(super) fn is_normal_space(&self) -> bool {
-        match self {
-            Self::NormalRun(run) => {
-                run.props.math == Some(false)
-                    && !run.content.is_empty()
-                    && run.content.iter().all(|content| {
-                        matches!(content, Content::Text(text)
-                            if !text.is_empty() && text.chars().all(|ch| ch == ' '))
-                    })
-            }
-            _ => false,
-        }
     }
 
     /// Whether this item is a delimiter (`m:d`) or a math run whose first character is an opening
