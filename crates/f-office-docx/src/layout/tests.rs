@@ -4709,7 +4709,11 @@ fn writes_the_end_space_of_each_stretched_right_to_left_line_of_a_paragraph_at_o
                 .values()
                 .map(|glyphs| {
                     let leftmost = glyphs.iter().filter(|g| !g.0).map(|g| g.1).min()?;
-                    glyphs.iter().filter(|g| g.0 && g.1 < leftmost).map(|g| g.1).min()
+                    glyphs
+                        .iter()
+                        .filter(|g| g.0 && g.1 < leftmost)
+                        .map(|g| g.1)
+                        .min()
                 })
                 .collect()
         };
@@ -4719,7 +4723,9 @@ fn writes_the_end_space_of_each_stretched_right_to_left_line_of_a_paragraph_at_o
         // that stretches puts its end space at the one place that the paragraph's left edge
         // gives, whatever the words before it, where the device steps by whole dots.
         assert!(after_line.iter().all(Option::is_none), "{target:?}");
-        let stretched = leftmost_object.split_last().map_or(&[][..], |(_, lines)| lines);
+        let stretched = leftmost_object
+            .split_last()
+            .map_or(&[][..], |(_, lines)| lines);
         if stretched.iter().all(Option::is_none) {
             continue;
         }
