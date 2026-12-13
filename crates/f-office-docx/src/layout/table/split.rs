@@ -305,7 +305,7 @@ pub(super) struct SplitCell {
 /// Output of a single `split_cells_with_fn_caps` pass before committing its trial.
 struct SplitPass {
     trial: crate::layout::output::WarningsTrial,
-    fills: Option<FillsEntry>,
+    fills: Vec<Option<FillsEntry>>,
     cells: Vec<SplitCell>,
     ranges: Vec<Range<usize>>,
     carried: Vec<Item>,
@@ -317,7 +317,7 @@ struct SplitTrial {
     cells: Vec<SplitCell>,
     ranges: Vec<Range<usize>>,
     carried: Vec<Item>,
-    fills: Option<FillsEntry>,
+    fills: Vec<Option<FillsEntry>>,
     cont_height: Length,
 }
 
@@ -395,7 +395,7 @@ impl Layout<'_> {
             }
             self.part_borders(slots, ((row_top, end), true), &merges.lines, part);
             // The lines that go on lie on this page until their part is placed.
-            self.fill_part(slots, fills, (top, end), (mark.lines, stays_here));
+            self.fill_part(slots, &fills, (top, end), (mark.lines, stays_here));
             self.part_outline(shape, (index, slots), (top, end), foot, rest);
             end
         };
@@ -415,8 +415,7 @@ impl Layout<'_> {
             self.headers(shape, index);
             self.merge_split_next_notes(&mut cells);
             let top = self.y;
-            let fills = self.part_fills();
-            let placed = self.place_carried_cells(slots, merges, (&ranges, carried));
+            let (fills, placed) = self.place_carried_cells(slots, merges, (&ranges, carried));
             // The part of the row on the next page is as tall as its cells that do not go on in
             // the next row; a region's content there makes only its last row taller.
             let end = cells
@@ -487,8 +486,7 @@ impl Layout<'_> {
     ) -> SplitPass {
         loop {
             let trial = self.output.start_trial();
-            let fills = self.part_fills();
-            let (cells, ranges, carried) = {
+            let (fills, cells, ranges, carried) = {
                 let here = shape.part_slots(index, above);
                 let slots = &*here;
                 let border = Shape::top_part(slots);
@@ -607,7 +605,7 @@ impl Layout<'_> {
         &mut self,
         shape: &Shape,
         (index, later_above, next_above): (usize, Option<Above>, Above),
-        (top, end, fills): (Length, Length, Option<FillsEntry>),
+        (top, end, fills): (Length, Length, Vec<Option<FillsEntry>>),
         (from, merges): (usize, &mut Merges),
     ) {
         let end = end.max(top + Self::minimum(shape, index));
@@ -626,7 +624,7 @@ impl Layout<'_> {
         }
         self.fill_part(
             &next_slots,
-            fills,
+            &fills,
             (top, end),
             (from, |_, _: &PlacedLine| true),
         );
@@ -742,19 +740,22 @@ impl Layout<'_> {
     }
 
     /// Fills the filled cells of the part of a row that splits from `top` to `end` into the
-    /// part's fills entry `fills`, below the part's top line, as a whole row fills them, each
-    /// with its second fills over its lines of this page from the record `from` on that `keep`
-    /// keeps ([`Layout::line_fills`]). A cell that continues a merged region gets no fill there.
+    /// part's fills entries `fills`, one before each cell's part, below the part's top line, as
+    /// a whole row fills them ([`Layout::put_cell_fills`]), each with its second fills over its
+    /// lines of this page from the record `from` on that `keep` keeps ([`Layout::line_fills`]).
+    /// A cell that continues a merged region gets no fill there, and a target that leaves the
+    /// parts unfilled has no entries.
     fn fill_part(
         &mut self,
         slots: &[Slot],
-        fills: Option<FillsEntry>,
+        fills: &[Option<FillsEntry>],
         (top, end): (Length, Length),
         (from, keep): (usize, impl Fn(usize, &PlacedLine) -> bool),
     ) {
-        let Some(entry) = fills else {
+        let entries: Vec<FillsEntry> = fills.iter().flatten().copied().collect();
+        if entries.len() != fills.len() {
             return;
-        };
+        }
         let lines: Vec<Vec<Item>> = slots
             .iter()
             .map(|slot| self.line_fills(slot, from, &keep))
@@ -765,7 +766,7 @@ impl Layout<'_> {
             (top, top + Shape::top_part(slots), end),
             &lines,
         );
-        self.items.put_fills(entry, fills);
+        self.put_cell_fills(&entries, fills);
     }
 
     /// What lies above the parts of row `index` on later pages. They meet the last of the
@@ -782,24 +783,27 @@ impl Layout<'_> {
     }
 
     /// Places the content that the cells of a row that split carry to the next page, `carried`
-    /// with the part of each cell in `ranges`, and gives the entries of each part. A region
-    /// that goes on keeps a fills entry before its part.
+    /// with the part of each cell in `ranges`, and gives the part's fills entry before each
+    /// cell's part ([`Self::part_fills`]) and the entries of each part. A region that goes on
+    /// keeps a fills entry before its part.
     fn place_carried_cells(
         &mut self,
         slots: &[Slot],
         merges: &Merges,
         (ranges, carried): (&[Range<usize>], Vec<Item>),
-    ) -> Vec<Placed> {
+    ) -> (Vec<Option<FillsEntry>>, Vec<Placed>) {
         let mut carried = carried.into_iter();
+        let mut own = Vec::with_capacity(slots.len());
         let mut placed = Vec::new();
         for (slot, range) in slots.iter().zip(ranges) {
+            own.push(self.part_fills());
             let region = slot.merged_below && flows(slot, merges);
             let fills = region.then(|| self.items.open_fills());
             let start = self.items.len();
             self.items.extend(carried.by_ref().take(range.len()));
             placed.push((fills, start..self.items.len()));
         }
-        placed
+        (own, placed)
     }
 
     /// Whether row `index`, with its top at `top`, splits there, as [`Self::split_row`] tests
@@ -817,11 +821,11 @@ impl Layout<'_> {
         let next = self.next_area_top() + border;
         // The test asks only about the first break, so the later pages have no limit.
         let mut limits = PartLimits::fixed(limit, next, NO_LIMIT, self.notes_height());
-        let (mut cells, _, _) = self.split_cells(slots, merges, (top + border, &limits));
+        let (_, mut cells, _, _) = self.split_cells(slots, merges, (top + border, &limits));
         if let Some((0, cap)) = next_legacy_fn_cap(&cells, &limits.fn_caps) {
             self.rewind(&mark);
             limits.set_cap(0, cap);
-            (cells, _, _) = self.split_cells(slots, merges, (top + border, &limits));
+            (_, cells, _, _) = self.split_cells(slots, merges, (top + border, &limits));
         }
         self.rewind(&mark);
         keeps_lines(&cells)
@@ -956,8 +960,8 @@ impl Layout<'_> {
         (index, later_above, above): (usize, Option<Above>, Above),
         (start_left, from): (Length, usize),
         cells: &mut [SplitCell],
-        (mut top, mut end, mut fills): (Length, Length, Option<FillsEntry>),
-    ) -> (Length, Length, Option<FillsEntry>) {
+        (mut top, mut end, mut fills): (Length, Length, Vec<Option<FillsEntry>>),
+    ) -> (Length, Length, Vec<Option<FillsEntry>>) {
         let parts = cells.iter().map(|c| c.later.len()).max().unwrap_or(0);
         for part in 0..parts {
             {
@@ -975,7 +979,7 @@ impl Layout<'_> {
                         (cell.later.iter().skip(part)).any(|later| later.records.contains(&record))
                     })
                 };
-                self.fill_part(&slots, fills, (top, end), (from, placed));
+                self.fill_part(&slots, &fills, (top, end), (from, placed));
                 self.part_outline(shape, (index, &slots), (top, end), foot, rest);
             }
             self.move_to(end);
@@ -985,8 +989,9 @@ impl Layout<'_> {
             self.headers(shape, index);
             top = self.y;
             end = top;
-            fills = self.part_fills();
+            fills.clear();
             for cell in cells.iter_mut() {
+                fills.push(self.part_fills());
                 end = end.max(self.later_part(cell, part, top, dx));
             }
         }
@@ -1035,6 +1040,7 @@ impl Layout<'_> {
     }
 
     /// Lays out the cells of a row that splits, as [`Self::split_cell`] does, and gives the
+    /// part's fills entry before each cell's part on this page ([`Self::part_fills`]), the
     /// cells, the range of each one's items in the items for the next page, and those items.
     /// A cell that continues a region whose content goes on on the next page carries that
     /// content there.
@@ -1043,7 +1049,12 @@ impl Layout<'_> {
         slots: &[Slot],
         merges: &Merges,
         (top, limits): (Length, &PartLimits),
-    ) -> (Vec<SplitCell>, Vec<Range<usize>>, Vec<Item>) {
+    ) -> (
+        Vec<Option<FillsEntry>>,
+        Vec<SplitCell>,
+        Vec<Range<usize>>,
+        Vec<Item>,
+    ) {
         let (y, y_rest, y_twips, column, previous) = (
             self.y,
             self.y_rest,
@@ -1052,9 +1063,11 @@ impl Layout<'_> {
             self.previous.clone(),
         );
         let mut carried = Vec::new();
+        let mut fills = Vec::with_capacity(slots.len());
         let mut cells = Vec::new();
         let mut ranges = Vec::new();
         for slot in slots {
+            fills.push(self.part_fills());
             let from = carried.len();
             let region = merges
                 .open
@@ -1069,7 +1082,7 @@ impl Layout<'_> {
         }
         (self.y, self.y_rest, self.column, self.previous) = (y, y_rest, column, previous);
         self.set_twips(y_twips);
-        (cells, ranges, carried)
+        (fills, cells, ranges, carried)
     }
 
     /// Gives the records of the lines that the regions open above a row of `slots` carry on

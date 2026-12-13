@@ -2377,6 +2377,42 @@ fn fill_sides(body: &str, sides: crate::quirks::CellFillSides) -> (Spans, Spans)
     fills_and_lines(&list)
 }
 
+/// The places among the first page's items of the gray fill of a row's second cell and of the
+/// text "a" of its first cell, with the cells' paint order `order`.
+fn second_fill_and_first_text(order: crate::quirks::CellPaintOrder) -> (usize, usize) {
+    let gray = r#"<w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="D9D9D9"/></w:tcPr>"#;
+    let second = format!("{gray}{}", p("b"));
+    let first = p("a");
+    let body = table(
+        r#"<w:tblLayout w:type="fixed"/>"#,
+        &[2000, 2000],
+        &[("", &[&first, &second])],
+    );
+    let target = on_base_with(|p| p.with_variant(order));
+    let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
+    let items = list.pages()[0].items();
+    let fill = items
+        .iter()
+        .position(|item| matches!(item, Item::Rect(r) if r.color.r == 0xD9));
+    let text = items
+        .iter()
+        .position(|item| matches!(item, Item::Glyphs(run) if run.text == "a"));
+    (fill.unwrap(), text.unwrap())
+}
+
+#[test]
+fn paints_a_later_cells_fill_after_an_earlier_cells_content_where_the_target_paints_cells_in_turn()
+{
+    use crate::quirks::CellPaintOrder;
+    // Each cell paints its fill and then its content in turn: the second cell's fill comes after
+    // the first cell's text, so it lies over what the first cell draws past its side.
+    let (fill, text) = second_fill_and_first_text(CellPaintOrder::EachCellInTurn);
+    assert!(text < fill, "{text} {fill}");
+    // The fills of the whole row come first.
+    let (fill, text) = second_fill_and_first_text(CellPaintOrder::RowFillsFirst);
+    assert!(fill < text, "{text} {fill}");
+}
+
 #[test]
 fn fills_a_cell_from_grid_line_to_grid_line_under_half_of_each_line() {
     // Two gray cells with 1 pt lines on every side and between them. With `GridLines`, each

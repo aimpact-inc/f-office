@@ -69,8 +69,8 @@ use crate::quirks::{
 use crate::quirks::{
     AlignedTabOverrun, AlignmentWithNotes, AutomaticHyphenation, BookmarkText, BorderDashes,
     BorderWidthUnit, CarriedMergeMove, CellBreak, CellClip, CellDrawingBounds, CellEndListSpace,
-    CellFillRows, CellFillSides, CellFrames, CellLineFills, CellTextRoom, CellTopBand,
-    CenteredLine, CenteredMultiple, ChartAxisOrder, ChartAxisRoom, ChartDataLabels,
+    CellFillRows, CellFillSides, CellFrames, CellLineFills, CellPaintOrder, CellTextRoom,
+    CellTopBand, CenteredLine, CenteredMultiple, ChartAxisOrder, ChartAxisRoom, ChartDataLabels,
     ChartDisplayUnits, ChartLabelWrap, ChartLineClip, ChartShadows, ChartSliceOutline,
     ChartUnitLabel, CheckBoxSide, ColumnEdgeHalves, CommentFill, ComputedFieldDecorations,
     ComputedFieldFormat, ControlObjects, EastAsianUnderline, EdgeShares, EmfFrameSpan,
@@ -1978,6 +1978,18 @@ pub(in crate::layout) fn split_part_fills<T>(quirks: &Quirks, part: T) -> Option
         SplitRowFills::Unfilled => None,
         // quirk: SplitRowFills::EachPart (src/quirks.rs)
         SplitRowFills::EachPart => Some(part),
+    }
+}
+
+/// The index of the cell of a row, or of a part of a row that splits, before whose content
+/// the fills of the row's cell `cell` lie (`CellPaintOrder`): its own, where the target paints
+/// each cell's fill and then its content in turn, or the first cell's, where it paints the
+/// fills of the whole row first.
+pub(in crate::layout) const fn cell_fills_entry(quirks: &Quirks, cell: usize) -> usize {
+    match quirks.cell_paint_order {
+        CellPaintOrder::RowFillsFirst => 0,
+        // quirk: CellPaintOrder::EachCellInTurn (src/quirks.rs)
+        CellPaintOrder::EachCellInTurn => cell,
     }
 }
 

@@ -1110,6 +1110,10 @@ value = "Ignored"
 [quirks.SplitRowFills]
 value = "Unfilled"
 
+# The fills of all the cells of a row come before the content of any of them.
+[quirks.CellPaintOrder]
+value = "RowFillsFirst"
+
 # The line below a page's last row and the lines of a row that splits are drawn whole, one
 # piece for each cell.
 [quirks.PagePartJunctions]

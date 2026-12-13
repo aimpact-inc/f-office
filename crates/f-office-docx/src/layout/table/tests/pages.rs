@@ -788,6 +788,44 @@ fn fills_each_part_of_a_split_row_on_a_target_that_asks() {
 }
 
 #[test]
+fn paints_a_later_cells_fill_after_the_earlier_cells_part_in_each_part_of_a_split_row() {
+    use crate::quirks::{CellPaintOrder, SplitRowFills};
+    // A cell of 100 lines beside a gray cell of one line: the row splits after 64 lines, and
+    // each part fills the gray cell. Where each cell paints its fill and then its content in
+    // turn, the gray fill of each part comes after the first cell's lines of that part.
+    let gray = r#"<w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="D9D9D9"/></w:tcPr>"#;
+    let first = p("q").repeat(100);
+    let second = format!("{gray}{}", p("a"));
+    let rows: &[(&str, &[&str])] = &[("", &[&first, &second])];
+    let body = table("", &[2000, 2000], rows);
+    for order in [
+        CellPaintOrder::RowFillsFirst,
+        CellPaintOrder::EachCellInTurn,
+    ] {
+        let target = on_base_with(|p| p.with_variant(SplitRowFills::EachPart).with_variant(order));
+        let pass = pass_with(&body, (NORMAL, None), None, Numbering::default(), target);
+        for page in [0, 1] {
+            let items = pass.list.pages()[page].items();
+            let fill = items.iter().position(
+                |item| matches!(item, f_office_paint::Item::Rect(r) if r.color.r == 0xD9),
+            );
+            let text = items.iter().position(
+                |item| matches!(item, f_office_paint::Item::Glyphs(run) if run.text.contains('q')),
+            );
+            let (Some(fill), Some(text)) = (fill, text) else {
+                panic!("page {page}: fill {fill:?}, text {text:?}");
+            };
+            let in_turn = order == CellPaintOrder::EachCellInTurn;
+            assert_eq!(
+                text < fill,
+                in_turn,
+                "{order:?}, page {page}: {text} {fill}"
+            );
+        }
+    }
+}
+
+#[test]
 fn keeps_the_later_part_whole_when_a_widow_break_of_the_part_before_comes_too_late() {
     use crate::layout::testing::AnchoredShape;
     use crate::quirks::LaterPartWidows;

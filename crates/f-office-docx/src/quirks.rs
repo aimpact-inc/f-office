@@ -2719,6 +2719,30 @@ pub enum SplitRowFills {
 }
 quirk!(SplitRowFills: Unfilled, EachPart);
 
+/// In which order the cells of a table row paint their fills (`w:shd`) and their content
+/// (`layout/table/rows.rs`, `layout/table/split.rs`), which decides whether a later cell's fill
+/// lies over what an earlier cell draws past its side, such as a VML picture in line, which no
+/// cell clip cuts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellPaintOrder {
+    /// The fills of all the cells of a row, or of a part of a row that splits, come first, then
+    /// the content of each cell in turn, so that every cell's content lies over every fill of
+    /// its row.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    RowFillsFirst,
+    /// Each cell paints its fill and its second fills over its text lines, then its content, and
+    /// then the next cell does, so that a later cell's fill lies over what an earlier cell draws
+    /// past its side, and an earlier cell's fill lies under what a later cell draws over it. A
+    /// merged region's fill lies with the region's first cell.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    EachCellInTurn,
+}
+quirk!(CellPaintOrder: RowFillsFirst, EachCellInTurn);
+
 /// How a table without cell spacing draws the line below the last row of a page, where the
 /// table goes on to the next page, and the lines of each part of a row that splits between
 /// pages (`layout/table/rows.rs`, `layout/table/split.rs`).
@@ -9285,6 +9309,8 @@ pub struct Quirks {
     pub(crate) later_part_widows: LaterPartWidows,
     /// See [`SplitRowFills`].
     pub(crate) split_row_fills: SplitRowFills,
+    /// See [`CellPaintOrder`].
+    pub(crate) cell_paint_order: CellPaintOrder,
     /// See [`PagePartJunctions`].
     pub(crate) page_part_junctions: PagePartJunctions,
     /// See [`CellBoxLines`].
@@ -10007,6 +10033,7 @@ pub const NAMES: &[&str] = &[
     FloatingTableBreaks::NAME,
     LaterPartWidows::NAME,
     SplitRowFills::NAME,
+    CellPaintOrder::NAME,
     PagePartJunctions::NAME,
     CellBoxLines::NAME,
     SpacedOutlineOrder::NAME,
@@ -10440,6 +10467,7 @@ impl Quirks {
             floating_table_breaks: one(variant)?,
             later_part_widows: one(variant)?,
             split_row_fills: one(variant)?,
+            cell_paint_order: one(variant)?,
             page_part_junctions: one(variant)?,
             cell_box_lines: one(variant)?,
             spaced_outline_order: one(variant)?,
@@ -10841,6 +10869,7 @@ impl Quirks {
             chosen(self.floating_table_breaks),
             chosen(self.later_part_widows),
             chosen(self.split_row_fills),
+            chosen(self.cell_paint_order),
             chosen(self.page_part_junctions),
             chosen(self.cell_box_lines),
             chosen(self.spaced_outline_order),

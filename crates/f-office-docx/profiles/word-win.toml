@@ -1116,6 +1116,11 @@ value = "Applied"
 [quirks.SplitRowFills]
 value = "EachPart"
 
+# Each cell of a row paints its fill and then its content before the next cell does, so that a
+# later cell's fill lies over a VML picture that an earlier cell draws past its side.
+[quirks.CellPaintOrder]
+value = "EachCellInTurn"
+
 # The line below a page's last row and the lines of each part of a row that splits are cut
 # where they meet the vertical lines, as a whole row's lines are.
 [quirks.PagePartJunctions]

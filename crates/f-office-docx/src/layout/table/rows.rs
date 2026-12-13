@@ -37,6 +37,9 @@ struct RowContents {
     line_fills: Vec<Vec<Item>>,
     align: Vec<Length>,
     carried: Vec<Option<Carried>>,
+    /// The fills entry just before each cell's content, for the fills of the row's cells that
+    /// lie under it ([`Layout::put_cell_fills`]).
+    own: Vec<FillsEntry>,
     fills: Vec<Option<FillsEntry>>,
     rests: Vec<CellRests>,
     /// Line records and note-addition flag per cell for re-cutting vertically merged regions.
@@ -690,8 +693,6 @@ impl Layout<'_> {
             rest: top_rests.map(|rests| rests.twips),
         };
         let mark = self.row_mark();
-        // The fills of the cells come after their content, and lie under it.
-        let mut row_fills = self.items.open_fills();
         // The content of a merged region breaks at the page's foot as the lines of a row do,
         // and the lines below it go on on the next page.
         let carry = (merges.paginate && self.fragment.is_none()).then(|| {
@@ -733,7 +734,6 @@ impl Layout<'_> {
         self.output.end_trial(trial, !shifted);
         if shifted {
             self.back_to_row_mark(&mark);
-            row_fills = self.items.open_fills();
             row_contents = self.contents(&slots, inner, &moves, (carry, moved_on));
         }
         self.turned_contents(&slots, (inner, top + height));
@@ -750,7 +750,7 @@ impl Layout<'_> {
         );
         // While a row splits, the items of the next page take the place of this page's, and
         // the cells of the split row get no fill: their fills entries are not among them.
-        self.items.put_fills(row_fills, fills);
+        self.put_cell_fills(&row_contents.own, fills);
         self.fill_under_regions(under, (merges, &regions));
         self.open_started_regions(
             (&slots, index, row_top, inner),
@@ -1112,13 +1112,16 @@ impl Layout<'_> {
             line_fills: Vec::new(),
             align: Vec::new(),
             carried: Vec::new(),
+            own: Vec::new(),
             fills: Vec::new(),
             rests: Vec::new(),
             records: Vec::new(),
         };
         for (i, slot) in slots.iter().enumerate() {
-            // A cell that a merged region may go on below keeps a fills entry before its
-            // content, for the fills of the region's later cells.
+            // Each cell keeps a fills entry before its content, for the fills that the target
+            // paints there ([`Self::put_cell_fills`]), and a cell that a merged region may go
+            // on below keeps one after it, for the fills of the region's later cells.
+            contents.own.push(self.items.open_fills());
             contents
                 .fills
                 .push(slot.merged_below.then(|| self.items.open_fills()));
@@ -1501,6 +1504,21 @@ impl Layout<'_> {
         })
     }
 
+    /// Puts the fills of each cell of a row, `fills` as [`cell_fills`] gives them, into the
+    /// fills entry of `entries`, one before each cell's content, where the target paints them
+    /// ([`decisions::cell_fills_entry`]): each before its own cell's content, so that a later
+    /// cell's fill lies over what an earlier cell draws past its side, or all of them before the
+    /// first cell's content. An entry that is not among the page items, as while a row splits,
+    /// gets none.
+    pub(super) fn put_cell_fills(&mut self, entries: &[FillsEntry], fills: Vec<Vec<Item>>) {
+        for (cell, items) in fills.into_iter().enumerate() {
+            let at = decisions::cell_fills_entry(&self.context.quirks, cell);
+            if let Some(&entry) = entries.get(at) {
+                self.items.put_fills(entry, items);
+            }
+        }
+    }
+
     /// Puts the fills of the cells that continue merged regions, each with the region's
     /// first grid column, into the regions' fills entries, under the regions' content. A
     /// region whose fills entry is not among the page items, as while a row splits, gets
@@ -1524,19 +1542,21 @@ impl Layout<'_> {
 /// The fills of a row's cells from `top`, or from `inner` below the row's top line, down to
 /// `bottom`, each across as the target's `quirks` say ([`Slot::fill`]) and down on the dots
 /// that `snap` gives where they say so ([`decisions::fill_row_edge`]): those that lie under the
-/// row's own content, each followed by the cell's second fills over its lines of `line_fills`,
-/// one list for each slot, and those of cells that continue a merged region, with the region's
-/// first grid column, which lie under the region's content.
+/// row's own content, one list for each slot, each cell's fill followed by its second fills over
+/// its lines of `line_fills` (empty for a cell without a fill), and those of cells that continue
+/// a merged region, with the region's first grid column, which lie under the region's content.
 pub(super) fn cell_fills(
     (slots, quirks, snap): (&[Slot], &Quirks, impl Fn(Length) -> Length),
     (top, inner, bottom): (Length, Length, Length),
     line_fills: &[Vec<Item>],
-) -> (Vec<Item>, Vec<(usize, Item)>) {
-    let mut fills = Vec::new();
+) -> (Vec<Vec<Item>>, Vec<(usize, Item)>) {
+    let mut fills = Vec::with_capacity(slots.len());
     let mut under = Vec::new();
     let edge = |place| decisions::fill_row_edge(quirks, place, &snap);
     for (index, slot) in slots.iter().enumerate() {
+        let mut own = Vec::new();
         let Some(rgb) = cell_fill_color(slot) else {
+            fills.push(own);
             continue;
         };
         let from = edge(if slot.merged_above() { top } else { inner });
@@ -1551,9 +1571,10 @@ pub(super) fn cell_fills(
         if slot.merged_above() {
             under.push((slot.first, fill));
         } else {
-            fills.push(fill);
-            fills.extend(line_fills.get(index).into_iter().flatten().cloned());
+            own.push(fill);
+            own.extend(line_fills.get(index).into_iter().flatten().cloned());
         }
+        fills.push(own);
     }
     (fills, under)
 }
