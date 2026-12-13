@@ -2165,11 +2165,11 @@ fn a_space_of_normal_text_takes_the_thin_space_beside_a_grown_delimiter() {
 
 #[test]
 fn a_run_border_that_starts_or_stops_after_the_first_item_stands_as_the_edge_of_the_equation() {
-    // In a part whose first item has no active border, a run whose border shows or frames it, of
-    // a math run or of normal text, has an edge of the equation on each side where the border
-    // starts and stops: a grown delimiter there takes no thin space, beside its spaces and its
-    // letters alike. In a part whose first item has such a border, the run borders change
-    // nothing, and a border of the kind `none` without a frame changes nothing either.
+    // In an equation whose first item has no active border, a run whose border shows or frames
+    // it, of a math run or of normal text, has an edge of the equation on each side where the
+    // border starts and stops: a grown delimiter there takes no thin space, beside its spaces and
+    // its letters alike. In an equation whose first item has such a border, the run borders
+    // change nothing, and a border of the kind `none` without a frame changes nothing either.
     let framed = |text: &str| normal_run_with(FRAMED, text);
     let framed_math = |text: &str| math_run_with(FRAMED, text);
     let single = |text: &str| {
@@ -2315,11 +2315,11 @@ fn a_bordered_space_at_the_end_of_its_part_stands_as_an_edge() {
 #[test]
 fn the_items_between_border_edges_keep_their_spacing() {
     // A space of a run whose border frames it is a space of its kind where no border starts or
-    // stops beside it: in a part whose first item has an active border, its own or its control
-    // properties', and between other items with an active border. Normal text there takes the
-    // thin space on each side of it, and a math run's space is read past. The edges stand where
-    // the border starts or stops after a first item without one, around the items that carry
-    // it.
+    // stops beside it: in an equation whose first item has an active border, its own or its
+    // control properties', and between other items with an active border. Normal text there
+    // takes the thin space on each side of it, and a math run's space is read past. The edges
+    // stand where the border starts or stops after a first item without one, around the items
+    // that carry it.
     let framed = |text: &str| normal_run_with(FRAMED, text);
     let framed_math = |text: &str| math_run_with(FRAMED, text);
     let framed_grown = GROWN.replace(
@@ -2357,6 +2357,53 @@ fn the_items_between_border_edges_keep_their_spacing() {
     ];
     for (xml, expected) in &cases {
         assert_eq!(&grown_marks(xml), expected, "{xml}");
+    }
+}
+
+#[test]
+fn the_first_item_of_the_equation_decides_where_the_run_borders_of_its_parts_make_edges() {
+    // The parts inside a structure, such as a numerator, take the border of the equation's first
+    // item, also when their own first item differs. After a first item without a border, a
+    // numerator that starts with a framed bracket has an edge where the border stops before a
+    // bracket without one, and none before its first item. After a framed first item, its run
+    // borders make no edge. The equations are displays, whose numerators keep the thin space.
+    let framed = |text: &str| normal_run_with(FRAMED, text);
+    let framed_grown = GROWN.replace(
+        "<m:d>",
+        &format!("<m:d><m:dPr><m:ctrlPr><w:rPr>{FRAMED}</w:rPr></m:ctrlPr></m:dPr>"),
+    );
+    let fraction = format!(
+        "<m:f><m:num>{}</m:num><m:den>{}</m:den></m:f>",
+        framed_grown.clone() + &framed(" ") + GROWN,
+        math_run_with("", "c"),
+    );
+    let (before, start, end, after) = (
+        GrownMark::SpaceBefore,
+        GrownMark::Start,
+        GrownMark::End,
+        GrownMark::SpaceAfter,
+    );
+    let cases = [
+        (
+            math_run_with("", "u") + &fraction + &math_run_with("", "v"),
+            vec![start, end, after, start, end],
+        ),
+        (
+            math_run_with(FRAMED, "u") + &fraction + &math_run_with("", "v"),
+            vec![start, end, after, before, start, end],
+        ),
+    ];
+    for (xml, expected) in &cases {
+        let marks: Vec<GrownMark> = display_runs(xml)
+            .iter()
+            .flat_map(|run| run.content.iter())
+            .filter_map(|content| match content {
+                Content::Grown(GrownMark::Character(_)) => None,
+                Content::Grown(mark) => Some(*mark),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(&marks, expected, "{xml}");
     }
 }
 

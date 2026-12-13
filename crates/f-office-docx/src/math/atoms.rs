@@ -58,8 +58,8 @@ pub(super) enum MathItem {
     /// so an empty broken line keeps its math font height.
     Break(Box<Run>),
     /// The place where a run border that shows or frames the run (`w:bdr`) starts or stops
-    /// between two items of a part whose first item has no such border: the spacing on each side
-    /// of it is that of an edge of the equation.
+    /// between two items of a part, in an equation whose first item has no such border: the
+    /// spacing on each side of it is that of an edge of the equation.
     Edge,
     /// An isolated `m:oMath` inside an `m:oMathPara`.
     Equation(Box<MathPart>, MathScript),
@@ -148,6 +148,72 @@ pub(super) enum StructureKind {
     Grid(GridAtom),
     Script(ScriptAtom),
     PreScript(PreScriptAtom),
+}
+
+impl StructureKind {
+    /// The parts of the structure, such as the numerator and the denominator of a fraction, the
+    /// elements of a delimiter or the cells of a matrix.
+    pub(super) fn parts_mut(&mut self) -> Vec<&mut MathPart> {
+        match self {
+            Self::Fraction(f) => [f.num.as_mut(), f.den.as_mut()]
+                .into_iter()
+                .flatten()
+                .collect(),
+            Self::Radical(r) => [r.degree.as_mut(), r.element.as_mut()]
+                .into_iter()
+                .flatten()
+                .collect(),
+            Self::Accent(AccentAtom { base, .. })
+            | Self::Bar(BarAtom { base, .. })
+            | Self::GroupChr(GroupChrAtom { base, .. }) => base.iter_mut().collect(),
+            Self::BorderBox(BorderBoxAtom { content, .. })
+            | Self::Phantom(PhantomAtom { content, .. }) => content.iter_mut().collect(),
+            Self::MathBox(b) => vec![&mut b.content],
+            Self::Function(f) => [f.name.as_mut(), f.argument.as_mut()]
+                .into_iter()
+                .flatten()
+                .collect(),
+            Self::Delimiter(d) => d.elements.iter_mut().collect(),
+            Self::Nary(n) => [
+                n.sub.as_mut().map(|s| &mut s.part),
+                n.sup.as_mut().map(|s| &mut s.part),
+                n.element.as_mut(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            Self::Limit(l) => [l.base.as_mut(), l.lim.as_mut().map(|(part, _)| part)]
+                .into_iter()
+                .flatten()
+                .collect(),
+            Self::Grid(g) => g.rows.iter_mut().flatten().map(|(_, part)| part).collect(),
+            Self::Script(s) => match &mut s.parts {
+                ScriptParts::Single(children) => children
+                    .iter_mut()
+                    .map(|child| match child {
+                        ScriptChild::Base(part)
+                        | ScriptChild::Sub(part, _)
+                        | ScriptChild::Sup(part, _) => part,
+                    })
+                    .collect(),
+                ScriptParts::SubSup(parts) => {
+                    let SubSupParts { base, sub, sup } = &mut **parts;
+                    [
+                        base.as_mut(),
+                        sub.as_mut().map(|s| &mut s.part),
+                        sup.as_mut().map(|s| &mut s.part),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+                }
+            },
+            Self::PreScript(p) => [p.sub.as_mut(), p.sup.as_mut(), p.base.as_mut()]
+                .into_iter()
+                .flatten()
+                .collect(),
+        }
+    }
 }
 
 /// The kind of a fraction (`m:fPr/m:type`) as F-Office draws it.

@@ -80,7 +80,8 @@ pub(crate) fn parse(reader: &mut PartReader, node: NodeId, script: MathScript) -
     } else {
         EquationKind::Container
     };
-    let part = parse_part(reader, node, script, None, false);
+    let mut part = parse_part(reader, node, script, None, false);
+    place_border_edges(&mut part);
     ParsedEquation { kind, script, part }
 }
 
@@ -387,24 +388,44 @@ fn parse_part(
     let outer = apply_arg_size(reader.doc, node, outer);
     let mut part = MathPart::default();
     parse_part_into(reader, node, (outer, enclosing, script_base), &mut part);
-    place_border_edges(&mut part);
     part
 }
 
-/// Puts an edge of the equation ([`MathItem::Edge`]) between two items of `part` where a run
-/// border that shows or frames the run starts or stops, when the first item of `part` has no such
-/// border. Where the first item has one, the run borders of `part` leave its spacing as it is.
+/// Puts the edges of the run borders ([`MathItem::Edge`]) into the equation `part` and the parts
+/// inside it, after the border of the equation's first item. An isolated equation inside it
+/// (`m:oMath`) takes the border of its own first item.
 fn place_border_edges(part: &mut MathPart) {
-    if part.items.first().is_none_or(has_active_border) {
+    let bordered = part.items.first().is_some_and(has_active_border);
+    place_edges_in(part, bordered);
+}
+
+/// Puts an edge of the equation ([`MathItem::Edge`]) between two items of `part` and of each part
+/// inside it where a run border that shows or frames the run starts or stops, unless the
+/// equation's first item carries such a border (`bordered`). Then the run borders leave the
+/// spacing as it is.
+fn place_edges_in(part: &mut MathPart, bordered: bool) {
+    for item in &mut part.items {
+        match item {
+            MathItem::Equation(equation, _) => place_border_edges(equation),
+            MathItem::FallbackRow(row, _) => place_edges_in(row, bordered),
+            MathItem::Structure(structure) => {
+                for inner in structure.kind.parts_mut() {
+                    place_edges_in(inner, bordered);
+                }
+            }
+            _ => {}
+        }
+    }
+    if bordered {
         return;
     }
-    let mut bordered = false;
+    let mut before: Option<bool> = None;
     for item in std::mem::take(&mut part.items) {
         let border = has_active_border(&item);
-        if border != bordered {
+        if before.is_some_and(|before| before != border) {
             part.items.push(MathItem::Edge);
-            bordered = border;
         }
+        before = Some(border);
         part.items.push(item);
     }
 }
