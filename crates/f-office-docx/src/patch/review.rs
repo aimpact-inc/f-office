@@ -1,6 +1,8 @@
 //! Accepting and rejecting tracked changes (`Verb::Accept` and `Verb::Reject`) on a single
 //! revision (`At::Revision(id)`) or all revisions (`At::AllRevisions`) in an XML part.
 
+use std::collections::BTreeSet;
+
 use f_office_xml::{Document, NodeId};
 
 use super::build::{prefix, start_tag_end};
@@ -70,6 +72,14 @@ const REVISION_LOCALS: [&str; 24] = [
     "customXmlDelRangeEnd",
 ];
 
+/// Context shared across review splice collection and element rewrites.
+#[derive(Clone, Copy)]
+struct ReviewCtx<'a> {
+    target_id: Option<&'a str>,
+    accept: bool,
+    dropped_comments: &'a BTreeSet<String>,
+}
+
 /// Plans surgical splices that accept (`accept == true`) or reject (`accept == false`) either
 /// the revision matching `target_id` or all revisions (`target_id.is_none()`) in `tree`.
 pub(super) fn review_splices(
@@ -85,9 +95,91 @@ pub(super) fn review_splices(
     {
         return Err(PatchFault::NoRevision(id.to_owned()));
     }
+    let dropped_comments = collect_dropped_comment_ids(doc, root, target_id, accept);
+    let ctx = ReviewCtx {
+        target_id,
+        accept,
+        dropped_comments: &dropped_comments,
+    };
     let mut splices = Vec::new();
-    collect_splices(tree, edit, root, target_id, accept, &mut splices)?;
+    collect_splices(tree, edit, root, ctx, &mut splices)?;
     Ok(splices)
+}
+
+/// Collects comment IDs whose `<w:commentReference>` lies strictly inside revisions/rows/tables
+/// removed by this review action so any orphaned `<w:commentRangeStart>` / `<w:commentRangeEnd>`
+/// left outside the revision wrapper is stripped alongside it.
+fn collect_dropped_comment_ids(
+    doc: &Document,
+    root: NodeId,
+    target_id: Option<&str>,
+    accept: bool,
+) -> BTreeSet<String> {
+    let mut removed = BTreeSet::new();
+    let mut surviving = BTreeSet::new();
+    walk_comment_refs(
+        doc,
+        root,
+        target_id,
+        accept,
+        false,
+        &mut removed,
+        &mut surviving,
+    );
+    removed.difference(&surviving).cloned().collect()
+}
+
+fn walk_comment_refs(
+    doc: &Document,
+    node: NodeId,
+    target_id: Option<&str>,
+    accept: bool,
+    in_removed: bool,
+    removed: &mut BTreeSet<String>,
+    surviving: &mut BTreeSet<String>,
+) {
+    let drops_here = in_removed || node_drops_content(doc, node, target_id, accept);
+    if doc.is(node, W, "commentReference")
+        && let Some(id) = doc.attribute(node, Some(W), "id")
+    {
+        if drops_here {
+            removed.insert(id.to_owned());
+        } else {
+            surviving.insert(id.to_owned());
+        }
+    }
+    for child in doc.child_elements(node) {
+        walk_comment_refs(
+            doc, child, target_id, accept, drops_here, removed, surviving,
+        );
+    }
+}
+
+fn is_deletion_element(local: &str) -> bool {
+    local == "del" || local == "moveFrom"
+}
+
+fn node_drops_content(doc: &Document, node: NodeId, target_id: Option<&str>, accept: bool) -> bool {
+    if doc.is(node, W, "tr") && row_is_removed(doc, node, target_id, accept) {
+        return true;
+    }
+    if doc.is(node, W, "tbl") && table_is_removed(doc, node, target_id, accept) {
+        return true;
+    }
+    if is_revision_element(doc, node) && matches_target(doc, node, target_id) {
+        let local = doc.element(node).map_or("", |e| e.name.local);
+        let is_ins = crate::revisions::is_insertion_element(local);
+        let is_del = is_deletion_element(local);
+        return (!accept && is_ins) || (accept && is_del);
+    }
+    false
+}
+
+fn is_dropped_comment_anchor(doc: &Document, node: NodeId, ctx: ReviewCtx<'_>) -> bool {
+    (doc.is(node, W, "commentRangeStart") || doc.is(node, W, "commentRangeEnd"))
+        && doc
+            .attribute(node, Some(W), "id")
+            .is_some_and(|id| ctx.dropped_comments.contains(id))
 }
 
 /// Returns whether any tracked revision element below `root` carries `w:id == id`.
@@ -113,11 +205,14 @@ fn matches_target(doc: &Document, node: NodeId, target_id: Option<&str>) -> bool
     }
 }
 
-/// Whether the subtree rooted at `node` contains any revision matching `target_id`.
-fn subtree_matches(doc: &Document, node: NodeId, target_id: Option<&str>) -> bool {
+/// Whether the subtree rooted at `node` contains any revision matching `ctx.target_id` or an
+/// orphaned comment anchor whose reference is dropped.
+fn subtree_matches(doc: &Document, node: NodeId, ctx: ReviewCtx<'_>) -> bool {
     let mut stack = vec![node];
     while let Some(cur) = stack.pop() {
-        if is_revision_element(doc, cur) && matches_target(doc, cur, target_id) {
+        if (is_revision_element(doc, cur) && matches_target(doc, cur, ctx.target_id))
+            || is_dropped_comment_anchor(doc, cur, ctx)
+        {
             return true;
         }
         stack.extend(doc.child_elements(cur));
@@ -149,48 +244,58 @@ fn collect_splices(
     tree: &Tree<'_>,
     edit: usize,
     node: NodeId,
-    target_id: Option<&str>,
-    accept: bool,
+    ctx: ReviewCtx<'_>,
     out: &mut Vec<Splice>,
 ) -> Result<(), PatchFault> {
     let doc = tree.doc;
-    if !subtree_matches(doc, node, target_id) {
+    if !subtree_matches(doc, node, ctx) {
         return Ok(());
     }
-    if is_block_container(doc, node) && has_merging_paragraph_mark(doc, node, target_id, accept) {
-        let rewritten = rewrite_block_container(tree, node, target_id, accept)?;
-        out.push(Splice::new(edit, tree.checked_span(node)?, rewritten));
-        return Ok(());
-    }
-    if doc.is(node, W, "tr") && row_is_removed(doc, node, target_id, accept) {
+    if is_dropped_comment_anchor(doc, node, ctx) {
         out.push(Splice::new(edit, tree.checked_span(node)?, String::new()));
         return Ok(());
     }
-    if doc.is(node, W, "tbl") && table_is_removed(doc, node, target_id, accept) {
-        out.push(Splice::new(edit, tree.checked_span(node)?, String::new()));
-        return Ok(());
-    }
-    if is_pr_with_matching_change(doc, node, target_id) {
-        let rewritten = rewrite_element(tree, node, target_id, accept)?;
-        out.push(Splice::new(edit, tree.checked_span(node)?, rewritten));
-        return Ok(());
-    }
-    if is_revision_element(doc, node) && matches_target(doc, node, target_id) {
-        let rewritten = rewrite_revision(tree, node, target_id, accept)?;
-        out.push(Splice::new(edit, tree.checked_span(node)?, rewritten));
-        return Ok(());
-    }
-    if (doc.is(node, W, "ins") || doc.is(node, W, "moveTo"))
-        && subtree_matches(doc, node, target_id)
+    if is_block_container(doc, node)
+        && has_merging_paragraph_mark(doc, node, ctx.target_id, ctx.accept)
     {
-        let rewritten = rewrite_element(tree, node, target_id, accept)?;
+        let rewritten = rewrite_block_container(tree, node, ctx)?;
+        out.push(Splice::new(edit, tree.checked_span(node)?, rewritten));
+        return Ok(());
+    }
+    if doc.is(node, W, "tr") && row_is_removed(doc, node, ctx.target_id, ctx.accept) {
+        out.push(Splice::new(edit, tree.checked_span(node)?, String::new()));
+        return Ok(());
+    }
+    if doc.is(node, W, "tbl") && table_is_removed(doc, node, ctx.target_id, ctx.accept) {
+        out.push(Splice::new(edit, tree.checked_span(node)?, String::new()));
+        return Ok(());
+    }
+    if let Some(rewritten) = try_rewrite_node_splice(tree, node, ctx)? {
         out.push(Splice::new(edit, tree.checked_span(node)?, rewritten));
         return Ok(());
     }
     for child in doc.child_elements(node) {
-        collect_splices(tree, edit, child, target_id, accept, out)?;
+        collect_splices(tree, edit, child, ctx, out)?;
     }
     Ok(())
+}
+
+fn try_rewrite_node_splice(
+    tree: &Tree<'_>,
+    node: NodeId,
+    ctx: ReviewCtx<'_>,
+) -> Result<Option<String>, PatchFault> {
+    let doc = tree.doc;
+    if is_pr_with_matching_change(doc, node, ctx.target_id) {
+        return Ok(Some(rewrite_element(tree, node, ctx)?));
+    }
+    if is_revision_element(doc, node) && matches_target(doc, node, ctx.target_id) {
+        return Ok(Some(rewrite_revision(tree, node, ctx)?));
+    }
+    if (doc.is(node, W, "ins") || doc.is(node, W, "moveTo")) && subtree_matches(doc, node, ctx) {
+        return Ok(Some(rewrite_element(tree, node, ctx)?));
+    }
+    Ok(None)
 }
 
 /// Whether `container` directly contains a paragraph whose mark deletion (on accept) or mark
@@ -274,8 +379,7 @@ struct BlockEntry {
 fn rewrite_block_container(
     tree: &Tree<'_>,
     container: NodeId,
-    target_id: Option<&str>,
-    accept: bool,
+    ctx: ReviewCtx<'_>,
 ) -> Result<String, PatchFault> {
     let doc = tree.doc;
     let span = tree.checked_span(container)?;
@@ -283,9 +387,9 @@ fn rewrite_block_container(
     let local = doc.element(container).map_or("body", |e| e.name.local);
     let (open_tag, close_tag) = open_and_close_tags(tree.bytes, &span, &w, local);
 
-    let entries = build_block_entries(tree, container, target_id, accept)?;
+    let entries = build_block_entries(tree, container, ctx)?;
     let is_cell = doc.is(container, W, "tc");
-    let out_parts = merge_block_entries(&entries, accept, is_cell, &w);
+    let out_parts = merge_block_entries(&entries, ctx.accept, is_cell, &w);
 
     let mut out = open_tag;
     for part in out_parts {
@@ -298,21 +402,20 @@ fn rewrite_block_container(
 fn build_block_entries(
     tree: &Tree<'_>,
     container: NodeId,
-    target_id: Option<&str>,
-    accept: bool,
+    ctx: ReviewCtx<'_>,
 ) -> Result<Vec<BlockEntry>, PatchFault> {
     let doc = tree.doc;
     let mut entries = Vec::new();
     for child in doc.child_elements(container) {
         let is_p = doc.is(child, W, "p");
         let is_tbl = !is_p && doc.is(child, W, "tbl");
-        if is_tbl && table_is_removed(doc, child, target_id, accept) {
+        if is_tbl && table_is_removed(doc, child, ctx.target_id, ctx.accept) {
             continue;
         }
-        let dissolves = is_p && para_mark_dissolves(doc, child, target_id, accept);
-        let xml = rewrite_element(tree, child, target_id, accept)?;
+        let dissolves = is_p && para_mark_dissolves(doc, child, ctx.target_id, ctx.accept);
+        let xml = rewrite_element(tree, child, ctx)?;
         let inner_without_ppr = if dissolves {
-            rewrite_paragraph_content_only(tree, child, target_id, accept)?
+            rewrite_paragraph_content_only(tree, child, ctx)?
         } else {
             String::new()
         };
@@ -476,8 +579,7 @@ fn ppr_tag_depth_delta(tag: &str) -> isize {
 fn rewrite_paragraph_content_only(
     tree: &Tree<'_>,
     para: NodeId,
-    target_id: Option<&str>,
-    accept: bool,
+    ctx: ReviewCtx<'_>,
 ) -> Result<String, PatchFault> {
     let doc = tree.doc;
     let mut out = String::new();
@@ -485,7 +587,7 @@ fn rewrite_paragraph_content_only(
         if doc.is(child, W, "pPr") {
             continue;
         }
-        out.push_str(&rewrite_element(tree, child, target_id, accept)?);
+        out.push_str(&rewrite_element(tree, child, ctx)?);
     }
     Ok(out)
 }
@@ -494,28 +596,32 @@ fn rewrite_paragraph_content_only(
 fn rewrite_element(
     tree: &Tree<'_>,
     node: NodeId,
-    target_id: Option<&str>,
-    accept: bool,
+    ctx: ReviewCtx<'_>,
 ) -> Result<String, PatchFault> {
     let doc = tree.doc;
     let span = tree.checked_span(node)?;
-    if !subtree_matches(doc, node, target_id) {
+    if !subtree_matches(doc, node, ctx) {
         return Ok(tree.text(span));
     }
-    if is_block_container(doc, node) && has_merging_paragraph_mark(doc, node, target_id, accept) {
-        return rewrite_block_container(tree, node, target_id, accept);
-    }
-    if doc.is(node, W, "tr") && row_is_removed(doc, node, target_id, accept) {
+    if is_dropped_comment_anchor(doc, node, ctx) {
         return Ok(String::new());
     }
-    if doc.is(node, W, "tbl") && table_is_removed(doc, node, target_id, accept) {
+    if is_block_container(doc, node)
+        && has_merging_paragraph_mark(doc, node, ctx.target_id, ctx.accept)
+    {
+        return rewrite_block_container(tree, node, ctx);
+    }
+    if doc.is(node, W, "tr") && row_is_removed(doc, node, ctx.target_id, ctx.accept) {
         return Ok(String::new());
     }
-    if is_pr_with_matching_change(doc, node, target_id) {
-        return rewrite_pr_element(tree, node, target_id, accept);
+    if doc.is(node, W, "tbl") && table_is_removed(doc, node, ctx.target_id, ctx.accept) {
+        return Ok(String::new());
     }
-    if is_revision_element(doc, node) && matches_target(doc, node, target_id) {
-        return rewrite_revision(tree, node, target_id, accept);
+    if is_pr_with_matching_change(doc, node, ctx.target_id) {
+        return rewrite_pr_element(tree, node, ctx);
+    }
+    if is_revision_element(doc, node) && matches_target(doc, node, ctx.target_id) {
+        return rewrite_revision(tree, node, ctx);
     }
     // Recurse into children while preserving exact surrounding tags.
     let w = prefix(doc, node).unwrap_or_else(|_| "w".to_owned());
@@ -524,7 +630,7 @@ fn rewrite_element(
     let mut inner = String::new();
     for &child in doc.children(node) {
         if doc.element(child).is_some() {
-            inner.push_str(&rewrite_element(tree, child, target_id, accept)?);
+            inner.push_str(&rewrite_element(tree, child, ctx)?);
         } else if let Ok(child_span) = doc.span(child) {
             inner.push_str(&tree.text(child_span));
         }
@@ -541,12 +647,11 @@ fn rewrite_element(
     Ok(format!("{open_tag}{inner}{close_tag}"))
 }
 
-/// Rewrites a `<w:*Pr>` element whose `<w:*PrChange>` child matches `target_id`.
+/// Rewrites a `<w:*Pr>` element whose `<w:*PrChange>` child matches `ctx.target_id`.
 fn rewrite_pr_element(
     tree: &Tree<'_>,
     pr_node: NodeId,
-    target_id: Option<&str>,
-    accept: bool,
+    ctx: ReviewCtx<'_>,
 ) -> Result<String, PatchFault> {
     let doc = tree.doc;
     let span = tree.checked_span(pr_node)?;
@@ -558,13 +663,13 @@ fn rewrite_pr_element(
     let w = prefix(doc, pr_node).unwrap_or_else(|_| "w".to_owned());
     let (open_tag, close_tag) = open_and_close_tags(tree.bytes, &span, &w, local);
 
-    if accept {
+    if ctx.accept {
         let mut inner = String::new();
         for child in doc.child_elements(pr_node) {
-            if doc.is(child, W, change_local) && matches_target(doc, child, target_id) {
+            if doc.is(child, W, change_local) && matches_target(doc, child, ctx.target_id) {
                 continue;
             }
-            inner.push_str(&rewrite_element(tree, child, target_id, accept)?);
+            inner.push_str(&rewrite_element(tree, child, ctx)?);
         }
         return Ok(format!("{open_tag}{inner}{close_tag}"));
     }
@@ -572,7 +677,7 @@ fn rewrite_pr_element(
     // Reject: restore the saved `<w:*Pr>` snapshot from inside `<w:*PrChange>`.
     let Some(change_node) = doc
         .child(pr_node, W, change_local)
-        .filter(|&ch| matches_target(doc, ch, target_id))
+        .filter(|&ch| matches_target(doc, ch, ctx.target_id))
     else {
         return Ok(tree.text(span));
     };
@@ -590,7 +695,7 @@ fn rewrite_pr_element(
         let mut tail = String::new();
         for child in doc.child_elements(pr_node) {
             if doc.is(child, W, "rPr") || doc.is(child, W, "sectPr") {
-                tail.push_str(&rewrite_element(tree, child, target_id, accept)?);
+                tail.push_str(&rewrite_element(tree, child, ctx)?);
             }
         }
         return Ok(format!("{open_tag}{saved_inner}{tail}{close_tag}"));
@@ -598,12 +703,11 @@ fn rewrite_pr_element(
     Ok(format!("{open_tag}{saved_inner}{close_tag}"))
 }
 
-/// Rewrites a single matching tracked-change element under `accept` or reject.
+/// Rewrites a single matching tracked-change element under `ctx.accept` or reject.
 fn rewrite_revision(
     tree: &Tree<'_>,
     node: NodeId,
-    target_id: Option<&str>,
-    accept: bool,
+    ctx: ReviewCtx<'_>,
 ) -> Result<String, PatchFault> {
     let doc = tree.doc;
     let local = doc.element(node).map_or("", |e| e.name.local);
@@ -614,15 +718,15 @@ fn rewrite_revision(
         return Ok(String::new());
     }
     let is_ins = crate::revisions::is_insertion_element(local);
-    let is_del = local == "del" || local == "moveFrom";
+    let is_del = is_deletion_element(local);
 
     if is_ins {
-        if accept {
+        if ctx.accept {
             // Unwrap insertion: recursively process inner children (so nested w:del is handled).
             let mut inner = String::new();
             for &child in doc.children(node) {
                 if doc.element(child).is_some() {
-                    inner.push_str(&rewrite_element(tree, child, target_id, accept)?);
+                    inner.push_str(&rewrite_element(tree, child, ctx)?);
                 } else if let Ok(child_span) = doc.span(child) {
                     inner.push_str(&tree.text(child_span));
                 }
@@ -634,7 +738,7 @@ fn rewrite_revision(
     }
 
     if is_del {
-        if accept {
+        if ctx.accept {
             // Accept deletion: remove completely.
             return Ok(String::new());
         }
@@ -642,7 +746,7 @@ fn rewrite_revision(
         let mut inner = String::new();
         for &child in doc.children(node) {
             if doc.element(child).is_some() {
-                inner.push_str(&unwrap_deleted_child(tree, child, target_id)?);
+                inner.push_str(&unwrap_deleted_child(tree, child, ctx)?);
             } else if let Ok(child_span) = doc.span(child) {
                 inner.push_str(&tree.text(child_span));
             }
@@ -658,10 +762,13 @@ fn rewrite_revision(
 fn unwrap_deleted_child(
     tree: &Tree<'_>,
     node: NodeId,
-    target_id: Option<&str>,
+    ctx: ReviewCtx<'_>,
 ) -> Result<String, PatchFault> {
     let doc = tree.doc;
     let span = tree.checked_span(node)?;
+    if is_dropped_comment_anchor(doc, node, ctx) {
+        return Ok(String::new());
+    }
     if doc.is(node, W, "delText") {
         return Ok(rename_element_tags(tree.bytes, &span, "delText", "t"));
     }
@@ -673,8 +780,15 @@ fn unwrap_deleted_child(
             "instrText",
         ));
     }
-    if is_revision_element(doc, node) && matches_target(doc, node, target_id) {
-        return rewrite_revision(tree, node, target_id, false);
+    if is_revision_element(doc, node) && matches_target(doc, node, ctx.target_id) {
+        return rewrite_revision(
+            tree,
+            node,
+            ReviewCtx {
+                accept: false,
+                ..ctx
+            },
+        );
     }
     if doc.child_elements(node).next().is_none() {
         return Ok(tree.text(span));
@@ -685,7 +799,7 @@ fn unwrap_deleted_child(
     let mut inner = String::new();
     for &child in doc.children(node) {
         if doc.element(child).is_some() {
-            inner.push_str(&unwrap_deleted_child(tree, child, target_id)?);
+            inner.push_str(&unwrap_deleted_child(tree, child, ctx)?);
         } else if let Ok(child_span) = doc.span(child) {
             inner.push_str(&tree.text(child_span));
         }

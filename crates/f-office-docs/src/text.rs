@@ -347,13 +347,20 @@ impl Texts {
         }
     }
 
-    /// Resizes page text-map slots and clears cached maps for any `invalidated` pages.
+    /// Resizes page text-map slots and clears cached maps for any `invalidated` pages. When every
+    /// page text map has been cleared (such as on a full relayout), drops cached per-page stories
+    /// so headers, footers, frames, and text boxes reload fresh text.
     pub(crate) fn sync_pages(&mut self, count: usize, invalidated: &[usize]) {
         self.pages.resize(count, None);
         for &idx in invalidated {
             if let Some(slot) = self.pages.get_mut(idx) {
                 *slot = None;
             }
+        }
+        if self.pages.iter().all(Option::is_none) {
+            self.stories
+                .retain(|(story, _)| TextStory::RUNNING.contains(story));
+            self.recompute_dictionary_text();
         }
     }
 
@@ -364,13 +371,19 @@ impl Texts {
 
     /// Takes the story text of `story`, in place of any that it had.
     pub(crate) fn set_story(&mut self, story: TextStory, paragraphs: Vec<StoryParagraph>) {
-        self.dictionary_text |= paragraphs
-            .iter()
-            .any(|paragraph| needs_dictionaries(&paragraph.text));
         match self.stories.iter_mut().find(|(known, _)| *known == story) {
             Some((_, slot)) => *slot = paragraphs,
             None => self.stories.push((story, paragraphs)),
         }
+        self.recompute_dictionary_text();
+    }
+
+    fn recompute_dictionary_text(&mut self) {
+        self.dictionary_text = self.stories.iter().any(|(_, paragraphs)| {
+            paragraphs
+                .iter()
+                .any(|paragraph| needs_dictionaries(&paragraph.text))
+        });
     }
 
     /// The lines of `page`'s text map, none for a page that the shell has not given.

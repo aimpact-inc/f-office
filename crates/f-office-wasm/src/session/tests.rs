@@ -900,3 +900,46 @@ fn fidelity_updates_on_incremental_finish() {
             .any(|font| font["asked"] == "Calibri" && font["used"] == "Carlito")
     );
 }
+
+fn assert_search_and_selection_cleared(session: &mut Session, hidden_term: &str) {
+    let frame = json(&session.frame().unwrap());
+    assert_eq!(frame["matches"], serde_json::json!([]));
+    assert_eq!(frame["currentMatch"], serde_json::Value::Null);
+    assert_eq!(boxes(&frame, "selection"), Some(0));
+    assert_eq!(session.selected_text().unwrap(), "");
+    assert_eq!(session.find(hidden_term).unwrap(), 0);
+}
+
+#[test]
+fn markup_mode_switch_clears_stale_search_and_selection() {
+    let docx = f_office_docx::testing::docx(concat!(
+        r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/></w:rPr><w:t>Keep </w:t></w:r>"#,
+        r#"<w:ins w:id="1" w:author="A" w:date="2026-12-01T00:00:00Z"><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/></w:rPr><w:t>InsertedTerm</w:t></w:r></w:ins></w:p>"#,
+        r#"<w:p><w:del w:id="2" w:author="A" w:date="2026-12-01T00:00:00Z"><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/></w:rPr><w:delText>DeletedTerm</w:delText></w:r></w:del></w:p>"#,
+        r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>"#,
+    ))
+    .zip()
+    .unwrap();
+
+    let mut session = Session::new();
+    let _ = session.add_font(CARLITO).unwrap();
+    let _ = session.open(&docx, None).unwrap();
+    session.resize(800.0, 600.0, 2.0).unwrap();
+
+    // In Original mode, deleted text is visible in the body and inserted text is hidden.
+    session.set_markup_mode("original").unwrap();
+    assert_eq!(session.find("DeletedTerm").unwrap(), 1);
+    session.select_all().unwrap();
+    assert!(session.selected_text().unwrap().contains("DeletedTerm"));
+
+    // Switching to NoMarkup hides the deletion; stale matches and selection must clear.
+    session.set_markup_mode("none").unwrap();
+    assert_search_and_selection_cleared(&mut session, "DeletedTerm");
+
+    // Likewise switching from NoMarkup to Original hides the insertion and clears search/selection.
+    assert_eq!(session.find("InsertedTerm").unwrap(), 1);
+    session.select_all().unwrap();
+    assert!(session.selected_text().unwrap().contains("InsertedTerm"));
+    session.set_markup_mode("original").unwrap();
+    assert_search_and_selection_cleared(&mut session, "InsertedTerm");
+}

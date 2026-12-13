@@ -699,3 +699,33 @@ fn validates_xsd_datetime_on_track_changes_and_comments() {
         assert_eq!(err.fault, PatchFault::InvalidDate(invalid.to_owned()));
     }
 }
+
+#[test]
+fn reject_all_strips_orphaned_comment_anchor_and_dissolves_inserted_paragraph() {
+    let body = concat!(
+        r#"<w:p><w:r><w:t>First</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:rPr><w:ins w:id="1" w:author="Alice" w:date="2026-12-01T00:00:00Z"/></w:rPr></w:pPr>"#,
+        r#"<w:commentRangeStart w:id="0"/>"#,
+        r#"<w:ins w:id="2" w:author="Alice" w:date="2026-12-01T00:00:00Z">"#,
+        r#"<w:r><w:t>Inserted</w:t></w:r>"#,
+        r#"<w:commentRangeEnd w:id="0"/>"#,
+        r#"<w:r><w:commentReference w:id="0"/></w:r>"#,
+        r#"</w:ins></w:p>"#,
+    );
+    let file = File::new(body);
+    let out_bytes = apply_tracked(&file.bytes, &[reject_op(At::AllRevisions)], None);
+    let out = part_text(&out_bytes, DOCUMENT);
+    assert!(
+        !out.contains("commentRangeStart"),
+        "orphaned commentRangeStart should be stripped: {out}"
+    );
+    assert!(
+        !out.contains("Inserted"),
+        "rejected insertion text should be removed: {out}"
+    );
+    assert_eq!(
+        out.matches("<w:p>").count() + out.matches("<w:p ").count(),
+        1,
+        "dissolved inserted paragraph should not remain as an empty ghost paragraph: {out}"
+    );
+}

@@ -244,6 +244,12 @@ impl Viewer {
         self.texts.sync_pages(sizes.len(), invalidated);
         self.sizes = sizes;
         self.outline = outline;
+        if self
+            .chosen_heading
+            .is_some_and(|idx| idx >= self.outline.len())
+        {
+            self.chosen_heading = None;
+        }
         self.clamp_scroll();
     }
 

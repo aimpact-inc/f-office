@@ -252,6 +252,8 @@ impl Session {
         let new_count = document.page_count() as usize;
         let invalidated: Vec<usize> = (0..old_count.max(new_count)).collect();
         let outline = document.outline();
+        open.viewer.clear_selection();
+        let _ = open.viewer.find("");
         open.viewer
             .sync_pages(document.page_points(), outline, &invalidated);
         for story in TextStory::RUNNING {
