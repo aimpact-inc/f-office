@@ -482,6 +482,19 @@ pub const AUTOMATIC_HYPHEN: char = '\u{E0AE}';
 /// of the letters before it, where it draws a typed hyphen-minus as a text object of its own.
 pub const LINE_END_HYPHEN: char = '\u{E02D}';
 
+/// Maps an internal private-use layout sentinel to its public Unicode character, or `None` for
+/// synthetic hyphenation points that carry no source character.
+#[must_use]
+pub(crate) const fn public_text_char(ch: char) -> Option<char> {
+    match ch {
+        NON_BREAKING_HYPHEN => Some('\u{2011}'),
+        SOFT_HYPHEN => Some('\u{00AD}'),
+        OPERATOR_BREAK_SPACE => Some('\u{00A0}'),
+        AUTOMATIC_HYPHEN | LINE_END_HYPHEN => None,
+        other => Some(other),
+    }
+}
+
 /// The glyphs of a run that come right after a format character (U+200B to U+200F, U+202A
 /// to U+202E, U+FEFF), which draws nothing and which the shaper leaves out: their indices in
 /// the glyphs that the shaper pushes. The zero width non-joiner among them stops the joining

@@ -165,9 +165,7 @@ impl UsedFont {
         if let Some(slot) = self.orig_gids.get_mut(cid_idx) {
             *slot = orig_u16;
         }
-        let needs_actual_text = if text.is_empty() {
-            false
-        } else if let Some(existing) = self.unicode.get(&cid) {
+        let needs_actual_text = if let Some(existing) = self.unicode.get(&cid) {
             existing != text
         } else {
             self.unicode.insert(cid, text.to_owned());

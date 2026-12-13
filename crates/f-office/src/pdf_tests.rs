@@ -368,3 +368,170 @@ fn converts_dotx_and_docm_packages_to_deterministic_pdfs() {
     );
     assert_eq!(Pdf::new(dotx_pdf).unwrap().pages().len(), 1);
 }
+
+/// Deterministic 4x4 RGB checkerboard PNG embedded by the multi-construct PDF-vs-PNG parity test.
+const PARITY_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x08, 0x02, 0x00, 0x00, 0x00, 0x26, 0x93, 0x09,
+    0x29, 0x00, 0x00, 0x00, 0x27, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xB8, 0xA3, 0xA1, 0xA1,
+    0xB1, 0xC5, 0x46, 0x23, 0xEA, 0xCE, 0x87, 0x7D, 0x72, 0x0C, 0x70, 0xD6, 0x1D, 0x0D, 0x0D, 0x06,
+    0x38, 0x4B, 0x63, 0x8B, 0x0D, 0x03, 0x9C, 0xA5, 0x11, 0x75, 0x07, 0x00, 0x37, 0xFA, 0x15, 0xB9,
+    0x28, 0x80, 0x5F, 0xE7, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+fn parity_drawings_xml() -> String {
+    let wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+    let a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    let pic = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+    let wps = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+    let mc = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    format!(
+        r#"<w:p>
+             <w:r>
+               <w:drawing>
+                 <wp:inline xmlns:wp="{wp}" distT="0" distB="0" distL="0" distR="0">
+                   <wp:extent cx="914400" cy="914400"/>
+                   <wp:docPr id="1" name="Checkers"/>
+                   <a:graphic xmlns:a="{a}">
+                     <a:graphicData uri="{pic}">
+                       <pic:pic xmlns:pic="{pic}">
+                         <pic:nvPicPr><pic:cNvPr id="0" name="img.png"/><pic:cNvPicPr/></pic:nvPicPr>
+                         <pic:blipFill><a:blip r:embed="rImg1"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
+                         <pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>
+                       </pic:pic>
+                     </a:graphicData>
+                   </a:graphic>
+                 </wp:inline>
+               </w:drawing>
+             </w:r>
+             <w:r>
+               <mc:AlternateContent xmlns:mc="{mc}">
+                 <mc:Choice Requires="wps">
+                   <w:drawing>
+                     <wp:inline xmlns:wp="{wp}" distT="0" distB="0" distL="0" distR="0">
+                       <wp:extent cx="1828800" cy="685800"/>
+                       <wp:docPr id="2" name="GradRect"/>
+                       <a:graphic xmlns:a="{a}">
+                         <a:graphicData uri="{wps}">
+                           <wps:wsp xmlns:wps="{wps}">
+                             <wps:spPr>
+                               <a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="685800"/></a:xfrm>
+                               <a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>
+                               <a:gradFill>
+                                 <a:gsLst>
+                                   <a:gs pos="0"><a:srgbClr val="1F4E79"/></a:gs>
+                                   <a:gs pos="50000"><a:srgbClr val="5B9BD5"/></a:gs>
+                                   <a:gs pos="100000"><a:srgbClr val="ED7D31"/></a:gs>
+                                 </a:gsLst>
+                                 <a:lin ang="0" scaled="1"/>
+                               </a:gradFill>
+                               <a:ln w="19050"><a:solidFill><a:srgbClr val="262626"/></a:solidFill></a:ln>
+                             </wps:spPr>
+                           </wps:wsp>
+                         </a:graphicData>
+                       </a:graphic>
+                     </wp:inline>
+                   </w:drawing>
+                 </mc:Choice>
+               </mc:AlternateContent>
+             </w:r>
+           </w:p>"#
+    )
+}
+
+fn multi_construct_parity_docx() -> Vec<u8> {
+    use crate::text_extraction_tests::{ARIMO_RTL_RUN, ARIMO_RUN, CJK_RUN, omml_fraction_xml};
+
+    let drawings = parity_drawings_xml();
+    let omml = omml_fraction_xml();
+    let body = format!(
+        r#"<w:p>
+             <w:pPr>
+               <w:pBdr>
+                 <w:top w:val="single" w:sz="12" w:space="4" w:color="1F4E79"/>
+                 <w:bottom w:val="double" w:sz="6" w:space="4" w:color="C00000"/>
+               </w:pBdr>
+               <w:shd w:val="clear" w:fill="EEF4FA"/>
+             </w:pPr>
+             <w:r><w:rPr>{CARLITO_FONTS}<w:b/><w:color w:val="1F4E79"/><w:u w:val="single"/></w:rPr><w:t>Cross-backend PDF vs PNG parity</w:t></w:r>
+           </w:p>
+           <w:tbl>
+             <w:tblPr>
+               <w:tblBorders>
+                 <w:top w:val="single" w:sz="8" w:color="2F5597"/>
+                 <w:left w:val="single" w:sz="8" w:color="2F5597"/>
+                 <w:bottom w:val="single" w:sz="8" w:color="2F5597"/>
+                 <w:right w:val="single" w:sz="8" w:color="2F5597"/>
+                 <w:insideH w:val="single" w:sz="4" w:color="8FAADC"/>
+                 <w:insideV w:val="single" w:sz="4" w:color="8FAADC"/>
+               </w:tblBorders>
+             </w:tblPr>
+             <w:tr>
+               <w:tc><w:tcPr><w:tcW w:w="2800" w:type="dxa"/><w:shd w:val="clear" w:fill="D9E1F2"/></w:tcPr><w:p><w:r>{CARLITO_RUN}<w:t>Header A</w:t></w:r></w:p></w:tc>
+               <w:tc><w:tcPr><w:tcW w:w="2800" w:type="dxa"/><w:shd w:val="clear" w:fill="E2EFDA"/></w:tcPr><w:p><w:r>{CARLITO_RUN}<w:t>Header B</w:t></w:r></w:p></w:tc>
+               <w:tc><w:tcPr><w:tcW w:w="2800" w:type="dxa"/><w:shd w:val="clear" w:fill="FFF2CC"/></w:tcPr><w:p><w:r>{CARLITO_RUN}<w:t>Header C</w:t></w:r></w:p></w:tc>
+             </w:tr>
+             <w:tr>
+               <w:tc><w:tcPr><w:tcW w:w="2800" w:type="dxa"/></w:tcPr><w:p><w:r>{CARLITO_RUN}<w:t>Value 1</w:t></w:r></w:p></w:tc>
+               <w:tc><w:tcPr><w:tcW w:w="2800" w:type="dxa"/></w:tcPr><w:p><w:r>{CARLITO_RUN}<w:t>Value 2</w:t></w:r></w:p></w:tc>
+               <w:tc><w:tcPr><w:tcW w:w="2800" w:type="dxa"/></w:tcPr><w:p><w:r>{CARLITO_RUN}<w:t>Value 3</w:t></w:r></w:p></w:tc>
+             </w:tr>
+           </w:tbl>
+           {drawings}
+           <w:p><w:pPr><w:bidi/></w:pPr><w:r>{ARIMO_RTL_RUN}<w:t xml:space="preserve">مرحبا </w:t></w:r><w:r>{ARIMO_RUN}<w:t>World 2026</w:t></w:r><w:r>{ARIMO_RTL_RUN}<w:t xml:space="preserve"> عالم — שלום</w:t></w:r></w:p>
+           <w:p><w:r>{CJK_RUN}<w:t>中文档排版测试 2026 日本語テスト 한국어문서。</w:t></w:r></w:p>
+           <w:p>
+             <w:r>{CARLITO_RUN}<w:t xml:space="preserve">Math: </w:t></w:r>
+             {omml}
+           </w:p>"#
+    );
+    testing::docx(&body)
+        .plain_styles()
+        .relationship("word/document.xml", "rImg1", "image", "media/image1.png")
+        .part("word/media/image1.png", PARITY_PNG.to_vec())
+        .zip()
+        .unwrap()
+}
+
+/// Locks `Document::write_pdf` (rasterized with unhinted `hayro`) against direct `f-office-raster`
+/// PNG rendering across text, borders, shading, tables, embedded PNG pictures, gradient shapes,
+/// RTL/BiDi, CJK, and OMML equations.
+#[test]
+fn multi_construct_pdf_matches_direct_raster_at_high_similarity() {
+    let fonts = crate::text_extraction_tests::shared_fonts();
+    let docx = multi_construct_parity_docx();
+    let doc = Document::open(&docx, fonts, &Options::default())
+        .unwrap()
+        .value;
+    let pdf = doc.write_pdf().unwrap().value;
+    let plain = RenderSettings {
+        hinting: false,
+        glyph_caching: false,
+        ..RenderSettings::default()
+    };
+    let from_pdf = draw_pdf(&pdf, plain);
+    assert_eq!(from_pdf.len(), doc.page_count());
+    for (page_idx, (page, pdf_img)) in doc.pages().iter().zip(&from_pdf).enumerate() {
+        let raster = f_office_raster::render_page(page, doc.fonts(), DPI)
+            .unwrap()
+            .value;
+        let ink_pixels = raster
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[0] != 255 || px[1] != 255 || px[2] != 255)
+            .count();
+        assert!(
+            ink_pixels > 5_000,
+            "page {} rendered too little ink: {ink_pixels}",
+            page_idx + 1
+        );
+        let sim = page_similarity(&raster, pdf_img);
+        assert!(
+            sim >= 0.995,
+            "page {} PDF-vs-PNG similarity {sim:.5} < 0.995",
+            page_idx + 1
+        );
+    }
+}

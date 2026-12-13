@@ -289,20 +289,30 @@ impl Line {
     }
 }
 
-/// Marks the clusters, in visual order, whose text runs from right to left: those whose text
-/// comes after the text of the cluster right of them, or before the text of the one left of
-/// them.
+/// Marks the clusters, in visual order, whose text runs from right to left.
+///
+/// Adjacent byte ranges identify each directional run unambiguously, so the boundary clusters of
+/// an embedded LTR run inside an RTL paragraph (or vice versa) keep their own direction instead
+/// of inheriting the jump across the run boundary. When neither neighbor is byte-adjacent (for
+/// example across an omitted format character), order of start offsets breaks the tie.
 fn mark_right_to_left(clusters: &mut [Cluster]) {
-    let starts: Vec<u32> = clusters.iter().map(|cluster| cluster.start).collect();
+    let ranges: Vec<(u32, u32)> = clusters
+        .iter()
+        .map(|cluster| (cluster.start, cluster.end))
+        .collect();
     for (index, cluster) in clusters.iter_mut().enumerate() {
-        let next = starts
-            .get(index + 1)
-            .is_some_and(|&next| next < cluster.start);
-        let before = index
-            .checked_sub(1)
-            .and_then(|at| starts.get(at))
-            .is_some_and(|&before| before > cluster.start);
-        cluster.right_to_left = next || before;
+        let before = index.checked_sub(1).and_then(|at| ranges.get(at)).copied();
+        let next = ranges.get(index + 1).copied();
+        let rtl_link = before.is_some_and(|(s, _)| s == cluster.end)
+            || next.is_some_and(|(_, e)| e == cluster.start);
+        let ltr_link = before.is_some_and(|(_, e)| e == cluster.start)
+            || next.is_some_and(|(s, _)| s == cluster.end);
+        cluster.right_to_left = if rtl_link == ltr_link {
+            next.is_some_and(|(s, _)| s < cluster.start)
+                || before.is_some_and(|(s, _)| s > cluster.start)
+        } else {
+            rtl_link
+        };
     }
 }
 

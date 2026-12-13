@@ -745,7 +745,9 @@ fn paragraph_text(paragraph: &Paragraph) -> String {
 /// that gives no text.
 pub(crate) fn push_content_text(text: &mut String, content: &Content) {
     match content {
-        Content::Text(piece) => text.push_str(piece),
+        Content::Text(piece) => {
+            text.extend(piece.chars().filter_map(crate::text::public_text_char));
+        }
         Content::Tab | Content::PositionTab { .. } => text.push('\t'),
         Content::LineBreak | Content::ClearingBreak | Content::PageBreak | Content::ColumnBreak => {
             text.push('\n');

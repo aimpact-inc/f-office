@@ -603,3 +603,81 @@ fn hits_and_boxes_a_turned_line_as_its_frame_lies_on_the_page() {
         (300.0, 495.0, 10.0, 0.0)
     );
 }
+
+#[test]
+fn hits_embedded_ltr_run_boundaries_inside_rtl_paragraph_left_to_right() {
+    // RTL paragraph "مرحبا World 2026 عالم" laid out visually left-to-right as:
+    //   [عالم reversed] [' ' 28..29] ["World 2026" LTR] [' ' 10..11] [مرحبا reversed]
+    let text = "مرحبا World 2026 عالم";
+    let rtl_start = text.find("عالم").unwrap();
+    let ltr_start = text.find("World").unwrap();
+    let ltr_end = ltr_start + "World 2026".len();
+    let mut visual = Vec::new();
+    // "عالم" in visual order (reversed)
+    let mut tail = chars(text, rtl_start, text.len());
+    tail.reverse();
+    visual.extend(tail);
+    // Space before "عالم"
+    visual.extend(chars(text, ltr_end, rtl_start));
+    // Embedded LTR "World 2026" in visual LTR order
+    let ltr_visual_idx = visual.len();
+    visual.extend(chars(text, ltr_start, ltr_end));
+    let ltr_last_visual_idx = visual.len() - 1;
+    // Space after "مرحبا"
+    visual.extend(chars(text, ltr_start - 1, ltr_start));
+    // "مرحبا" in visual order (reversed)
+    let mut head = chars(text, 0, ltr_start - 1);
+    head.reverse();
+    visual.extend(head);
+
+    let mut texts = Texts::new(1);
+    texts.set_story(BODY, vec![paragraph(text)]);
+    texts.set_page(
+        0,
+        &[line((BODY, 0), &visual, (72, 100), LineTextEnd::Paragraph)],
+    );
+
+    // First cluster of embedded LTR ('W') at x = 72 + 5 * ltr_visual_idx:
+    // clicking its left side must land BEFORE 'W' (ltr_start), right side AFTER 'W' (ltr_start+1).
+    let w_left = 72.0 + 5.0 * f64::from(u32::try_from(ltr_visual_idx).unwrap());
+    assert_eq!(
+        texts.hit(0, (w_left + 1.0, 105.0), None).unwrap().at.offset,
+        u32::try_from(ltr_start).unwrap()
+    );
+    assert_eq!(
+        texts.hit(0, (w_left + 4.0, 105.0), None).unwrap().at.offset,
+        u32::try_from(ltr_start + 1).unwrap()
+    );
+
+    // Last cluster of embedded LTR ('6') at x = 72 + 5 * ltr_last_visual_idx:
+    // clicking its left side must land BEFORE '6' (ltr_end-1), right side AFTER '6' (ltr_end).
+    let six_left = 72.0 + 5.0 * f64::from(u32::try_from(ltr_last_visual_idx).unwrap());
+    assert_eq!(
+        texts
+            .hit(0, (six_left + 1.0, 105.0), None)
+            .unwrap()
+            .at
+            .offset,
+        u32::try_from(ltr_end - 1).unwrap()
+    );
+    assert_eq!(
+        texts
+            .hit(0, (six_left + 4.0, 105.0), None)
+            .unwrap()
+            .at
+            .offset,
+        u32::try_from(ltr_end).unwrap()
+    );
+
+    // Selecting from 'W' to after '6' copies exact logical "World 2026".
+    let from = texts.hit(0, (w_left + 1.0, 105.0), None).unwrap();
+    let to = texts.hit(0, (six_left + 4.0, 105.0), None).unwrap();
+    assert_eq!(
+        texts.text(TextRange::between(from, to).unwrap()),
+        "World 2026"
+    );
+
+    // Selecting across the entire paragraph returns exact logical Unicode text.
+    let total_end = u32::try_from(text.len()).unwrap();
+    assert_eq!(texts.text(range(at(0, 0), at(0, total_end))), text);
+}

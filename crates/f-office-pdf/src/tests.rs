@@ -2612,6 +2612,140 @@ fn empty_text_glyph_layer_wraps_in_empty_actual_text() {
     assert_eq!(spans, 1);
 }
 
+#[test]
+fn filled_and_outlined_run_suppresses_text_on_stroke_pass() {
+    let (fonts, font) = carlito().unwrap();
+    let count_actual_text = |pdf: &[u8]| -> usize {
+        let key = b"/ActualText";
+        Pdf::new(pdf.to_vec())
+            .unwrap()
+            .objects()
+            .into_iter()
+            .filter_map(hayro::hayro_syntax::object::Object::into_stream)
+            .filter_map(|stream| stream.decoded().ok())
+            .map(|content| content.windows(key.len()).filter(|w| w == key).count())
+            .sum()
+    };
+    let mut filled_and_outlined = run(
+        &fonts,
+        font,
+        "Outlined",
+        pt(12),
+        Rgb::BLACK,
+        Placement::at(72 * POINT, 100 * POINT),
+    );
+    if let Item::Glyphs(glyphs) = &mut filled_and_outlined {
+        glyphs.outline = Some(paint::Outline {
+            color: Rgb { r: 200, g: 0, b: 0 },
+            width: Length::from_units(POINT),
+            join: paint::Join::Round,
+        });
+    }
+    let pdf_both = write_pdf(
+        &DisplayList::new(vec![page(300, 200, vec![filled_and_outlined])]),
+        &fonts,
+    )
+    .unwrap();
+    // The fill pass emits normal text; the stroke pass wraps in empty `/ActualText <FEFF>` so
+    // PDF text extractors do not duplicate the word.
+    assert_eq!(count_actual_text(&pdf_both), 1);
+
+    let mut stroke_only = run(
+        &fonts,
+        font,
+        "Outlined",
+        pt(12),
+        Rgb::BLACK,
+        Placement::at(72 * POINT, 100 * POINT),
+    );
+    if let Item::Glyphs(glyphs) = &mut stroke_only {
+        glyphs.filled = false;
+        glyphs.outline = Some(paint::Outline {
+            color: Rgb { r: 200, g: 0, b: 0 },
+            width: Length::from_units(POINT),
+            join: paint::Join::Round,
+        });
+    }
+    let pdf_stroke = write_pdf(
+        &DisplayList::new(vec![page(300, 200, vec![stroke_only])]),
+        &fonts,
+    )
+    .unwrap();
+    // A stroke-only run has no fill pass, so its text is not suppressed.
+    assert_eq!(count_actual_text(&pdf_stroke), 0);
+}
+
+#[test]
+fn reused_cid_in_multi_glyph_cluster_triggers_actual_text_in_both_orders() {
+    let (fonts, font) = carlito().unwrap();
+    let gid_a = fonts.glyph_id(font, 'a').unwrap();
+    let gid_b = fonts.glyph_id(font, 'b').unwrap();
+    let standalone_b = |y: i64| {
+        Item::Glyphs(GlyphRun {
+            font,
+            size: Length::from_units(12 * POINT),
+            color: Rgb::BLACK,
+            text: "b".to_owned(),
+            glyphs: vec![Glyph {
+                id: gid_b,
+                x: Length::from_units(72 * POINT),
+                y: Length::from_units(y * POINT),
+                text_start: 0,
+                text_end: 1,
+            }],
+            outline: None,
+            filled: true,
+            effect: false,
+            turn: None,
+        })
+    };
+    let cluster_ab = |y: i64| {
+        Item::Glyphs(GlyphRun {
+            font,
+            size: Length::from_units(12 * POINT),
+            color: Rgb::BLACK,
+            text: "ab".to_owned(),
+            glyphs: vec![
+                Glyph {
+                    id: gid_a,
+                    x: Length::from_units(72 * POINT),
+                    y: Length::from_units(y * POINT),
+                    text_start: 0,
+                    text_end: 2,
+                },
+                Glyph {
+                    id: gid_b,
+                    x: Length::from_units(80 * POINT),
+                    y: Length::from_units(y * POINT),
+                    text_start: 0,
+                    text_end: 2,
+                },
+            ],
+            outline: None,
+            filled: true,
+            effect: false,
+            turn: None,
+        })
+    };
+    let count_actual_text = |items: Vec<Item>| -> usize {
+        let pdf = write_pdf(&DisplayList::new(vec![page(300, 200, items)]), &fonts).unwrap();
+        let key = b"/ActualText";
+        Pdf::new(pdf)
+            .unwrap()
+            .objects()
+            .into_iter()
+            .filter_map(hayro::hayro_syntax::object::Object::into_stream)
+            .filter_map(|stream| stream.decoded().ok())
+            .map(|content| content.windows(key.len()).filter(|w| w == key).count())
+            .sum()
+    };
+    // Order 1: standalone 'b' first, then multi-glyph cluster [a, b] sharing "ab".
+    assert!(count_actual_text(vec![standalone_b(80), cluster_ab(100)]) >= 1);
+    // Order 2: multi-glyph cluster [a, b] first, then standalone 'b' must ALSO emit /ActualText
+    // because CID(b) was claimed with "" in the cluster.
+    assert!(count_actual_text(vec![cluster_ab(80), standalone_b(100)]) >= 2);
+}
+
 #[cfg(feature = "development")]
 #[test]
 fn feeds_each_place_target_and_title_of_the_navigation() {

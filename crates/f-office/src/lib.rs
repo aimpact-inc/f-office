@@ -705,3 +705,5 @@ mod picture_tests;
 mod test_fonts;
 #[cfg(test)]
 mod text_block_tests;
+#[cfg(test)]
+mod text_extraction_tests;

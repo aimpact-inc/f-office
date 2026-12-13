@@ -5,7 +5,7 @@ use f_office_paint::Turn;
 use f_office_units::Length;
 
 use crate::lines::{EndHyphen, Line, LineEnd, Piece};
-use crate::text::{AUTOMATIC_HYPHEN, LINE_END_HYPHEN, NON_BREAKING_HYPHEN, SOFT_HYPHEN};
+use crate::text::public_text_char;
 use crate::text_map::text_offset;
 
 /// The character that stands in a line's text for an inline object, the object replacement
@@ -256,12 +256,7 @@ impl Reading {
 /// The character that a piece gives a line's text, or none for a piece without text.
 fn piece_char(piece: &Piece) -> Option<char> {
     match piece {
-        Piece::Glyph(glyph) => match glyph.ch {
-            NON_BREAKING_HYPHEN => Some('\u{2011}'),
-            SOFT_HYPHEN => Some('\u{AD}'),
-            AUTOMATIC_HYPHEN | LINE_END_HYPHEN => None,
-            ch => Some(ch),
-        },
+        Piece::Glyph(glyph) => public_text_char(glyph.ch),
         Piece::Tab(_) | Piece::LabelTab(_) | Piece::PositionTab(..) => Some('\t'),
         Piece::LineBreak(_) | Piece::PageBreak | Piece::ColumnBreak => Some('\n'),
         Piece::Object { .. } | Piece::CheckBox { .. } => Some(OBJECT),

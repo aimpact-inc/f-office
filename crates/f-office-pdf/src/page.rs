@@ -923,6 +923,7 @@ fn draw_run<W: Write>(
             &groups,
             (&font_name, size),
             TextPaint::Fill(run.color),
+            false,
             state,
         )?;
     } else if line.is_none() {
@@ -932,16 +933,20 @@ fn draw_run<W: Write>(
             &groups,
             (&font_name, size),
             TextPaint::Invisible,
+            false,
             state,
         )?;
     }
     if let Some(outline) = line {
+        // When a run is both filled and outlined, the fill pass already emitted its text; wrap
+        // the stroke pass in empty `/ActualText` so PDF text extractors do not duplicate it.
         emit_run_pass(
             ctx,
             run,
             &groups,
             (&font_name, size),
             TextPaint::Stroke(outline),
+            run.filled,
             state,
         )?;
     }
@@ -1002,10 +1007,10 @@ fn prepare_groups<'a, W: Write>(
                 y: upright_g.y,
             });
         }
-        // Empty-text glyph groups (such as stacked COLR v0 color emoji layers after layer 0)
-        // wrap in `/ActualText <FEFF>` so PDF text extraction yields `""` rather than U+FFFD or a
-        // reused CID's `/ToUnicode` text.
-        let use_actual_text = any_actual || group_text.is_empty();
+        // Multi-glyph clusters and empty-text groups (such as stacked COLR v0 color emoji layers
+        // after layer 0) wrap in `/ActualText` so PDF text extraction yields the exact cluster
+        // string (or `""`) rather than U+FFFD or a reused CID's `/ToUnicode` text.
+        let use_actual_text = any_actual || multi || group_text.is_empty();
         out.push(PreparedGroup {
             glyphs,
             text: group_text,
@@ -1015,12 +1020,20 @@ fn prepare_groups<'a, W: Write>(
     Ok(out)
 }
 
+#[derive(Clone, Copy)]
+struct PassStyle<'a> {
+    paint: TextPaint,
+    invisible_gs: Option<&'a str>,
+    suppress_text: bool,
+}
+
 fn emit_run_pass<W: Write>(
     ctx: &mut PageCtx,
     run: &GlyphRun,
     groups: &[PreparedGroup<'_>],
     (font_name, size): (&str, f32),
     paint_mode: TextPaint,
+    suppress_text: bool,
     state: &mut DocState<'_, '_, W>,
 ) -> Result<(), Error> {
     let invisible_gs = if matches!(paint_mode, TextPaint::Invisible) {
@@ -1029,15 +1042,13 @@ fn emit_run_pass<W: Write>(
     } else {
         None
     };
+    let style = PassStyle {
+        paint: paint_mode,
+        invisible_gs: invisible_gs.as_deref(),
+        suppress_text,
+    };
     if let Some(turn) = run.turn {
-        emit_turned_groups(
-            ctx,
-            run,
-            groups,
-            (font_name, size),
-            (paint_mode, invisible_gs.as_deref()),
-            turn,
-        );
+        emit_turned_groups(ctx, run, groups, (font_name, size), style, turn);
         return Ok(());
     }
     let mut rest = groups;
@@ -1053,13 +1064,7 @@ fn emit_run_pass<W: Write>(
             .count()
             .max(1);
         let slice = rest.get(..count).unwrap_or_default();
-        emit_anchored_text_object(
-            &mut ctx.content,
-            anchor,
-            slice,
-            (font_name, size),
-            (paint_mode, invisible_gs.as_deref()),
-        );
+        emit_anchored_text_object(&mut ctx.content, anchor, slice, (font_name, size), style);
         rest = rest.get(count..).unwrap_or_default();
     }
     Ok(())
@@ -1070,7 +1075,7 @@ fn emit_turned_groups(
     run: &GlyphRun,
     groups: &[PreparedGroup<'_>],
     (font_name, size): (&str, f32),
-    (paint_mode, invisible_gs): (TextPaint, Option<&str>),
+    style: PassStyle<'_>,
     turn: paint::Turn,
 ) {
     let mut glyph_idx = 0_usize;
@@ -1084,12 +1089,14 @@ fn emit_turned_groups(
         };
         let anchor = Anchor::at(ctx.height, orig_place.x, orig_place.y);
         ctx.content.save_state();
-        apply_text_paint(&mut ctx.content, paint_mode, invisible_gs);
+        apply_text_paint(&mut ctx.content, style.paint, style.invisible_gs);
         ctx.content.transform(anchor.turned_matrix(turn));
         ctx.content.begin_text();
         ctx.content.set_font(Name(font_name.as_bytes()), size);
-        if group.use_actual_text {
-            begin_actual_text(&mut ctx.content, group.text);
+        let wrap_actual = style.suppress_text || group.use_actual_text;
+        if wrap_actual {
+            let text = if style.suppress_text { "" } else { group.text };
+            begin_actual_text(&mut ctx.content, text);
         }
         let mut cursor_x = 0.0_f64;
         let mut cursor_y = 0.0_f64;
@@ -1106,7 +1113,7 @@ fn emit_turned_groups(
             );
         }
         flush_tj(&mut ctx.content, &mut items);
-        if group.use_actual_text {
+        if wrap_actual {
             ctx.content.end_marked_content();
         }
         ctx.content.end_text();
@@ -1120,19 +1127,23 @@ fn emit_anchored_text_object(
     anchor: Anchor,
     groups: &[PreparedGroup<'_>],
     (font_name, size): (&str, f32),
-    (paint_mode, invisible_gs): (TextPaint, Option<&str>),
+    style: PassStyle<'_>,
 ) {
     content.save_state();
-    apply_text_paint(content, paint_mode, invisible_gs);
+    apply_text_paint(content, style.paint, style.invisible_gs);
     content.transform(anchor.matrix());
     content.begin_text();
     content.set_font(Name(font_name.as_bytes()), size);
+    if style.suppress_text {
+        begin_actual_text(content, "");
+    }
     let mut cursor_x = 0.0_f64;
     let mut cursor_y = 0.0_f64;
     let mut has_tm = false;
     let mut items: Vec<TjItem> = Vec::new();
     for group in groups {
-        if group.use_actual_text {
+        let group_actual = !style.suppress_text && group.use_actual_text;
+        if group_actual {
             flush_tj(content, &mut items);
             begin_actual_text(content, group.text);
             has_tm = false;
@@ -1148,13 +1159,16 @@ fn emit_anchored_text_object(
                 gl,
             );
         }
-        if group.use_actual_text {
+        if group_actual {
             flush_tj(content, &mut items);
             content.end_marked_content();
             has_tm = false;
         }
     }
     flush_tj(content, &mut items);
+    if style.suppress_text {
+        content.end_marked_content();
+    }
     content.end_text();
     content.restore_state();
 }
