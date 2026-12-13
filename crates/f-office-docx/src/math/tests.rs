@@ -2085,10 +2085,10 @@ fn puts_the_thin_space_after_a_unary_sign_and_before_a_delimiter_that_does_not_g
 }
 
 #[test]
-fn a_space_of_normal_text_stops_the_thin_space_beside_a_grown_delimiter() {
-    // A literal space of normal text beside a grown delimiter stands there as a math space
-    // does, so the delimiter has no thin space on that side. A literal space of a math run is
-    // read past, and normal text of letters takes the thin space as an operand does.
+fn a_space_of_normal_text_takes_the_thin_space_beside_a_grown_delimiter() {
+    // Normal text beside a grown delimiter, its spaces too, takes the thin space on that side
+    // as an operand does, and a run with the text's properties marks the space, so that the
+    // layout can read the text's font. A literal space of a math run is read past.
     let fraction =
         r"<m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>";
     let marks = |xml: &str| -> Vec<GrownMark> {
@@ -2104,34 +2104,65 @@ fn a_space_of_normal_text_stops_the_thin_space_beside_a_grown_delimiter() {
     };
     let run = |text: &str| format!(r#"<m:r><m:t xml:space="preserve">{text}</m:t></m:r>"#);
     let normal = |text: &str| {
-        format!(r#"<m:r><m:rPr><m:nor/></m:rPr><m:t xml:space="preserve">{text}</m:t></m:r>"#)
+        format!(
+            r#"<m:r><m:rPr><m:nor/></m:rPr><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/></w:rPr><m:t xml:space="preserve">{text}</m:t></m:r>"#
+        )
     };
     let grown = format!("<m:d><m:e>{fraction}</m:e></m:d>");
-    let (before, start, end, after) = (
+    let (before, start, end, after, beside) = (
         GrownMark::SpaceBefore,
         GrownMark::Start,
         GrownMark::End,
         GrownMark::SpaceAfter,
+        GrownMark::BesideText,
     );
-    assert_eq!(marks(&(run("u") + &normal(" ") + &grown)), [start, end]);
-    assert_eq!(marks(&(normal("and ") + &grown)), [start, end]);
-    assert_eq!(
-        marks(&(grown.clone() + &normal(" ") + &run("v"))),
-        [start, end]
-    );
-    assert_eq!(marks(&(grown.clone() + &normal(" if"))), [start, end]);
-    assert_eq!(
-        marks(&(grown.clone() + &normal(" ") + &grown)),
-        [start, end, start, end]
-    );
-    assert_eq!(
-        marks(&(run("u ") + &grown + &run(" v"))),
-        [before, start, end, after]
-    );
-    assert_eq!(
-        marks(&(normal("if") + &grown + &normal("then"))),
-        [before, start, end, after]
-    );
+    let cases = [
+        (
+            run("u") + &normal(" ") + &grown,
+            vec![before, beside, start, end],
+        ),
+        (
+            run("u=") + &normal(" ") + &grown,
+            vec![before, beside, start, end],
+        ),
+        (
+            run("−") + &normal(" ") + &grown,
+            vec![before, beside, start, end],
+        ),
+        (normal("and ") + &grown, vec![before, beside, start, end]),
+        (
+            grown.clone() + &normal(" ") + &run("v"),
+            vec![start, end, after, beside],
+        ),
+        (
+            grown.clone() + &normal(" ") + &run("="),
+            vec![start, end, after, beside],
+        ),
+        (
+            grown.clone() + &normal(" ") + &grown,
+            vec![start, end, after, beside, before, beside, start, end],
+        ),
+        (
+            normal("if") + &grown + &normal("then"),
+            vec![before, beside, start, end, after, beside],
+        ),
+        // Spaces of math runs are read past, and a relation takes no thin space.
+        (
+            run("u ") + &grown + &run(" v"),
+            vec![before, start, end, after],
+        ),
+        (run("u=") + &grown, vec![start, end]),
+    ];
+    for (xml, expected) in &cases {
+        assert_eq!(&marks(xml), expected, "{xml}");
+    }
+    // The mark's run has the properties of the normal text beside the space.
+    let all = runs(&(grown.clone() + &normal(" ") + &run("v")));
+    let font = all
+        .iter()
+        .find(|run| run.content == [Content::Grown(beside)])
+        .and_then(|run| run.props.font_ascii.clone());
+    assert_eq!(font, Some(FontRef::Name("Calibri".into())));
 }
 
 #[test]

@@ -53,7 +53,8 @@ struct Character {
 /// ([`Shaper::grow`]) for the ink of the delimiter's other pieces, its content, and the thin
 /// spaces before and after it lose their width unless that content counts as a subformula. A
 /// thin space between two delimiters is after the first and before the second, and keeps its
-/// width when either content counts as one.
+/// width when either content counts as one. A thin space beside normal text whose font has no
+/// `MATH` table loses its width, as at the edge of the equation.
 pub(in crate::layout) fn mark(
     (shaper, device): (&mut Shaper, Device),
     (grown, pieces): (&mut Grown, &mut Vec<Piece>),
@@ -99,6 +100,12 @@ pub(in crate::layout) fn mark(
         }
         GrownMark::SpaceAfter => {
             if !grown.sub_formula {
+                let last = pieces.len().checked_sub(1);
+                hide(pieces, last);
+            }
+        }
+        GrownMark::BesideText => {
+            if !shaper.has_math_table(props) {
                 let last = pieces.len().checked_sub(1);
                 hide(pieces, last);
             }
@@ -293,6 +300,106 @@ mod tests {
         assert_eq!(ids.get(1..3), Some(&[0x28, 0x29][..]), "{ids:?}");
         assert!(matches!(ids.first(), Some(8000 | 8001)), "{ids:?}");
         assert_eq!(ids.first(), ids.last());
+    }
+
+    /// The family of [`FakeTextFont`] whose font has no `MATH` table.
+    const TEXT_FONT: &str = "Calibri";
+
+    /// [`FakeMath`] fonts where the family [`TEXT_FONT`] has a font of its own without a `MATH`
+    /// table.
+    struct FakeTextFont;
+
+    impl FakeTextFont {
+        const FONT: f_office_fonts::FontId = f_office_fonts::FontId::from_index(8);
+    }
+
+    impl crate::Fonts for FakeTextFont {
+        fn face(
+            &self,
+            family: &f_office_fonts::FamilyName,
+            bold: bool,
+            italic: bool,
+        ) -> Option<crate::ChosenFace> {
+            let mut face = FakeMath.face(family, bold, italic)?;
+            if family.is(TEXT_FONT) {
+                face.font = Self::FONT;
+            }
+            Some(face)
+        }
+
+        fn glyph(&self, font: f_office_fonts::FontId, ch: char) -> Option<u32> {
+            FakeMath.glyph(font, ch)
+        }
+
+        fn advance(&self, font: f_office_fonts::FontId, glyph: u32) -> Option<u16> {
+            FakeMath.advance(font, glyph)
+        }
+
+        fn ink(
+            &self,
+            font: f_office_fonts::FontId,
+            glyph: u32,
+        ) -> Result<Option<(i32, i32)>, f_office_fonts::OutlineError> {
+            FakeMath.ink(font, glyph)
+        }
+
+        fn math_limits(&self, font: f_office_fonts::FontId) -> Option<f_office_fonts::MathLimits> {
+            (font != Self::FONT)
+                .then(|| FakeMath.math_limits(font))
+                .flatten()
+        }
+
+        fn vertical_variant(
+            &self,
+            font: f_office_fonts::FontId,
+            glyph: u32,
+            least: i32,
+        ) -> Option<(u32, bool)> {
+            FakeMath.vertical_variant(font, glyph, least)
+        }
+    }
+
+    /// The widths of the thin spaces of the equation `math`, alone in a paragraph, with the
+    /// fonts [`FakeTextFont`], in hundredths of a point.
+    fn thin_spaces(math: &str) -> Vec<i64> {
+        let xml = format!(
+            r#"<w:hdr xmlns:w="{W}" xmlns:m="{M}"><w:p><m:oMath>{math}</m:oMath></w:p></w:hdr>"#
+        );
+        super::super::tests::measured(
+            &xml,
+            &FakeTextFont,
+            |p| p.with_variant(GrownDelimiters::Variant),
+            |_, pieces| {
+                pieces
+                    .iter()
+                    .filter_map(|piece| match piece {
+                        Piece::Glyph(g) if g.ch == '\u{2009}' => Some(g.advance.units()),
+                        _ => None,
+                    })
+                    .collect()
+            },
+        )
+    }
+
+    #[test]
+    fn takes_the_width_from_a_thin_space_beside_normal_text_in_a_font_without_a_math_table() {
+        // Brackets around a matrix of two fractions, which counts as a subformula, with normal
+        // text that holds a space on each side: in the math font each thin space keeps its
+        // width, and in a font without a `MATH` table it has none.
+        let fraction = "<m:f><m:num><m:r><m:t>x</m:t></m:r></m:num><m:den><m:r><m:t>y</m:t></m:r></m:den></m:f>";
+        let grown = format!(
+            "<m:d><m:e><m:m><m:mr><m:e>{fraction}</m:e></m:mr><m:mr><m:e>{fraction}</m:e></m:mr></m:m></m:e></m:d>"
+        );
+        let normal = |font: &str| {
+            format!(
+                r#"<m:r><m:rPr><m:nor/></m:rPr><w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}"/></w:rPr><m:t xml:space="preserve"> </m:t></m:r>"#
+            )
+        };
+        let math = |font: &str| format!("{}{grown}{}", normal(font), normal(font));
+        let kept = thin_spaces(&math("Cambria Math"));
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert!(kept.iter().all(|width| *width > 0), "{kept:?}");
+        assert_eq!(thin_spaces(&math(TEXT_FONT)), [0, 0]);
     }
 
     /// [`FakeMath`] fonts whose parentheses also have the glyph assembly of
