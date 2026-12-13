@@ -892,6 +892,72 @@ fn draws_east_asian_glyphs_of_fallback_fonts_that_the_caller_lacks_with_its_stan
     assert_eq!(fonts, [0, 1]);
 }
 
+/// The fonts of [`WithStandIn`] whose stand-in has only a regular face, so that it draws bold
+/// and italic text with a synthetic bold or italic.
+struct WithRegularStandIn;
+
+impl crate::Fonts for WithRegularStandIn {
+    fn face(&self, family: &FamilyName, bold: bool, italic: bool) -> Option<crate::ChosenFace> {
+        WithStandIn.face(family, bold, italic)
+    }
+
+    fn glyph_stand_in(
+        &self,
+        family: &FamilyName,
+        ch: char,
+        like: (Option<f_office_fonts::FaceClassification>, bool),
+        (bold, italic): (bool, bool),
+    ) -> Option<crate::ChosenFace> {
+        let regular = WithStandIn.glyph_stand_in(family, ch, like, (false, false))?;
+        Some(crate::ChosenFace {
+            synthetic_bold: bold,
+            synthetic_italic: italic,
+            ..regular
+        })
+    }
+
+    fn glyph(&self, font: f_office_fonts::FontId, ch: char) -> Option<u32> {
+        WithStandIn.glyph(font, ch)
+    }
+
+    fn advance(&self, font: f_office_fonts::FontId, glyph: u32) -> Option<u16> {
+        WithStandIn.advance(font, glyph)
+    }
+}
+
+#[test]
+fn the_scan_names_the_style_that_a_stand_in_draws_without() {
+    use crate::props::FontRef;
+    let (theme, table) = (
+        crate::styles::Theme::default(),
+        crate::styles::FontTable::default(),
+    );
+    let latin = Some(FontRef::Name("Latin".into()));
+    let props = RunProps {
+        font_ascii: latin.clone(),
+        font_east_asia: latin.map(Box::new),
+        bold: Some(true),
+        ..RunProps::default()
+    };
+    let settings = super::ShaperSettings::base();
+    let mut shaper = super::Shaper::new(&WithRegularStandIn, &theme, &table, &settings);
+    shaper.measure(&props, "a\u{4E2D}", &mut Vec::new());
+    // The stand-in of MS Mincho draws the East Asian character in a synthetic bold, and the
+    // layout notes MS Mincho as a family without its bold face.
+    let mincho = (Some("MS Mincho".to_owned()), vec!["MS Mincho".to_owned()]);
+    let noted = shaper.take_notes().unstyled;
+    let noted: Vec<_> = (noted.iter())
+        .filter(|((asked, _), _)| asked == &mincho.0)
+        .flat_map(|(_, styles)| styles.iter().copied())
+        .collect();
+    assert_eq!(noted, [super::FaceStyle::Bold]);
+    // The scan names that face, so that a caller that has the family's own face fetches it
+    // before the layout.
+    let mut needs = Vec::new();
+    shaper.collect_run_needs(&props, "a\u{4E2D}", &mut needs);
+    assert!(needs.contains(&(mincho.0, mincho.1, super::FaceStyle::Bold)));
+}
+
 #[test]
 fn east_asian_glyph_fallback_is_sticky_until_reset() {
     use crate::props::FontRef;

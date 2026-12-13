@@ -714,6 +714,24 @@ fn push_need(out: &mut Vec<ScannedNeed>, need: ScannedNeed) {
     }
 }
 
+/// The need of the face of the family `name` in the format `(bold, italic)`.
+fn style_need(name: &FamilyName, (bold, italic): (bool, bool)) -> ScannedNeed {
+    let name = name.as_str().to_owned();
+    (Some(name.clone()), vec![name], FaceStyle::of(bold, italic))
+}
+
+/// Adds to `out` the need of the face of `name` in the format `format` when `face`, which
+/// draws for `name`, lacks that style and draws a synthetic bold or italic.
+fn push_unstyled_need(
+    out: &mut Vec<ScannedNeed>,
+    (name, face): (&FamilyName, &ChosenFace),
+    format: (bool, bool),
+) {
+    if !styled(face) {
+        push_need(out, style_need(name, format));
+    }
+}
+
 /// The format that the face of `slot` takes in a run with `props`, whether its font is the
 /// ASCII font of that format, and its script.
 fn slot_props(props: &RunProps, slot: FaceSlot) -> (Cow<'_, RunProps>, bool, Script) {
@@ -1421,43 +1439,38 @@ impl<'a> Shaper<'a> {
     /// for it, or else a face that stands in for one of the names that the caller has no face
     /// of ([`Fonts::glyph_stand_in`], with the classification `like` of the face that lacks
     /// `ch` and whether `ch` is East Asian text). When it finds none, adds those names to
-    /// `out`.
+    /// `out`. A face that it finds without the style, which draws a synthetic bold or italic,
+    /// adds the name that it draws for in that style, as the layout notes that name's face as
+    /// missing ([`Self::note_face`]).
     fn push_substitute_needs(
         &self,
         (names, ch): (&[FamilyName], char),
         (like, east_asian): (Option<f_office_fonts::FaceClassification>, bool),
-        (bold, italic): (bool, bool),
+        format: (bool, bool),
         out: &mut Vec<ScannedNeed>,
     ) -> bool {
+        let (bold, italic) = format;
         let mut missed = Vec::new();
         for name in names {
             match self.fonts.face(name, bold, italic) {
                 Some(face) if self.fonts.glyph(face.font, ch).is_some() => {
-                    if !styled(&face) {
-                        let name = name.as_str().to_owned();
-                        let style = FaceStyle::of(bold, italic);
-                        push_need(out, (Some(name.clone()), vec![name], style));
-                    }
+                    push_unstyled_need(out, (name, &face), format);
                     return true;
                 }
                 Some(_) => {}
                 None => missed.push(name),
             }
         }
-        let stand_in = |name: &&FamilyName| {
-            self.fonts
-                .glyph_stand_in(name, ch, (like, east_asian), (bold, italic))
-                .is_some()
-        };
-        if missed.iter().any(stand_in) {
+        let stand_in = missed.iter().find_map(|&name| {
+            let face = (self.fonts).glyph_stand_in(name, ch, (like, east_asian), format)?;
+            Some((name, face))
+        });
+        if let Some((name, face)) = stand_in {
+            push_unstyled_need(out, (name, &face), format);
             return true;
         }
         for name in missed {
-            let name = name.as_str().to_owned();
-            push_need(
-                out,
-                (Some(name.clone()), vec![name], FaceStyle::of(bold, italic)),
-            );
+            push_need(out, style_need(name, format));
         }
         false
     }
