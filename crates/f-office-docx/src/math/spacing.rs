@@ -50,23 +50,15 @@ const SPACED_MARKS: [char; 10] = [
 const RELATION_SPACE: [char; 2] = [OPERATOR_SPACE, HAIR_SPACE];
 
 /// Running state threaded across consecutive adjacent inline `m:oMath` equations in a paragraph.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct EquationChain {
     state: PrevState,
-}
-
-impl Default for EquationChain {
-    fn default() -> Self {
-        Self {
-            state: PrevState::starting(),
-        }
-    }
 }
 
 impl EquationChain {
     /// Resets the chain when a drawn non-math run or container boundary separates equations.
     pub(crate) fn reset(&mut self) {
-        self.state = PrevState::starting();
+        self.state = PrevState::default();
     }
 }
 
@@ -89,15 +81,14 @@ pub(crate) fn emit_equation(
                 next_peer: next_items.first(),
                 next_peer_tail: next_items.get(1..).unwrap_or(&[]),
                 outer_script_followed: false,
-                separator_next: false,
             };
-            emit_items(&eq.part, &ctx, &mut chain.state, None, runs);
+            emit_part(&eq.part, &ctx, &mut chain.state, None, runs);
         }
         EquationKind::Container => {
             chain.reset();
-            let mut local = PrevState::starting();
+            let mut local = PrevState::default();
             let ctx = PartEmitContext::closed(eq.script);
-            emit_items(&eq.part, &ctx, &mut local, None, runs);
+            emit_part(&eq.part, &ctx, &mut local, None, runs);
         }
     }
 }
@@ -111,9 +102,6 @@ enum OperandState {
     None,
     Operand,
     Ellipsis,
-    /// Nothing of the equation has been emitted yet: a grown delimiter here takes no thin space
-    /// before it.
-    Start,
 }
 
 /// Math-space status at the end of the emitted output.
@@ -167,26 +155,8 @@ enum TrailingPunct {
 }
 
 impl PrevState {
-    /// The state at the start of an equation.
-    fn starting() -> Self {
-        Self {
-            operand: OperandState::Start,
-            ..Self::default()
-        }
-    }
-
     const fn after_operand(&self) -> bool {
-        matches!(self.operand, OperandState::Operand | OperandState::Ellipsis)
-    }
-
-    const fn at_equation_start(&self) -> bool {
-        matches!(self.operand, OperandState::Start)
-    }
-
-    /// Whether the last character is a binary operator or a relation, which keeps its own
-    /// spaces: a sign where no operand came before it is unary and counts as none.
-    fn after_operator(&self) -> bool {
-        self.last_char.is_some_and(operator) && !self.after_unary_sign
+        !matches!(self.operand, OperandState::None)
     }
 
     const fn ends_with_math_space(&self) -> bool {
@@ -320,8 +290,6 @@ impl PrevState {
             } else {
                 OperandState::None
             };
-        } else if self.at_equation_start() {
-            self.operand = OperandState::None;
         }
     }
 
@@ -329,7 +297,7 @@ impl PrevState {
         match self.operand {
             OperandState::Ellipsis => BeforeRun::Ellipsis,
             OperandState::Operand => BeforeRun::Operand,
-            OperandState::None | OperandState::Start => match self.trailing_punct {
+            OperandState::None => match self.trailing_punct {
                 TrailingPunct::Comma => BeforeRun::Comma,
                 TrailingPunct::CommaSpace => BeforeRun::CommaSpace,
                 TrailingPunct::Period => BeforeRun::Period,
@@ -417,9 +385,6 @@ struct PartEmitContext<'a> {
     next_peer_tail: &'a [MathItem],
     /// True inside the base (`m:e`) of `sSub`/`sSup`/`sSubSup` so nested scripts keep `followed`.
     outer_script_followed: bool,
-    /// Whether a separator of the delimiter around this part comes right after it: the
-    /// separator sets the space before itself.
-    separator_next: bool,
 }
 
 impl PartEmitContext<'_> {
@@ -430,7 +395,6 @@ impl PartEmitContext<'_> {
             next_peer: None,
             next_peer_tail: &[],
             outer_script_followed: false,
-            separator_next: false,
         }
     }
 
@@ -441,7 +405,6 @@ impl PartEmitContext<'_> {
             next_peer: None,
             next_peer_tail: &[],
             outer_script_followed: false,
-            separator_next: false,
         }
     }
 
@@ -452,7 +415,6 @@ impl PartEmitContext<'_> {
             next_peer: None,
             next_peer_tail: &[],
             outer_script_followed: followed,
-            separator_next: false,
         }
     }
 }
@@ -463,28 +425,7 @@ struct AlignState<'a> {
     column: usize,
 }
 
-/// Emits the items of `part`, an argument of a structure, then the thin space after a grown
-/// delimiter that ends it, when nothing follows the part in its row. An equation's own part
-/// takes [`emit_items`], since a grown delimiter at its end takes no thin space after it.
 fn emit_part(
-    part: &MathPart,
-    ctx: &PartEmitContext<'_>,
-    state: &mut PrevState,
-    align: Option<&mut AlignState<'_>>,
-    runs: &mut Vec<Run>,
-) {
-    emit_items(part, ctx, state, align, runs);
-    if let GrownEnd::After(size) = state.after_grown_end
-        && !ctx.outer_next.is_some()
-        && ctx.next_peer.is_none()
-        && !ctx.separator_next
-    {
-        push_grown_space_after(size, ctx.script, state, runs);
-    }
-}
-
-/// Emits the items of `part` in order.
-fn emit_items(
     part: &MathPart,
     ctx: &PartEmitContext<'_>,
     state: &mut PrevState,
@@ -568,8 +509,8 @@ fn emit_item(
             state.on_closed_mark(false);
         }
         MathItem::Equation(part, script) => {
-            let mut own = PrevState::starting();
-            emit_items(
+            let mut own = PrevState::default();
+            emit_part(
                 part,
                 &PartEmitContext::closed(*script),
                 &mut own,
@@ -579,7 +520,7 @@ fn emit_item(
             *state = own;
         }
         MathItem::FallbackRow(part, script) => {
-            emit_items(part, &PartEmitContext::closed(*script), state, None, runs);
+            emit_part(part, &PartEmitContext::closed(*script), state, None, runs);
         }
         MathItem::Structure(structure) => {
             emit_structure(structure, (rest, next_item, next_tail), ctx, state, runs);
@@ -701,10 +642,6 @@ fn has_structure_after_runs(rest: &[MathItem]) -> bool {
         .any(MathItem::has_non_space)
 }
 
-/// The thin space after a grown delimiter whose run after it starts with `first`, past literal
-/// spaces, with `more_after` when anything follows that character in the part: a binary
-/// operator or a relation keeps its own spaces and takes none, and neither does a period or a
-/// comma that ends the part.
 fn emit_grown_space_after(
     (first, more_after): (char, bool),
     size: Option<i64>,
@@ -713,7 +650,14 @@ fn emit_grown_space_after(
     runs: &mut Vec<Run>,
 ) {
     let end_punct = matches!(first, '.' | ',') && !more_after;
-    if !end_punct && !operator(first) && !first.is_whitespace() {
+    let operand = !end_punct
+        && !operator(first)
+        && !matches!(
+            first,
+            '(' | '[' | '{' | '\u{27E8}' | ')' | ']' | '}' | '\u{27E9}' | BAR
+        )
+        && !first.is_whitespace();
+    if operand {
         push_grown_space_after(size, script, state, runs);
     }
 }
@@ -761,11 +705,6 @@ fn emit_structure(
     runs: &mut Vec<Run>,
 ) {
     let control = &structure.control;
-    if let GrownEnd::After(size) = state.after_grown_end
-        && takes_grown_space_after(structure)
-    {
-        push_grown_space_after(size, ctx.script, state, runs);
-    }
     let outer_followed = ctx.outer_next.is_some() || rest_has_content_before_break(rest);
     let emit_ctx = StructureEmitContext {
         rest,
@@ -790,18 +729,6 @@ fn emit_structure(
         StructureKind::Grid(g) => emit_grid(control, g, state, runs),
         StructureKind::Script(s) => emit_script(control, s, emit_ctx, state, runs),
         StructureKind::PreScript(p) => emit_pre_script(control, p, rest, state, runs),
-    }
-}
-
-/// Whether a grown delimiter right before `structure` takes its thin space after it here: a
-/// fraction and an n-ary operator set their own thin space before them, a delimiter that grows
-/// sets the one before it, and a structure that starts with a binary operator or a relation
-/// keeps its own spaces.
-fn takes_grown_space_after(structure: &StructureAtom) -> bool {
-    match &structure.kind {
-        StructureKind::Fraction(_) | StructureKind::Nary(_) => false,
-        StructureKind::Delimiter(d) if !d.base => false,
-        _ => !first_structure_char(structure).is_some_and(|(ch, _)| operator(ch)),
     }
 }
 
@@ -1068,7 +995,6 @@ fn emit_accent(
                 next_peer: ctx.next_item,
                 next_peer_tail: ctx.next_tail,
                 outer_script_followed: false,
-                separator_next: false,
             };
             emit_part(base, &inner_ctx, state, None, runs);
         }
@@ -1139,7 +1065,6 @@ fn emit_border_box(
                 next_peer: ctx.next_item,
                 next_peer_tail: ctx.next_tail,
                 outer_script_followed: false,
-                separator_next: false,
             };
             emit_part(content, &inner_ctx, &mut inner, None, runs);
             *state = inner;
@@ -1316,7 +1241,6 @@ fn emit_phantom(
             next_peer: ctx.next_item,
             next_peer_tail: ctx.next_tail,
             outer_script_followed: false,
-            separator_next: false,
         };
         emit_part(content, &inner_ctx, state, None, runs);
     }
@@ -1343,22 +1267,7 @@ fn emit_delimiter(
     runs: &mut Vec<Run>,
 ) {
     let first = runs.len();
-    if !d.base {
-        if control.script.style() < MathStyle::Script
-            && !state.at_equation_start()
-            && !state.after_operator()
-            && !state.ends_with_math_space()
-        {
-            let mut space = control.symbol(&THIN_SPACE.to_string());
-            space.props.size = control.script.outermost_size();
-            space.content.push(Content::Grown(GrownMark::SpaceBefore));
-            runs.push(space);
-            state.on_space(THIN_SPACE);
-        }
-        runs.push(text_run(Content::Grown(GrownMark::Start), control.script));
-        state.wants_fraction_space = false;
-        state.after_grown_end = GrownEnd::None;
-    }
+    emit_delimiter_start(control, d, state, runs);
     let first_elem_item = d.elements.first().and_then(|e| e.items.first());
     emit_delimiter_glyph(
         control,
@@ -1397,6 +1306,38 @@ fn emit_delimiter(
             run.content.push(Content::Grown(GrownMark::NestedEnd));
         }
     }
+}
+
+/// What comes before the opening character of the delimiter `d`. A delimiter that grows has
+/// the thin space before it after an operand or a unary sign, then the mark of its start; one
+/// that stays at its glyph's height keeps the thin space after a grown delimiter before it.
+fn emit_delimiter_start(
+    control: &ControlStyle,
+    d: &DelimiterAtom,
+    state: &mut PrevState,
+    runs: &mut Vec<Run>,
+) {
+    if d.base {
+        if let GrownEnd::After(size) = state.after_grown_end
+            && !d.open.is_empty()
+        {
+            push_grown_space_after(size, control.script, state, runs);
+        }
+        return;
+    }
+    if control.script.style() < MathStyle::Script
+        && (state.after_operand() || state.after_unary_sign())
+        && !state.ends_with_math_space()
+    {
+        let mut space = control.symbol(&THIN_SPACE.to_string());
+        space.props.size = control.script.outermost_size();
+        space.content.push(Content::Grown(GrownMark::SpaceBefore));
+        runs.push(space);
+        state.on_space(THIN_SPACE);
+    }
+    runs.push(text_run(Content::Grown(GrownMark::Start), control.script));
+    state.wants_fraction_space = false;
+    state.after_grown_end = GrownEnd::None;
 }
 
 fn emit_delimiter_glyph(
@@ -1445,10 +1386,7 @@ fn emit_delimiter_elements(
         }
         let isolate = prev.is_some() && d.separator.is_empty();
         let continued = index < last_index && sep_continues;
-        let elem_ctx = PartEmitContext {
-            separator_next: index < last_index && !d.separator.is_empty(),
-            ..PartEmitContext::soft(d.elem_script, continued)
-        };
+        let elem_ctx = PartEmitContext::soft(d.elem_script, continued);
         if isolate {
             let mut part_state = PrevState::default();
             emit_part_or_placeholder(control, Some(element), &elem_ctx, &mut part_state, runs);
@@ -1724,7 +1662,6 @@ fn emit_group_chr(
                 next_peer: ctx.next_item,
                 next_peer_tail: ctx.next_tail,
                 outer_script_followed: false,
-                separator_next: false,
             };
             emit_part(base, &inner_ctx, state, None, runs);
         }

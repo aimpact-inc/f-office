@@ -1526,11 +1526,9 @@ fn omits_nary_thin_space_before_delimiters_and_fractions() {
         text(&runs(&bare("<m:r><m:t>(x)</m:t></m:r>"))),
         "\u{222B}(\u{1D465})"
     );
-    // A grown delimiter that ends the element takes the thin space after it, as at the end of
-    // any argument.
     assert_eq!(
         text(&runs(&bare(&format!("<m:d><m:e>{frac}</m:e></m:d>")))),
-        "\u{222B}\u{2009}(?\u{1D44E}?\u{1D44F}?)\u{2009}"
+        "\u{222B}\u{2009}(?\u{1D44E}?\u{1D44F}?)"
     );
     let text_frac = bare(frac);
     assert_eq!(
@@ -1999,85 +1997,65 @@ fn marks_every_math_run_and_structure_symbol_as_text_of_an_equation() {
     assert_eq!(normal[0].props.math, Some(false));
 }
 
-/// The thin space marks of grown delimiters, with their runs' sizes, of the runs `before`, then
-/// parentheses at 14 pt around a fraction, then the runs `after`, each run at `run_sz`.
-fn grown_space_marks(
-    before: &str,
-    after: &str,
-    run_sz: Option<i64>,
-) -> Vec<(GrownMark, Option<i64>)> {
+#[test]
+fn puts_thin_spaces_for_the_layout_beside_a_grown_delimiter_next_to_operands() {
+    // Each thin space comes before its mark, which lets the layout keep its width only when the
+    // delimiter's content counts as a subformula; it stands between the delimiter and an
+    // operand only.
     let fraction =
         r"<m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>";
-    let run = |text: &str| {
-        if text.is_empty() {
-            String::new()
-        } else if let Some(sz) = run_sz {
-            format!(r#"<m:r><w:rPr><w:sz w:val="{sz}"/></w:rPr><m:t>{text}</m:t></m:r>"#)
-        } else {
-            format!("<m:r><m:t>{text}</m:t></m:r>")
-        }
+    let marks = |before: &str, after: &str, run_sz: Option<i64>| -> Vec<(GrownMark, Option<i64>)> {
+        let run = |text: &str| {
+            if text.is_empty() {
+                String::new()
+            } else if let Some(sz) = run_sz {
+                format!(r#"<m:r><w:rPr><w:sz w:val="{sz}"/></w:rPr><m:t>{text}</m:t></m:r>"#)
+            } else {
+                format!("<m:r><m:t>{text}</m:t></m:r>")
+            }
+        };
+        runs(&format!(
+            r#"{}<m:d><m:dPr><m:ctrlPr><w:rPr><w:sz w:val="28"/></w:rPr></m:ctrlPr></m:dPr><m:e>{fraction}</m:e></m:d>{}"#,
+            run(before),
+            run(after)
+        ))
+        .iter()
+        .flat_map(|run| run.content.iter().map(move |c| (c, run.props.size)))
+        .filter_map(|(content, size)| match content {
+            Content::Grown(mark @ (GrownMark::SpaceBefore | GrownMark::SpaceAfter)) => {
+                Some((*mark, size))
+            }
+            _ => None,
+        })
+        .collect()
     };
-    runs(&format!(
-        r#"{}<m:d><m:dPr><m:ctrlPr><w:rPr><w:sz w:val="28"/></w:rPr></m:ctrlPr></m:dPr><m:e>{fraction}</m:e></m:d>{}"#,
-        run(before),
-        run(after)
-    ))
-    .iter()
-    .flat_map(|run| run.content.iter().map(move |c| (c, run.props.size)))
-    .filter_map(|(content, size)| match content {
-        Content::Grown(mark @ (GrownMark::SpaceBefore | GrownMark::SpaceAfter)) => {
-            Some((*mark, size))
-        }
-        _ => None,
-    })
-    .collect()
-}
-
-#[test]
-fn puts_thin_spaces_for_the_layout_beside_a_grown_delimiter_but_next_to_operators() {
-    // Each thin space comes before its mark, which lets the layout keep its width only when the
-    // delimiter's content counts as a subformula, at the delimiter's size; a binary operator or
-    // a relation keeps its own spaces and takes none.
     assert_eq!(
-        grown_space_marks("x", "y", Some(28)),
+        marks("x", "y", Some(28)),
         [
             (GrownMark::SpaceBefore, Some(28)),
             (GrownMark::SpaceAfter, Some(28))
         ]
     );
     assert_eq!(
-        grown_space_marks("x", "y", None),
+        marks("x", "y", None),
         [
             (GrownMark::SpaceBefore, None),
             (GrownMark::SpaceAfter, None)
         ]
     );
-    assert_eq!(grown_space_marks("x+", "+y", Some(28)), []);
-    assert_eq!(grown_space_marks("x=", "=y", Some(28)), []);
+    assert_eq!(marks("x+", "+y", Some(28)), []);
+    assert_eq!(marks("", "", Some(28)), []);
+    assert_eq!(
+        marks("2", ")", Some(28)),
+        [(GrownMark::SpaceBefore, Some(28))]
+    );
 }
 
 #[test]
-fn puts_thin_spaces_beside_a_grown_delimiter_but_at_the_equations_edges_and_end_marks() {
-    // The space stands beside literal delimiters and punctuation too, but at the equation's
-    // start and end and before a period or a comma that ends the equation.
-    let both = [
-        (GrownMark::SpaceBefore, Some(28)),
-        (GrownMark::SpaceAfter, Some(28)),
-    ];
-    let before = [(GrownMark::SpaceBefore, Some(28))];
-    assert_eq!(grown_space_marks("", "", Some(28)), []);
-    assert_eq!(grown_space_marks("2", ")", Some(28)), both);
-    assert_eq!(grown_space_marks("(", ";", Some(28)), both);
-    assert_eq!(grown_space_marks("x", ".", Some(28)), before);
-    // A sign with no operand before it is unary, and the delimiter after it keeps its space.
-    assert_eq!(grown_space_marks("+", "", Some(28)), before);
-}
-
-#[test]
-fn puts_one_thin_space_between_two_delimiters_and_spaces_at_the_edges_of_a_cell() {
-    // Between two grown delimiters the space is the second one's; before a delimiter that stays
-    // at its glyph's height, it is the first one's. The edges of a matrix cell take them as the
-    // edges of any argument do.
+fn puts_the_thin_space_after_a_unary_sign_and_before_a_delimiter_that_does_not_grow() {
+    // A sign with no operand before it is unary, and a grown delimiter after it takes the thin
+    // space before it. A delimiter that stays at its glyph's height after a grown one takes the
+    // grown one's thin space after it.
     let fraction =
         r"<m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>";
     let marks = |xml: &str| -> Vec<GrownMark> {
@@ -2085,31 +2063,25 @@ fn puts_one_thin_space_between_two_delimiters_and_spaces_at_the_edges_of_a_cell(
             .iter()
             .flat_map(|run| run.content.iter())
             .filter_map(|content| match content {
+                Content::Grown(GrownMark::Character(_)) | Content::Text(_) => None,
                 Content::Grown(mark) => Some(*mark),
                 _ => None,
             })
-            .filter(|mark| !matches!(mark, GrownMark::Character(_)))
             .collect()
     };
-    let delimiter = |content: &str| format!("<m:d><m:e>{content}</m:e></m:d>");
-    let between = |first: &str, second: &str| {
-        format!("<m:r><m:t>x</m:t></m:r>{first}{second}<m:r><m:t>y</m:t></m:r>")
-    };
-    let grown = delimiter(fraction);
-    let short = delimiter("<m:r><m:t>w</m:t></m:r>");
+    let run = |text: &str| format!("<m:r><m:t>{text}</m:t></m:r>");
+    let grown = format!("<m:d><m:e>{fraction}</m:e></m:d>");
+    let short = format!("<m:d><m:e>{}</m:e></m:d>", run("w"));
     let (before, start, end, after) = (
         GrownMark::SpaceBefore,
         GrownMark::Start,
         GrownMark::End,
         GrownMark::SpaceAfter,
     );
-    assert_eq!(
-        marks(&between(&grown, &grown)),
-        [before, start, end, before, start, end, after]
-    );
-    assert_eq!(marks(&between(&grown, &short)), [before, start, end, after]);
-    let cell = format!("<m:m><m:mr><m:e>{grown}</m:e></m:mr></m:m>");
-    assert_eq!(marks(&cell), [before, start, end, after]);
+    assert_eq!(marks(&(run("\u{2212}") + &grown)), [before, start, end]);
+    assert_eq!(marks(&(run("x=\u{2212}") + &grown)), [before, start, end]);
+    assert_eq!(marks(&(run("x+") + &grown)), [start, end]);
+    assert_eq!(marks(&format!("{grown}{short}")), [start, end, after]);
 }
 
 #[test]
@@ -2709,9 +2681,7 @@ fn spaces_grown_delimiter_arguments_of_functions_and_matches_decimal_punctuation
     let grown = runs(&format!(
         "<m:func><m:fName><m:r>{plain}<m:t>max</m:t></m:r></m:fName><m:e><m:d><m:dPr><m:begChr m:val=\"{{\"/><m:endChr m:val=\"}}\"/></m:dPr><m:e><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:e></m:d></m:e></m:func>"
     ));
-    // The function's argument ends with the delimiter, which takes the thin space after it at
-    // the end of that argument.
-    assert_eq!(text(&grown), "max\u{2009}{?\u{1D44E}?\u{1D44F}?}\u{2009}");
+    assert_eq!(text(&grown), "max\u{2009}{?\u{1D44E}?\u{1D44F}?}");
     // Leading decimal after operator/open fence or split across runs takes no thin space.
     assert_eq!(text(&runs("<m:r><m:t>-.5</m:t></m:r>")), "\u{2212}.5");
     assert_eq!(text(&runs("<m:r><m:t>(.5)</m:t></m:r>")), "(.5)");
