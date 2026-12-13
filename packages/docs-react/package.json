@@ -1,6 +1,6 @@
 {
   "name": "@f-office/docs-react",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "React 19 components and composable Google Docs-style UI for F-Office Docs (<FOfficeDocs />, <DocsProvider>, <DocsApp />).",
   "license": "MIT",
   "type": "module",
@@ -48,7 +48,7 @@
     "NOTICE"
   ],
   "dependencies": {
-    "@f-office/docs": "^0.9.0",
+    "@f-office/docs": "^0.9.1",
     "clsx": "^2.1.1",
     "lucide-react": "^1.61.0",
     "radix-ui": "^1.8.1",

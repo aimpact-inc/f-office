@@ -20,7 +20,13 @@ use flate2::write::GzEncoder;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-/// Per-bomb wall-time ceiling enforced even in unoptimized debug builds.
+/// Per-bomb wall-time ceiling: strict `< 2 s` in optimized builds, with headroom in unoptimized
+/// debug builds so parallel test runs under CPU contention do not flake while still catching
+/// quadratic/exponential regressions.
+#[cfg(debug_assertions)]
+const MAX_BOMB_TIME: Duration = Duration::from_secs(10);
+
+#[cfg(not(debug_assertions))]
 const MAX_BOMB_TIME: Duration = Duration::from_secs(2);
 
 /// Maximum RSS growth allowed for any single bomb on Linux (256 MiB in KiB).

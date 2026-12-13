@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-13
+
 ### Added
 
 - **Custom fonts (`@f-office/core`, `f-office-wasm`, `f-office-docx`)**: `openDocx`, `openDocxSource`, `fontsNeeded`, `fontsNeededSource`, `loadFontsFor`, and the Web Worker client now accept `installedFonts` in `OpenOptions` to treat additional font families as installed on the Word target for one document without altering defaults for later opens (thanks @eugene1g). Supply font files with `addFont` or `loadFontsFor` as before. Family matching in `Configuration.fonts.installed` is now ASCII case-insensitive across all callers.
@@ -30,10 +32,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **The doc of an address shows from the first frame (`@f-office/docs`, `@f-office/docs-react`)**: `viewer/?file=URL` and the `src` attribute of `<f-office-docs>` open their file as a download, so that the page shows the viewer, the file's name and the bar from the first frame that it paints, where it showed the start page until the whole file had come. The provider starts each open, and listens to the viewer, before the browser paints, so that the bar shows in the same frame as the doc's name, and the engine's start counts as done when the engine is ready, also when its file came without a size. `askedAnswer(address)` replaces `fetchAskedFile` and gives the server's answer, whose body the viewer reads.
 - **Only the faces that a document asks for (`@f-office/docs`)**: Each font need names the faces that the document asks for (regular, bold, italic, bold italic), and the Compatifont source fetches only those files of a family, not the whole family. Before the open, the viewer gives the worker the fetched files, and the worker's scan with them names the fonts in which the layout looks for a character that those faces lack, which the viewer fetches too, round by round while the worker names a face that it did not name before, so that the first layout has them also when each face of a fallback list lacks the character and the layout goes on to the next family. When a layout still lacks a face, the viewer fetches it and lays the document out once more with it.
 
-### Removed
-
-- **`fetchAskedFile` and `FetchedFile` (`@f-office/docs-react`)**: `askedAnswer` replaces them.
-
 ### Fixed
 
 - **The face of a missing font whose East Asian entry names a Latin alternate, for Word for Windows (`f-office-docx`)**: Where a missing font's font table entry names an East Asian character set and its alternate name is a font that is not made for East Asian text, such as Times New Roman or Calibri, Word for Windows does not draw the alternate. The missing font then takes a face of the set by the entry's font class, such as BIZ UDMincho Medium for a roman Shift JIS entry or Dotum for a swiss Hangul entry. F-Office now does the same for Word for Windows. An alternate made for East Asian text still draws the text. An alternate that the machine lacks counts as none. An entry whose set comes only from its font signature keeps its alternate. Before, F-Office drew the alternate, and the lines and table rows of such text had other heights and widths than Word's.
@@ -53,6 +51,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **One engine for every doc of a tab (`@f-office/docs`, `@f-office/docs-react`)**: A close of the open doc keeps the viewer and its worker, with the engine in it, for the next doc; a new worker comes only when the engine's memory went over 128 MiB. Before, `<FOfficeDocs />` made a new viewer with a new worker at each close, so each later doc waited for the engine to start again (2.5 s on a slow computer with the engine in the browser's cache). A doc that a close replaced while it opened no longer shows when its open ends late.
 - **Dashed lines placed once on Word for Windows (`f-office-docx`, `f-office-paint`)**: Each piece of a dotted or dashed line of a page border, a table or a paragraph border is now one group of its dashes (`GroupPlaces::Dashes`, `Group::of_dashes`), which the PDF writer places as the writer setting `DashedLines` says. For Word for Windows it places the piece once and keeps every dash at the pattern's period from the piece's placed start, as Word strokes the line; before, each dash moved on its own by up to a step of 1/3000 inch along a long line. `GroupClip::bounds` gives the box of a clip's points.
 - **The place and the fill of watermarks on Word for Windows (`f-office-docx`, `f-office-vml`)**: A turned watermark of VML text (`v:textpath`) aligned on the page or the margins now lies where Word for Windows puts it. The box of its letters, which the alignment aligns, is the box of the points of the turned letters' outlines, with each quadratic curve raised to a cubic one, grown outward to whole pixels of 96 per inch from the corner of the shape's box before its turn. F-Office had aligned the letters' exact ink, so a watermark lay up to about 0.4 pt off Word's on real pages. The fill now mixes with white at an alpha of whole 255ths of the opacity, as Word for Windows writes it, so silver (`#c0c0c0`) at an opacity of 0.5 is 223 and no longer 224. `fixed_fraction` and `FIXED_WHOLE` of `f-office-vml` read a VML fraction, such as `.5` or `13107f`, in 65,536ths.
+- **Viewer and React concurrency and lifecycle races (`@f-office/docs`, `@f-office/docs-react`)**: Fixed 13 concurrency and lifecycle bugs across document opening, download cancellation, close/recycle races, `Keeper` version saves, review sync, and toolbar/page-counter state (including sizing the viewer container to the viewport height so the page counter tracks the visible page during layout).
+- **Session relayout and redline review integrity (`f-office`, `f-office-wasm`, `f-office-docs`, `f-office-docx`)**: Cleared stale search matches, selection, chosen heading, cached page stories, and sticky dictionary text on markup-mode changes and relayout; stopped leaving orphaned `<w:commentRangeStart>` markers when accepting or rejecting revisions carrying comment references; and reassigned colliding `w:bookmarkStart`/`w:bookmarkEnd` and drawing IDs when redlining replaces paragraphs.
+- **Hostile-input safety budgets (`f-office-docx`, `f-office-emf`)**: Added a recursion depth cap on deeply nested DOCX tables to prevent stack overflows, replaced quadratic wide-table span lookups with binary search and shaper caching, and enforced a shared work budget across nested `EMF+` plays.
+- **PDF text extraction and BiDi selection order (`f-office-docx`, `f-office-pdf`, `f-office-docs`)**: Stopped leaking internal private-use sentinels into text blocks, story text, and PDF `/ToUnicode`; suppressed duplicated text on the stroke pass of filled-plus-outlined runs; fixed CID reuse in multi-glyph clusters; and fixed direction marking on boundary clusters of embedded left-to-right runs inside right-to-left paragraphs.
+- **Word for Windows RTL, math, and VML layout fidelity (`f-office-docx`)**: Wrote non-stretched right-to-left trailing spaces at the line's left; added thin spaces beside grown math delimiters after unary signs, before non-growing delimiters, and at run-border edges; and drew inline VML and OLE pictures uncut while painting each table cell's fill directly before its own content.
+- **Word for Windows CJK, line-grid wrap, and typographic space sizing (`f-office-docx`)**: Stopped adding automatic spacing beside the katakana middle dot, aligned line-grid wrap checks in compatibility mode 15, and sized en, em, four-per-em, and ideographic spaces as line height only when alone on a line except for form-field blanks (thanks @Ryujiyasu).
+
+### Removed
+
+- **`fetchAskedFile` and `FetchedFile` (`@f-office/docs-react`)**: `askedAnswer` replaces them.
 
 ## [0.9.0] - 2026-12-12
 
@@ -382,7 +390,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - CLI commands `foffice convert` (PDF and PNG), `foffice read` (paragraph/table addresses and page spans), `foffice edit` (atomic JSON edit lists), and `foffice diff` (cropped changed regions), bundling metric-compatible open fonts from Compatifont (`OFL-1.1`).
 - Prebuilt binaries for macOS (`aarch64`, `x86_64`), Linux (`x86_64`, `aarch64`), and Windows (`x86_64`) with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/osolmaz/f-office/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/osolmaz/f-office/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/osolmaz/f-office/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/osolmaz/f-office/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/osolmaz/f-office/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/osolmaz/f-office/compare/v0.7.0...v0.7.1

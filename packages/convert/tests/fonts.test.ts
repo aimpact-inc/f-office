@@ -115,8 +115,8 @@ describe("createFontCache", () => {
     });
 
     const faces1 = await cache1.resolveNeeds([
-      { family: "Calibri", tried: ["Calibri", "Carlito"] },
-      { family: "Arial", tried: ["Arial"] },
+      { family: "Calibri", tried: ["Calibri", "Carlito"], faces: ["regular"] },
+      { family: "Arial", tried: ["Arial"], faces: ["regular"] },
     ]);
     expect(faces1.map((f) => f.key)).toEqual([
       "carlito/Carlito-Regular.ttf",
@@ -173,7 +173,9 @@ describe("createFontCache", () => {
     });
 
     await expect(
-      cache.resolveNeeds([{ family: "Calibri", tried: ["Calibri"] }]),
+      cache.resolveNeeds([
+        { family: "Calibri", tried: ["Calibri"], faces: ["regular"] },
+      ]),
     ).rejects.toThrow("SHA-256 mismatch");
   });
 
@@ -191,7 +193,9 @@ describe("createFontCache", () => {
 
     expect(await cache.resolveNeeds([])).toEqual([]);
     await expect(
-      cache.resolveNeeds([{ family: null, tried: ["Calibri"] }]),
+      cache.resolveNeeds([
+        { family: null, tried: ["Calibri"], faces: ["regular"] },
+      ]),
     ).rejects.toThrow("HTTP 500");
 
     // Broken Cache Storage falls back cleanly to network
@@ -219,7 +223,7 @@ describe("createFontCache", () => {
       cacheStorage: brokenStorage,
     });
     const faces = await fallbackCache.resolveNeeds([
-      { family: "Aptos", tried: ["Aptos"] },
+      { family: "Aptos", tried: ["Aptos"], faces: ["regular"] },
     ]);
     expect(faces.length).toBe(1);
     await fallbackCache.clear();
@@ -241,7 +245,7 @@ describe("createFontCache", () => {
     });
     expect(
       await defaultCache.resolveNeeds([
-        { family: "NoSuchFont", tried: ["NoSuchFont"] },
+        { family: "NoSuchFont", tried: ["NoSuchFont"], faces: ["regular"] },
       ]),
     ).toEqual([]);
     const preloaded = await defaultCache.preloadCommon(["Calibri", "Missing"]);

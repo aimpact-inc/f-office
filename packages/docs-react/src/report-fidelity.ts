@@ -5,7 +5,7 @@ import { DOCX_TYPE } from "./use-docs-exports.js";
 export const DEFAULT_FIDELITY_ENDPOINT = "https://f-office.org/api/checks";
 
 /** Default F-Office version reported alongside in-app submissions. */
-export const DEFAULT_F_OFFICE_VERSION = "0.9.0";
+export const DEFAULT_F_OFFICE_VERSION = "0.9.1";
 
 /** Visibility mode for a Fidelity Check submission. */
 export type FidelityAccessMode = "private" | "public_link";

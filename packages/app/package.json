@@ -1,6 +1,6 @@
 {
   "name": "@f-office/app",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "private": true,
   "description": "Multi-document live workspace app for foffice serve, static deployments, and desktop shells (zero Wasm).",
   "license": "MIT",
