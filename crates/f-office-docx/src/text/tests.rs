@@ -2979,10 +2979,16 @@ fn the_line_fit_in_whole_parts_counts_the_spacing_of_each_cell_at_its_nearest_pa
     let half_emus =
         super::ShaperSettings::base_with(|p| p.with_variant(crate::quirks::LineFitUnit::HalfEmus));
     assert_eq!(half_emus.spacing_fit_rounding(condensed, 2), 0);
+}
 
+#[test]
+fn a_spaced_glyph_counts_in_the_line_fit_the_spacing_of_each_of_its_cells() {
+    let point = Length::UNITS_PER_POINT;
+    let condensed = Length::from_twips(-9).unwrap();
     // At 10 pt, a glyph of 100 units is 1 pt, a whole part, so its own advance counts nothing
     // beside it: a full-width character takes the spacing twice under
-    // `FullWidthSpacing::Twice`, and counts it twice at its nearest part; a Latin letter once.
+    // `FullWidthSpacing::Twice`, and counts it twice at its nearest part, 0.2 of a part more
+    // than the spacing each time; a Latin letter once.
     let (theme, table) = (
         crate::styles::Theme::default(),
         crate::styles::FontTable::default(),
@@ -2995,7 +3001,9 @@ fn the_line_fit_in_whole_parts_counts_the_spacing_of_each_cell_at_its_nearest_pa
     };
     let settings = super::ShaperSettings {
         full_width_spacing: crate::styles::FullWidthSpacing::Twice,
-        ..parts
+        ..super::ShaperSettings::base_with(|p| {
+            p.with_variant(crate::quirks::LineFitUnit::Whole4096ths)
+        })
     };
     let mut shaper = super::Shaper::new(&Joining, &theme, &table, &settings);
     let mut glyphs = Vec::new();
