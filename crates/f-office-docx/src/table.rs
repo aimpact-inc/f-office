@@ -1772,4 +1772,37 @@ mod tests {
             "tb rl lr tbV rlV lrV lrTb tbRl btLr lrTbV tbRlV tbLrV",
         );
     }
+
+    #[test]
+    fn nested_tables_past_max_depth_stop_cleanly() {
+        let measure = |depth: usize| {
+            let mut xml = format!(r#"<w:body xmlns:w="{W}">"#);
+            for _ in 0..depth {
+                xml.push_str("<w:tbl><w:tr><w:tc>");
+            }
+            xml.push_str("<w:p><w:r><w:t>leaf</w:t></w:r></w:p>");
+            for _ in 0..depth {
+                xml.push_str("</w:tc></w:tr></w:tbl>");
+            }
+            xml.push_str("</w:body>");
+            let doc = Document::parse(xml.as_bytes(), &Limits::default()).unwrap();
+            let mut reader = PartReader::new(&doc);
+            let blocks = crate::body::read_blocks(&mut reader, doc.root().unwrap());
+            let mut actual_depth = 0;
+            let mut cur = blocks.as_slice();
+            while let Some(crate::body::Block::Table(table)) = cur.first() {
+                actual_depth += 1;
+                cur = table
+                    .rows
+                    .first()
+                    .and_then(|r| r.cells.first())
+                    .map_or(&[], |c| c.blocks.as_slice());
+            }
+            actual_depth
+        };
+        let max = crate::params::MAX_TABLE_DEPTH;
+        assert_eq!(measure(max), max);
+        assert_eq!(measure(max + 1), max);
+        assert_eq!(measure(max + 24), max);
+    }
 }

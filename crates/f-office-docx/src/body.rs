@@ -1931,9 +1931,10 @@ pub(crate) fn read_block(reader: &mut PartReader, node: NodeId) -> Option<Elemen
     if doc.is(node, W, "p") {
         Some(read_paragraph(reader, node))
     } else if doc.is(node, W, "tbl") {
+        let table = reader.with_nested_table(|reader| Table::read(reader, node))?;
         Some(ElementBlocks {
             before: Vec::new(),
-            own: Block::Table(Box::new(Table::read(reader, node))),
+            own: Block::Table(Box::new(table)),
         })
     } else {
         None

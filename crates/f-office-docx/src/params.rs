@@ -4694,6 +4694,15 @@ pub const MAX_GRID_COLUMNS: usize = 1_000;
 /// - status: limit
 pub const MAX_FIELD_DEPTH: usize = 64;
 
+/// The most nested tables (`w:tbl`) that the reader descends into from one root story: a nested
+/// table that starts while this many enclosing tables are open is skipped. Without the limit, a
+/// small DOCX file can nest dozens of tables inside XML's depth limit and overflow the call stack
+/// during reading or layout. A bound of the work, not a measure of Word.
+///
+/// - unit: tables
+/// - status: limit
+pub const MAX_TABLE_DEPTH: usize = 16;
+
 // Rules whose reason is not known.
 //
 // Each of these is a condition or a choice of F-Office in a place where Word's rule is not

@@ -369,7 +369,7 @@ pub(crate) enum MissingFontSet {
 }
 
 /// The script of the text that a face is chosen for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Script {
     /// Latin and other text that takes the run's ASCII or other font.
     Latin,
@@ -1258,6 +1258,15 @@ impl FontNotes {
 }
 
 /// Chooses faces for runs and measures their text.
+/// Cached result of [`Shaper::find_noted`] for one `(written, style, script)` lookup.
+#[derive(Clone, Debug)]
+enum FoundFace {
+    Found(ChosenFace, FaceOrigin),
+    Missing((Option<String>, Vec<String>)),
+}
+
+type FindKey = (Option<String>, FaceStyle, Script);
+
 pub struct Shaper<'a> {
     fonts: &'a dyn Fonts,
     theme: &'a Theme,
@@ -1293,6 +1302,8 @@ pub struct Shaper<'a> {
     /// glyphs missing from the primary face stay in that fallback font until a non-fallback glyph
     /// or line break resets it.
     sticky_ea_fallback: Option<(FaceIndex, &'static str)>,
+    /// Memoized [`Self::find_noted`] lookups keyed by `(asked_family, style, script)`.
+    found_faces: std::collections::HashMap<FindKey, FoundFace>,
 }
 
 /// Owned, lifetime-free shaper state preserved across incremental layout steps.
@@ -1349,6 +1360,7 @@ impl<'a> Shaper<'a> {
             label: state.label,
             east_asian_default: state.east_asian_default,
             sticky_ea_fallback: None,
+            found_faces: std::collections::HashMap::new(),
         }
     }
 
@@ -1528,6 +1540,7 @@ impl<'a> Shaper<'a> {
             label: false,
             east_asian_default: false,
             sticky_ea_fallback: None,
+            found_faces: std::collections::HashMap::new(),
         }
     }
 
@@ -5312,13 +5325,31 @@ impl<'a> Shaper<'a> {
         props: &RunProps,
         script: Script,
     ) -> Option<(ChosenFace, FaceOrigin)> {
-        let found = self.find(slot, props, script);
-        if found.is_none() {
-            let faceless = self.asked_and_tried(slot, props, script);
-            let style = self.slot_style(slot, props);
-            note_style(&mut self.notes.get_mut().faceless, faceless, style);
+        let written = self.asked_family(slot, props);
+        let style = self.slot_style(slot, props);
+        let key: FindKey = (written.map(str::to_owned), style, script);
+        let entry = if let Some(cached) = self.found_faces.get(&key) {
+            cached
+        } else {
+            let computed = match self.find(slot, props, script) {
+                Some((chosen, origin)) => FoundFace::Found(chosen, origin),
+                None => FoundFace::Missing(self.asked_and_tried(slot, props, script)),
+            };
+            self.found_faces.entry(key).or_insert(computed)
+        };
+        match entry {
+            FoundFace::Found(chosen, origin) => Some((*chosen, *origin)),
+            FoundFace::Missing(missing) => {
+                let faceless = &mut self.notes.get_mut().faceless;
+                if !faceless
+                    .get(missing)
+                    .is_some_and(|styles| styles.contains(&style))
+                {
+                    note_style(faceless, missing.clone(), style);
+                }
+                None
+            }
         }
-        found
     }
 
     /// The caller's face of one face source, in the style asked for or else regular; a

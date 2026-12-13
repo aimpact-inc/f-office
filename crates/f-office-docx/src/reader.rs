@@ -194,6 +194,9 @@ pub(crate) struct PartReader<'d> {
     /// which the ranges start: a range opens at its `w:commentRangeStart` and closes at its
     /// `w:commentRangeEnd`, also in a later paragraph.
     open_comments: Vec<String>,
+    /// Number of enclosing `w:tbl` elements currently being read, capped by
+    /// [`crate::params::MAX_TABLE_DEPTH`].
+    table_depth: usize,
 }
 
 /// The last value that the readers made, which an equal next value shares: a run of paragraphs
@@ -261,7 +264,20 @@ impl<'d> PartReader<'d> {
             paragraph_properties: LastShared::default(),
             authors: None,
             open_comments: Vec::new(),
+            table_depth: 0,
         }
+    }
+
+    /// Runs `read` inside one deeper nested table level, or returns `None` once
+    /// [`crate::params::MAX_TABLE_DEPTH`] enclosing tables are already open.
+    pub(crate) fn with_nested_table<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        if self.table_depth >= crate::params::MAX_TABLE_DEPTH {
+            return None;
+        }
+        self.table_depth += 1;
+        let value = read(self);
+        self.table_depth -= 1;
+        Some(value)
     }
 
     /// Opens the range of the comment of the range mark `node` (`w:commentRangeStart`), or

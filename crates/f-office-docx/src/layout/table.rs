@@ -519,25 +519,20 @@ impl Layout<'_> {
         let (pictures, drawings) = (self.output.pictures.len(), self.output.drawings.len());
         let outer_cell = self.column.cell.clone();
         let measured = self.layout_without_warnings(|layout| {
-            table
-                .rows
-                .iter()
-                .enumerate()
-                .map(|(row_idx, row)| {
-                    row.cells
-                        .iter()
-                        .enumerate()
-                        .map(|(cell_idx, cell)| {
-                            let cell_style = styles
-                                .get(row_idx)
-                                .and_then(|r| r.get(cell_idx))
-                                .cloned()
-                                .unwrap_or_default();
-                            layout.measure_cell_content(cell, cell_style, &context, depth)
-                        })
-                        .collect()
-                })
-                .collect()
+            let mut rows = Vec::with_capacity(table.rows.len());
+            for (row_idx, row) in table.rows.iter().enumerate() {
+                let mut cells = Vec::with_capacity(row.cells.len());
+                for (cell_idx, cell) in row.cells.iter().enumerate() {
+                    let cell_style = styles
+                        .get(row_idx)
+                        .and_then(|r| r.get(cell_idx))
+                        .cloned()
+                        .unwrap_or_default();
+                    cells.push(layout.measure_cell_content(cell, cell_style, &context, depth));
+                }
+                rows.push(cells);
+            }
+            rows
         });
         self.column.cell = outer_cell;
         self.output.pictures.truncate(pictures);

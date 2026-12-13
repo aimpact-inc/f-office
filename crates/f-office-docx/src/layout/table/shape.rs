@@ -1134,9 +1134,11 @@ impl<'t> TableGrid<'t> {
     }
 
     fn span_at(&self, row: usize, column: usize) -> Option<Span<'t>> {
-        self.spans(row)
-            .iter()
-            .find(|span| (span.first..span.end).contains(&column))
+        let spans = self.spans(row);
+        let index = spans.partition_point(|span| span.end <= column);
+        spans
+            .get(index)
+            .filter(|span| span.first <= column)
             .copied()
     }
 
@@ -1161,9 +1163,11 @@ impl<'t> TableGrid<'t> {
     /// flags of a slot that the cell is merged above and below both take this.
     fn merge_joins(&self, row: usize, first: usize) -> bool {
         let starts = |row: usize| {
-            self.spans(row)
-                .iter()
-                .find(|span| span.first == first)
+            let spans = self.spans(row);
+            spans
+                .binary_search_by_key(&first, |span| span.first)
+                .ok()
+                .and_then(|index| spans.get(index))
                 .map(|span| span.cell.merge)
         };
         matches!(starts(row), Some(Some(_))) && starts(row + 1) == Some(Some(Merge::Continue))
@@ -1175,10 +1179,8 @@ impl<'t> TableGrid<'t> {
     pub(super) fn open_below(&self, row: usize, slot: &Slot) -> bool {
         let below = self.spans(row + 1);
         let end = slot.first + slot.cell.span.get();
-        !below.is_empty()
-            && !below
-                .iter()
-                .any(|span| span.first < end && slot.first < span.end)
+        let start = below.partition_point(|span| span.end <= slot.first);
+        !below.is_empty() && below.get(start).is_none_or(|span| span.first >= end)
     }
 
     /// The bottom border of the cell above a grid column of a row, in the row that stands
@@ -1241,9 +1243,12 @@ impl<'t> TableGrid<'t> {
     /// grid columns of `span`, by the rule of two lines that meet ([`heavier`]).
     fn widest_bottom_above(&self, row: usize, span: Span) -> Option<Border> {
         let above = row.checked_sub(1)?;
-        self.spans(above)
+        let cells = self.spans(above);
+        let start = cells.partition_point(|cell| cell.end <= span.first);
+        cells
+            .get(start..)?
             .iter()
-            .filter(|cell| cell.first < span.end && span.first < cell.end)
+            .take_while(|cell| cell.first < span.end)
             .map(|cell| self.own_borders(above, *cell, PageEdges::default()).bottom)
             .fold(None, heavier)
     }
