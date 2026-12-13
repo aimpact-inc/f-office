@@ -292,6 +292,10 @@ enum NextPlace {
     /// Stepped from the glyph before without the edge check's move; the edge check counts the
     /// exact places after it from its dot, as from a glyph that started the steps.
     Restepped,
+    /// At the dot nearest to its exact place as the edge check counts it from the glyph that
+    /// started the steps last; the steps start again there, and the edge check counts the exact
+    /// places after it from its dot.
+    CountedStart,
     /// First glyph of a `FORMDROPDOWN` form field's entry: placed at the dot nearest to its
     /// counted exact place and stepped inside the entry by pure device widths.
     DropDownStart,
@@ -542,6 +546,15 @@ impl EdgeSteps {
         if let EquationStart::Placed(moved) = self.equation_start {
             self.nudge = moved;
         }
+    }
+
+    /// Starts again at the next glyph, at the dot nearest to its exact place as the edge check
+    /// counts that place from the glyph that started the steps last ([`Self::end`]): the glyphs
+    /// after it step from it, and the edge check counts their exact places from its dot. Where
+    /// no glyph lies before it to step from, it goes to the dot nearest to its exact place, as a
+    /// glyph that starts the steps does.
+    pub const fn restart_from_last_start(&mut self) {
+        self.next_place = NextPlace::CountedStart;
     }
 
     /// Starts again at the next glyph's step: the next glyph takes its step from the glyph
@@ -970,6 +983,16 @@ impl EdgeSteps {
                 let at = drawn + out + justified + widened + overhang + lead_dots;
                 match next_place {
                     NextPlace::Restepped => self.restepped(device, first, (x, at), counted),
+                    NextPlace::CountedStart => {
+                        let place = self.end(device, x).unwrap_or(at);
+                        self.counted_start(
+                            device,
+                            (first, x),
+                            (advance, own + widens),
+                            place,
+                            counted,
+                        )
+                    }
                     NextPlace::NoteRefStart | NextPlace::NoteMarkStep => {
                         self.place_note_mark(device, next_place, (x, advance), (own + widens, at))
                     }
@@ -1204,6 +1227,26 @@ impl EdgeSteps {
         self.start_place = None;
         self.stepped = 0;
         at
+    }
+
+    /// The place of a glyph, whose exact place is `x` and whose advance and device width are
+    /// `widths`, at the dot `place` where the steps start again
+    /// ([`Self::restart_from_last_start`]): the edge check counts the exact places after it
+    /// from that dot, as from a glyph that started the steps.
+    fn counted_start(
+        &mut self,
+        device: &Device,
+        (first, x): (Length, Length),
+        widths: (Length, Length),
+        place: Length,
+        counted: Exact,
+    ) -> Length {
+        self.shift = place - tied_place(device, first, x);
+        self.set_first_anchor(NextPlace::CountedStart, (x, place), widths, counted);
+        self.checked = None;
+        self.start_place = None;
+        self.stepped = 0;
+        place
     }
 
     /// What the edge check counts beside the share of the glyph that the steps place now: the
@@ -1616,6 +1659,34 @@ pub(in crate::grid) mod tests {
         // alone rounds to dot 178.
         assert_eq!(places(true).1, u(unit * 179));
         assert_eq!(places(false).1, u(unit * 178));
+    }
+
+    #[test]
+    fn starts_an_equation_after_text_at_its_place_counted_from_the_last_start() {
+        let device = Device::per_inch(600).unwrap();
+        let unit = device.dots(1).units();
+        let u = Length::from_units;
+        // The line's first glyph lies 0.4 dots past dot 10 and goes down to it. The equation's
+        // first glyph lies at 41.6 dots, 31.2 dots from that glyph, and the steps start again
+        // at it: `from_last_start` counts its place from dot 10, and `restart` alone.
+        let places = |from_last_start: bool| {
+            let mut edge = EdgeSteps::default();
+            let first = edge.place(&device, NUMBERS_AT_600_DPI, u(unit * 104 / 10), u(unit * 5));
+            assert_eq!(first, u(unit * 10));
+            if from_last_start {
+                edge.restart_from_last_start();
+            } else {
+                edge.restart();
+            }
+            let equation = edge.place(&device, NUMBERS_AT_600_DPI, u(unit * 416 / 10), u(unit * 5));
+            // A glyph 52.45 dots past the equation's first glyph, as the edge check counts it.
+            let after = edge.end(&device, u(unit * 416 / 10 + unit * 5245 / 100));
+            (equation, edge.started(), after)
+        };
+        // From dot 10, the equation's first glyph lies at 41.2 dots and goes to dot 41; its
+        // exact place alone rounds to dot 42. The steps start again at it under both.
+        assert_eq!(places(true), (u(unit * 41), true, Some(u(unit * 93))));
+        assert_eq!(places(false), (u(unit * 42), true, Some(u(unit * 94))));
     }
 
     /// Segments of 256 pt.

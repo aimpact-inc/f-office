@@ -814,8 +814,17 @@ pub enum EquationTextStarts {
     /// - class: undocumented
     /// - status: derived
     AtEquation,
+    /// The steps start again there: it goes to the dot nearest to its exact place counted from
+    /// the dot of the glyph that started the steps last, the line's first glyph or a later one
+    /// where they started again, and the glyphs after it step from it, with the edge check
+    /// counting their exact places from its dot. The text after an equation steps from its last
+    /// glyph.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    FromLastStart,
 }
-quirk!(EquationTextStarts: Stepped, AtEquation);
+quirk!(EquationTextStarts: Stepped, AtEquation, FromLastStart);
 
 /// Where the device puts the first glyph of text after an equation's math text on its line
 /// (`grid::EdgeSteps`).
