@@ -198,22 +198,28 @@ impl Device {
         })
     }
 
-    /// The length of a line of `steps` whole steps of a line grid's pitch of `pitch` whole twips
-    /// in whole parts of `params::HEIGHT_PARTS_PER_POINT` of a point, as the device enters it
-    /// down the page: the line's whole height as any length of whole twips
-    /// ([`Self::twip_parts`]) under `GridPitchUnit::AsTwips`, and the pitch in whole parts
-    /// rounded down, once for each step, under `GridPitchUnit::RoundedDown4096ths`. `None` where
-    /// the device adds the half-EMUs.
+    /// The length of a line whose height is a line grid's pitch of `pitch` whole twips times
+    /// `lines` 240ths of a step, [`LINE`] for each whole step, in whole parts of
+    /// `params::HEIGHT_PARTS_PER_POINT` of a point, as the device enters it down the page: the
+    /// line's whole height as any length of whole twips ([`Self::twip_parts`]) under
+    /// `GridPitchUnit::AsTwips`, `None` where it is not whole twips; and under
+    /// `GridPitchUnit::RoundedDown4096ths` the pitch in whole parts rounded down, times the
+    /// spacing, rounded down: once for each whole step, and for a line of 1.25 lines on a pitch
+    /// of 312 twips 79,871 parts, one part short of its 390 twips. `None` where the device adds
+    /// the half-EMUs.
     #[must_use]
-    pub fn grid_line_parts(self, pitch: i64, steps: i64) -> Option<i64> {
+    pub fn grid_line_parts(self, pitch: i64, lines: i64) -> Option<i64> {
         match self.quirks.grid_pitch_unit {
-            GridPitchUnit::AsTwips => self.twip_parts(pitch * steps),
+            GridPitchUnit::AsTwips => (pitch * lines % LINE == 0)
+                .then(|| self.twip_parts(pitch * lines / LINE))
+                .flatten(),
             // quirk: GridPitchUnit::RoundedDown4096ths (src/quirks.rs)
             GridPitchUnit::RoundedDown4096ths => {
                 let twips_per_point = Length::UNITS_PER_POINT / Length::UNITS_PER_TWIP;
                 self.in_twip_parts(pitch).map(|pitch| {
-                    (pitch * crate::params::HEIGHT_PARTS_PER_POINT).div_euclid(twips_per_point)
-                        * steps
+                    let parts =
+                        (pitch * crate::params::HEIGHT_PARTS_PER_POINT).div_euclid(twips_per_point);
+                    (parts * lines).div_euclid(LINE)
                 })
             }
         }

@@ -5,6 +5,7 @@
 
 use f_office_paint::Item;
 use f_office_units::Length;
+use f_office_units::scale::LINE;
 
 use crate::layout::testing::{NORMAL, p, pass_with, table};
 use crate::numbering::Numbering;
@@ -180,7 +181,7 @@ fn starts_a_row_line_below_grid_lines_at_the_dot_of_their_entered_pitch() {
             .collect();
         // The rest of the margin and of the 12 lines, in fifths of a part.
         let rest = device.twip_parts(1446).map(|margin| {
-            let line = device.grid_line_parts(361, 1).unwrap();
+            let line = device.grid_line_parts(361, LINE).unwrap();
             margin * 5 - 1446 * 1024 + 12 * (line * 5 - 361 * 1024)
         });
         let expected = if rest.is_some_and(|rest| rest < 0) {

@@ -4803,9 +4803,9 @@ pub enum TwipLengthUnit {
 quirk!(TwipLengthUnit: HalfEmus, Nearest4096ths);
 
 /// The unit in which a target enters the pitch of a section's line grid down the page, for the
-/// twips rest of a line whose height fills whole steps of that pitch
-/// (`layout::line::height::grid_twips`). Only a place that lies exactly on half a dot below
-/// such lines can take another dot by it.
+/// twips rest of a line whose height fills whole steps of that pitch or is that pitch times the
+/// line's automatic spacing (`layout::line::height::grid_twips`). Only a place that lies exactly
+/// on half a dot below such lines can take another dot by it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GridPitchUnit {
     /// As any other length of whole twips (`TwipLengthUnit`): a line of whole steps adds the
@@ -4818,7 +4818,9 @@ pub enum GridPitchUnit {
     /// 204.8 parts, enters 0.2, 0.4, 0.6 or 0.8 of a part short of its exact length unless 5
     /// divides n, and a line of whole steps adds that shortfall once for each step to the twips
     /// rest below it, so a place on half a dot below such lines takes the dot toward the page's
-    /// top unless the lengths above it make up for it.
+    /// top unless the lengths above it make up for it. A line of multiple spacing that its
+    /// spacing sets enters as that pitch in whole parts times the spacing, rounded down to whole
+    /// parts, on every pitch.
     ///
     /// - class: undocumented
     /// - status: measured

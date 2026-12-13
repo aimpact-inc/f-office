@@ -10,7 +10,8 @@ use crate::layout::testing::{
 };
 use crate::numbering::Numbering;
 use crate::quirks::{
-    GridMultipleLine, GridSingleLine, GridStepsTop, NoBreakSpaceShare, TwipLengthUnit,
+    GridMultipleLine, GridPitchUnit, GridSingleLine, GridStepsTop, NoBreakSpaceShare,
+    TwipLengthUnit,
 };
 
 #[test]
@@ -659,6 +660,120 @@ fn grid_baselines(
     });
     let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
     lines.iter().map(|(text, _)| at(&list, *text).1).collect()
+}
+
+/// A paragraph of the text `text` of the fake font at 12 pt, of automatic spacing of `line`
+/// 240ths of a single line, below a space before of `before` twips and without a space after.
+fn multiple_line(text: &str, line: u32, before: u32) -> String {
+    format!(
+        r#"<w:p><w:pPr><w:spacing w:before="{before}" w:line="{line}" w:lineRule="auto" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
+    )
+}
+
+/// The section of a Letter page with margins of an inch and a line grid of `pitch` twips.
+fn grid_section(pitch: u32) -> String {
+    format!(
+        r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:docGrid w:type="lines" w:linePitch="{pitch}"/></w:sectPr>"#
+    )
+}
+
+/// The base target with the quirks that place grid lines of multiple spacing below a space
+/// before: lengths of whole twips at the nearest 1/4096 pt, single lines and lines of multiple
+/// spacing in rounded parts, the tops of steps by the cursor's sum, and the pitch entered as
+/// `unit`.
+fn grid_multiple_target(unit: GridPitchUnit) -> (crate::grid::Device, crate::quirks::Quirks) {
+    on_base_with(|profile| {
+        profile
+            .with_variant(TwipLengthUnit::Nearest4096ths)
+            .with_variant(GridSingleLine::PartsRounded)
+            .with_variant(GridMultipleLine::PartsRounded)
+            .with_variant(GridStepsTop::FixedPointSum)
+            .with_variant(unit)
+    })
+}
+
+#[test]
+fn rounds_the_space_before_a_grid_line_of_multiple_spacing_with_its_steps_part() {
+    // Lines of the fake font at 12 pt (40 dots above the baseline and 10 below, a text of 50)
+    // on a grid below a top margin of 1,440 twips, 300 dots: `a` without a space before, `b`
+    // below a space before. Each line lies in its height as a single line lies in its steps,
+    // its baseline 40 dots plus half of what the height's whole dots add to the 50, a half
+    // away from zero, below the top's dot, and takes the steps part of a single line whose
+    // single height is its text.
+    // - Double lines on 275 twips, 57.292 dots: two steps, 114.583 dots, whose whole dots are
+    //   115, so the baseline lies 40 + 33 below the top: `a` at 373. The text centered in the
+    //   steps has its top at 32.292 and its bottom at 82.292; its whole dots from 32 end on
+    //   82, a dot above 83, an odd number, so the part is the steps' past their 115 whole
+    //   dots, -0.417. The box top of `b` lies at 414.583, on 415; the space of 22 twips is
+    //   4.583 dots, and 4.167 rounds to 4: 415 + 4 + 73 = 492, where the space alone, a half
+    //   up the page, gives 493.
+    // - Lines of 1.5 lines on 270 twips, 56.25 dots: 1.5 steps, 405 twips, 84.375 dots, whose
+    //   whole dots are 84, so the baseline lies 40 + 17 below the top: `a` at 357. The text's
+    //   centered top lies at 17.188 and its bottom at 67.188; its whole dots from 17 end on 67,
+    //   a dot above 68, so the part is the height's past its 84 whole dots, 0.375. The box top
+    //   of `b` lies at 384.375, on 384; the space of 20 twips is 4.167 dots, and 4.542 rounds
+    //   to 5: 384 + 5 + 57 = 446, where the space alone gives 445.
+    for (spacing, pitch, before, (first, second)) in
+        [(480, 275, 22, (373, 492)), (360, 270, 20, (357, 446))]
+    {
+        let target = grid_multiple_target(GridPitchUnit::RoundedDown4096ths);
+        let body = multiple_line("a", spacing, 0)
+            + &multiple_line("b", spacing, before)
+            + &grid_section(pitch);
+        let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
+        assert_eq!(at(&list, 'a').1, first, "{spacing} on {pitch}");
+        assert_eq!(at(&list, 'b').1, second, "{spacing} on {pitch}");
+    }
+}
+
+#[test]
+fn enters_a_grid_line_of_multiple_spacing_as_the_pitch_rounded_down_times_its_spacing() {
+    // A pitch of 312 twips is 63,897.6 parts of 1/4096 pt. A target that enters the pitch
+    // rounded down enters a line of 1.25 lines, 390 twips, as 63,897 times 1.25, 79,871.25,
+    // rounded down to 79,871 parts, one part short of its 79,872; one that enters the pitch as
+    // any length of whole twips enters those 79,872. A line of 1.15 lines on 305 twips, 350.75
+    // twips, enters as 62,464 times 1.15, 71,833.6, rounded down to 71,833 parts, and is no
+    // length of whole twips.
+    // On the base device of 300 dots, the pitch is 65 dots and the line 81.25: lines of 1.25
+    // lines of the fake font at 12 pt (40 dots above the baseline and 10 below) below a top
+    // margin of 1,440 twips, 300 dots, without spaces, each with its baseline 40 dots plus half
+    // of the 31 that its 81 whole dots add to the 50, a half away from zero, 56 dots below its
+    // top's dot. `a` lies at 356 and `b`, its top on 381.25, at 437. The top of `c` lies at
+    // 462.5, exactly half a dot past a dot: entered rounded down, the sum of the margin and the
+    // two lines lies two parts above that place, so the top takes the dot above and `c` lies at
+    // 518; entered as whole twips, the sum lies on it, so the top takes the dot below and `c`
+    // lies at 519.
+    let body = multiple_line("a", 300, 0)
+        + &multiple_line("b", 300, 0)
+        + &multiple_line("c", 300, 0)
+        + &grid_section(312);
+    for (unit, parts, (first, second, third)) in [
+        (
+            GridPitchUnit::RoundedDown4096ths,
+            (Some(79_871), Some(71_833)),
+            (356, 437, 518),
+        ),
+        (
+            GridPitchUnit::AsTwips,
+            (Some(79_872), None),
+            (356, 437, 519),
+        ),
+    ] {
+        let target = grid_multiple_target(unit);
+        let device = target.0;
+        assert_eq!(
+            (
+                device.grid_line_parts(312, 300),
+                device.grid_line_parts(305, 276)
+            ),
+            parts,
+            "{unit:?}"
+        );
+        let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
+        assert_eq!(at(&list, 'a').1, first, "{unit:?}");
+        assert_eq!(at(&list, 'b').1, second, "{unit:?}");
+        assert_eq!(at(&list, 'c').1, third, "{unit:?}");
+    }
 }
 
 #[test]

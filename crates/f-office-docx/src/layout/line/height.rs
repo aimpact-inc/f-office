@@ -92,8 +92,9 @@ pub(in crate::layout) struct LineBox {
 pub(in crate::layout) struct GridPlace {
     /// How the page rounds the top of its steps and their height.
     pub(in crate::layout) ties: GridTies,
-    /// The parts of a dot of a single line in its steps ([`steps_parts`]), which place it from
-    /// the top and from the bottom of its steps. `None` for another line.
+    /// The parts of a dot of a line in its steps ([`steps_parts`]), which place it from the top
+    /// and from the bottom of its steps: those of a single line, and those of a line of multiple
+    /// spacing with its text in place of its single line. `None` for another line.
     pub(in crate::layout) parts: Option<StepsParts>,
 }
 
@@ -209,10 +210,11 @@ pub(in crate::layout) fn twips_rest(device: &Device, length: Length) -> Option<i
     }))
 }
 
-/// The twips rest of a line of the spacing `rule` whose height `height` fills whole steps of
-/// the pitch of a line grid `grid`, as the device enters such a line
-/// ([`Device::grid_line_parts`]). `None` for a line of exact spacing, without a grid, or whose
-/// height is not whole steps of a pitch of whole twips.
+/// The twips rest of a line of the spacing `rule` whose height `height` the pitch of a line
+/// grid `grid` sets, as the device enters such a line ([`Device::grid_line_parts`]): a height
+/// of whole steps, or of automatic spacing that is the pitch times the spacing. `None` for a
+/// line of exact spacing, without a grid, on a pitch that is not whole twips, or of another
+/// height.
 fn grid_twips(device: &Device, grid: (Option<Length>, LineSpacing), height: Length) -> Option<i64> {
     let (Some(pitch), rule) = grid else {
         return None;
@@ -220,13 +222,20 @@ fn grid_twips(device: &Device, grid: (Option<Length>, LineSpacing), height: Leng
     if matches!(rule, LineSpacing::Exact(_))
         || pitch <= Length::ZERO
         || pitch.units() % Length::UNITS_PER_TWIP != 0
-        || height.units() % pitch.units() != 0
     {
         return None;
     }
-    let steps = height.units() / pitch.units();
-    let parts = device.grid_line_parts(pitch.units() / Length::UNITS_PER_TWIP, steps)?;
-    (steps > 0).then(|| parts * REST_PER_PART - height.units() * REST_PARTS)
+    let lines = if height.units() % pitch.units() == 0 {
+        height.units() / pitch.units() * LINE
+    } else if let LineSpacing::Auto(lines) = rule
+        && height == times_lines(pitch, lines)
+    {
+        lines
+    } else {
+        return None;
+    };
+    let parts = device.grid_line_parts(pitch.units() / Length::UNITS_PER_TWIP, lines)?;
+    (lines > 0).then(|| parts * REST_PER_PART - height.units() * REST_PARTS)
 }
 
 /// The twips rest of a line of the height `height` and the height rest `rest`: that of its
@@ -733,7 +742,7 @@ impl Layout<'_> {
             let baseline = above + self.device.snap_half_away(added.div_toward_zero(2));
             let parts = steps_parts(
                 &self.device,
-                (pitch, grown, whole),
+                (pitch, LineSpacing::Auto(LINE), grown, whole),
                 (height, rest),
                 (above, parts, baseline),
                 ties,
@@ -755,11 +764,19 @@ impl Layout<'_> {
                 // As a single line whose target rounds its parts apart, on a line that the
                 // space after does not follow: the rounded ascent plus half of what the steps'
                 // rounded height adds to the rounded parts, a half away from zero, below the
-                // top's dot.
-                let added =
-                    self.device.dots(self.device.count(grown, ties.pitch())) - (above + below);
+                // top's dot; with the steps part of a single line whose single height is the
+                // line's text.
+                let whole = self.device.count(grown, ties.pitch());
+                let added = self.device.dots(whole) - (above + below);
                 let baseline = above + self.device.snap_half_away(added.div_toward_zero(2));
-                return (grown, baseline, Some(GridPlace { ties, parts: None }));
+                let parts = steps_parts(
+                    &self.device,
+                    (pitch, LineSpacing::Auto(n), grown, whole),
+                    (text, 0),
+                    (above, above + below, baseline),
+                    ties,
+                );
+                return (grown, baseline, Some(GridPlace { ties, parts }));
             }
             let baseline = text_baseline(&self.device, (ascent, descent), n, spaced)
                 + (grown - text).div_toward_zero(2);
@@ -2721,22 +2738,24 @@ fn spaced_dots(device: &Device, (before, space): (Length, i64), part: Option<i64
     device.dots(nearest_dots(device, entered * 2 + i128::from(part)))
 }
 
-/// The steps parts ([`StepsParts`]) of a single line on a line grid of `pitch` whose steps of
-/// the height `grown` the device rounds to `whole` dots, with its single height `height` and its
-/// height rest `rest`, its rounded part above the baseline `above`, its rounded parts `parts`
-/// and its baseline `baseline` whole dots below the steps' top, under
-/// [`GridTies::FixedPointSum`] where the device enters the steps in whole parts of a point.
-/// Centered in its steps, the line's top lies half of what the steps add to its single height
-/// below their top, and its bottom one single height lower. Where its whole dots, from the
-/// nearest dot of that top, a half down the page, end an even number of dots from the first
-/// whole dot at or below that bottom, the steps part is the one by which its centered place,
-/// `above` below that top, lies past its nearest dot, a half down the page; where an odd number,
-/// the one by which the steps' exact height lies past their `whole` dots. The bottom part is the
-/// steps' exact height less the line's whole dots below its baseline and less `baseline`. `None`
-/// for other ties and other steps.
+/// The steps parts ([`StepsParts`]) of a line of the spacing `rule` on a line grid of `pitch`
+/// whose steps of the height `grown` the device rounds to `whole` dots, with its single height
+/// `height` and its height rest `rest`, its rounded part above the baseline `above`, its rounded
+/// parts `parts` and its baseline `baseline` whole dots below the steps' top, under
+/// [`GridTies::FixedPointSum`] where the device enters the steps in whole parts of a point as the
+/// grid enters them ([`grid_twips`]): whole steps, and the steps of a line of multiple spacing
+/// that its spacing sets, such as those of a line of 1.5 lines. A line of multiple spacing gives
+/// its text as its single height. Centered in its steps, the line's top lies half of what the
+/// steps add to its single height below their top, and its bottom one single height lower.
+/// Where its whole dots, from the nearest dot of that top, a half down the page, end an even
+/// number of dots from the first whole dot at or below that bottom, the steps part is the one by
+/// which its centered place, `above` below that top, lies past its nearest dot, a half down the
+/// page; where an odd number, the one by which the steps' exact height lies past their `whole`
+/// dots. The bottom part is the steps' exact height less the line's whole dots below its
+/// baseline and less `baseline`. `None` for other ties and for steps of another height.
 fn steps_parts(
     device: &Device,
-    (pitch, grown, whole): (Length, Length, i64),
+    (pitch, rule, grown, whole): (Length, LineSpacing, Length, i64),
     (height, rest): (Length, i64),
     (above, parts, baseline): (Length, Length, Length),
     ties: GridTies,
@@ -2745,7 +2764,7 @@ fn steps_parts(
     let GridTies::FixedPointSum(_) = ties else {
         return None;
     };
-    let steps_rest = grid_twips(device, (Some(pitch), LineSpacing::Auto(LINE)), grown)?;
+    let steps_rest = grid_twips(device, (Some(pitch), rule), grown)?;
     let in_parts = |length: Length| i128::from(length.units()) * i128::from(STEPS_PARTS);
     let steps = in_parts(grown) + i128::from(steps_rest) * 2;
     let single = in_parts(height) + i128::from(rest) * 2;

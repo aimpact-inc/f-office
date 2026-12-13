@@ -1199,10 +1199,10 @@ pub(in crate::layout) enum GridTies {
     /// rounding says, whatever rests the cursor carries.
     Pitch(Rounding),
     /// The height takes the nearest dot of its exact length, a half as the rounding says. Where
-    /// the cursor has a twips rest, the top lies the line's own space before, in whole dots with
-    /// a half up the page, below the dot of the line's box top, the place above that space,
-    /// which takes the dot nearest to the sum that the device adds down the page there, a half
-    /// down the page; where it has none, as the height.
+    /// the cursor has a twips rest, the top lies the dots of the line's own space before and its
+    /// steps part below the dot of the line's box top, the place above that space, which takes
+    /// the dot nearest to the sum that the device adds down the page there, a half down the
+    /// page; where it has none, as the height.
     FixedPointSum(Rounding),
 }
 
