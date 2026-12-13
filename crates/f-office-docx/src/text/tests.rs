@@ -5787,8 +5787,9 @@ fn gives_a_script_of_an_inline_equation_the_room_of_its_lines_and_its_ink_on_a_t
             MathRoom::Lines
         );
     }
-    // A font without a `MATH` table, the base of a script and a script inside a fraction,
-    // which takes the room of a fraction's part, keep their rooms.
+    // A script whose font and the equation's math font both lack a `MATH` table, the base of a
+    // script and a script inside a fraction, which takes the room of a fraction's part, keep
+    // their rooms.
     let ink = ScriptRoom::Ink;
     assert_eq!(room(&Joining, superscript, ink), MathRoom::Lines);
     assert_eq!(room(&Operators, inline, ink), MathRoom::Lines);
@@ -5810,6 +5811,69 @@ fn gives_a_script_of_an_inline_equation_the_room_of_its_lines_and_its_ink_on_a_t
             leading: hundredths(100)
         }
     );
+}
+
+/// Fonts with the family `Text`, without a `MATH` table, and the math font `Cambria Math`, whose
+/// `MATH` table is that of [`Operators`].
+struct TextAndMath;
+
+impl crate::Fonts for TextAndMath {
+    fn face(&self, family: &FamilyName, bold: bool, italic: bool) -> Option<crate::ChosenFace> {
+        Only(&["Text", crate::math::MATH_FONT]).face(family, bold, italic)
+    }
+
+    fn glyph(&self, font: f_office_fonts::FontId, ch: char) -> Option<u32> {
+        Joining.glyph(font, ch)
+    }
+
+    fn advance(&self, font: f_office_fonts::FontId, glyph: u32) -> Option<u16> {
+        Joining.advance(font, glyph)
+    }
+
+    fn math_limits(&self, font: f_office_fonts::FontId) -> Option<f_office_fonts::MathLimits> {
+        (font.index() == 1)
+            .then(|| Operators.math_limits(font))
+            .flatten()
+    }
+}
+
+#[test]
+fn gives_a_script_of_normal_text_the_room_of_its_ink_with_the_leading_of_the_math_font() {
+    use crate::props::FontRef;
+    let (theme, table) = (
+        crate::styles::Theme::default(),
+        crate::styles::FontTable::default(),
+    );
+    let settings = super::ShaperSettings::base_with(|p| p.with_variant(ScriptRoom::Ink));
+    let room = |script: MathScript| {
+        let mut shaper = super::Shaper::new(&TextAndMath, &theme, &table, &settings);
+        let text = Some(FontRef::Name("Text".into()));
+        let props = RunProps {
+            font_ascii: text.clone(),
+            font_hansi: text,
+            math: Some(false),
+            ..math_run(script)
+        };
+        let face = shaper.face(&props, true).unwrap();
+        shaper.faces[face.0].math.room
+    };
+    // On a target whose variant is `ScriptRoom::Ink`, a superscript and a subscript of normal
+    // text in a font without a `MATH` table take the room of their font's lines and of their
+    // ink, with the MathLeading of the equation's math font at the equation's size over it:
+    // 125/1000 of 12 pt, 1.5 pt.
+    let both = MathRoom::LinesAndInk {
+        leading: hundredths(150),
+    };
+    let inline = MathScript::default();
+    assert_eq!(room(inline.inside(MathStep::Superscript, None)), both);
+    assert_eq!(room(inline.inside(MathStep::Subscript, None)), both);
+    // The base keeps the room of its font's lines, and a script inside a fraction of an inline
+    // equation the room of a part of a fraction in such a font, its ink below the line.
+    assert_eq!(room(inline), MathRoom::Lines);
+    let in_fraction = inline
+        .inside(MathStep::Numerator, None)
+        .inside(MathStep::Superscript, None);
+    assert_eq!(room(in_fraction), MathRoom::InkBelow);
 }
 
 #[test]

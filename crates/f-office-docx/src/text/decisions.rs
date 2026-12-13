@@ -884,8 +884,9 @@ impl ShaperSettings {
     /// n-ary operator drawn with the larger variant of its glyph or a run in a limit over or
     /// under it (`operator`), a part of a fraction that takes the room of its ink below the
     /// line (`part`), a part of any fraction (`in_fraction`) and a superscript or a subscript
-    /// (`script`); and from the `MathLeading` of its math font,
-    /// which `leading` gives where the font has a `MATH` table. The room of the ink with the
+    /// (`script`); and from the `MathLeading` of its math font, which `leading` gives where the
+    /// font has a `MATH` table, and for a script outside a fraction in another font, such as a
+    /// run of normal text, that of the equation's math font. The room of the ink with the
     /// leading above it for an operator, a part and, under `DisplayFractionRoom::Ink`, a part
     /// of a display's fraction; under `ScriptRoom::Ink` the room of the font's lines and of
     /// the ink for a script outside a fraction; without a `MATH` table the room of the

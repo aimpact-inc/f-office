@@ -5170,6 +5170,27 @@ fn starts_scripts_by_the_corners_of_their_base_and_leaves_a_space_after_them() {
 }
 
 #[test]
+fn raises_the_superscript_of_a_base_of_normal_text_by_the_box_of_its_last_glyph() {
+    // At 10 pt, the base C, whose ink reaches 7 pt up, with the superscript 2. A base whose last
+    // glyph is normal text (`m:nor`) is a box around that glyph, so the superscript's baseline
+    // stands at most 290/1000 of the base's size below the top of its ink, 4.1 pt above the
+    // baseline. A base of a math run is no box, and its superscript keeps its own shift.
+    let rise = |base: &str| {
+        let equation = format!(
+            "<m:sSup><m:e>{base}</m:e><m:sup>{}</m:sup></m:sSup>",
+            math_run("2")
+        );
+        let list = equation_list(&equation, &FakeMath);
+        find(&list, 'A').2 - find(&list, '2').2
+    };
+    let normal = rise("<m:r><m:rPr><m:nor/></m:rPr><m:t>C</m:t></m:r>");
+    let math = rise(&math_run("C"));
+    let top = nearest_dots(points(7) - points(29) / 10);
+    assert!((normal - top).abs() <= 1, "{normal} {top}");
+    assert!(math < normal, "{math} {normal}");
+}
+
+#[test]
 fn ends_a_script_after_the_italic_correction_of_its_last_glyph() {
     use testing::{FakeScripts, MATH_X};
     // x to the power of x, and x to the power of 2, each followed by a plus sign: the glyphs

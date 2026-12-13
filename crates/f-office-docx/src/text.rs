@@ -4688,7 +4688,9 @@ impl<'a> Shaper<'a> {
     /// equation in a font without one, the room of its ink below the line; and on a target
     /// whose quirk variant is `ScriptRoom::Ink` a superscript or a subscript outside a
     /// fraction, of an inline equation or a display, the room of its font's lines and of its
-    /// ink with the same `MathLeading` above it, in a font with a `MATH` table.
+    /// ink with the same `MathLeading` above it, in a font with a `MATH` table, and in a font
+    /// without one, such as a run of normal text, with the `MathLeading` of the equation's math
+    /// font.
     fn math_room(&self, props: &RunProps, in_fraction: bool, font: FontId, em: i64) -> MathRoom {
         let operator = props
             .math_script
@@ -4699,7 +4701,15 @@ impl<'a> Shaper<'a> {
             .is_some_and(crate::props::MathScript::in_script);
         self.settings
             .math_room((operator, part, in_fraction, script), || {
-                self.math_leading(props, font, em)
+                self.math_leading(props, font, em).or_else(|| {
+                    (script && !in_fraction)
+                        .then(|| self.math_font_base(props))
+                        .flatten()
+                        .and_then(|(math_font, metrics)| {
+                            let em = i64::from(metrics.units_per_em.max(1));
+                            self.math_leading(props, math_font, em)
+                        })
+                })
             })
     }
 

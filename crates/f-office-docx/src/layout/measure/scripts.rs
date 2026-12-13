@@ -216,7 +216,7 @@ fn after(
 /// to the base's end; a base that ends in delimiters is a box only when its last glyph, the
 /// closing delimiter, draws a grown glyph ([`Shaper::draws_grown_glyph`]). A base whose last
 /// glyph stands on the structure's baseline at another size than the structure's control size
-/// (`props`) is also a box around that glyph.
+/// (`props`), or is a glyph of normal text (`m:nor`), is also a box around that glyph.
 fn end_base(
     shaper: &mut Shaper,
     (open, pieces): (&mut Vec<OpenScripts>, &[Piece]),
@@ -272,7 +272,8 @@ fn on_structure_baseline(
 }
 
 /// The single-glyph box of a script base's last glyph when it stands on the structure's baseline
-/// at a different size than the structure's control face (`props`).
+/// at a different size than the structure's control face (`props`), or when it is a glyph of
+/// normal text (`m:nor`), whose face is not that of a math run.
 fn sized_base_box(
     shaper: &mut Shaper,
     pieces: &[Piece],
@@ -283,14 +284,15 @@ fn sized_base_box(
     let Some(Piece::Glyph(glyph)) = pieces.get(at) else {
         return None;
     };
-    let (glyph_rise, glyph_size) = shaper
+    let (glyph_rise, glyph_size, normal) = shaper
         .faces()
         .get(glyph.face)
-        .map(|face| (face.rise, face.size))?;
+        .map(|face| (face.rise, face.size, !face.math.is_equation()))?;
     let ctrl_face = shaper
         .face(props, true)
         .and_then(|face| shaper.faces().get(face))?;
-    (glyph_rise == ctrl_face.rise && glyph_size != ctrl_face.size).then_some((at..at + 1, false))
+    (glyph_rise == ctrl_face.rise && (glyph_size != ctrl_face.size || normal))
+        .then_some((at..at + 1, false))
 }
 
 /// Ends the script whose end has come ([`end_script`]), drops the subscript of a base without a

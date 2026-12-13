@@ -337,7 +337,8 @@ pub enum MathRoom {
     /// an inline equation outside a fraction: the room of its font's lines on the line's
     /// baseline, as `Lines` gives, and also the room of its ink as drawn, raised or lowered with
     /// the script (`Face::rise`), with the math font's `MathLeading` (`leading`, at the size of
-    /// the equation) above it. Only for a font with a `MATH` table.
+    /// the equation) above it. In a font without a `MATH` table, such as a run of normal text,
+    /// `leading` is that of the equation's math font.
     LinesAndInk {
         /// The space above the ink.
         leading: Length,
