@@ -421,6 +421,14 @@ impl Face {
         )
     }
 
+    /// The single line height at the face's own size, which a script or a fraction's part
+    /// draws smaller than its line size ([`Self::line_height`]) when its line is that of the
+    /// full size.
+    #[must_use]
+    pub fn own_size_line_height(&self) -> Length {
+        self.scale_to(self.own_line() + 2 * self.east_asian_extra(), self.size)
+    }
+
     /// The part of the line below the baseline: the face's descent, at the line size.
     #[must_use]
     pub fn descent(&self) -> Length {

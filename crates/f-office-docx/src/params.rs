@@ -4370,6 +4370,23 @@ pub const SCRIPT_FALLBACK_DROP_MAX: (i64, i64) = (1, 5);
 /// - status: derived
 pub const MATH_SCRIPT_PERCENT: i64 = 73;
 
+/// The distance between the baselines of two rows of an equation array (`m:eqArr`) at the
+/// script size of its equation, in a script or a part of a fraction inside a line, as a share
+/// of that size, where the rows' ink needs no more. A matrix there keeps the line of its rows'
+/// size, and the value is not one of the font's.
+///
+/// - unit: share of the font size
+/// - status: fitted
+pub const MATH_ARRAY_SCRIPT_PITCH: (i64, i64) = (1695, 2048);
+
+/// The distance between the baselines of two rows of an equation array at the scriptscript size
+/// of its equation, as a share of that size, where the rows' ink needs no more. The value is not
+/// one of the font's.
+///
+/// - unit: share of the font size
+/// - status: fitted
+pub const MATH_ARRAY_SCRIPT_SCRIPT_PITCH: (i64, i64) = (1726, 2048);
+
 /// The size of a script inside a script of an equation: the `ScriptScriptPercentScaleDown` of
 /// Cambria Math's `MATH` table, as a share of the size of the equation, rounded down to whole
 /// half-points.

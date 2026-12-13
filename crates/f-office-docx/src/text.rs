@@ -2086,7 +2086,8 @@ impl<'a> Shaper<'a> {
 
     /// The face `face` with its baseline raised by `by`, or lowered when `by` is negative, as
     /// a part of a fraction moves away from its bar: a face that takes its line raised or
-    /// lowered with its text moves its line as well.
+    /// lowered with its text moves its line as well, and a face with the room of its ink, such
+    /// as a row of a matrix in a script that rises, moves that room with its ink.
     pub fn moved(&mut self, face: FaceIndex, by: Length) -> FaceIndex {
         self.moved_exactly(face, (by, Length::ZERO))
     }
@@ -2099,32 +2100,25 @@ impl<'a> Shaper<'a> {
         };
         moved.rise += by;
         moved.math.shift_rest += rest;
-        if moved.math.in_fraction {
+        if moved.math.in_fraction || matches!(moved.math.room, MathRoom::Ink { .. }) {
             moved.raised += by;
         }
         self.intern(&moved)
     }
 
     /// The face `face` raised by `by`, or lowered when it is negative, as [`Self::moved`] moves
-    /// it, as a row of a matrix moves: in a font with a `MATH` table the line gives it the room
-    /// of its ink as drawn, with the font's `MathLeading` at the face's size above it, and not
-    /// the room of its font's lines; in another font the room of its lines moves with it.
+    /// it, as a part of a skewed fraction moves: in a font with a `MATH` table the line gives it
+    /// the room of its ink as drawn, at its rise with a script's rise in it, with the font's
+    /// `MathLeading` at the face's size above it, and not the room of its font's lines; in
+    /// another font the room of its lines moves with it.
     pub fn lifted(&mut self, face: FaceIndex, by: Length) -> FaceIndex {
-        let Some(mut moved) = self.faces().get(face).copied() else {
-            return face;
-        };
-        moved.rise += by;
-        moved.raised += by;
-        if let Some(limits) = self.fonts.math_limits(moved.font) {
-            moved.math.room = MathRoom::Ink {
-                leading: moved.scale(i64::from(limits.math_leading)),
-            };
-        }
-        self.intern(&moved)
+        let leading = self.own_size_leading(face).unwrap_or(Length::ZERO);
+        self.lifted_with_leading(face, by, leading)
     }
 
-    /// As [`Self::lifted`], but with `leading` as the room above the lifted ink (the equation's
-    /// `MathLeading` at the enclosing size rather than the script's size).
+    /// As [`Self::lifted`], but with `leading` as the room above the lifted ink, such as the
+    /// equation's `MathLeading` at the enclosing size rather than the script's size, as a row
+    /// of a matrix or a limit moves; a font without a `MATH` table leaves `leading` out.
     pub fn lifted_with_leading(
         &mut self,
         face: FaceIndex,
@@ -2137,6 +2131,7 @@ impl<'a> Shaper<'a> {
         moved.rise += by;
         moved.raised += by;
         if self.fonts.math_limits(moved.font).is_some() {
+            moved.raised = moved.rise;
             moved.math.room = MathRoom::Ink { leading };
         }
         self.intern(&moved)
@@ -4750,6 +4745,16 @@ impl<'a> Shaper<'a> {
         let f = self.faces().get(face)?;
         let (font, em) = (f.font, i64::from(f.metrics.units_per_em.max(1)));
         self.math_leading(props, font, em)
+    }
+
+    /// The `MathLeading` of the math font of `face` at the face's own size; none for a font
+    /// without a `MATH` table.
+    pub fn own_size_leading(&self, face: FaceIndex) -> Option<Length> {
+        let f = self.faces().get(face)?;
+        let em = i64::from(f.metrics.units_per_em.max(1));
+        self.fonts
+            .math_limits(f.font)
+            .map(|limits| (f.size * i64::from(limits.math_leading)).div_round(em))
     }
 
     /// Whether the content of a delimiter whose character draws `glyph` counts as a subformula:

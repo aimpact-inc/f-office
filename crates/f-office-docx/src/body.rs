@@ -524,10 +524,23 @@ pub enum MatrixMark {
     End,
 }
 
+/// Which structure of an equation a grid of cells is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GridKind {
+    /// A matrix (`m:m`).
+    #[default]
+    Matrix,
+    /// An equation array (`m:eqArr`), whose rows stand closer than a line in a script or a part
+    /// of a fraction inside a line.
+    EquationArray,
+}
+
 /// The settings of a matrix of an equation (`m:mPr`) or equation array (`m:eqArrPr`) that place
 /// its cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MatrixSettings {
+    /// Whether the grid is a matrix or an equation array.
+    pub kind: GridKind,
     /// Which row stands on the baseline of the line (`m:baseJc`).
     pub base: MatrixBase,
     /// The distance between the baselines of two rows (`m:rSpRule` and `m:rSp`).

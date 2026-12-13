@@ -10,8 +10,8 @@ use f_office_units::Length;
 
 use crate::body::{
     BarSide, BorderBoxFlags, CellJustification, Content, DEFAULT_ACCENT, DEFAULT_GROUP_CHR,
-    GroupChrPlacement, LimitSide, MatrixBase, MatrixSettings, RowSpacing, Run, RunWrapper,
-    ScriptMark, read_break, read_symbol_char,
+    GridKind, GroupChrPlacement, LimitSide, MatrixBase, MatrixSettings, RowSpacing, Run,
+    RunWrapper, ScriptMark, read_break, read_symbol_char,
 };
 use crate::ns::{M, W};
 use crate::on_off;
@@ -1252,7 +1252,6 @@ fn parse_matrix(reader: &mut PartReader, node: NodeId, script: MathScript) -> St
             settings,
             placeholder_empty: true,
             aligned: false,
-            is_eq_arr: false,
             rows,
         }),
     }
@@ -1272,6 +1271,7 @@ fn parse_equation_array(
     let aligned = row_nodes.iter().any(|&row| has_alignment_amp(doc, row));
     let control = make_control(reader, settings_node, script);
     let mut settings = matrix_settings(reader, settings_node);
+    settings.kind = GridKind::EquationArray;
     settings.aligned = aligned;
     let jc = if aligned {
         CellJustification::Right
@@ -1288,7 +1288,6 @@ fn parse_equation_array(
             settings,
             placeholder_empty: false,
             aligned,
-            is_eq_arr: true,
             rows,
         }),
     }
@@ -1352,6 +1351,7 @@ fn matrix_settings(reader: &mut PartReader, settings: Option<NodeId>) -> MatrixS
         .and_then(|twips| Length::from_twips(twips.max(0)))
         .unwrap_or(Length::ZERO);
     MatrixSettings {
+        kind: GridKind::Matrix,
         base,
         rows,
         column_width,

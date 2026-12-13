@@ -7,7 +7,7 @@
 //! `m:oMath` continuation) is resolved purely from the typed IR in [`super::atoms`].
 
 use crate::body::{
-    AccentMark, BarMark, CellJustification, Content, GroupChrMark, GrownMark, LimitMark,
+    AccentMark, BarMark, CellJustification, Content, GridKind, GroupChrMark, GrownMark, LimitMark,
     MathBoxMark, MatrixMark, NaryMark, ROOT_SIGN, RadicalMark, Run, ScriptMark, ScriptSide,
     SlashKind, SlashMark, StackMark, mark_change,
 };
@@ -2151,7 +2151,7 @@ fn first_item_char(item: &MathItem) -> Option<(char, bool)> {
 
 fn first_structure_char(s: &StructureAtom) -> Option<(char, bool)> {
     match &s.kind {
-        StructureKind::Grid(g) if g.is_eq_arr => None,
+        StructureKind::Grid(g) if g.settings.kind == GridKind::EquationArray => None,
         StructureKind::Script(sc) => {
             let first = sc.base()?.items.first()?;
             match first {
@@ -2364,7 +2364,7 @@ fn fraction_space_before_structure_atom(s: &StructureAtom) -> bool {
         | StructureKind::Nary(_)
         | StructureKind::Function(_)
         | StructureKind::GroupChr(_) => false,
-        StructureKind::Grid(g) => !g.is_eq_arr,
+        StructureKind::Grid(g) => g.settings.kind == GridKind::Matrix,
         StructureKind::MathBox(b) => !b.op_emu && !b.diff,
         StructureKind::Limit(l) => l
             .base

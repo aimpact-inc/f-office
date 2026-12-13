@@ -5,22 +5,27 @@ use std::ops::Range;
 
 use f_office_units::Length;
 
-use super::gap_minimums::{ink, lift_part};
+use super::gap_minimums::{ink, lift_part_with_leading};
 use super::structures::last_italic_correction;
-use crate::body::{CellJustification, MatrixBase, MatrixMark, MatrixSettings, RowSpacing};
+use crate::body::{
+    CellJustification, GridKind, MatrixBase, MatrixMark, MatrixSettings, RowSpacing,
+};
 use crate::grid::Device;
 use crate::lines::{Piece, advance};
 use crate::params;
-use crate::props::RunProps;
+use crate::props::{MathStyle, RunProps};
 use crate::text::{FaceIndex, Shaper};
 
 /// A matrix whose end is still to come: its settings, the face of its marks, which gives its
-/// size and its font's line, the `MathLeading` of its font at its size, its cells so far, and
-/// the row and the column of the next cell.
+/// size and its font's line, the style of its part, the `MathLeading` of its font at the size
+/// of its rows' line and at the size of its equation, its cells so far, and the row and the
+/// column of the next cell.
 pub(in crate::layout) struct OpenMatrix {
     settings: MatrixSettings,
     face: Option<FaceIndex>,
+    style: MathStyle,
     leading: Option<Length>,
+    equation_leading: Option<Length>,
     cells: Vec<Cell>,
     row: usize,
     column: usize,
@@ -44,14 +49,28 @@ pub(in crate::layout) fn mark(
     props: &RunProps,
 ) {
     match mark {
-        MatrixMark::Start(settings) => open.push(OpenMatrix {
-            settings,
-            face: shaper.face(props, true),
-            leading: shaper.equation_leading(props),
-            cells: Vec::new(),
-            row: 0,
-            column: 0,
-        }),
+        MatrixMark::Start(settings) => {
+            let face = shaper.face(props, true);
+            let style = props
+                .math_script
+                .map_or(MathStyle::Text, |script| script.style());
+            let equation_leading = shaper.equation_leading(props);
+            let leading = if in_smaller_part(style) {
+                face.and_then(|face| shaper.own_size_leading(face))
+            } else {
+                equation_leading
+            };
+            open.push(OpenMatrix {
+                settings,
+                face,
+                style,
+                leading,
+                equation_leading,
+                cells: Vec::new(),
+                row: 0,
+                column: 0,
+            });
+        }
         MatrixMark::Row => {
             if let Some(matrix) = open.last_mut() {
                 matrix.row += 1;
@@ -78,14 +97,41 @@ pub(in crate::layout) fn mark(
     }
 }
 
+/// Whether a part of `style` is drawn smaller than its equation: a script, or a part of a
+/// fraction inside a line.
+const fn in_smaller_part(style: MathStyle) -> bool {
+    matches!(style, MathStyle::Script | MathStyle::ScriptScript)
+}
+
+/// The line of the rows of `matrix`, of size `size`, whose font gives the line `line`: in a
+/// smaller part, an equation array's rows take the share of their size that the part's style
+/// gives, and the rows of a matrix, or of an array elsewhere, take `line`.
+fn rows_line(matrix: &OpenMatrix, size: Length, line: Length) -> Length {
+    match (matrix.style, matrix.settings.kind) {
+        (MathStyle::Script, GridKind::EquationArray) => at(size, params::MATH_ARRAY_SCRIPT_PITCH),
+        (MathStyle::ScriptScript, GridKind::EquationArray) => {
+            at(size, params::MATH_ARRAY_SCRIPT_SCRIPT_PITCH)
+        }
+        _ => line,
+    }
+}
+
 /// Places the cells of the matrix `matrix`, which are the last of `pieces`, and ends the matrix
 /// after its widest row. A centered matrix in a raised or lowered part, such as a numerator,
-/// stands on the axis above that part's baseline.
+/// stands on the axis above that part's baseline. In a smaller part its rows' line and the gap
+/// that their ink keeps are those of the rows' own size. Each row takes the room of its ink
+/// on the line, with the `MathLeading` at the equation's size above it.
 fn end((shaper, device): (&mut Shaper, Device), pieces: &mut Vec<Piece>, matrix: &OpenMatrix) {
     let Some(face) = matrix.face.and_then(|face| shaper.faces().get(face)) else {
         return;
     };
-    let (size, line, base) = (face.size, face.line_height(), device.shift_dots(face.rise));
+    let line = if in_smaller_part(matrix.style) {
+        face.own_size_line_height()
+    } else {
+        face.line_height()
+    };
+    let (size, base) = (face.size, device.shift_dots(face.rise));
+    let line = rows_line(matrix, size, line);
     let gap =
         face.scale(i64::from(face.metrics.hhea_line_gap)) + matrix.leading.unwrap_or(Length::ZERO);
     let ranges: Vec<Range<usize>> = matrix
@@ -111,7 +157,8 @@ fn end((shaper, device): (&mut Shaper, Device), pieces: &mut Vec<Piece>, matrix:
     };
     for (range, baseline) in rows.into_iter().zip(baselines) {
         if let Some(row) = pieces.get_mut(range) {
-            lift_part((shaper, device), row, by + baseline);
+            let leading = matrix.equation_leading.unwrap_or(Length::ZERO);
+            lift_part_with_leading((shaper, device), row, by + baseline, leading);
         }
     }
 }
@@ -267,8 +314,9 @@ fn centered(size: Length, baselines: &[Length], inks: &[Option<(Length, Length)>
 
 #[cfg(test)]
 mod tests {
-    use super::{Cell, OpenMatrix, baselines, columns};
-    use crate::body::{CellJustification, MatrixSettings, RowSpacing};
+    use super::{Cell, OpenMatrix, baselines, columns, rows_line};
+    use crate::body::{CellJustification, GridKind, MatrixSettings, RowSpacing};
+    use crate::props::MathStyle;
     use f_office_units::Length;
 
     fn pt(points: i64) -> Length {
@@ -307,13 +355,16 @@ mod tests {
         };
         let matrix = OpenMatrix {
             settings: MatrixSettings {
+                kind: GridKind::Matrix,
                 base: crate::body::MatrixBase::Center,
                 rows: RowSpacing::Single,
                 column_width: pt(8),
                 aligned: false,
             },
             face: None,
+            style: MathStyle::Text,
             leading: None,
+            equation_leading: None,
             cells: vec![cell(0, 0), cell(0, 1), cell(1, 0), cell(1, 1)],
             row: 0,
             column: 0,
@@ -322,5 +373,34 @@ mod tests {
         let (starts, columns) = columns(&matrix, &widths, pt(10));
         assert_eq!(columns, [pt(12), pt(20)]);
         assert_eq!(starts, [pt(0), pt(22)]);
+    }
+
+    #[test]
+    fn sets_the_rows_of_an_array_in_a_smaller_part_closer_than_a_line_of_their_size() {
+        let open = |style, kind| OpenMatrix {
+            settings: MatrixSettings {
+                kind,
+                base: crate::body::MatrixBase::Center,
+                rows: RowSpacing::Single,
+                column_width: Length::ZERO,
+                aligned: false,
+            },
+            face: None,
+            style,
+            leading: None,
+            equation_leading: None,
+            cells: Vec::new(),
+            row: 0,
+            column: 0,
+        };
+        // Rows of 2048 EMU: an array's rows stand 1695 and 1726 EMU apart at the script and
+        // scriptscript sizes, and a matrix's and an array's on the line keep the line.
+        let (size, line) = (Length::from_units(2048), Length::from_units(2403));
+        let array = |style| rows_line(&open(style, GridKind::EquationArray), size, line);
+        assert_eq!(array(MathStyle::Script), Length::from_units(1695));
+        assert_eq!(array(MathStyle::ScriptScript), Length::from_units(1726));
+        assert_eq!(array(MathStyle::Text), line);
+        let matrix = open(MathStyle::Script, GridKind::Matrix);
+        assert_eq!(rows_line(&matrix, size, line), line);
     }
 }

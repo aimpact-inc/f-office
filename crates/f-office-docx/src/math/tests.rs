@@ -3,9 +3,9 @@ use super::{
     display_alignment, holds_only_equations, read,
 };
 use crate::body::{
-    BarMark, BarSide, CellJustification, Content, GapMinimum, GrownMark, MathBoxMark, MatrixBase,
-    MatrixMark, MatrixSettings, NaryMark, RadicalMark, RowSpacing, Run, ScriptMark, ScriptSide,
-    StackMark,
+    BarMark, BarSide, CellJustification, Content, GapMinimum, GridKind, GrownMark, MathBoxMark,
+    MatrixBase, MatrixMark, MatrixSettings, NaryMark, RadicalMark, RowSpacing, Run, ScriptMark,
+    ScriptSide, StackMark,
 };
 use crate::enumerations::assert_names;
 use crate::ns::{M, W};
@@ -1099,6 +1099,7 @@ fn marks_the_cells_and_rows_of_a_matrix_with_its_settings() {
         matrix_marks(&read),
         [
             MatrixMark::Start(MatrixSettings {
+                kind: GridKind::Matrix,
                 base: MatrixBase::Bottom,
                 rows: RowSpacing::Exactly(Length::from_twips(360).unwrap()),
                 column_width: Length::from_twips(720).unwrap(),
@@ -1136,6 +1137,7 @@ fn reads_the_default_settings_and_the_row_spacing_rules_of_a_matrix() {
     assert_eq!(
         plain.first(),
         Some(&MatrixMark::Start(MatrixSettings {
+            kind: GridKind::Matrix,
             base: MatrixBase::Center,
             rows: RowSpacing::Single,
             column_width: Length::ZERO,
@@ -1749,6 +1751,7 @@ fn stacks_the_rows_of_an_equation_array_as_a_matrix_of_one_centered_column() {
         matrix_marks(&read),
         [
             MatrixMark::Start(MatrixSettings {
+                kind: GridKind::EquationArray,
                 base: MatrixBase::Top,
                 rows: RowSpacing::Double,
                 column_width: Length::ZERO,
@@ -2619,6 +2622,7 @@ fn splits_eqarr_rows_on_ampersand_into_alternating_right_left_columns() {
         matrix_marks(&aligned),
         [
             MatrixMark::Start(MatrixSettings {
+                kind: GridKind::EquationArray,
                 base: MatrixBase::Center,
                 rows: RowSpacing::Single,
                 column_width: Length::ZERO,

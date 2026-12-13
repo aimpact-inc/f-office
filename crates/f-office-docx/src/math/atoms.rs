@@ -285,7 +285,6 @@ pub(super) struct GridAtom {
     pub(super) settings: MatrixSettings,
     pub(super) placeholder_empty: bool,
     pub(super) aligned: bool,
-    pub(super) is_eq_arr: bool,
     pub(super) rows: Vec<Vec<(CellJustification, MathPart)>>,
 }
 
