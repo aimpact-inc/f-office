@@ -387,44 +387,35 @@ fn parse_part(
     let outer = apply_arg_size(reader.doc, node, outer);
     let mut part = MathPart::default();
     parse_part_into(reader, node, (outer, enclosing, script_base), &mut part);
-    settle_edges(&mut part);
+    place_border_edges(&mut part);
     part
 }
 
-/// Makes the spaces of a run with an active border the items of their kind again where they
-/// stand as no edge: before the first other content of `part`, and where every item beside them
-/// carries an active border too, so that the border goes on across them. Such spaces stand as an
-/// edge only after other content, where the border stops beside them.
-fn settle_edges(part: &mut MathPart) {
-    let first = part.items.iter().position(MathItem::has_non_space);
-    let within_border: Vec<bool> = (0..part.items.len())
-        .map(|at| {
-            let before = at.checked_sub(1).and_then(|b| part.items.get(b));
-            [before, part.items.get(at + 1)]
-                .into_iter()
-                .flatten()
-                .all(has_active_border)
-        })
-        .collect();
-    part.items = std::mem::take(&mut part.items)
-        .into_iter()
-        .zip(within_border)
-        .enumerate()
-        .map(|(at, (item, within))| match item {
-            MathItem::Edge(plain) if first.is_none_or(|first| at < first) || within => *plain,
-            item => item,
-        })
-        .collect();
+/// Puts an edge of the equation ([`MathItem::Edge`]) between two items of `part` where a run
+/// border that shows or frames the run starts or stops, when the first item of `part` has no such
+/// border. Where the first item has one, the run borders of `part` leave its spacing as it is.
+fn place_border_edges(part: &mut MathPart) {
+    if part.items.first().is_none_or(has_active_border) {
+        return;
+    }
+    let mut bordered = false;
+    for item in std::mem::take(&mut part.items) {
+        let border = has_active_border(&item);
+        if border != bordered {
+            part.items.push(MathItem::Edge);
+            bordered = border;
+        }
+        part.items.push(item);
+    }
 }
 
-/// Whether `item` carries an active run border: a run's own, a structure's control properties'
-/// (`m:ctrlPr`), or the spaces of such a run.
+/// Whether `item` carries an active run border: a run's own or a structure's control properties'
+/// (`m:ctrlPr`).
 fn has_active_border(item: &MathItem) -> bool {
     let props = match item {
         MathItem::MathRun(run) => &run.props,
         MathItem::NormalRun(run) => &run.props,
         MathItem::Structure(structure) => &structure.control.props,
-        MathItem::Edge(_) => return true,
         _ => return false,
     };
     props.is_bordered() == Some(true)
@@ -647,7 +638,6 @@ fn parse_run(
     if script.is_scaled() {
         props.math_script = Some(script.without_outermost());
     }
-    let framed = props.border.as_ref().is_some_and(|border| border.active);
     for (idx, piece) in parts.into_iter().enumerate() {
         match piece {
             MathRunPart::Break(br) => {
@@ -668,67 +658,23 @@ fn parse_run(
                     Content::Text(ch.to_string()),
                 ))));
             }
+            MathRunPart::Text(text) if normal => {
+                part.items.push(MathItem::NormalRun(Box::new(run_with_props(
+                    props.clone(),
+                    Content::Text(text),
+                ))));
+            }
             MathRunPart::Text(text) => {
-                let unary_leading_sign = unary_leading_sign && idx == 0;
-                push_text_items(
-                    (text, framed),
-                    (&props, style, script),
-                    normal,
-                    unary_leading_sign,
-                    part,
-                );
+                part.items.push(MathItem::MathRun(Box::new(MathRunAtom {
+                    text,
+                    style,
+                    props: props.clone(),
+                    script,
+                    unary_leading_sign: unary_leading_sign && idx == 0,
+                })));
             }
         }
     }
-}
-
-/// Pushes the items of the text `text` of a run with the properties `props`, the letter style
-/// `style` and the script `script` to `part`: normal text when `normal`, math otherwise, and the
-/// literal spaces of a run whose border shows or frames it (`framed`) as edges of the equation.
-/// The first piece of math text takes `unary_leading_sign`.
-fn push_text_items(
-    (text, framed): (String, bool),
-    (props, style, script): (&RunProps, LetterStyle, MathScript),
-    normal: bool,
-    unary_leading_sign: bool,
-    part: &mut MathPart,
-) {
-    for (n, (spaces, text)) in edge_chunks(text, framed).into_iter().enumerate() {
-        let item = if normal {
-            MathItem::NormalRun(Box::new(run_with_props(props.clone(), Content::Text(text))))
-        } else {
-            MathItem::MathRun(Box::new(MathRunAtom {
-                text,
-                style,
-                props: props.clone(),
-                script,
-                unary_leading_sign: unary_leading_sign && n == 0,
-            }))
-        };
-        part.items.push(if spaces {
-            MathItem::Edge(Box::new(item))
-        } else {
-            item
-        });
-    }
-}
-
-/// The pieces of the text of a run, each with whether it is literal spaces that stand as an
-/// edge of the equation: the whole text when the run has no border that shows or frames it
-/// (`framed`), and otherwise its spaces apart from the rest.
-fn edge_chunks(text: String, framed: bool) -> Vec<(bool, String)> {
-    if !framed {
-        return vec![(false, text)];
-    }
-    let mut chunks: Vec<(bool, String)> = Vec::new();
-    for ch in text.chars() {
-        let spaces = ch == ' ';
-        match chunks.last_mut() {
-            Some((last, chunk)) if *last == spaces => chunk.push(ch),
-            _ => chunks.push((spaces, ch.to_string())),
-        }
-    }
-    chunks
 }
 
 fn make_control(

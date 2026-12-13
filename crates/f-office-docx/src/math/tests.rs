@@ -2164,10 +2164,12 @@ fn a_space_of_normal_text_takes_the_thin_space_beside_a_grown_delimiter() {
 }
 
 #[test]
-fn a_space_in_a_run_with_an_active_border_stands_as_the_edge_of_the_equation() {
-    // A literal space of a run whose border frames it, of a math run or of normal text, leaves
-    // no thin space on either side, as at the edge of the equation. Its letters keep theirs, and
-    // a border of the kind `none` without a frame changes nothing.
+fn a_run_border_that_starts_or_stops_after_the_first_item_stands_as_the_edge_of_the_equation() {
+    // In a part whose first item has no active border, a run whose border shows or frames it, of
+    // a math run or of normal text, has an edge of the equation on each side where the border
+    // starts and stops: a grown delimiter there takes no thin space, beside its spaces and its
+    // letters alike. In a part whose first item has such a border, the run borders change
+    // nothing, and a border of the kind `none` without a frame changes nothing either.
     let framed = |text: &str| normal_run_with(FRAMED, text);
     let framed_math = |text: &str| math_run_with(FRAMED, text);
     let single = |text: &str| {
@@ -2217,7 +2219,11 @@ fn a_space_in_a_run_with_an_active_border_stands_as_the_edge_of_the_equation() {
         ),
         (
             GROWN.to_owned() + &framed("a b") + GROWN,
-            vec![start, end, after, before, start, end],
+            vec![start, end, start, end],
+        ),
+        (
+            GROWN.to_owned() + &framed_math("u v") + GROWN,
+            vec![start, end, start, end],
         ),
         (
             GROWN.to_owned() + &unframed(" ") + GROWN,
@@ -2307,10 +2313,13 @@ fn a_bordered_space_at_the_end_of_its_part_stands_as_an_edge() {
 }
 
 #[test]
-fn a_bordered_space_between_bordered_items_is_a_space_of_its_kind() {
-    // Where every item beside a space of a run whose border frames it carries an active border
-    // too, the border goes on across the space, which is then a space of its kind: normal text
-    // takes the thin space on each side of it, and a math run's space is read past.
+fn the_items_between_border_edges_keep_their_spacing() {
+    // A space of a run whose border frames it is a space of its kind where no border starts or
+    // stops beside it: in a part whose first item has an active border, its own or its control
+    // properties', and between other items with an active border. Normal text there takes the
+    // thin space on each side of it, and a math run's space is read past. The edges stand where
+    // the border starts or stops after a first item without one, around the items that carry
+    // it.
     let framed = |text: &str| normal_run_with(FRAMED, text);
     let framed_math = |text: &str| math_run_with(FRAMED, text);
     let framed_grown = GROWN.replace(
@@ -2333,10 +2342,18 @@ fn a_bordered_space_between_bordered_items_is_a_space_of_its_kind() {
             vec![start, end, before, start, end],
         ),
         (
-            GROWN.to_owned() + &framed(" ") + &framed_grown,
-            vec![start, end, start, end],
+            framed_grown.clone() + &framed(" ") + GROWN,
+            vec![start, end, after, before, start, end],
         ),
         (framed_grown.clone() + &framed(" "), vec![start, end, after]),
+        (
+            GROWN.to_owned() + &framed(" ") + &framed_grown,
+            vec![start, end, before, start, end],
+        ),
+        (
+            math_run_with("", "u") + &framed_grown + &math_run_with("", "v"),
+            vec![start, end],
+        ),
     ];
     for (xml, expected) in &cases {
         assert_eq!(&grown_marks(xml), expected, "{xml}");
@@ -2345,16 +2362,17 @@ fn a_bordered_space_between_bordered_items_is_a_space_of_its_kind() {
 
 #[test]
 fn a_comma_takes_the_bordered_spaces_that_it_takes_before_other_math() {
-    // A comma before one or two spaces of its run whose border frames it takes them, as it takes
-    // them before other math, and the edge leaves neither a space after the comma nor a thin
-    // space beside the grown delimiters. It keeps three spaces, and a period keeps two.
+    // A comma before one or two spaces of its run whose border frames it, before the edge where
+    // that border stops, takes them, as it takes them before other math, and the edge leaves
+    // neither a space after the comma nor a thin space beside the grown delimiters. It keeps three
+    // spaces, and a period keeps two.
     let framed_math = |text: &str| math_run_with(FRAMED, text);
     let (start, end) = (GrownMark::Start, GrownMark::End);
     let xml = GROWN.to_owned() + &framed_math(", ") + GROWN;
     assert_eq!(grown_marks(&xml), [start, end, start, end]);
     let spaces_after = |mark: &str| {
         let shown = text(&runs(
-            &(framed_math(&format!("x{mark}")) + &math_run_with("", "y")),
+            &(math_run_with("", "w") + &framed_math(&format!("x{mark}")) + &math_run_with("", "y")),
         ));
         shown.chars().filter(|&c| c == ' ').count()
     };

@@ -57,11 +57,10 @@ pub(super) enum MathItem {
     /// Explicit break (`w:br` or `w:cr`) inside an `<m:r>`, carrying the math run's properties
     /// so an empty broken line keeps its math font height.
     Break(Box<Run>),
-    /// The literal spaces of a run whose border shows or frames the run (`w:bdr`), after other
-    /// content of their part and beside an item without such a border, as the item of a math run
-    /// or of normal text that they would be without the border: the spacing on each side of them
-    /// is that of an edge of the equation.
-    Edge(Box<MathItem>),
+    /// The place where a run border that shows or frames the run (`w:bdr`) starts or stops
+    /// between two items of a part whose first item has no such border: the spacing on each side
+    /// of it is that of an edge of the equation.
+    Edge,
     /// An isolated `m:oMath` inside an `m:oMathPara`.
     Equation(Box<MathPart>, MathScript),
     /// A math structure with its pre-resolved control properties and parsed child parts.
@@ -347,7 +346,7 @@ impl MathItem {
     pub(super) fn has_non_space(&self) -> bool {
         match self {
             Self::MathRun(run) => run.text.chars().any(|c| c != ' '),
-            Self::Break(_) | Self::Edge(_) => false,
+            Self::Break(_) | Self::Edge => false,
             _ => true,
         }
     }

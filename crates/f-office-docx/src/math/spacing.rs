@@ -538,7 +538,7 @@ fn emit_item(
             runs.push((**run).clone());
             state.on_closed_mark(false);
         }
-        MathItem::Edge(plain) => emit_edge(plain, state, runs),
+        MathItem::Edge => state.on_edge(),
         MathItem::Equation(part, script) => {
             let mut own = PrevState::default();
             emit_part(
@@ -556,28 +556,6 @@ fn emit_item(
         MathItem::Structure(structure) => {
             emit_structure(structure, (rest, next_item, next_tail), ctx, state, runs);
         }
-    }
-}
-
-/// Emits the literal spaces `plain`, the item of a math run or of normal text, of a run whose
-/// border shows or frames it, as an edge of the equation. A comma or a period of a math run right
-/// before the spaces of a math run takes those that it takes before other math, one or, for a
-/// comma, two, and the edge leaves it no spacing in their place.
-fn emit_edge(plain: &MathItem, state: &mut PrevState, runs: &mut Vec<Run>) {
-    let (props, text, math) = match plain {
-        MathItem::NormalRun(run) => (&run.props, run_text(run).unwrap_or(""), false),
-        MathItem::MathRun(run) => (&run.props, run.text.as_str(), true),
-        _ => return,
-    };
-    let taken = math
-        && matches!(
-            (state.trailing_punct, text.chars().count()),
-            (TrailingPunct::Comma | TrailingPunct::Period, 1) | (TrailingPunct::Comma, 2)
-        );
-    state.on_edge();
-    if !taken {
-        let text = Content::Text(text.to_owned());
-        runs.push(super::atoms::run_with_props(props.clone(), text));
     }
 }
 
@@ -617,8 +595,16 @@ fn emit_math_run(
     align: Option<&mut AlignState<'_>>,
     runs: &mut Vec<Run>,
 ) {
+    let text = if matches!(rest.first(), Some(MathItem::Edge)) {
+        without_taken_spaces(&run.text, state.trailing_punct)
+    } else {
+        &run.text
+    };
+    if text.is_empty() {
+        return;
+    }
     if let GrownEnd::After(size) = state.after_grown_end {
-        emit_grown_space_before_runs((&run.text, false), rest, (size, run.script), state, runs);
+        emit_grown_space_before_runs((text, false), rest, (size, run.script), state, runs);
     }
     let after = classify_after_items(rest);
     let next_after = next_after_in_items(rest, outer_next);
@@ -631,13 +617,8 @@ fn emit_math_run(
         next_after,
     };
     let next_takes_comma_space = next_run_swallows_comma_space(rest);
-    let (mut shown_text, omitted_comma_space) = styled(
-        &run.text,
-        run.style,
-        ctx,
-        run.script,
-        next_takes_comma_space,
-    );
+    let (mut shown_text, omitted_comma_space) =
+        styled(text, run.style, ctx, run.script, next_takes_comma_space);
     let prev_char = state.last_char;
     state.on_text_with_unary(&shown_text, false, run.unary_leading_sign);
     if omitted_comma_space {
@@ -654,6 +635,24 @@ fn emit_math_run(
         push_aligned_run(built, align, state, runs);
     } else {
         runs.push(built);
+    }
+}
+
+/// The text of a math run right before an edge of the equation without the literal spaces at
+/// its end that a comma or a period before them takes, as it takes them before other math: one
+/// after either mark and two after a comma. The edge puts no spacing in their place. `before` is
+/// the mark that ends the math before the run, which counts for a run of spaces only.
+fn without_taken_spaces(text: &str, before: TrailingPunct) -> &str {
+    let body = text.trim_end_matches(' ');
+    let mark = match body.chars().last() {
+        Some(',') => TrailingPunct::Comma,
+        Some('.') => TrailingPunct::Period,
+        Some(_) => TrailingPunct::None,
+        None => before,
+    };
+    match (mark, text.len() - body.len()) {
+        (TrailingPunct::Comma | TrailingPunct::Period, 1) | (TrailingPunct::Comma, 2) => body,
+        _ => text,
     }
 }
 
@@ -716,7 +715,7 @@ fn emit_grown_space_before_runs(
 fn has_structure_after_runs(rest: &[MathItem]) -> bool {
     rest.iter()
         .skip_while(|item| matches!(item, MathItem::MathRun(_) | MathItem::NormalRun(_)))
-        .take_while(|item| !matches!(item, MathItem::Edge(_)))
+        .take_while(|item| !matches!(item, MathItem::Edge))
         .any(MathItem::has_non_space)
 }
 
@@ -1253,7 +1252,7 @@ fn op_emu_followed_space_items(rest: &[MathItem]) -> bool {
             {
                 return false;
             }
-            MathItem::Break(_) | MathItem::Edge(_) => return false,
+            MathItem::Break(_) | MathItem::Edge => return false,
             _ => return true,
         }
     }
@@ -2344,7 +2343,7 @@ fn first_non_space_char_pair_str(text: &str) -> Option<(char, Option<char>)> {
 
 fn rest_has_content_before_break(rest: &[MathItem]) -> bool {
     rest.first()
-        .is_some_and(|item| !matches!(item, MathItem::Break(_) | MathItem::Edge(_)))
+        .is_some_and(|item| !matches!(item, MathItem::Break(_) | MathItem::Edge))
 }
 
 fn next_raw_char_hint_items(rest: &[MathItem], outer: NextAfter) -> Option<char> {
@@ -2355,7 +2354,7 @@ fn next_raw_char_hint_items(rest: &[MathItem], outer: NextAfter) -> Option<char>
                     return Some(shown(ch));
                 }
             }
-            MathItem::Break(_) | MathItem::Edge(_) => return None,
+            MathItem::Break(_) | MathItem::Edge => return None,
             _ => return Some('x'),
         }
     }
@@ -2376,7 +2375,7 @@ fn next_after_in_items(rest: &[MathItem], outer: NextAfter) -> NextAfter {
             {
                 return NextAfter::OpEmu;
             }
-            MathItem::Break(_) | MathItem::Edge(_) => return NextAfter::End,
+            MathItem::Break(_) | MathItem::Edge => return NextAfter::End,
             _ => return NextAfter::Operand,
         }
     }
@@ -2387,7 +2386,7 @@ fn classify_after_items(after: &[MathItem]) -> AfterRun {
     let Some(next_item) = after.first() else {
         return AfterRun::End;
     };
-    if matches!(next_item, MathItem::Break(_) | MathItem::Edge(_)) {
+    if matches!(next_item, MathItem::Break(_) | MathItem::Edge) {
         return AfterRun::End;
     }
     let next_info = first_item_char(next_item);
@@ -2837,7 +2836,7 @@ fn func_app_item_takes_thin(item: &MathItem) -> bool {
         MathItem::Equation(part, _) | MathItem::FallbackRow(part, _) => {
             part.items.first().is_some_and(func_app_item_takes_thin)
         }
-        MathItem::Break(_) | MathItem::Edge(_) => false,
+        MathItem::Break(_) | MathItem::Edge => false,
     }
 }
 
