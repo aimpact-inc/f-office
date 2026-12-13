@@ -281,6 +281,32 @@ fn numbers_the_lists_in_the_order_of_the_body_with_their_labels() {
 }
 
 #[test]
+fn gives_a_table_without_a_grid_the_last_column_of_its_widest_row() {
+    // The reader gives a table without `w:tblGrid` the grid of its widest row, so its last
+    // column is the third: only the cell that ends there takes the last column's fill, as the
+    // layout counts the style's regions.
+    let styles = r#"<w:style w:type="table" w:styleId="Last"><w:name w:val="Last"/><w:tblStylePr w:type="lastCol"><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="4472C4"/></w:tcPr></w:tblStylePr></w:style>"#;
+    let cell = "<w:tc><w:p/></w:tc>";
+    let body = format!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="Last"/><w:tblLook w:lastColumn="1" w:noVBand="1" w:noHBand="1"/></w:tblPr><w:tr>{cell}{cell}</w:tr><w:tr>{cell}{cell}{cell}</w:tr></w:tbl>"#
+    );
+    let formats = formats(&styled(&body, styles));
+    let cells: Vec<String> = (table(&formats, "t1").cells.iter())
+        .map(|cell| format!("{} {:?}", cell.address, cell.shading))
+        .collect();
+    assert_eq!(
+        cells,
+        [
+            "t1/r1/c1 None",
+            "t1/r1/c2 None",
+            "t1/r2/c1 None",
+            "t1/r2/c2 None",
+            "t1/r2/c3 Some([68, 114, 196])",
+        ]
+    );
+}
+
+#[test]
 fn gives_a_tables_style_borders_merges_and_fills() {
     let styles = r#"<w:style w:type="table" w:styleId="Grid"><w:name w:val="Table Grid"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tblBorders></w:tblPr><w:tblStylePr w:type="firstRow"><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="4472C4"/></w:tcPr></w:tblStylePr></w:style>"#;
     let cell = |props: &str, text: &str| {

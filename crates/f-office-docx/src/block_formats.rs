@@ -642,8 +642,6 @@ impl Walk<'_> {
     /// text blocks are `text_blocks`.
     fn table(&mut self, table: &Table, text_blocks: &[TextBlock]) {
         let style = self.styles.table(table.props.style.as_deref());
-        let mut props = style.table.clone();
-        props.apply(&table.props);
         let mut borders = style.table.borders;
         borders.apply(&table.props.borders);
         let address = (text_blocks.get(self.formats.len())).map(|block| block.address.clone());
@@ -656,23 +654,15 @@ impl Walk<'_> {
             borders: table_sides(&borders),
             cells: Vec::new(),
         }));
-        let size = (table.rows.len(), table.column_count());
         let mut cells = Vec::new();
-        for (row_index, row) in table.rows.iter().enumerate() {
-            let mut end = row.grid_before;
-            for (cell_index, cell) in row.cells.iter().enumerate() {
-                let first = end;
-                end += cell.span.get();
-                let regions = crate::table::style_regions(&props, size, row_index, (first, end));
-                let cell_style = style.for_regions(&regions);
-                if let Some(address) = &address {
-                    let address = address
-                        .then(AddressStep::Row(number(row_index + 1)))
-                        .then(AddressStep::Cell(number(cell_index + 1)));
-                    cells.push(cell_format(cell, address, &cell_style));
-                }
-                self.blocks_of(&cell.blocks, Some(&cell_style), text_blocks);
+        for (row_index, cell_index, cell, cell_style) in style.cell_styles(table) {
+            if let Some(address) = &address {
+                let address = address
+                    .then(AddressStep::Row(number(row_index + 1)))
+                    .then(AddressStep::Cell(number(cell_index + 1)));
+                cells.push(cell_format(cell, address, &cell_style));
             }
+            self.blocks_of(&cell.blocks, Some(&cell_style), text_blocks);
         }
         if let Some(BlockFormat::Table(format)) = self.formats.get_mut(at) {
             format.cells = cells;

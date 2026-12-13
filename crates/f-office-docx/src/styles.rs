@@ -22,7 +22,7 @@ use crate::props::{
 };
 use crate::reader::PartReader;
 use crate::table::{
-    CELL_V_ALIGN, Margins, REGION, Region, TableBorders, TableProps, VerticalAlign,
+    CELL_V_ALIGN, Cell, Margins, REGION, Region, Table, TableBorders, TableProps, VerticalAlign,
 };
 
 const MAX_CHAIN: usize = params::MAX_STYLE_CHAIN;
@@ -224,6 +224,28 @@ impl TableStyle {
             }
         }
         style
+    }
+
+    /// The style that this table style gives each cell of `table`, for the regions that format
+    /// the cell as the layout counts them: [`crate::table::style_regions`] on the table's
+    /// properties after the cascade and its [`Table::region_columns`]. Each entry holds the
+    /// row's index, the cell's index in its row, the cell and its style, in the order of the
+    /// rows and of the cells in each row.
+    pub(crate) fn cell_styles<'t>(&self, table: &'t Table) -> Vec<(usize, usize, &'t Cell, Self)> {
+        let mut props = self.table.clone();
+        props.apply(&table.props);
+        let size = (table.rows.len(), table.region_columns());
+        let mut styles = Vec::new();
+        for (row_index, row) in table.rows.iter().enumerate() {
+            let mut end = row.grid_before;
+            for (cell_index, cell) in row.cells.iter().enumerate() {
+                let first = end;
+                end += cell.span.get();
+                let regions = crate::table::style_regions(&props, size, row_index, (first, end));
+                styles.push((row_index, cell_index, cell, self.for_regions(&regions)));
+            }
+        }
+        styles
     }
 
     fn add_regions(&mut self, regions: &[(Region, RegionStyle)]) {
@@ -2528,6 +2550,39 @@ mod tests {
             )
         );
         assert_eq!(styles.paragraph(None, None).0.after, Length::from_twips(0));
+    }
+
+    #[test]
+    fn gives_each_cell_the_regions_that_the_layout_counts_for_a_table_built_without_a_grid() {
+        // A table without a grid counts the columns of its first row for its style's regions,
+        // as the layout does: the first row's second cell ends the last column, and so does
+        // every cell of a longer row that reaches it.
+        let doc = parse(&format!(
+            r#"<w:styles xmlns:w="{W}"><w:style w:type="table" w:styleId="Last"><w:tblPr><w:tblLook w:lastColumn="1" w:noVBand="1" w:noHBand="1"/></w:tblPr><w:tblStylePr w:type="lastCol"><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="4472C4"/></w:tcPr></w:tblStylePr></w:style></w:styles>"#
+        ));
+        let styles = Styles::read(&mut PartReader::new(&doc), doc.root().unwrap());
+        let style = styles.table(Some("Last"));
+        let row = |cells: usize| crate::table::Row {
+            cells: vec![crate::table::Cell::default(); cells],
+            ..crate::table::Row::default()
+        };
+        let table = crate::table::Table {
+            rows: vec![row(2), row(3)],
+            ..crate::table::Table::default()
+        };
+        let shaded: Vec<(usize, usize, bool)> = (style.cell_styles(&table).into_iter())
+            .map(|(row, cell, _, style)| (row, cell, style.shading.is_some()))
+            .collect();
+        assert_eq!(
+            shaded,
+            [
+                (0, 0, false),
+                (0, 1, true),
+                (1, 0, false),
+                (1, 1, true),
+                (1, 2, true)
+            ]
+        );
     }
 
     #[test]

@@ -285,7 +285,7 @@ fn scan_blocks(
 
 /// Scans the cells of `table`, each with the paragraph and run formatting that its table
 /// style gives it, with that of the style's regions that format the cell, such as the bold of
-/// a header row, as the layout gives them ([`crate::table::style_regions`]).
+/// a header row, as the layout gives them ([`TableStyle::cell_styles`]).
 fn scan_table(
     table: &Table,
     scan: &Scan<'_, '_>,
@@ -293,18 +293,8 @@ fn scan_table(
     out: &mut CollectedNeeds,
 ) {
     let style = scan.styles.table(table.props.style.as_deref());
-    let mut props = style.table.clone();
-    props.apply(&table.props);
-    let size = (table.rows.len(), table.region_columns());
-    for (index, row) in table.rows.iter().enumerate() {
-        let mut end = row.grid_before;
-        for cell in &row.cells {
-            let first = end;
-            end += cell.span.get();
-            let regions = crate::table::style_regions(&props, size, index, (first, end));
-            let cell_style = style.for_regions(&regions);
-            scan_blocks(&cell.blocks, scan, Some(&cell_style), numbering, out);
-        }
+    for (_, _, cell, cell_style) in style.cell_styles(table) {
+        scan_blocks(&cell.blocks, scan, Some(&cell_style), numbering, out);
     }
 }
 
