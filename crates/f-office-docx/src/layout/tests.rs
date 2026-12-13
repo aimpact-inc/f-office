@@ -4415,6 +4415,88 @@ fn clips_inline_pictures_to_paragraph_band_with_borders_and_to_cell_box_in_table
 }
 
 #[test]
+fn cuts_no_inline_vml_picture_at_its_line_its_frame_or_its_cell() {
+    use f_office_paint::Item;
+
+    const PNG: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0,
+        0, 20, 0, 0, 0, 20, 8, 2, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    // A picture 1 in square, in a line of exactly 20 pt that it reaches far above.
+    let drawingml = r#"<w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="p1"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#;
+    let shape = r#"<v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:72pt;height:72pt"><v:imagedata r:id="p1"/></v:shape>"#;
+    let vml = format!("<w:r><w:pict>{shape}</w:pict></w:r>");
+    let ole = format!("<w:r><w:object>{shape}</w:object></w:r>");
+    let exact =
+        r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/></w:pPr>"#;
+    let framed = r#"<w:pPr><w:framePr w:w="4320" w:h="2880" w:hRule="exact" w:wrap="around" w:hAnchor="page" w:vAnchor="page" w:x="6120" w:y="1440"/><w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/></w:pPr>"#;
+    let cell = |run: &str| {
+        format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="4320" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="4320"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4320" w:type="dxa"/></w:tcPr><w:p>{exact}{run}</w:p></w:tc></w:tr></w:tbl>"#
+        )
+    };
+    // Whether each picture of the page lies under a clip, of its own or of a group around it.
+    fn clipped(items: &[Item], under: bool, found: &mut Vec<bool>) {
+        for item in items {
+            match item {
+                Item::Image(_) => found.push(under),
+                Item::Group(group) => clipped(&group.items, under || group.clip.is_some(), found),
+                _ => {}
+            }
+        }
+    }
+    let pictures_clipped = |body: &str| -> Vec<bool> {
+        let xml = format!(
+            r#"{body}<w:p><w:r><w:t>D</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>"#
+        );
+        let bytes = crate::testing::docx(&xml)
+            .relationship(crate::testing::DOCUMENT, "p1", "image", "media/p.png")
+            .part("word/media/p.png", PNG.to_vec())
+            .zip()
+            .unwrap();
+        let package =
+            f_office_opc::Package::open(&bytes, &f_office_opc::Limits::default()).unwrap();
+        let mut options = crate::Options::default();
+        options.overrides = crate::profile::Overrides::default()
+            .with_quirk("InlinePictureClip", "LineBox")
+            .with_quirk("CellClip", "InsideLines");
+        let list = crate::layout(
+            &package,
+            (&super::testing::Fake, &crate::ArtPictures::new()),
+            &options,
+        )
+        .unwrap()
+        .value;
+        let mut found = Vec::new();
+        clipped(list.pages()[0].items(), false, &mut found);
+        found
+    };
+
+    // The DrawingML picture is cut at its line, its frame and its cell.
+    assert_eq!(
+        pictures_clipped(&format!("<w:p>{exact}{drawingml}</w:p>")),
+        [true]
+    );
+    assert_eq!(
+        pictures_clipped(&format!("<w:p>{framed}{drawingml}</w:p>")),
+        [true]
+    );
+    assert_eq!(pictures_clipped(&cell(drawingml)), [true]);
+    // A VML picture and the picture of an OLE object show whole in each of these places.
+    for run in [&vml, &ole] {
+        assert_eq!(
+            pictures_clipped(&format!("<w:p>{exact}{run}</w:p>")),
+            [false]
+        );
+        assert_eq!(
+            pictures_clipped(&format!("<w:p>{framed}{run}</w:p>")),
+            [false]
+        );
+        assert_eq!(pictures_clipped(&cell(run)), [false]);
+    }
+}
+
+#[test]
 fn truncates_wp_extent_to_whole_twips_for_inline_and_anchor_placement() {
     use f_office_paint::Item;
     let mut png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();

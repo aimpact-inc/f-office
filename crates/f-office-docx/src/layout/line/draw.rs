@@ -940,8 +940,7 @@ impl Layout<'_> {
         };
         // Inline VML pictures (`<w:pict>` and `<w:object>`) follow their run's script shift
         // (`w:vertAlign` subscript/superscript) in addition to `w:position`, without changing line
-        // height or clipping at the unshifted paragraph band. DrawingML `<wp:inline>` pictures
-        // ignore `w:vertAlign`.
+        // height. DrawingML `<wp:inline>` pictures ignore `w:vertAlign`.
         let script_rise = if picture.from_vml {
             run_face
                 .and_then(|face| self.shaper.faces().get(face))
@@ -965,18 +964,27 @@ impl Layout<'_> {
         };
         // A picture in a text box or frame clips immediately to the box's text area; in a table
         // cell, `CellClips` clips it to the device-snapped cell box; elsewhere it clips to its
-        // paragraph's full vertical band on this page/column once the paragraph finishes.
+        // paragraph's full vertical band on this page/column once the paragraph finishes, on a
+        // target that cuts inline pictures. A VML picture or the picture of an OLE object takes
+        // none of these cuts: it shows whole, and no cell clip cuts it, as none cuts a floating
+        // drawing in the cell.
+        let cut = !picture.from_vml;
         let story = self.story.as_ref().map(|story| &story.kind);
         let in_cell = self.column.cell.is_some();
         let device = &self.device;
-        let box_cut = decisions::inline_picture_cut(&self.context.quirks, || match story {
-            Some(
-                crate::layout::StoryKind::TextBox { inside, .. }
-                | crate::layout::StoryKind::Frame { inside, .. },
-            ) => inside.map(|edges| PictureCut::Box(edges).snapped(device)),
-            _ => None,
-        });
-        let defer_paragraph = box_cut.is_none()
+        let box_cut = cut
+            .then(|| {
+                decisions::inline_picture_cut(&self.context.quirks, || match story {
+                    Some(
+                        crate::layout::StoryKind::TextBox { inside, .. }
+                        | crate::layout::StoryKind::Frame { inside, .. },
+                    ) => inside.map(|edges| PictureCut::Box(edges).snapped(device)),
+                    _ => None,
+                })
+            })
+            .flatten();
+        let defer_paragraph = cut
+            && box_cut.is_none()
             && !in_cell
             && decisions::inline_picture_cut(&self.context.quirks, || Some(())).is_some();
         let base = self.items.len();
@@ -989,15 +997,13 @@ impl Layout<'_> {
                 let bottom = origin.baseline - shift;
                 let (drawn, dot_shift) =
                     self.picture_on_dots(&picture, (x, bottom), (top, box_cut));
-                let band_shift = (dot_shift.0 - script_rise, dot_shift.1 - script_rise);
                 let clip = defer_paragraph
                     .then(|| {
                         self.paragraph_picture_clip(
-                            &picture,
                             base,
                             drawn.image,
                             drawn.bounds,
-                            Some(band_shift),
+                            Some(dot_shift),
                         )
                     })
                     .flatten();
@@ -1005,34 +1011,27 @@ impl Layout<'_> {
             }
             None => {
                 let drawn = self.picture_items_in(&picture, exact_x, top, box_cut);
-                let band_shift =
-                    (script_rise != Length::ZERO).then_some((-script_rise, -script_rise));
                 let clip = defer_paragraph
-                    .then(|| {
-                        self.paragraph_picture_clip(
-                            &picture,
-                            base,
-                            drawn.image,
-                            drawn.bounds,
-                            band_shift,
-                        )
-                    })
+                    .then(|| self.paragraph_picture_clip(base, drawn.image, drawn.bounds, None))
                     .flatten();
                 (drawn.items, clip)
             }
         };
-        self.items.extend(items);
+        if in_cell && !cut {
+            self.items.push_drawing(items, false);
+        } else {
+            self.items.extend(items);
+        }
         if let Some(clip) = pending {
             self.items.push_paragraph_picture(clip);
         }
     }
 
-    /// Builds a deferred paragraph-band clip (plus optional multi-column gutter forwarding) for an
-    /// inline picture laid out outside a text box, frame, or table cell under
+    /// Builds a deferred paragraph-band clip (plus optional multi-column gutter forwarding) for a
+    /// DrawingML inline picture laid out outside a text box, frame, or table cell under
     /// `InlinePictureClip::LineBox`.
     fn paragraph_picture_clip(
         &self,
-        picture: &crate::picture::Picture,
         base: usize,
         image: std::ops::Range<usize>,
         bounds: Option<f_office_units::Edges<Length>>,
@@ -1041,8 +1040,7 @@ impl Layout<'_> {
         if image.is_empty() {
             return None;
         }
-        let column = (!picture.from_vml && self.story.is_none() && self.columns.len() >= 2)
-            .then_some(self.column_index);
+        let column = (self.story.is_none() && self.columns.len() >= 2).then_some(self.column_index);
         Some(crate::layout::page_items::ParagraphPictureClip {
             entries: (base + image.start)..(base + image.end),
             bounds: bounds?,

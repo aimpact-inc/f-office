@@ -5330,7 +5330,8 @@ pub enum CellClip {
     /// - status: derived
     Unclipped,
     /// What a cell draws shows only inside one rectangle: its text, its fills, its
-    /// paragraphs' shading and boxes, its pictures in line and its nested tables. The sides
+    /// paragraphs' shading and boxes, its DrawingML pictures in line and its nested tables, but
+    /// not a VML picture or the picture of an OLE object in line. The sides
     /// lie on the inner edges of the cell's lines, or on the cell's grid line where a side has
     /// no line, and the top at the top of the cell's text area when the cell has a top margin.
     /// The rectangle spans every row of a merged cell and every column of a spanned cell.
@@ -6809,7 +6810,8 @@ pub enum InlinePictureClip {
     /// space before, on a paragraph's first line, to the bottom of its space after, on its last
     /// line, where the next line's box starts. A picture in a text box or a frame is not cut to
     /// its line but to the box, on all four sides: a text box's text area, inside its insets and
-    /// its line, and a frame's box.
+    /// its line, and a frame's box. This cuts a DrawingML picture only: a VML picture and the
+    /// picture of an OLE object show whole, past their line, their box and their table cell.
     ///
     /// - class: undocumented
     /// - status: derived
