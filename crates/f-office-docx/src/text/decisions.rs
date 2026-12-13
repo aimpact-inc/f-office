@@ -26,13 +26,14 @@ use crate::props::{
     ThemeBidiScript, Underline,
 };
 use crate::quirks::{
-    CharsetClassFaces, ComplexItalicFace, DeviceAdvance, DisplayFractionRoom, FixedSpaceWidths,
-    GlyphEdgeCheck, GridAdvances, HelveticaLine, HighlightColors, HintedFontSide, HintedSlot,
-    InvisibleCharacters, KernedDeviceWidths, LatinAlternate, LigatureSteps, LineFitUnit,
-    LineHeight, MirroredBracketText, MissingComplexFont, MissingComplexOthers, MissingFontFallback,
-    MissingFontSets, MissingWhiteSpaceGlyph, NonBreakingHyphen, ScriptPlacement, ScriptRoom,
-    ScriptSize, ShapedGlyphText, SubstituteFaces, SuffixedFontNames, SymbolText,
-    SyntheticBoldWidth, TextOutlineColor, TextShadows, ThemeEastAsian, WrittenWidths,
+    ArabicStretchNeutrals, CharsetClassFaces, ComplexItalicFace, DeviceAdvance,
+    DisplayFractionRoom, FixedSpaceWidths, GlyphEdgeCheck, GridAdvances, HelveticaLine,
+    HighlightColors, HintedFontSide, HintedSlot, InvisibleCharacters, KernedDeviceWidths,
+    LatinAlternate, LigatureSteps, LineFitUnit, LineHeight, MirroredBracketText,
+    MissingComplexFont, MissingComplexOthers, MissingFontFallback, MissingFontSets,
+    MissingWhiteSpaceGlyph, NonBreakingHyphen, ScriptPlacement, ScriptRoom, ScriptSize,
+    ShapedGlyphText, SubstituteFaces, SuffixedFontNames, SymbolText, SyntheticBoldWidth,
+    TextOutlineColor, TextShadows, ThemeEastAsian, WrittenWidths,
 };
 use crate::styles::{
     EntrySet, FontClass, FontEntry, FullWidthSpacing, PunctuationKerning, SetSource, Settings,
@@ -109,6 +110,9 @@ pub struct ShaperSettings {
     pub dot: crate::grid::Dot,
     /// Southeast Asian scripts enabled for dictionary/LSTM line breaking.
     pub(crate) sea_line_break: super::face::SeaLineBreak,
+    /// Whether the styles part has no `w:rPrDefault`, so that the runs take the default run
+    /// properties of Word's template.
+    pub(crate) template_run_defaults: bool,
 }
 
 impl ShaperSettings {
@@ -132,6 +136,7 @@ impl ShaperSettings {
             quirks: *quirks,
             dot,
             sea_line_break: super::face::SeaLineBreak::NONE,
+            template_run_defaults: false,
         }
     }
 
@@ -142,6 +147,14 @@ impl ShaperSettings {
         sea_line_break: super::face::SeaLineBreak,
     ) -> Self {
         self.sea_line_break = sea_line_break;
+        self
+    }
+
+    /// Returns a copy for a document whose styles part has no `w:rPrDefault` when
+    /// `template_run_defaults` holds.
+    #[must_use]
+    pub(crate) const fn with_template_run_defaults(mut self, template_run_defaults: bool) -> Self {
+        self.template_run_defaults = template_run_defaults;
         self
     }
 
@@ -984,6 +997,37 @@ impl ShaperSettings {
         match self.quirks.missing_white_space_glyph {
             MissingWhiteSpaceGlyph::SpaceGlyph if ch.is_whitespace() => space.unwrap_or(0),
             MissingWhiteSpaceGlyph::SpaceGlyph | MissingWhiteSpaceGlyph::MissingGlyph => 0,
+        }
+    }
+
+    /// Whether the neutral character `ch` between the letters of an Arabic text of a run stays
+    /// in that text where the face of the letters draws it, for a run with complex script
+    /// formatting when `complex` holds and one whose East Asian font slot is named at any level
+    /// of its properties when `east_asian_named` holds: every neutral under
+    /// `ArabicStretchNeutrals::SameFace`; under `UnnamedEastAsianSlot`, never a no-break space,
+    /// a space or another neutral of the Latin letters' block only in a run with complex script
+    /// formatting or in one whose East Asian slot is not named, of a document that is not one
+    /// without `w:rPrDefault` below `ARABIC_NEUTRAL_MODE`, and an Arabic punctuation mark
+    /// always.
+    pub(super) fn keeps_arabic_neutral(
+        self,
+        ch: char,
+        complex: bool,
+        east_asian_named: bool,
+    ) -> bool {
+        // quirk: ArabicStretchNeutrals (src/quirks.rs)
+        match self.quirks.arabic_stretch_neutrals {
+            ArabicStretchNeutrals::SameFace => true,
+            ArabicStretchNeutrals::UnnamedEastAsianSlot => match ch {
+                '\u{00A0}' => false,
+                ' ' | '.' | ':' | '!' | '/' => {
+                    complex
+                        || !(east_asian_named
+                            || self.template_run_defaults
+                                && self.mode_rules.takes_neutrals_out_of_arabic())
+                }
+                _ => true,
+            },
         }
     }
 

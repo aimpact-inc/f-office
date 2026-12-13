@@ -618,6 +618,31 @@ pub enum NoBreakSpaceShare {
 }
 quirk!(NoBreakSpaceShare: None, EastAsianDefaults);
 
+/// Which neutral characters between the letters of an Arabic text of a run stay in that text,
+/// where the face that draws the letters also draws them: a neutral that stays takes its glyph
+/// from the font's layout tables with the letters, so that their kerning pairs apply across it,
+/// and one that leaves takes the glyph of the font's character map, with no pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArabicStretchNeutrals {
+    /// Every neutral stays: the space, the no-break space, the full stop, the colon, the
+    /// exclamation mark, the slash and the Arabic comma, semicolon and question mark. This is
+    /// F-Office's layout before the rule of the other variant.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    SameFace,
+    /// A no-break space never stays. A space, a full stop, a colon, an exclamation mark or a
+    /// slash of a run without complex script formatting (`w:rtl`, `w:cs`) leaves where the run's
+    /// East Asian font slot is named at any level of its properties, or where the styles part has
+    /// no `w:rPrDefault` and the compatibility mode is below `ARABIC_NEUTRAL_MODE`; elsewhere it
+    /// stays. The Arabic punctuation marks always stay.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    UnnamedEastAsianSlot,
+}
+quirk!(ArabicStretchNeutrals: SameFace, UnnamedEastAsianSlot);
+
 /// Whether the PDF writer starts a text object where the font side of the glyphs changes
 /// inside one face: between a character that the run's East Asian font draws and one that its
 /// other fonts draw, when both name the same face (`grid::TextObjects`).
@@ -10029,6 +10054,8 @@ pub struct Quirks {
     pub(crate) highlight_colors: HighlightColors,
     /// See [`LineFitUnit`].
     pub(crate) line_fit_unit: LineFitUnit,
+    /// See [`ArabicStretchNeutrals`].
+    pub(crate) arabic_stretch_neutrals: ArabicStretchNeutrals,
 }
 
 /// The names of all quirks, as profiles name them. The list keeps no count of its own, so that
@@ -10425,6 +10452,7 @@ pub const NAMES: &[&str] = &[
     CommentBracket::NAME,
     HighlightColors::NAME,
     LineFitUnit::NAME,
+    ArabicStretchNeutrals::NAME,
 ];
 
 /// A quirk that a profile does not name, or names with a variant that the registry lacks. It
@@ -10861,6 +10889,7 @@ impl Quirks {
             comment_bracket: one(variant)?,
             highlight_colors: one(variant)?,
             line_fit_unit: one(variant)?,
+            arabic_stretch_neutrals: one(variant)?,
         })
     }
 }
@@ -11265,6 +11294,7 @@ impl Quirks {
             chosen(self.comment_bracket),
             chosen(self.highlight_colors),
             chosen(self.line_fit_unit),
+            chosen(self.arabic_stretch_neutrals),
         ]
     }
 }

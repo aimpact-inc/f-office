@@ -687,6 +687,10 @@ value = "Equal"
 [quirks.NoBreakSpaceShare]
 value = "None"
 
+# Every neutral between Arabic letters that the letters' face draws stays in their text.
+[quirks.ArabicStretchNeutrals]
+value = "SameFace"
+
 # The PDF writer keeps one text object across a change between a character that the run's East
 # Asian font draws and one that its other fonts draw, when both name one face.
 [quirks.FontSideChange]

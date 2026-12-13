@@ -268,6 +268,14 @@ impl ModeRules {
         !self.holds_from(params::NO_BREAK_SHARE_MODE)
     }
 
+    /// Whether a space or another neutral of a run without complex script formatting leaves the
+    /// Arabic text of its run where the styles part has no `w:rPrDefault`, where the quirk
+    /// `ArabicStretchNeutrals` says (below `ARABIC_NEUTRAL_MODE`).
+    #[must_use]
+    pub fn takes_neutrals_out_of_arabic(self) -> bool {
+        !self.holds_from(params::ARABIC_NEUTRAL_MODE)
+    }
+
     /// Whether wrapped trailing spaces between right-to-left letters in runs without `w:rtl`
     /// keep their right-to-left level beside left-to-right text (below
     /// `RTL_WRAP_SPACE_DROP_MODE`).

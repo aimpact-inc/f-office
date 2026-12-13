@@ -2761,11 +2761,15 @@ impl<'a> Shaper<'a> {
             small_caps || props.math == Some(true) || symbol_font.is_some(),
         );
         let allow_combining = !(caps || small_caps || symbol_font.is_some());
+        let east_asian_named = props.font_east_asia.is_some();
         let stretches = shaped_stretches(&chars, allow_combining, |ch| {
             let Some(face) = arabic_face else {
                 return false;
             };
             !self.settings.leaves_out(ch, false)
+                && self
+                    .settings
+                    .keeps_arabic_neutral(ch, all_complex, east_asian_named)
                 && self.char_face(&faces, (ch, false, all_complex, false), props) == Some(face)
                 && self.has_glyph(face, ch)
         });

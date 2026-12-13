@@ -343,6 +343,13 @@ value = "WidthFirst"
 [quirks.NoBreakSpaceShare]
 value = "EastAsianDefaults"
 
+# A no-break space never stays in the Arabic text of its run. A space or a neutral of the Latin
+# letters' block of a run without complex script formatting leaves it where the run's East Asian
+# font slot is named at any level, or where the styles part has no run defaults and the mode is
+# below 15, so that no kerning pair of the letters applies to it.
+[quirks.ArabicStretchNeutrals]
+value = "UnnamedEastAsianSlot"
+
 # The PDF writer starts a text object where the font side of the glyphs changes inside one
 # face: between the class of the East Asian font and the other characters without the East
 # Asian hint, and between ASCII and the East Asian side with it.

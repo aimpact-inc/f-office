@@ -217,6 +217,14 @@ pub const WIDTH_SHARE_MODE: CompatibilityMode = CompatibilityMode::Mode15;
 /// - status: measured
 pub const NO_BREAK_SHARE_MODE: CompatibilityMode = CompatibilityMode::Mode15;
 
+/// The lowest compatibility mode in which a space or another neutral of a run without complex
+/// script formatting stays in the Arabic text of its run where the styles part has no
+/// `w:rPrDefault`. In an earlier mode it leaves where the quirk `ArabicStretchNeutrals` says.
+///
+/// - unit: compatibility mode
+/// - status: measured
+pub const ARABIC_NEUTRAL_MODE: CompatibilityMode = CompatibilityMode::Mode15;
+
 /// The lowest compatibility mode in which Word drops wrapped trailing spaces between
 /// right-to-left letters in runs without `w:rtl` (UAX #9 rule L1) instead of keeping them at
 /// right-to-left level when the line also holds left-to-right text.

@@ -7435,6 +7435,48 @@ fn draws_white_space_that_its_face_lacks_with_the_space_glyph_where_the_target_d
 }
 
 #[test]
+fn keeps_neutrals_in_arabic_text_where_the_target_does() {
+    use crate::mode::{CompatibilityMode, ModeRules};
+    use crate::quirks::ArabicStretchNeutrals;
+    let settings = |variant: ArabicStretchNeutrals, template: bool, mode: CompatibilityMode| {
+        let mut settings = super::ShaperSettings::base_with(|p| p.with_variant(variant))
+            .with_template_run_defaults(template);
+        settings.mode_rules = ModeRules::of(mode);
+        settings
+    };
+    // (character, complex script run, East Asian slot named)
+    let cases = [
+        (' ', false, false),
+        (' ', false, true),
+        (' ', true, true),
+        ('.', false, true),
+        ('/', false, false),
+        ('\u{00A0}', false, false),
+        ('\u{00A0}', true, false),
+        ('\u{060C}', false, true),
+    ];
+    let kept = |settings: super::ShaperSettings| {
+        cases
+            .iter()
+            .map(|&(ch, complex, named)| settings.keeps_arabic_neutral(ch, complex, named))
+            .collect::<Vec<_>>()
+    };
+    let (mode_14, mode_15) = (CompatibilityMode::Mode14, CompatibilityMode::Mode15);
+    // Every neutral stays under the earlier layout.
+    let same_face = settings(ArabicStretchNeutrals::SameFace, true, mode_14);
+    assert_eq!(kept(same_face), [true; 8]);
+    // A space of a plain run leaves where its East Asian slot is named; a no-break space
+    // always leaves, and an Arabic comma and the neutrals of a complex script run stay.
+    let named = [true, false, true, false, true, false, false, true];
+    let unnamed = ArabicStretchNeutrals::UnnamedEastAsianSlot;
+    assert_eq!(kept(settings(unnamed, false, mode_14)), named);
+    assert_eq!(kept(settings(unnamed, true, mode_15)), named);
+    // Without `w:rPrDefault` below mode 15, the neutrals of plain runs leave too.
+    let template = [false, false, true, false, false, false, false, true];
+    assert_eq!(kept(settings(unnamed, true, mode_14)), template);
+}
+
+#[test]
 fn lays_out_no_break_space_with_plain_space_width_where_the_target_does() {
     use crate::quirks::FixedSpaceWidths;
     let (theme, table) = (

@@ -121,7 +121,8 @@ impl PreparedDocx {
             &self.parsed.settings,
             &self.parsed.quirks,
             self.parsed.device.dot_size(),
-        );
+        )
+        .with_template_run_defaults(self.parsed.styles.template_run_defaults());
         let shaper = Shaper::new(
             &font_choice,
             &self.parsed.theme,
@@ -648,7 +649,8 @@ impl IncrementalLayout {
         let stories = context.for_stories();
         let shaper_settings =
             ShaperSettings::of(&parsed.settings, &parsed.quirks, parsed.device.dot_size())
-                .with_sea_line_break(self.prepared.profile.sea_line_break());
+                .with_sea_line_break(self.prepared.profile.sea_line_break())
+                .with_template_run_defaults(parsed.styles.template_run_defaults());
         let mut layout = if let Some(state) = self.state.take() {
             Layout::from_state(
                 (&context, &stories),
