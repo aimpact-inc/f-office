@@ -5,7 +5,8 @@ use f_office_units::Length;
 
 use super::{ColumnEdges, Device};
 use crate::quirks::{
-    AlignedEnds, DeviceAdvance, RightToLeftLineEdge, RightToLeftTrailingSpaceEnd, SpacedLastGlyph,
+    AlignedEnds, DeviceAdvance, RightToLeftEndSpaceObject, RightToLeftLineEdge,
+    RightToLeftTrailingSpaceEnd, SpacedLastGlyph,
 };
 
 impl Device {
@@ -137,6 +138,21 @@ impl Device {
             )
     }
 
+    /// Whether the PDF writer writes the spaces at the end of a line of a right-to-left
+    /// paragraph at the line's left, first in the text object of its leftmost glyph, after the
+    /// face's space that marks where the line's steps end
+    /// (`RightToLeftEndSpaceObject::LeftmostObject`), where the leftmost glyph is right-to-left
+    /// text and the last of the line's text in reading order and the spaces follow it in its
+    /// face. Else they lie at the line's right, after its other pieces (`AfterLine`).
+    #[must_use]
+    pub const fn writes_left_end_spaces(self) -> bool {
+        // quirk: RightToLeftEndSpaceObject (src/quirks.rs)
+        matches!(
+            self.quirks.right_to_left_end_space_object,
+            RightToLeftEndSpaceObject::LeftmostObject
+        )
+    }
+
     /// How far a last right-to-left line's exact start shifts when its `inset` from the column's
     /// right edge snaps on its own under `RightToLeftLineEdge::FromColumnRight`, zero under
     /// `AsAligned`.
@@ -152,7 +168,10 @@ mod tests {
     use f_office_units::Length;
 
     use crate::grid::Device;
-    use crate::quirks::{LineStartHalves, RightToLeftLineEdge, RightToLeftTrailingSpaceEnd};
+    use crate::quirks::{
+        LineStartHalves, RightToLeftEndSpaceObject, RightToLeftLineEdge,
+        RightToLeftTrailingSpaceEnd,
+    };
 
     #[test]
     fn ends_right_to_left_text_before_a_trailing_space_on_a_dot_off_centered_lines() {
@@ -163,6 +182,15 @@ mod tests {
         device.quirks.right_to_left_trailing_space_end = RightToLeftTrailingSpaceEnd::StepsPlace;
         assert!(!device.ends_right_to_left_before_trailing_space_on_dot(false));
         assert!(!device.ends_right_to_left_before_trailing_space_on_dot(true));
+    }
+
+    #[test]
+    fn writes_left_end_spaces_in_the_leftmost_object_only_under_that_variant() {
+        let mut device = Device::per_inch(600).unwrap();
+        device.quirks.right_to_left_end_space_object = RightToLeftEndSpaceObject::LeftmostObject;
+        assert!(device.writes_left_end_spaces());
+        device.quirks.right_to_left_end_space_object = RightToLeftEndSpaceObject::AfterLine;
+        assert!(!device.writes_left_end_spaces());
     }
 
     #[test]

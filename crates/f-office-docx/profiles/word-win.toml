@@ -850,6 +850,13 @@ value = "RunLevelBesideLeftToRight"
 [quirks.RightToLeftTrailingSpaceEnd]
 value = "NearestDot"
 
+# The spaces at the end of a line of a right-to-left paragraph that follow its leftmost glyph,
+# the last of its text in reading order, in that glyph's face lie at the line's left, first in
+# that glyph's text object: they step on after it in reading order, each its own width left of
+# the right end of its slot, after the face's space that marks where the line's steps end.
+[quirks.RightToLeftEndSpaceObject]
+value = "LeftmostObject"
+
 [quirks.RightToLeftLineStart]
 value = "WholeDots"
 

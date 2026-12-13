@@ -46,6 +46,9 @@ pub(super) struct VisualOrder<'a> {
     /// `(first_stretched, last_visible)` of the logical (reading-order) line, before bidi
     /// reordering.
     pub(super) stretched_bounds: (usize, Option<usize>),
+    /// In a right-to-left paragraph, how many pieces at the visual end are the line's spaces
+    /// at its end, in reading order; none in a left-to-right paragraph.
+    pub(super) end_spaces: usize,
 }
 
 impl VisualOrder<'_> {
@@ -57,6 +60,7 @@ impl VisualOrder<'_> {
             written: line.written(),
             logical: &[],
             stretched_bounds: (line.first_stretched(), line.last_visible()),
+            end_spaces: 0,
         }
     }
 
@@ -125,6 +129,7 @@ impl Layout<'_> {
             written: visual.written,
             logical: &visual.order,
             stretched_bounds,
+            end_spaces: visual.end_spaces,
         };
         let (mut drawn, end) = self.emit(&visual.line, order, origin);
         drawn.order = visual.order;
@@ -213,6 +218,7 @@ impl Layout<'_> {
         let (mut steps, mut parts) = (Steps::default(), LigatureParts::default());
         let departures = self.width_departures(line, order, origin.space_extra);
         let exact = self.line_exact_places(line, order, origin, &departures);
+        edge_steps.left_ends = self.left_end_spaces(line, (order, &exact), origin, &edge_steps);
         let trailing = self.trailing_space(line, (&exact, rtl), origin);
         let stretches = self.right_to_left_stretches(line, &exact, order, origin.mark);
         let marks = self.object_marks(line, (rtl, &stretches), origin, &edge_steps);
@@ -297,12 +303,12 @@ impl Layout<'_> {
                 steps.placed(edge_steps.edge.started(), glyph.ch.is_whitespace());
             }
             steps.glyph(&glyph, (x, at), records);
-            let builder = run.get_or_insert_with(|| RunBuilder::new(glyph.face));
-            edge_steps.after_written(index >= written, at);
-            let glyph_of_piece = (glyph.ch, self.shaper.drawn_id(&glyph).0, Some(index));
-            builder.push(glyph_of_piece, at, placed, index >= spanned);
-            builder.shift_last(self.placement(&glyph, (placed.advance, size), right_to_left));
-            parts.join_to(builder);
+            self.write_glyph(
+                (line, index, placed, &glyph),
+                (at, size, right_to_left),
+                (index >= written, index >= spanned),
+                (&mut run, &mut parts, &mut edge_steps),
+            );
         }
         let close = (steps, edge_steps, line_marks);
         let closed = self.close_line(line, &exact, run, close, origin, written);
@@ -394,6 +400,31 @@ impl Layout<'_> {
                     face.standing.font,
                 )
             })
+    }
+
+    /// Writes `glyph`, of the line's piece `index`, at `at` into the line's run, which it starts
+    /// when there is none, after the line's [`LeftEndSpaces`] that stand before it, and joins the
+    /// ligature's parts to it; `edge_steps` notes the place first when the piece comes `after`
+    /// the line's written text. The glyph trails the line's last visible glyph when `trailing`. A
+    /// left end space itself is written before the leftmost glyph, not at its own place.
+    fn write_glyph(
+        &self,
+        (line, index, placed, glyph): (&Line, usize, &Placed, &crate::text::Glyph),
+        (at, size, right_to_left): (Length, Length, bool),
+        (after, trailing): (bool, bool),
+        (run, parts, edge_steps): (&mut Option<RunBuilder>, &mut LigatureParts, &mut EdgeGlyphs),
+    ) {
+        edge_steps.after_written(after, at);
+        let left_ends = &edge_steps.left_ends;
+        if left_ends.moves(index) {
+            return;
+        }
+        let builder = run.get_or_insert_with(|| RunBuilder::new(glyph.face));
+        left_ends.write_before(index, (line, placed), builder);
+        let glyph_of_piece = (glyph.ch, self.shaper.drawn_id(glyph).0, Some(index));
+        builder.push(glyph_of_piece, at, placed, trailing);
+        builder.shift_last(self.placement(glyph, (placed.advance, size), right_to_left));
+        parts.join_to(builder);
     }
 
     /// How far the device draws `glyph` off its step, of `advance` in its line at `size`: its
@@ -627,6 +658,100 @@ impl Layout<'_> {
                 step,
             },
         ))
+    }
+
+    /// The spaces at the end of `line`, of a right-to-left paragraph drawn from `origin`, that
+    /// the PDF writer writes at the line's left, first in the text object of its leftmost glyph,
+    /// where the device does so ([`Device::writes_left_end_spaces`]) and that glyph is
+    /// right-to-left text and the last of the line's written text in reading order: the spaces
+    /// after it in its face, from the first, with the exact places and justified shares `exact`
+    /// of the line's pieces, and the face's space that marks where the line's steps end. None on
+    /// a target that keeps the PDF writer's steps (`edge_steps` has no numbers), and on a
+    /// justified line whose spaces stretch or shrink, where the writer does not take their places
+    /// from the leftmost glyph's slot.
+    fn left_end_spaces(
+        &self,
+        line: &Line,
+        (order, exact): (VisualOrder<'_>, &[(Length, Length)]),
+        origin: &Origin,
+        edge_steps: &EdgeGlyphs,
+    ) -> LeftEndSpaces {
+        let count = line.placed.len();
+        let content = count.saturating_sub(order.end_spaces);
+        if edge_steps.numbers.is_none()
+            || !self.device.writes_left_end_spaces()
+            || origin.right_to_left.is_none()
+            || origin.space_extra != Length::ZERO
+            || content == 0
+            || order.rtl.first() != Some(&true)
+            || order.logical_index(0) + 1 != content
+        {
+            return LeftEndSpaces::default();
+        }
+        let Some(first) = line.placed.first().and_then(|p| self.drawn_glyph(p.piece)) else {
+            return LeftEndSpaces::default();
+        };
+        let spaces = (content..count)
+            .map_while(|index| self.left_end_space(line, (index, &first), (order, exact), origin))
+            .collect();
+        let (size, _, _) = self.face_numbers(&first);
+        let steps_end = self.shaper.glyph(first.face, ' ').map(|space| {
+            let (id, written) = self.shaper.drawn_id(&space);
+            StepsEndSpace {
+                id,
+                advance: space.advance,
+                size,
+                written,
+            }
+        });
+        LeftEndSpaces {
+            before: Some(0),
+            spaces,
+            steps_end,
+            ..LeftEndSpaces::default()
+        }
+    }
+
+    /// The line's piece `index` as one of its [`LeftEndSpaces`], where it is drawn in the face
+    /// of `first`, the line's leftmost glyph, and does not start text that the writer starts an
+    /// object at: it steps on in reading order after the line's last glyph, at the line's
+    /// paragraph level, from its exact place and justified share in `exact`.
+    fn left_end_space(
+        &self,
+        line: &Line,
+        (index, first): (usize, &crate::text::Glyph),
+        (order, exact): (VisualOrder<'_>, &[(Length, Length)]),
+        origin: &Origin,
+    ) -> Option<LeftEndSpace> {
+        let placed = line.placed.get(index)?;
+        let glyph = self.drawn_glyph(placed.piece)?;
+        let &(x, stretch) = exact.get(index)?;
+        if glyph.face != first.face || self.starts_text(&glyph, origin.text_from) {
+            return None;
+        }
+        let (size, _, _) = self.face_numbers(&glyph);
+        let (id, written) = self.shaper.drawn_id(&glyph);
+        let stepped = StretchGlyph {
+            piece: index,
+            logical: order.logical_index(index),
+            level: 1,
+            x,
+            advance: placed.advance + stretch,
+            stretch,
+            spacing: self.steps_extra(&glyph),
+            grid_pitch: glyph.grid_pitch,
+            device: self.device_step(&glyph, self.size_of(&glyph)),
+            legacy_dash: false,
+            is_space: is_word_space(glyph.ch),
+            right: glyph.offset.0,
+        };
+        Some(LeftEndSpace {
+            ch: glyph.ch,
+            id,
+            stepped,
+            size,
+            written,
+        })
     }
 
     /// The size of the face of `glyph`, or zero when the shaper has no such face.
@@ -3086,7 +3211,8 @@ struct SteppedBidi {
 /// final advancing slot adjusts its width by `-sign(excess_dots)` device dot so zero-advance
 /// combining marks move together with their base glyph. Right-to-left glyphs sit at
 /// `slot_right - own` (or `slot_left - 1 dot` for pre-Mode-15 breaking dashes); embedded
-/// left-to-right glyphs sit at `slot_left`.
+/// left-to-right glyphs sit at `slot_left`. Returns where the walk ends, the left end of the
+/// stretch's leftmost slot.
 fn place_stepped_stretch(
     device: &Device,
     stepped: &[SteppedBidi],
@@ -3094,7 +3220,7 @@ fn place_stepped_stretch(
     (end, tail_end): (Length, Length),
     excess_dots: i64,
     out: &mut RightToLeftPlaces,
-) {
+) -> Length {
     let slot_width_of = |idx: usize| -> Length {
         let Some(entry) = stepped.get(idx) else {
             return Length::ZERO;
@@ -3139,6 +3265,7 @@ fn place_stepped_stretch(
         out.place_at(entry.piece, place);
         right = left;
     }
+    right
 }
 
 /// The places of a line's glyphs under `GridAdvances::RightEdgeSteps` and the text objects in
@@ -3252,6 +3379,182 @@ struct EdgeGlyphs {
     /// What the glyph drawn last is, for the first glyph of an equation's math text
     /// ([`Layout::step_equation_space`]).
     before: DrawnBefore,
+    /// The line's spaces at its end that the writer writes at its left
+    /// ([`Layout::left_end_spaces`]).
+    left_ends: LeftEndSpaces,
+}
+
+/// The spaces at the end of a line of a right-to-left paragraph that the PDF writer writes at
+/// the line's left, first in the text object of its leftmost glyph, the last glyph of the line's
+/// text in reading order, with the face's space that marks where the line's steps end
+/// ([`Layout::left_end_spaces`]). They step on in reading order after that glyph, on the
+/// device's steps of its stretch: the first one's slot starts where its own step starts, each
+/// next one's where the step before ends, and each space lies its own width left of the right
+/// end of its slot ([`EdgeGlyphs::place_stretch`]). Every other glyph of the line keeps its
+/// place.
+#[derive(Default)]
+struct LeftEndSpaces {
+    /// The visual index of the glyph before which they stand.
+    before: Option<usize>,
+    /// The spaces, in reading order.
+    spaces: Vec<LeftEndSpace>,
+    /// Their places in reading order, before the line's shift, once their stretch has its
+    /// places.
+    places: Vec<Length>,
+    /// Whether they went into the text object of the glyph that they stand before.
+    pushed: bool,
+    /// The face's space that marks where the steps end ([`StepsEndSpace`]).
+    steps_end: Option<StepsEndSpace>,
+    /// Where the steps end, before the line's shift, once the stretch has its places, and after
+    /// it once the space is written there.
+    steps_end_place: Option<Length>,
+    /// Whether the writer writes the face's space where the steps end.
+    steps_end_written: bool,
+}
+
+/// The face's space that the writer writes first in the text object of a line's
+/// [`LeftEndSpaces`], with an adjustment that takes its width back: at the left end of the last
+/// slot of the line's steps in reading order, after the spaces at its end, where that place is
+/// not the place of the glyph or space on its right.
+#[derive(Clone, Copy)]
+struct StepsEndSpace {
+    /// The id of its drawn glyph, its advance, its face's size and the target's written width of
+    /// its glyph.
+    id: u32,
+    advance: Length,
+    size: Length,
+    written: Option<u16>,
+}
+
+/// One of [`LeftEndSpaces`].
+struct LeftEndSpace {
+    /// Its character and the id of its drawn glyph.
+    ch: char,
+    id: u32,
+    /// How the steps of its stretch step it.
+    stepped: StretchGlyph,
+    /// Its face's size and the target's written width of its glyph.
+    size: Length,
+    written: Option<u16>,
+}
+
+impl LeftEndSpaces {
+    /// Whether the line's piece `index` is one of the spaces and stands at the line's left in
+    /// place of its own place.
+    fn moves(&self, index: usize) -> bool {
+        self.pushed && self.spaces.iter().any(|space| space.stepped.piece == index)
+    }
+
+    /// Gives the spaces their places from `stepped`, their steps in reading order, and the
+    /// steps end space its place where their steps end, where the steps after the last space
+    /// reach `after`. `left` is the left end of the slot of the glyph that they stand before,
+    /// which the steps reach at `tail` in reading order: the first space's slot starts where its
+    /// own step starts, and each next one lies its step further left; with no space, the steps
+    /// end at `left`.
+    fn place_from(
+        &mut self,
+        device: &Device,
+        (left, tail): (Length, Length),
+        (stepped, after): (&[SteppedBidi], Option<Length>),
+    ) {
+        let mut right = stepped
+            .first()
+            .map_or(left, |first| left + (tail - first.at));
+        self.places = stepped
+            .iter()
+            .zip(
+                stepped
+                    .iter()
+                    .skip(1)
+                    .map(|next| Some(next.at))
+                    .chain([after]),
+            )
+            .map(|(entry, next)| {
+                let place = device.right_to_left_place(right, (Length::ZERO, entry.own), None);
+                right -= next.unwrap_or(entry.at + entry.own) - entry.at;
+                place
+            })
+            .collect();
+        self.steps_end_place = Some(right);
+    }
+
+    /// Moves the places by `offset`, the line's shift, and pushes them into `object` from the
+    /// left, before the glyph that they stand before, which lies at `place`: the steps end space
+    /// first, where it does not lie on the place on its right, then the spaces.
+    fn push(
+        &mut self,
+        device: &Device,
+        (place, offset): (Length, Length),
+        object: &mut crate::grid::TextObject,
+    ) {
+        if self.places.len() != self.spaces.len() {
+            return;
+        }
+        for place in &mut self.places {
+            *place += offset;
+        }
+        let first = self.places.last().copied().unwrap_or(place);
+        if let (Some(space), Some(at)) =
+            (self.steps_end, self.steps_end_place.map(|at| at + offset))
+            && at != first
+        {
+            object.push_at(
+                at,
+                space.advance,
+                (space.size, device.snap(space.size)),
+                space.written,
+            );
+            self.steps_end_place = Some(at);
+            self.steps_end_written = true;
+        }
+        for (space, &at) in self.spaces.iter().zip(&self.places).rev() {
+            object.push_at(
+                at,
+                space.stepped.advance - space.stepped.stretch,
+                (space.size, device.snap(space.size)),
+                space.written,
+            );
+        }
+        self.pushed = true;
+    }
+
+    /// Writes the glyphs that stand before the glyph of the line's piece `index`, of `placed`,
+    /// into `builder`, from the left, where they stand before it; each trails the line's last
+    /// visible glyph.
+    fn write_before(
+        &self,
+        index: usize,
+        (line, placed): (&Line, &Placed),
+        builder: &mut RunBuilder,
+    ) {
+        if self.before != Some(index) {
+            return;
+        }
+        for (ch, id, piece, place) in self.drawn() {
+            let of = piece
+                .and_then(|piece| line.placed.get(piece))
+                .unwrap_or(placed);
+            builder.push((ch, id, piece), place, of, true);
+        }
+    }
+
+    /// The glyphs that stand before the glyph, from the left, once they are pushed: for each,
+    /// its character, the id of its drawn glyph, its piece of the line (none for the steps end
+    /// space) and its place.
+    fn drawn(&self) -> impl Iterator<Item = (char, u32, Option<usize>, Length)> + '_ {
+        let steps_end = self
+            .steps_end
+            .zip(self.steps_end_place)
+            .filter(|_| self.steps_end_written)
+            .map(|(space, at)| (' ', space.id, None, at));
+        let spaces = self
+            .spaces
+            .iter()
+            .zip(self.places.iter().copied())
+            .rev()
+            .map(|(space, at)| (space.ch, space.id, Some(space.stepped.piece), at));
+        steps_end.into_iter().chain(spaces).filter(|_| self.pushed)
+    }
 }
 
 /// What the glyph drawn last on a line is, for the first glyph of an equation's math text after
@@ -3539,6 +3842,10 @@ impl EdgeGlyphs {
                 .map_or(Length::ZERO, |narrowing| narrowing.before(index));
         self.tabs
             .glyph(place, (x, advance), trailing_space, glyph_ch);
+        if self.left_ends.moves(index) {
+            // The space stands at the line's left, first in the object of its leftmost glyph.
+            return Some(place);
+        }
         if self
             .objects
             .starts(writer_ch, device.writer_side(glyph_side), starts)
@@ -3549,6 +3856,12 @@ impl EdgeGlyphs {
             self.object.set_per_glyph();
         }
         self.object.set_x_scale(self.glyph_x_scale);
+        if self.left_ends.before == Some(index)
+            && let Some(stepped) = from_right
+        {
+            self.left_ends
+                .push(device, (place, place - stepped), &mut self.object);
+        }
         self.object.push_at(place, advance, (size, drawn), written);
         Some(place)
     }
@@ -3734,6 +4047,7 @@ impl EdgeGlyphs {
             }
             stepped.push(entry);
         }
+        let left_ends = self.step_left_end_spaces(device, (numbers, own_steps), read, glyphs);
         self.edge.move_exact(Length::ZERO - moved);
         read -= moved;
         let Some(last_stepped) = stepped.last() else {
@@ -3747,7 +4061,7 @@ impl EdgeGlyphs {
             self.rtl_mark_end = Some(end);
         }
         let excess_dots = std::mem::take(&mut self.rtl_end_excess);
-        place_stepped_stretch(
+        let left = place_stepped_stretch(
             device,
             &stepped,
             &visual_to_stepped,
@@ -3755,6 +4069,50 @@ impl EdgeGlyphs {
             excess_dots,
             out,
         );
+        if let Some((stepped, after)) = left_ends {
+            self.left_ends
+                .place_from(device, (left, tail_end), (&stepped, after));
+        }
+    }
+
+    /// The steps of the line's spaces at its end that stand at its left ([`LeftEndSpaces`]), in
+    /// reading order, where the stretch of `glyphs` holds the glyph that they stand before: on
+    /// from the stretch's last glyph in reading order, whose exact end is `read`, on a copy of
+    /// the line's steps, which go on without them, and the dot where their exact end lies on
+    /// the steps. `None` for another stretch.
+    fn step_left_end_spaces(
+        &mut self,
+        device: &Device,
+        (numbers, own_steps): ((Length, Length, Length), bool),
+        mut read: Length,
+        glyphs: &[StretchGlyph],
+    ) -> Option<(Vec<SteppedBidi>, Option<Length>)> {
+        let holds = self
+            .left_ends
+            .before
+            .is_some_and(|before| glyphs.iter().any(|glyph| glyph.piece == before));
+        if !holds {
+            return None;
+        }
+        let (edge, word_steps) = (self.edge, self.word_steps);
+        let mut checks = RightToLeftPlaces::of(0);
+        let spaces = std::mem::take(&mut self.left_ends.spaces);
+        let stepped = spaces
+            .iter()
+            .map(|space| {
+                let glyph = &space.stepped;
+                let entry =
+                    self.step_stretch_glyph(device, numbers, own_steps, read, glyph, &mut checks);
+                read += glyph.advance;
+                entry
+            })
+            .collect();
+        let after = (!spaces.is_empty())
+            .then(|| self.edge.end(device, read))
+            .flatten();
+        self.left_ends.spaces = spaces;
+        (self.edge, self.word_steps) = (edge, word_steps);
+        Some((stepped, after))
     }
 
     /// What the edge check found at the glyph that comes next, and where its steps start
@@ -4817,6 +5175,7 @@ mod tests {
             written: 8,
             logical: &logical,
             stretched_bounds: (5, Some(7)),
+            end_spaces: 0,
         };
         let origin = Origin {
             space_extra: Length::from_units(50),
@@ -5144,6 +5503,7 @@ mod tests {
             written: 5,
             logical: &logical,
             stretched_bounds: (0, Some(4)),
+            end_spaces: 0,
         };
         // Spread of 30_480 half-EMUs over 2 spaces with RemainderFirst gives distinct excesses for
         // the 1st and 2nd space when free rounding shifts the total parts by an odd count.
@@ -5260,6 +5620,7 @@ mod tests {
             written: 3,
             logical: &logical,
             stretched_bounds: (0, Some(2)),
+            end_spaces: 0,
         };
         let exact =
             super::exact_places(&line, order, &origin, &[], crate::text::Faces::EMPTY, false);
@@ -5351,6 +5712,7 @@ mod tests {
             written: 5,
             logical: &logical,
             stretched_bounds: (0, Some(4)),
+            end_spaces: 0,
         };
         let exact =
             super::exact_places(&line, order, &origin, &[], crate::text::Faces::EMPTY, false);

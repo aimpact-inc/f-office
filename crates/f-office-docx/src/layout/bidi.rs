@@ -427,6 +427,10 @@ pub(super) struct Visual<'a> {
     /// For each piece of `line`, the index of the piece in the line's own order; empty when the
     /// two orders are the same.
     pub order: Vec<usize>,
+    /// In a right-to-left paragraph, how many pieces at the visual end of `line` are its
+    /// spaces at the end that stay there ([`trailing_spaces`]), in the line's own order; none
+    /// in a left-to-right paragraph.
+    pub end_spaces: usize,
 }
 
 /// The line with its pieces in visual order and their offsets from the line start in that
@@ -438,6 +442,7 @@ pub(super) struct Visual<'a> {
 /// that hold a right-to-left letter are left-to-right units ([`left_units`]).
 pub(super) fn visual(line: &Line, rtl: bool, units: bool) -> Visual<'_> {
     let own = line.written();
+    let end_spaces = if rtl { trailing_spaces(line) } else { 0 };
     let (line, right_to_left, levels, order) = reorder(line, rtl, units);
     let written = if rtl { own } else { line.written() };
     Visual {
@@ -446,6 +451,7 @@ pub(super) fn visual(line: &Line, rtl: bool, units: bool) -> Visual<'_> {
         levels,
         written,
         order,
+        end_spaces,
     }
 }
 
@@ -456,6 +462,13 @@ fn end_spaces(line: &Line) -> usize {
         .rev()
         .take_while(|p| is_trailing_space(&p.piece))
         .count()
+}
+
+/// The number of spaces at the end of `line` that stay at its visual end: all but those that
+/// count as its written text ([`Line::written_end_spaces`]).
+fn trailing_spaces(line: &Line) -> usize {
+    let spaces = end_spaces(line);
+    spaces - line.written_end_spaces.min(spaces)
 }
 
 /// For each space at the end of `line`, in the line's order, whether its run's `w:rtl` equals
@@ -583,8 +596,7 @@ fn reorder(line: &Line, rtl: bool, units: bool) -> (Cow<'_, Line>, Vec<bool>, Ve
     if !rtl && !line.placed.iter().any(|p| turns(&p.piece)) {
         return (Cow::Borrowed(line), Vec::new(), Vec::new(), Vec::new());
     }
-    let spaces = end_spaces(line);
-    let trailing = spaces - line.written_end_spaces.min(spaces);
+    let trailing = trailing_spaces(line);
     let content = line.placed.len() - trailing;
     let pieces = line.placed.get(..content).unwrap_or_default();
     let units = if units {

@@ -5207,6 +5207,31 @@ pub enum RightToLeftTrailingSpaceEnd {
 }
 quirk!(RightToLeftTrailingSpaceEnd: StepsPlace, NearestDot);
 
+/// Where the PDF writer of a target whose device steps glyphs by whole dots writes the spaces at
+/// the end of a line of a right-to-left paragraph, when the line's leftmost glyph is
+/// right-to-left text and the last of its text in reading order, and the spaces follow it in its
+/// face (`layout::line`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RightToLeftEndSpaceObject {
+    /// At the line's right, after its other pieces in visual order, each where the device's
+    /// steps put it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    AfterLine,
+    /// At the line's left, first in the text object of its leftmost glyph: they step on in
+    /// reading order after that glyph, the first one's slot from where its own step starts, and
+    /// each lies its own width left of the right end of its slot. The face's space goes first in
+    /// that object, with an adjustment that takes its width back, at the left end of the last
+    /// slot of the line's steps, where that place is not the place of the glyph or space on its
+    /// right; also on a line with no such spaces.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    LeftmostObject,
+}
+quirk!(RightToLeftEndSpaceObject: AfterLine, LeftmostObject);
+
 /// The dot of the right edge of a line's space, up to which a centered or a right-aligned line
 /// moves where the quirk `AlignedEnds::OnDots` starts it on a dot (`layout::line`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9638,6 +9663,8 @@ pub struct Quirks {
     pub(crate) right_to_left_end_space: RightToLeftEndSpace,
     /// See [`RightToLeftTrailingSpaceEnd`].
     pub(crate) right_to_left_trailing_space_end: RightToLeftTrailingSpaceEnd,
+    /// See [`RightToLeftEndSpaceObject`].
+    pub(crate) right_to_left_end_space_object: RightToLeftEndSpaceObject,
     /// See [`AlignedLineEdge`].
     pub(crate) aligned_line_edge: AlignedLineEdge,
     /// See [`PageOffsetSizes`].
@@ -10203,6 +10230,7 @@ pub const NAMES: &[&str] = &[
     RightToLeftCenteredLine::NAME,
     RightToLeftEndSpace::NAME,
     RightToLeftTrailingSpaceEnd::NAME,
+    RightToLeftEndSpaceObject::NAME,
     AlignedLineEdge::NAME,
     PageOffsetSizes::NAME,
     PageOffsetProduct::NAME,
@@ -10637,6 +10665,7 @@ impl Quirks {
             right_to_left_centered_line: one(variant)?,
             right_to_left_end_space: one(variant)?,
             right_to_left_trailing_space_end: one(variant)?,
+            right_to_left_end_space_object: one(variant)?,
             aligned_line_edge: one(variant)?,
             page_offset_sizes: one(variant)?,
             page_offset_product: one(variant)?,
@@ -11039,6 +11068,7 @@ impl Quirks {
             chosen(self.right_to_left_centered_line),
             chosen(self.right_to_left_end_space),
             chosen(self.right_to_left_trailing_space_end),
+            chosen(self.right_to_left_end_space_object),
             chosen(self.aligned_line_edge),
             chosen(self.page_offset_sizes),
             chosen(self.page_offset_product),

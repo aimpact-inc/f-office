@@ -4600,6 +4600,61 @@ fn places_an_overfull_right_to_left_line_from_its_start_side_where_the_target_sa
 }
 
 #[test]
+fn writes_the_spaces_at_the_end_of_a_right_to_left_line_at_its_left_where_the_target_says_so() {
+    use f_office_paint::{Page, Painted};
+    // A right-to-left paragraph of two Hebrew words and two spaces at its end, in one run.
+    let body = r#"<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">אבג דהו  </w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>"#;
+    let bytes = crate::testing::docx(body).zip().unwrap();
+    let package = f_office_opc::Package::open(&bytes, &f_office_opc::Limits::default()).unwrap();
+    let mut moved = 0;
+    for target in crate::Target::all() {
+        // How many painted spaces lie left of every letter, and the painted letters' places.
+        let spaces_at_left = |variant: &str| -> (usize, Vec<Length>) {
+            let options = crate::Options {
+                configuration: crate::Configuration::of(target),
+                overrides: crate::profile::Overrides::default()
+                    .with_quirk("RightToLeftEndSpaceObject", variant),
+                ..crate::Options::default()
+            };
+            let list = crate::layout(
+                &package,
+                (&super::testing::Fake, &crate::ArtPictures::new()),
+                &options,
+            )
+            .unwrap()
+            .value;
+            let glyphs: Vec<(bool, Length)> = list
+                .pages()
+                .iter()
+                .flat_map(Page::painted)
+                .filter_map(|item| match item {
+                    Painted::Glyphs(run) => Some(run),
+                    _ => None,
+                })
+                .flat_map(|run| {
+                    run.glyphs
+                        .iter()
+                        .map(|glyph| (run.glyph_text(glyph) == Some(" "), glyph.x))
+                })
+                .collect();
+            let letters: Vec<Length> = glyphs.iter().filter(|g| !g.0).map(|g| g.1).collect();
+            let leftmost = letters.iter().copied().min().unwrap();
+            let spaces = glyphs.iter().filter(|g| g.0 && g.1 < leftmost).count();
+            (spaces, letters)
+        };
+        let (after_line, letters) = spaces_at_left("AfterLine");
+        let (leftmost_object, moved_letters) = spaces_at_left("LeftmostObject");
+        // After the line, no space lies left of the letters; in the leftmost object, the two
+        // spaces at the end do where the device steps by whole dots, and no letter moves.
+        assert_eq!(after_line, 0, "{target:?}");
+        assert_eq!(moved_letters, letters, "{target:?}");
+        assert!([0, 2].contains(&leftmost_object), "{target:?}");
+        moved += usize::from(leftmost_object == 2);
+    }
+    assert!(moved > 0);
+}
+
+#[test]
 fn draws_an_inline_vml_picture_that_takes_a_scaled_size_on_the_device_s_dots() {
     use f_office_paint::Item;
     // A picture 80 by 20.2 pt in a `w:pict` at the start of the body, of an image 20 by 15

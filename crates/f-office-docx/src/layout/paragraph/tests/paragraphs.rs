@@ -6879,7 +6879,14 @@ fn script_justified_last_lines_anchor_rtl_edges() {
     let rtl_trail = format!("{rtl_plain} ");
     let (dot, _, plain_r) = script_justified_span(Some("lowKashida"), true, 22, rtl_plain);
     let (_, _, trail_r) = script_justified_span(Some("lowKashida"), true, 22, &rtl_trail);
-    assert_eq!(plain_r, trail_r);
+    // The writer writes the trailing space first in the text object of the line's leftmost
+    // glyph (RightToLeftEndSpaceObject::LeftmostObject), and its adjustment to the first letter
+    // is a whole thousandth of the em: the letters may move by up to half of one, in units.
+    let half_thousandth_of_the_em = 11 * 25_400 / 2000;
+    assert!(
+        (plain_r - trail_r).abs() <= half_thousandth_of_the_em,
+        "{plain_r} {trail_r}"
+    );
     let (_, ar_omit_l, ar_omit_r) = script_justified_span(None, false, 22, rtl_plain);
     let (_, ar_low_l, ar_low_r) = script_justified_span(Some("lowKashida"), false, 22, rtl_plain);
     assert!((ar_low_l - ar_omit_l).abs() <= dot);
