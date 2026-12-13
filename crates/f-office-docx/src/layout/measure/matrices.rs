@@ -53,7 +53,7 @@ pub(in crate::layout) fn mark(
             let face = shaper.face(props, true);
             let style = props
                 .math_script
-                .map_or(MathStyle::Text, |script| script.style());
+                .map_or(MathStyle::Text, crate::props::MathScript::style);
             let equation_leading = shaper.equation_leading(props);
             let leading = if in_smaller_part(style) {
                 face.and_then(|face| shaper.own_size_leading(face))
