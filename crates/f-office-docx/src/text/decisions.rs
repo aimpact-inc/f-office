@@ -1001,32 +1001,46 @@ impl ShaperSettings {
         }
     }
 
+    /// Whether a package without `w:rPrDefault` below `ARABIC_NEUTRAL_MODE` supplies Word's
+    /// template East Asian font (which is not `Times New Roman`), taking ASCII neutrals out of
+    /// complex script text in runs without `w:rtl` and `w:cs` when no level names an East Asian
+    /// font.
+    pub(super) fn template_leaves_arabic_neutrals(self) -> bool {
+        self.template_run_defaults && self.mode_rules.takes_neutrals_out_of_arabic()
+    }
+
+    /// Whether the target puts complex script characters of a run without `w:rtl` and `w:cs`
+    /// onto [`super::FontSide::ComplexScript`] (and adjacent ASCII spaces onto
+    /// [`super::FontSide::Other`]) when `non_default_east_asia` holds.
+    pub(super) const fn splits_complex_script_side(self, non_default_east_asia: bool) -> bool {
+        // quirk: ArabicStretchNeutrals (src/quirks.rs)
+        matches!(
+            self.quirks.arabic_stretch_neutrals,
+            ArabicStretchNeutrals::UnnamedEastAsianSlot
+        ) && non_default_east_asia
+    }
+
     /// Whether the neutral character `ch` between the letters of an Arabic text of a run stays
     /// in that text where the face of the letters draws it, for a run with complex script
-    /// formatting when `complex` holds and one whose East Asian font slot is named at any level
-    /// of its properties when `east_asian_named` holds: every neutral under
-    /// `ArabicStretchNeutrals::SameFace`; under `UnnamedEastAsianSlot`, never a no-break space,
-    /// a space or another neutral of the Latin letters' block only in a run with complex script
-    /// formatting or in one whose East Asian slot is not named, of a document that is not one
-    /// without `w:rPrDefault` below `ARABIC_NEUTRAL_MODE`, and an Arabic punctuation mark
-    /// always.
+    /// formatting when `complex` holds and one whose East Asian font is not Word's default
+    /// `Times New Roman` (explicitly, via theme, or via Word's template defaults when
+    /// `w:rPrDefault` is absent below `ARABIC_NEUTRAL_MODE`) when `non_default_east_asia`
+    /// holds: every neutral under `ArabicStretchNeutrals::SameFace`; under
+    /// `UnnamedEastAsianSlot`, never a no-break space, a space or another neutral of the Latin
+    /// letters' block only in a run with complex script formatting or where
+    /// `!non_default_east_asia`, and an Arabic punctuation mark always.
     pub(super) fn keeps_arabic_neutral(
         self,
         ch: char,
         complex: bool,
-        east_asian_named: bool,
+        non_default_east_asia: bool,
     ) -> bool {
         // quirk: ArabicStretchNeutrals (src/quirks.rs)
         match self.quirks.arabic_stretch_neutrals {
             ArabicStretchNeutrals::SameFace => true,
             ArabicStretchNeutrals::UnnamedEastAsianSlot => match ch {
                 '\u{00A0}' => false,
-                ' ' | '.' | ':' | '!' | '/' => {
-                    complex
-                        || !(east_asian_named
-                            || self.template_run_defaults
-                                && self.mode_rules.takes_neutrals_out_of_arabic())
-                }
+                ' ' | '.' | ':' | '!' | '/' => complex || !non_default_east_asia,
                 _ => true,
             },
         }

@@ -6293,14 +6293,26 @@ fn gives_each_character_its_font_side() {
         ('\u{1F00}', hint, Open),
         ('\u{1F00}', plain, Other),
         (' ', plain, Open),
-        ('\u{0628}', plain, ComplexScript),
+        ('\u{0628}', plain, Open),
         ('\u{0628}', complex, Open),
         ('a', complex, Open),
     ];
     for (ch, (all_complex, hint), side) in cases {
-        let found = font_side(ch, all_complex, hint, false, |_| true);
+        let found = font_side(ch, all_complex, hint, (false, false), |_| true);
         assert_eq!(found, side, "{ch:?} {all_complex} {hint:?}");
     }
+    assert_eq!(
+        font_side('\u{0628}', false, None, (false, true), |_| true),
+        ComplexScript
+    );
+    assert_eq!(
+        font_side('\u{05E9}', false, None, (false, true), |_| true),
+        ComplexScript
+    );
+    assert_eq!(
+        font_side('\u{0628}', true, None, (false, true), |_| true),
+        Open
+    );
 }
 
 /// When a run's ASCII and High ANSI font slots differ, ASCII characters (including spaces) take
@@ -6308,7 +6320,7 @@ fn gives_each_character_its_font_side() {
 /// East Asian font) take `HighAnsi`.
 #[test]
 fn separates_ascii_and_high_ansi_sides_when_latin_slots_differ() {
-    use super::FontSide::{ComplexScript, EastAsian, HighAnsi, Open, Other};
+    use super::FontSide::{EastAsian, HighAnsi, Open, Other};
     use super::script::{HintLanguage, HintedLatin};
     use super::{ascii_hansi_differ, font_side};
     use crate::props::{FontRef, RunProps};
@@ -6347,14 +6359,17 @@ fn separates_ascii_and_high_ansi_sides_when_latin_slots_differ() {
         ('\u{2019}', false, None, HighAnsi),
         ('\u{00E9}', false, None, HighAnsi),
         ('\u{4E00}', false, None, EastAsian),
-        ('\u{0628}', false, None, ComplexScript),
+        ('\u{0628}', false, None, Open),
         (' ', true, None, Open),
         ('\u{00E9}', false, hint_other, HighAnsi),
         ('\u{00E9}', false, hint_zh, EastAsian),
         ('\u{2019}', false, hint_other, EastAsian),
     ];
     for (ch, all_complex, hint, expected) in char_cases {
-        assert_eq!(font_side(ch, all_complex, hint, true, |_| true), expected);
+        assert_eq!(
+            font_side(ch, all_complex, hint, (true, false), |_| true),
+            expected
+        );
     }
 }
 
@@ -6397,7 +6412,7 @@ fn gives_hinted_latin_characters_the_side_of_their_language() {
         for (language, side) in [chinese, set, other].into_iter().zip(sides) {
             let hint = Some(HintedLatin::ByLanguage(language));
             assert_eq!(
-                font_side(ch, false, hint, false, |_| true),
+                font_side(ch, false, hint, (false, false), |_| true),
                 side,
                 "{ch:?} {language:?}"
             );
@@ -6407,13 +6422,13 @@ fn gives_hinted_latin_characters_the_side_of_their_language() {
     // the side whose face is asked.
     let hint = Some(HintedLatin::ByLanguage(chinese));
     let mut asked = None;
-    let side = font_side('\u{00E9}', false, hint, false, |side| {
+    let side = font_side('\u{00E9}', false, hint, (false, false), |side| {
         asked = Some(side);
         false
     });
     assert_eq!((side, asked), (Open, Some(EastAsian)));
     // A character that the hint does not read never asks for a face.
-    let side = font_side('\u{00A7}', false, hint, false, |_| false);
+    let side = font_side('\u{00A7}', false, hint, (false, false), |_| false);
     assert_eq!(side, EastAsian);
 }
 
@@ -7532,19 +7547,21 @@ fn keeps_neutrals_in_arabic_text_where_the_target_does() {
     // Every neutral stays under the earlier layout.
     let same_face = settings(ArabicStretchNeutrals::SameFace, true, mode_14);
     assert_eq!(kept(same_face), [true; 8]);
-    // A space of a plain run leaves where its East Asian slot is named; a no-break space
+    // A space of a plain run leaves where its East Asian font is non-default; a no-break space
     // always leaves, and an Arabic comma and the neutrals of a complex script run stay.
     let named = [true, false, true, false, true, false, false, true];
     let unnamed = ArabicStretchNeutrals::UnnamedEastAsianSlot;
     assert_eq!(kept(settings(unnamed, false, mode_14)), named);
     assert_eq!(kept(settings(unnamed, true, mode_15)), named);
-    // Without `w:rPrDefault` below mode 15, the neutrals of plain runs leave too.
-    let template = [false, false, true, false, false, false, false, true];
-    assert_eq!(kept(settings(unnamed, true, mode_14)), template);
+    // Template default leaving is checked via `template_leaves_arabic_neutrals`.
+    assert!(settings(unnamed, true, mode_14).template_leaves_arabic_neutrals());
+    assert!(!settings(unnamed, false, mode_14).template_leaves_arabic_neutrals());
+    assert!(!settings(unnamed, true, mode_15).template_leaves_arabic_neutrals());
 }
 
 #[test]
 fn puts_the_arabic_text_of_a_plain_run_on_the_complex_script_side() {
+    use crate::mode::{CompatibilityMode, ModeRules};
     use crate::quirks::ArabicStretchNeutrals;
     use crate::text::FontSide::{ComplexScript, Open, Other};
     let settings = super::ShaperSettings::base_with(|p| {
@@ -7554,8 +7571,8 @@ fn puts_the_arabic_text_of_a_plain_run_on_the_complex_script_side() {
         crate::styles::Theme::default(),
         crate::styles::FontTable::default(),
     );
-    let sides = |props: &RunProps, text: &str| {
-        let mut shaper = super::Shaper::new(&Shaping, &theme, &table, &settings);
+    let sides = |settings: &super::ShaperSettings, props: &RunProps, text: &str| {
+        let mut shaper = super::Shaper::new(&Shaping, &theme, &table, settings);
         let mut glyphs = Vec::new();
         shaper.measure(props, text, &mut glyphs);
         glyphs.iter().map(|g| g.side).collect::<Vec<_>>()
@@ -7564,34 +7581,61 @@ fn puts_the_arabic_text_of_a_plain_run_on_the_complex_script_side() {
         font_east_asia: Some(Box::new(crate::props::FontRef::Name("Joining".into()))),
         ..RunProps::default()
     };
+    let times = RunProps {
+        font_east_asia: Some(Box::new(crate::props::FontRef::Name(
+            "Times New Roman".into(),
+        ))),
+        ..RunProps::default()
+    };
     let arabic = [ComplexScript, ComplexScript];
-    // A space between the words of a run whose East Asian slot is named leaves the Arabic text,
-    // and the run's ASCII font draws it, as it draws two spaces together.
+    // A space between the words of a run whose East Asian font is not Times New Roman leaves
+    // the complex script text, and the run's ASCII font draws it, as it draws two spaces.
     assert_eq!(
-        sides(&named, "بب بب"),
+        sides(&settings, &named, "بب بب"),
         [&arabic[..], &[Other], &arabic].concat()
     );
     assert_eq!(
-        sides(&named, "بب  بب"),
+        sides(&settings, &named, "بب  بب"),
         [&arabic[..], &[Other, Other], &arabic].concat()
+    );
+    // Hebrew text splits in the same runs.
+    assert_eq!(
+        sides(&settings, &named, "שש שש"),
+        [&arabic[..], &[Other], &arabic].concat()
     );
     // So does the space between Arabic and Latin words, on either side.
     assert_eq!(
-        sides(&named, "بب ab"),
+        sides(&settings, &named, "بب ab"),
         [&arabic[..], &[Other, Other, Other]].concat()
     );
     assert_eq!(
-        sides(&named, "ab بب"),
+        sides(&settings, &named, "ab بب"),
         [&[Other, Other, Other][..], &arabic].concat()
     );
-    // Where no level names the East Asian slot, the space stays in the Arabic text.
-    assert_eq!(sides(&RunProps::default(), "بب بب"), [ComplexScript; 5]);
+    // Where no level names the East Asian slot, or where it resolves to Times New Roman,
+    // complex script text and its spaces stay open (one text object).
+    assert_eq!(sides(&settings, &RunProps::default(), "بب بب"), [Open; 5]);
+    assert_eq!(sides(&settings, &RunProps::default(), "שש שש"), [Open; 5]);
+    assert_eq!(sides(&settings, &times, "بب بب"), [Open; 5]);
+    assert_eq!(sides(&settings, &times, "שש שש"), [Open; 5]);
+    // Without `w:rPrDefault` below mode 15, an unnamed East Asian slot splits via template
+    // defaults, while an explicit Times New Roman East Asian slot still stays open.
+    let mut bare_mode14 = settings.with_template_run_defaults(true);
+    bare_mode14.mode_rules = ModeRules::of(CompatibilityMode::Mode14);
+    assert_eq!(
+        sides(&bare_mode14, &RunProps::default(), "بب بب"),
+        [&arabic[..], &[Other], &arabic].concat()
+    );
+    assert_eq!(sides(&bare_mode14, &times, "بب بب"), [Open; 5]);
     // A run with `w:rtl` puts nothing on a side.
     let right_to_left = RunProps {
         rtl: Some(true),
-        ..RunProps::default()
+        ..named.clone()
     };
-    assert_eq!(sides(&right_to_left, "بب بب"), [Open; 5]);
+    assert_eq!(sides(&settings, &right_to_left, "بب بب"), [Open; 5]);
+    // Targets with ArabicStretchNeutrals::SameFace never assign ComplexScript.
+    let base = super::ShaperSettings::base();
+    assert_eq!(sides(&base, &named, "بب بب"), [Open; 5]);
 }
 
 #[test]

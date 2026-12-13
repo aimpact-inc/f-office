@@ -213,30 +213,36 @@ const fn letter_for_chinese(ch: char) -> bool {
 }
 
 /// The font side of a character of a run that has complex formatting when `all_complex`, with
-/// the East Asian hint when `hint` is some, and with distinct ASCII and High ANSI font slots
-/// when `ascii_hansi_differ` is true: the East Asian side for a character of the class of the
-/// East Asian font; without the hint, `Other` for ASCII and `HighAnsi` (when
+/// the East Asian hint when `hint` is some, with distinct ASCII and High ANSI font slots when
+/// `split.0` (`ascii_hansi_differ`) is true, and with complex script text split from ASCII
+/// neutrals when `split.1` (`split_complex`) is true: the East Asian side for a character of
+/// the class of the East Asian font; without the hint, `Other` for ASCII and `HighAnsi` (when
 /// `ascii_hansi_differ`) or `Other` otherwise; with the hint, `Other` for ASCII and the East
 /// Asian side for the middle dot, the section sign and every character outside Latin-1 but the
-/// Latin letters and Greek Extended. A space is `Other` when `ascii_hansi_differ` (so transitions
-/// between High ANSI and ASCII spaces start a text object) and `Open` otherwise. A complex script
-/// character is `ComplexScript`, and every character of a run with complex formatting is `Open`.
-/// With the hint, the other characters of Latin-1, the Latin letters outside it and Greek
-/// Extended ([`open_with_hint`]) take the side that `hint` gives them (with non-East-Asian
-/// characters taking `HighAnsi` when `ascii_hansi_differ`), and stay open where `has_glyph` says
-/// that the face of that side has no glyph for them: Word then draws them in another face.
+/// Latin letters and Greek Extended. A space is `Other` when `ascii_hansi_differ` (so
+/// transitions between High ANSI and ASCII spaces start a text object) and `Open` otherwise. A
+/// complex script character is `ComplexScript` when `split_complex` and `Open` otherwise, and
+/// every character of a run with complex formatting is `Open`. With the hint, the other
+/// characters of Latin-1, the Latin letters outside it and Greek Extended ([`open_with_hint`])
+/// take the side that `hint` gives them (with non-East-Asian characters taking `HighAnsi` when
+/// `ascii_hansi_differ`), and stay open where `has_glyph` says that the face of that side has
+/// no glyph for them: Word then draws them in another face.
 pub(super) fn font_side(
     ch: char,
     all_complex: bool,
     hint: Option<HintedLatin>,
-    ascii_hansi_differ: bool,
+    (ascii_hansi_differ, split_complex): (bool, bool),
     has_glyph: impl FnOnce(FontSide) -> bool,
 ) -> FontSide {
     if all_complex {
         return FontSide::Open;
     }
     if complex_script(ch) {
-        return FontSide::ComplexScript;
+        return if split_complex {
+            FontSide::ComplexScript
+        } else {
+            FontSide::Open
+        };
     }
     if ch == ' ' {
         return if ascii_hansi_differ {

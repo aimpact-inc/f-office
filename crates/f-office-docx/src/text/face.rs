@@ -638,16 +638,16 @@ pub enum FontSide {
     /// slots differ.
     HighAnsi,
     /// A character of a run without complex script formatting that the run's complex script
-    /// font draws: a complex script character, and a neutral character that stays in the
-    /// Arabic text of the run.
+    /// font draws apart from its ASCII neutrals (when the run's East Asian font is not Word's
+    /// default `Times New Roman`, or comes from Word's template below `ARABIC_NEUTRAL_MODE`).
     ComplexScript,
     /// A character that the run's other fonts draw (or its ASCII font, including U+0020 spaces,
     /// when its ASCII and High ANSI slots differ, or when they lie next to the run's complex
-    /// script text outside its Arabic text).
+    /// script text whose neutrals leave).
     Other,
-    /// A space (when ASCII and High ANSI slots match and no complex script text lies next to
-    /// it), every character of a run with complex script formatting, or another character that
-    /// no rule puts on a side.
+    /// A space (when ASCII and High ANSI slots match and no split complex script text lies next
+    /// to it), a complex script character whose neutrals stay, every character of a run with
+    /// complex script formatting, or another character that no rule puts on a side.
     #[default]
     Open,
 }
