@@ -718,6 +718,7 @@ impl Glyph {
             trailing_italic: TrailingItalic::Pending,
             run_border: None,
             fit_text: None,
+            phonetic_guide: PhoneticGuide::Outside,
             shaped_break: ShapedBreak::None,
             gap_island: GapIsland::None,
             symbol_source: None,
@@ -1005,6 +1006,9 @@ pub struct Glyph {
     /// Per-paragraph fitted-span group identifier (`w:rPr/w:fitText`), preventing line breaks,
     /// hyphenation, and justification stretch inside a fitted span.
     pub(crate) fit_text: Option<NonZeroU16>,
+    /// Whether the glyph is a letter of the base text or the guide text of a phonetic guide
+    /// (`w:ruby`), which a line never splits.
+    pub(crate) phonetic_guide: PhoneticGuide,
     /// Line-break and cluster-boundary hint emitted during complex-script shaping.
     pub(crate) shaped_break: ShapedBreak,
     /// Whether this glyph belongs to an inline East Asian gap-spread island (such as an
@@ -1020,6 +1024,17 @@ pub struct Glyph {
     pub(crate) unsticky_ea_face: Option<FaceIndex>,
     /// Where the glyph comes from: the document's text, or a kashida that a justified line adds.
     pub(crate) source: GlyphSource,
+}
+
+/// Whether a glyph is a letter of a phonetic guide (`w:ruby`), of its base text or its guide
+/// text, which a line never splits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PhoneticGuide {
+    /// The glyph stands outside any phonetic guide.
+    #[default]
+    Outside,
+    /// The glyph is a letter of a phonetic guide.
+    Inside,
 }
 
 /// Whether a glyph belongs to an inline East Asian gap-spread island whose outer boundaries

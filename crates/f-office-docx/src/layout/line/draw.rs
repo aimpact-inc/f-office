@@ -5030,6 +5030,7 @@ mod tests {
             trailing_italic: crate::text::TrailingItalic::Pending,
             run_border: None,
             fit_text: None,
+            phonetic_guide: crate::text::PhoneticGuide::Outside,
             shaped_break: crate::text::ShapedBreak::None,
             gap_island: crate::text::GapIsland::None,
             symbol_source: None,

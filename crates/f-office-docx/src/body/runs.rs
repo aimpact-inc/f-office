@@ -9,7 +9,8 @@ use f_office_xml::{Document, NodeId, NodeKind};
 
 use super::links::{Hyperlink, LinkMark};
 use super::{
-    Block, BufferOnly, Content, ElementBlocks, InlineDrawing, NoteId, Paragraph, Run, shown_branch,
+    Block, BufferOnly, Content, ElementBlocks, InlineDrawing, NoteId, Paragraph, RubyAlign,
+    RubyMark, Run, shown_branch,
 };
 use crate::authors::{ChangeLine, ChangeMark, InlineChange};
 use crate::ns::{MC, R, W, W14, W16SE, WP, XML};
@@ -1235,6 +1236,7 @@ fn read_run_child(reader: &mut PartReader, child: NodeId, runs: &mut Vec<Run>, r
                 Some(FieldChar::End) => run.content.push(Content::FieldEnd),
                 None => {}
             },
+            "ruby" => read_ruby(reader, child, runs, run),
             // The children of [`WARNED_RUN_CHILDREN`] are left out with a warning. Word's mark
             // of a page break of its last layout (`w:lastRenderedPageBreak`) draws nothing, as
             // F-Office lays the pages out again. Any other element, such as one of another
@@ -1244,11 +1246,75 @@ fn read_run_child(reader: &mut PartReader, child: NodeId, runs: &mut Vec<Run>, r
     }
 }
 
-/// The children of a run that F-Office leaves out with a warning of their feature: a phonetic
-/// guide, with its base text, and a page number or a part of the date as an element, not as a
-/// field.
-const WARNED_RUN_CHILDREN: [(&str, Feature); 8] = [
-    ("ruby", Feature::Ruby),
+/// Reads a phonetic guide (`w:ruby`) in `run` into runs of its own after the runs of `run`'s
+/// content so far, which go to `runs`: a mark of its start, the runs of its base text
+/// (`w:rubyBase`), a mark of its guide text, the runs of its guide text (`w:rt`), each raised by
+/// the guide's `w:hpsRaise` over its own raise and sized by its `w:hps` in place of their own
+/// sizes, and a mark of its end. The marks draw nothing;
+/// the layout places the guide text over the base text. Word sizes the line of a guide as it
+/// sizes the line of its guide text raised so, beside its base text.
+fn read_ruby(reader: &mut PartReader, node: NodeId, runs: &mut Vec<Run>, run: &mut Run) {
+    let doc = reader.doc;
+    let rest = run.part(run.props.clone(), Vec::new());
+    let before = std::mem::replace(run, rest);
+    if !before.content.is_empty() {
+        runs.push(before);
+    }
+    let guide_props = doc.child(node, W, "rubyPr");
+    let align = guide_props
+        .and_then(|props| doc.child(props, W, "rubyAlign"))
+        .and_then(|align| reader.enumeration(align, "val", RUBY_ALIGN))
+        .unwrap_or_default();
+    let raise = guide_props
+        .and_then(|props| doc.child(props, W, "hpsRaise"))
+        .and_then(|raise| reader.half_points(raise, "val"))
+        .and_then(Length::from_half_points)
+        .unwrap_or(Length::ZERO);
+    let size = guide_props
+        .and_then(|props| doc.child(props, W, "hps"))
+        .and_then(|size| reader.font_size(size, "val"));
+    let mark = |mark| run.part(run.props.clone(), vec![Content::Ruby(mark)]);
+    runs.push(mark(RubyMark::Start(align)));
+    runs.extend(ruby_text_runs(reader, doc.child(node, W, "rubyBase")));
+    runs.push(mark(RubyMark::Guide));
+    for mut guide in ruby_text_runs(reader, doc.child(node, W, "rt")) {
+        guide.props.position = Some(guide.props.position.unwrap_or(Length::ZERO) + raise);
+        if size.is_some() {
+            guide.props.size = size;
+            guide.props.size_cs = size;
+        }
+        runs.push(guide);
+    }
+    runs.push(mark(RubyMark::End));
+}
+
+/// The runs of the base text or the guide text `part` of a phonetic guide: the runs (`w:r`)
+/// that it holds, in order.
+fn ruby_text_runs(reader: &mut PartReader, part: Option<NodeId>) -> Vec<Run> {
+    let doc = reader.doc;
+    let mut runs = Vec::new();
+    for child in part.into_iter().flat_map(|part| doc.child_elements(part)) {
+        if doc.is(child, W, "r") {
+            runs.extend(read_run(reader, child));
+        }
+    }
+    runs
+}
+
+/// The alignments of a phonetic guide's text over its base text (`w:rubyAlign`, ECMA-376 Part
+/// 1, 17.18.75). Horizontal text takes `rightVertical` as `right`.
+const RUBY_ALIGN: &Values<RubyAlign> = &Values::new(&[
+    own("center", RubyAlign::Center),
+    own("distributeLetter", RubyAlign::DistributeLetter),
+    own("distributeSpace", RubyAlign::DistributeSpace),
+    own("left", RubyAlign::Left),
+    own("right", RubyAlign::Right),
+    another("rightVertical", RubyAlign::Right),
+]);
+
+/// The children of a run that F-Office leaves out with a warning of their feature: a page
+/// number or a part of the date as an element, not as a field.
+const WARNED_RUN_CHILDREN: [(&str, Feature); 7] = [
     ("pgNum", Feature::PageNumberElement),
     ("dayShort", Feature::DateBlock),
     ("dayLong", Feature::DateBlock),

@@ -660,7 +660,7 @@ pub(crate) use decisions::StandInLines;
 pub use decisions::{ShaperSettings, SingleLine};
 pub(crate) use face::{
     BackgroundSource, BalanceWidth, ColorEmojiMode, GapIsland, GlyphSource, NoBreakSpaceWidth,
-    RunBorder, RunBorderIndex, SeaLineBreak, ShapedBreak, TrailingItalic,
+    PhoneticGuide, RunBorder, RunBorderIndex, SeaLineBreak, ShapedBreak, TrailingItalic,
 };
 pub(crate) use script::complex_script as is_complex_script;
 pub(crate) use substitute::PanoseClass;
@@ -3544,49 +3544,12 @@ impl<'a> Shaper<'a> {
         let f = self.faces().get(face)?;
         let units = self.advance_units(f.font, ch, shaped.glyph);
         let own = f.scale(i64::from(units));
-        let mut glyph = Glyph {
-            face,
-            ch,
-            id: shaped.glyph,
-            advance: own,
-            offset: (
-                f.scale(i64::from(shaped.offset.0)),
-                f.scale(i64::from(shaped.offset.1)),
-            ),
-            spacing: Length::ZERO,
-            run_spacing: Length::ZERO,
-            kerning: Length::ZERO,
-            auto_space: Length::ZERO,
-            trailing_auto_space: Length::ZERO,
-            ea_space_shrink: Length::ZERO,
-            grid_pitch: Length::ZERO,
-            counted: Length::ZERO,
-            fit_difference: Length::ZERO,
-            fit_rounding: 0,
-            fit_face: None,
-            written: self.written_width(f, shaped.glyph),
-            part: false,
-            label: false,
-            space: SpaceKind::Free,
-            starts_run: false,
-            no_break_space_width: face::NoBreakSpaceWidth::PlainSpace,
-            left_out_before: LeftOutBefore::Nothing,
-            direction: RunDirection::LeftToRight,
-            side: FontSide::Open,
-            place: TextPlace::default(),
-            sizing: LineSizing::ByFace,
-            punctuation_half: PunctuationHalf::Open,
-            east_asian_language: None,
-            unit_mirror: None,
-            trailing_italic: face::TrailingItalic::Pending,
-            run_border: None,
-            fit_text: None,
-            shaped_break: ShapedBreak::None,
-            gap_island: face::GapIsland::None,
-            symbol_source: None,
-            unsticky_ea_face: None,
-            source: face::GlyphSource::Text,
-        };
+        let offset = (
+            f.scale(i64::from(shaped.offset.0)),
+            f.scale(i64::from(shaped.offset.1)),
+        );
+        let written = self.written_width(f, shaped.glyph);
+        let mut glyph = text_glyph((face, ch), (shaped.glyph, own), offset, written);
         let glyph_units = self.fonts.advance(f.font, shaped.glyph).unwrap_or(0);
         let advance =
             f.scale(i64::from(shaped.advance) + i64::from(units) - i64::from(glyph_units));
@@ -4724,46 +4687,12 @@ impl<'a> Shaper<'a> {
             .unwrap_or(id);
         let advance = f.scale(i64::from(self.advance_units(f.font, ch, id)));
         let written = self.written_width(f, id);
-        let mut glyph = Glyph {
-            face,
-            ch,
-            id,
-            advance,
-            offset: (Length::ZERO, Length::ZERO),
-            spacing: Length::ZERO,
-            run_spacing: Length::ZERO,
-            kerning: Length::ZERO,
-            auto_space: Length::ZERO,
-            trailing_auto_space: Length::ZERO,
-            ea_space_shrink: Length::ZERO,
-            grid_pitch: Length::ZERO,
-            counted: Length::ZERO,
-            fit_difference: Length::ZERO,
-            fit_rounding: 0,
-            fit_face: None,
+        let mut glyph = text_glyph(
+            (face, ch),
+            (id, advance),
+            (Length::ZERO, Length::ZERO),
             written,
-            part: false,
-            label: false,
-            space: SpaceKind::Free,
-            starts_run: false,
-            no_break_space_width: face::NoBreakSpaceWidth::PlainSpace,
-            left_out_before: LeftOutBefore::Nothing,
-            direction: RunDirection::LeftToRight,
-            side: FontSide::Open,
-            place: TextPlace::default(),
-            sizing: LineSizing::ByFace,
-            punctuation_half: PunctuationHalf::Open,
-            east_asian_language: None,
-            unit_mirror: None,
-            trailing_italic: face::TrailingItalic::Pending,
-            run_border: None,
-            fit_text: None,
-            shaped_break: ShapedBreak::None,
-            gap_island: face::GapIsland::None,
-            symbol_source: None,
-            unsticky_ea_face: None,
-            source: face::GlyphSource::Text,
-        };
+        );
         glyph.fit_rounding = self.fit_rounding(&glyph);
         Some(glyph)
     }
@@ -5990,5 +5919,57 @@ fn lacks_punctuation_half(
         '\u{3016}' | '\u{3017}' => script != Some(Simplified),
         '\u{301D}' | '\u{301E}' => script != Some(Traditional),
         _ => false,
+    }
+}
+
+/// A glyph of the document's text in the face `face` for the character `ch`: the glyph `id` of
+/// the advance `advance`, drawn `offset` from its place, of the written width `written`, left to
+/// right, with no spacing of its own and nothing that a line adds yet.
+fn text_glyph(
+    (face, ch): (FaceIndex, char),
+    (id, advance): (u32, Length),
+    offset: (Length, Length),
+    written: Option<u16>,
+) -> Glyph {
+    Glyph {
+        face,
+        ch,
+        id,
+        advance,
+        offset,
+        spacing: Length::ZERO,
+        run_spacing: Length::ZERO,
+        kerning: Length::ZERO,
+        auto_space: Length::ZERO,
+        trailing_auto_space: Length::ZERO,
+        ea_space_shrink: Length::ZERO,
+        grid_pitch: Length::ZERO,
+        counted: Length::ZERO,
+        fit_difference: Length::ZERO,
+        fit_rounding: 0,
+        fit_face: None,
+        written,
+        part: false,
+        label: false,
+        space: SpaceKind::Free,
+        starts_run: false,
+        no_break_space_width: face::NoBreakSpaceWidth::PlainSpace,
+        left_out_before: LeftOutBefore::Nothing,
+        direction: RunDirection::LeftToRight,
+        side: FontSide::Open,
+        place: TextPlace::default(),
+        sizing: LineSizing::ByFace,
+        punctuation_half: PunctuationHalf::Open,
+        east_asian_language: None,
+        unit_mirror: None,
+        trailing_italic: face::TrailingItalic::Pending,
+        run_border: None,
+        fit_text: None,
+        phonetic_guide: PhoneticGuide::Outside,
+        shaped_break: ShapedBreak::None,
+        gap_island: face::GapIsland::None,
+        symbol_source: None,
+        unsticky_ea_face: None,
+        source: face::GlyphSource::Text,
     }
 }

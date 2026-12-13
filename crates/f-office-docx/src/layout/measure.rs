@@ -49,6 +49,8 @@ struct MeasuredRuns {
     off_grid: Vec<u32>,
     fit_runs: Vec<fit_text::FitRun>,
     page_fields: Vec<std::ops::Range<usize>>,
+    open_ruby: Option<rubies::OpenRuby>,
+    rubies: Vec<rubies::Ruby>,
 }
 
 /// The direction of the paragraph currently being measured, used for manual line break faces.
@@ -81,6 +83,7 @@ mod limits;
 mod matrices;
 mod nary;
 mod radicals;
+mod rubies;
 mod scripts;
 mod slashes;
 mod structures;
@@ -1279,6 +1282,7 @@ fn draws_text(content: &Content) -> bool {
         | Content::MathBox(_)
         | Content::Scripts(_)
         | Content::Advance(_)
+        | Content::Ruby(_)
         | Content::Floating(_)
         | Content::Object { .. }
         | Content::Drawing(_) => false,
@@ -1339,7 +1343,8 @@ fn content_indent_role(content: &Content) -> IndentRunRole {
         | Content::CommentAnchor(_)
         | Content::FieldLock
         | Content::DropDown(_)
-        | Content::DropDownMark(_) => IndentRunRole::Skip,
+        | Content::DropDownMark(_)
+        | Content::Ruby(_) => IndentRunRole::Skip,
 
         Content::Text(_)
         | Content::Tab
@@ -2103,6 +2108,7 @@ impl Layout<'_> {
             &measured.page_fields,
         );
         fit_text::apply(&mut self.shaper, &mut pieces, offset, &measured.fit_runs);
+        rubies::place_all(&mut pieces, offset, &measured.rubies);
         self.stretching_no_break_spaces(pieces.get_mut(offset..).unwrap_or_default());
         if let (Some(rules), Some(runs)) = (rules, runs) {
             pieces = hyphen_points::with_points(
@@ -2855,6 +2861,18 @@ impl Layout<'_> {
     /// fit-text, and header/footer page-field metadata. Each run starts from `base_run`, the run
     /// properties of the paragraph's style, and a run of a run-on lead from the base of
     /// `lead_bases` that holds it.
+    /// Measures the text that waits before a mark of a phonetic guide, then records the mark in
+    /// `out` ([`rubies::mark`]).
+    fn ruby_mark(
+        &mut self,
+        pending: Option<Pending>,
+        out: &mut MeasuredRuns,
+        mark: crate::body::RubyMark,
+    ) {
+        self.measure_pending(pending, &mut out.pieces);
+        rubies::mark(&mut out.open_ruby, (&mut out.pieces, &mut out.rubies), mark);
+    }
+
     fn measure_with_off_grid(
         &mut self,
         paragraph: &Paragraph,
@@ -2930,6 +2948,7 @@ impl Layout<'_> {
                             (&mut pending, &mut grown, &mut out.pieces),
                         );
                     }
+                    (Content::Ruby(mark), _) => self.ruby_mark(pending.take(), &mut out, *mark),
                     (content, _) if is_math_structure(content) => {
                         self.measure_pending(pending.take(), &mut out.pieces);
                         structures.mark(
@@ -3857,6 +3876,7 @@ impl Layout<'_> {
             | Content::GroupChr(_)
             | Content::MathBox(_)
             | Content::Scripts(_)
+            | Content::Ruby(_)
             | Content::Bookmark(_)
             | Content::FieldMark
             | Content::HyperlinkEdge

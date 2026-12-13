@@ -804,7 +804,8 @@ pub(crate) fn push_content_text(text: &mut String, content: &Content) {
         | Content::GroupChr(_)
         | Content::MathBox(_)
         | Content::Scripts(_)
-        | Content::Advance(_) => {}
+        | Content::Advance(_)
+        | Content::Ruby(_) => {}
     }
 }
 

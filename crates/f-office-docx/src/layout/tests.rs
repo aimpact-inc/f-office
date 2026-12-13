@@ -6097,3 +6097,150 @@ fn the_en_spaces_of_a_form_field_blank_size_their_line() {
     assert_eq!(x_after(blank), alone);
     assert_eq!(x_after(&in_field(r#"QUOTE "x""#)), alone);
 }
+
+/// A phonetic guide (`w:ruby`) of the guide text `guide` at `guide_size` half-points, raised
+/// `raise` half-points, aligned as `align`, over the base text `base` at `base_size`
+/// half-points.
+fn ruby_xml(
+    align: &str,
+    (guide, guide_size, raise): (&str, u32, u32),
+    (base, base_size): (&str, u32),
+) -> String {
+    format!(
+        r#"<w:r><w:ruby><w:rubyPr><w:rubyAlign w:val="{align}"/><w:hps w:val="{guide_size}"/><w:hpsRaise w:val="{raise}"/><w:hpsBaseText w:val="{base_size}"/></w:rubyPr><w:rt><w:r><w:rPr><w:sz w:val="{guide_size}"/></w:rPr><w:t>{guide}</w:t></w:r></w:rt><w:rubyBase><w:r><w:rPr><w:sz w:val="{base_size}"/></w:rPr><w:t>{base}</w:t></w:r></w:rubyBase></w:ruby></w:r>"#
+    )
+}
+
+#[test]
+fn a_phonetic_guide_raises_its_guide_text_and_sizes_its_line_as_a_raised_run() {
+    use super::testing::{NORMAL, find, lay_out};
+    // A 10 pt guide raised 12 pt over 20 pt base text stands where the same text stands in a
+    // run raised 12 pt (`w:position`) after the base text, and the line and the paragraph after
+    // it are as with that run. Aligned left, the guide text starts where the base text starts.
+    let ruby = format!(
+        r"<w:p>{}</w:p><w:p><w:r><w:t>N</w:t></w:r></w:p>",
+        ruby_xml("left", ("g", 20, 24), ("AB", 40))
+    );
+    let twin = r#"<w:p><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>AB</w:t></w:r><w:r><w:rPr><w:position w:val="24"/><w:sz w:val="20"/></w:rPr><w:t>g</w:t></w:r></w:p><w:p><w:r><w:t>N</w:t></w:r></w:p>"#;
+    let (ruby, twin) = (lay_out(&ruby, NORMAL, None), lay_out(twin, NORMAL, None));
+    assert_eq!(find(&ruby, 'A'), find(&twin, 'A'));
+    assert_eq!(find(&ruby, 'N'), find(&twin, 'N'));
+    assert_eq!(find(&ruby, 'g').2, find(&twin, 'g').2);
+    assert_eq!(find(&ruby, 'g').1, find(&ruby, 'A').1);
+}
+
+#[test]
+fn a_phonetic_guide_sizes_its_guide_text_by_its_guide_size() {
+    use super::testing::{NORMAL, find, lay_out};
+    // Word draws the guide text at the guide's size (`w:hps`), whatever size its runs set: a
+    // guide whose run sets 20 pt under a 10 pt guide size lays out as one whose run sets 10 pt.
+    let sized = |run_size: u32| {
+        format!(
+            r#"<w:p><w:r><w:ruby><w:rubyPr><w:rubyAlign w:val="left"/><w:hps w:val="20"/><w:hpsRaise w:val="24"/><w:hpsBaseText w:val="40"/></w:rubyPr><w:rt><w:r><w:rPr><w:sz w:val="{run_size}"/><w:szCs w:val="{run_size}"/></w:rPr><w:t>gh</w:t></w:r></w:rt><w:rubyBase><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>AB</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p><w:p><w:r><w:t>N</w:t></w:r></w:p>"#
+        )
+    };
+    let (own, guide) = (
+        lay_out(&sized(40), NORMAL, None),
+        lay_out(&sized(20), NORMAL, None),
+    );
+    for letter in ['g', 'h', 'A', 'N'] {
+        assert_eq!(find(&own, letter), find(&guide, letter), "{letter}");
+    }
+}
+
+#[test]
+fn the_narrower_text_of_a_phonetic_guide_spreads_over_the_wider_one() {
+    use super::testing::{NORMAL, find, lay_out};
+    let x =
+        |body: &str, ch: char| find(&lay_out(&format!("<w:p>{body}</w:p>"), NORMAL, None), ch).1;
+    let run = |text: &str, size: u32| {
+        format!(r#"<w:r><w:rPr><w:sz w:val="{size}"/></w:rPr><w:t>{text}</w:t></w:r>"#)
+    };
+    let left = x(&run("A", 40), 'A');
+    let base_ab = x(&(run("AB", 40) + &run("X", 40)), 'X') - left;
+    let base_a = x(&(run("A", 40) + &run("X", 40)), 'X') - left;
+    let guide_g = x(&(run("g", 20) + &run("X", 40)), 'X') - left;
+    let guide_ggggg = x(&(run("ggggg", 20) + &run("X", 40)), 'X') - left;
+    // `distributeSpace`: one guide letter over a wider base text stands in its middle, and the
+    // text after the guide follows the base text.
+    let narrow = ruby_xml("distributeSpace", ("g", 20, 24), ("AB", 40)) + &run("X", 40);
+    assert_eq!(x(&narrow, 'g') - x(&narrow, 'A'), (base_ab - guide_g) / 2);
+    assert_eq!(x(&narrow, 'X'), left + base_ab);
+    // A guide text wider than its base text: one base letter stands in the middle of the
+    // guide text, which starts where the guide starts, and the text after the guide follows
+    // the guide text, whatever the alignment.
+    for align in ["distributeSpace", "center", "right"] {
+        let wide = ruby_xml(align, ("ggggg", 20, 24), ("A", 40)) + &run("X", 40);
+        assert_eq!(x(&wide, 'A') - left, (guide_ggggg - base_a) / 2, "{align}");
+        assert_eq!(x(&wide, 'g'), left, "{align}");
+        assert_eq!(x(&wide, 'X'), left + guide_ggggg, "{align}");
+    }
+}
+
+#[test]
+fn a_line_breaks_before_or_after_a_phonetic_guide_but_not_inside_it() {
+    use super::testing::{EAST_ASIAN_FAKE, find_all, lay_out};
+    // East Asian text breaks between any two letters; the letters of a guide's base text stay
+    // on one line, wherever the guide falls in the line.
+    let styles = format!(
+        r#"<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:eastAsia="{EAST_ASIAN_FAKE}"/><w:lang w:eastAsia="ja-JP"/></w:rPr></w:rPrDefault></w:docDefaults>"#
+    );
+    let mut broken = 0;
+    for lead in 1..120 {
+        let body = format!(
+            r"<w:p><w:r><w:t>{}</w:t></w:r>{}<w:r><w:t>字字字字</w:t></w:r></w:p>",
+            "字".repeat(lead),
+            ruby_xml(
+                "distributeSpace",
+                ("かかかかかかかか", 10, 20),
+                ("漢漢漢漢", 20)
+            )
+        );
+        let list = lay_out(&body, &styles, None);
+        let lines = find_all(&list, '漢');
+        assert!(
+            lines.iter().all(|at| at.2 == lines[0].2),
+            "{lead}: {lines:?}"
+        );
+        let first = find_all(&list, '字');
+        if first.iter().any(|at| at.2 != first[0].2) {
+            broken += 1;
+        }
+    }
+    assert!(broken > 0, "the paragraph never breaks");
+}
+
+#[test]
+fn the_base_text_and_the_guide_text_of_a_phonetic_guide_fit_their_widths_apart() {
+    use super::testing::{NORMAL, find, lay_out};
+    // Base and guide text name the same 42 pt fit width with the same identifier (`w:id`): each
+    // fits it on its own, so that both end where the guide ends, 42 pt after it starts.
+    let fit = r#"<w:fitText w:val="840" w:id="7"/>"#;
+    let body = format!(
+        r#"<w:p><w:r><w:ruby><w:rubyPr><w:rubyAlign w:val="distributeSpace"/><w:hps w:val="14"/><w:hpsRaise w:val="26"/><w:hpsBaseText w:val="28"/></w:rubyPr><w:rt><w:r><w:rPr><w:spacing w:val="140"/><w:sz w:val="14"/>{fit}</w:rPr><w:t>abc</w:t></w:r></w:rt><w:rubyBase><w:r><w:rPr><w:spacing w:val="140"/><w:sz w:val="28"/>{fit}</w:rPr><w:t>D</w:t></w:r><w:r><w:rPr><w:sz w:val="28"/>{fit}</w:rPr><w:t>E</w:t></w:r></w:rubyBase></w:ruby></w:r><w:r><w:rPr><w:sz w:val="28"/></w:rPr><w:t>X</w:t></w:r></w:p>"#
+    );
+    let list = lay_out(&body, NORMAL, None);
+    let left = find(&list, 'D').1;
+    let at = |ch: char| find(&list, ch).1 - left;
+    let point = Length::UNITS_PER_POINT;
+    // The fake face's letters are half an em wide: 7 pt for the base text, 3.5 pt for the guide.
+    assert_eq!(at('a'), 0);
+    assert_eq!(at('E') + 7 * point, 42 * point);
+    assert_eq!(at('c') + 7 * point / 2, 42 * point);
+    assert_eq!(at('X'), 42 * point);
+}
+
+#[test]
+fn a_phonetic_guide_wider_than_its_line_stays_whole() {
+    use super::testing::{NORMAL, find_all, lay_out};
+    // Sixty 20 pt base letters are wider than the 6.5 inch line: the guide stays on one line
+    // and runs past its end, as a fitted span does, instead of breaking between its letters.
+    let body = format!(
+        "<w:p>{}</w:p>",
+        ruby_xml("left", ("g", 20, 24), (&"A".repeat(60), 40))
+    );
+    let list = lay_out(&body, NORMAL, None);
+    let letters = find_all(&list, 'A');
+    assert_eq!(letters.len(), 60);
+    assert!(letters.iter().all(|at| at.2 == letters[0].2), "{letters:?}");
+}

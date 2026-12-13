@@ -6578,6 +6578,7 @@ fn kern_test_glyph(ch: char, id: u32, side: super::FontSide) -> super::Glyph {
         trailing_italic: super::face::TrailingItalic::Pending,
         run_border: None,
         fit_text: None,
+        phonetic_guide: crate::text::PhoneticGuide::Outside,
         shaped_break: super::ShapedBreak::None,
         gap_island: super::face::GapIsland::None,
         symbol_source: None,

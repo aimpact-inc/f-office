@@ -477,7 +477,6 @@ fn docx_feature_label(feature: DocxFeature) -> &'static str {
         DocxFeature::SymbolExtension => "Extended symbol character",
         DocxFeature::AlternateChoice => "Alternate markup fallback",
         DocxFeature::BidirectionalEmbedding => "Bidirectional text override",
-        DocxFeature::Ruby => "Phonetic guide (ruby text)",
         DocxFeature::PageNumberElement => "Inline page number element",
         DocxFeature::DateBlock => "Inline date element",
         DocxFeature::BetweenBorder => "Between-paragraph border",

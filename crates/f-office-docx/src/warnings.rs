@@ -432,9 +432,6 @@ pub enum Feature {
     /// Text in a bidirectional embedding or override of a paragraph (`w:dir`, `w:bdo`): its
     /// runs are left out. One warning for each such element.
     BidirectionalEmbedding,
-    /// A phonetic guide over a run's text (`w:ruby`): its guide text and its base text are left
-    /// out. One warning for each such guide.
-    Ruby,
     /// A page number written as an element of a run (`w:pgNum`), not as a field: no number is
     /// drawn in its place. One warning for each such element.
     PageNumberElement,
@@ -508,7 +505,7 @@ impl GroupTransform {
 impl Feature {
     /// Every feature, in the order of their declaration, each kind once: a feature that says
     /// what is not drawn takes its first value, such as [`GroupTransform::Turn`].
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 41] = [
         Self::VmlGeometry,
         Self::VmlRotation,
         Self::VmlPictureColors,
@@ -537,7 +534,6 @@ impl Feature {
         Self::SymbolExtension,
         Self::AlternateChoice,
         Self::BidirectionalEmbedding,
-        Self::Ruby,
         Self::PageNumberElement,
         Self::DateBlock,
         Self::BetweenBorder,
@@ -585,7 +581,6 @@ impl Feature {
             Self::SymbolExtension => "symbol-extension-not-supported",
             Self::AlternateChoice => "alternate-choice-not-supported",
             Self::BidirectionalEmbedding => "bidirectional-embedding-not-supported",
-            Self::Ruby => "ruby-not-supported",
             Self::PageNumberElement => "page-number-element-not-supported",
             Self::DateBlock => "date-block-not-supported",
             Self::BetweenBorder => "between-border-not-supported",
@@ -718,10 +713,6 @@ impl fmt::Display for Feature {
             Self::BidirectionalEmbedding => {
                 "a bidirectional embedding or override is not supported, and its text is left \
                  out"
-            }
-            Self::Ruby => {
-                "a phonetic guide is not supported, and its guide text and its base text are \
-                 left out"
             }
             Self::PageNumberElement => {
                 "a page number element is not supported, and no number is drawn in its place"

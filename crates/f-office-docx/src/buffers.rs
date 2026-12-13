@@ -405,6 +405,7 @@ fn length_of(content: &Content, counting: &Counting<'_>) -> usize {
         | Content::MathBox(_)
         | Content::Scripts(_)
         | Content::Advance(_)
+        | Content::Ruby(_)
         | Content::FieldLock
         | Content::DropDown(_)
         | Content::DropDownMark(_) => 0,

@@ -3131,9 +3131,9 @@ fn leaves_out_the_text_of_a_bidirectional_embedding_or_override_with_a_warning()
 }
 
 #[test]
-fn leaves_out_a_phonetic_guide_a_page_number_element_and_date_elements_with_a_warning_each() {
+fn leaves_out_a_page_number_element_and_date_elements_with_a_warning_each() {
     let (body, kinds) = body_warned(
-        r"<w:p><w:r><w:t>a</w:t><w:ruby><w:rubyPr/><w:rt><w:r><w:t>g</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>b</w:t></w:r></w:rubyBase></w:ruby><w:pgNum/><w:dayShort/><w:dayLong/><w:monthShort/><w:monthLong/><w:yearShort/><w:yearLong/></w:r></w:p>",
+        r"<w:p><w:r><w:t>a</w:t><w:pgNum/><w:dayShort/><w:dayLong/><w:monthShort/><w:monthLong/><w:yearShort/><w:yearLong/></w:r></w:p>",
     );
     assert_eq!(first_content(&body), [&Content::Text("a".into())]);
     assert_eq!(
@@ -3141,7 +3141,6 @@ fn leaves_out_a_phonetic_guide_a_page_number_element_and_date_elements_with_a_wa
         [
             ("date-block-not-supported".to_string(), 6),
             ("page-number-element-not-supported".to_string(), 1),
-            ("ruby-not-supported".to_string(), 1),
         ]
     );
 }

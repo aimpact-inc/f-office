@@ -152,6 +152,11 @@ pub enum Content {
     /// would start, left when negative. It draws nothing, and its length is a character of
     /// the word around it, at which the line does not break.
     Advance(Length),
+    /// A place in a phonetic guide (`w:ruby`): its start, with how its guide text is aligned,
+    /// the end of its base text, or its end. The runs between the start and the guide mark are
+    /// the base text; those between the guide mark and the end are the guide text, which the
+    /// reader raises by the guide's `w:hpsRaise`.
+    Ruby(RubyMark),
     /// A reference to the footnote with this ID (`w:footnoteReference`), shown as its number
     /// unless a custom mark follows it.
     FootnoteReference(NoteId, NoteMark),
@@ -318,6 +323,38 @@ pub enum AccentMark {
     Character,
     /// The end of the accent, after its character.
     End,
+}
+
+/// A place in a phonetic guide (`w:ruby`), as the reader of runs writes it: the layout places
+/// the guide text over the base text once both are measured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RubyMark {
+    /// The start of the guide, before its base text, with the alignment of its guide text.
+    Start(RubyAlign),
+    /// The end of the base text and the start of the guide text.
+    Guide,
+    /// The end of the guide, after its guide text.
+    End,
+}
+
+/// How a phonetic guide's text stands over a wider base text (`w:rubyAlign`). A guide text
+/// wider than its base text starts where the base text starts, and the base text's characters
+/// spread as with `distributeSpace`, whatever the alignment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RubyAlign {
+    /// In the middle of the base text (`center`).
+    Center,
+    /// With the room left between its characters, none before the first or after the last
+    /// (`distributeLetter`).
+    DistributeLetter,
+    /// With the room left in equal parts between its characters, and half a part before the
+    /// first and after the last (`distributeSpace`).
+    #[default]
+    DistributeSpace,
+    /// At the start of the base text (`left`).
+    Left,
+    /// At the end of the base text (`right`, and `rightVertical` in horizontal text).
+    Right,
 }
 
 /// A place in a bar structure of an equation (`m:bar`), as [`crate::math`] reads it: the layout
@@ -1855,7 +1892,8 @@ fn is_empty_paragraph(paragraph: &Paragraph) -> bool {
             | Content::Bookmark(_)
             | Content::CommentAnchor(_)
             | Content::CommentMark
-            | Content::Advance(_) => true,
+            | Content::Advance(_)
+            | Content::Ruby(_) => true,
             Content::Tab
             | Content::PositionTab { .. }
             | Content::CheckBox(_)

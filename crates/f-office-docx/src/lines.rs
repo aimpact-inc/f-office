@@ -2932,7 +2932,11 @@ impl Breaker<'_> {
         {
             return i + self.place_to_point(word, point, fit);
         }
-        if overflows && !spaces && !Self::has_fit_text(word) && self.should_split_after_tab(word) {
+        if overflows
+            && !spaces
+            && !Self::holds_unsplit_span(word)
+            && self.should_split_after_tab(word)
+        {
             return self.split_and_cache(pieces, i, end, had_joined_space || end != base_end);
         }
         if overflows
@@ -2946,7 +2950,7 @@ impl Breaker<'_> {
             self.x + visible - self.width() - self.trailing_trim_over(word),
             self.split_rounding(rounding),
         ) && self.line.placed.is_empty()
-            && !Self::has_fit_text(word)
+            && !Self::holds_unsplit_span(word)
             && self.frame.word_overflow == WordOverflow::Split
         {
             return self.split_and_cache(pieces, i, end, had_joined_space || end != base_end);
@@ -2980,11 +2984,13 @@ impl Breaker<'_> {
         }
     }
 
-    /// Whether `word` contains any glyph belonging to a `w:fitText` span, which stays atomic even
-    /// when wider than the line.
-    fn has_fit_text(word: &[Piece]) -> bool {
-        word.iter()
-            .any(|p| matches!(p, Piece::Glyph(g) if g.fit_text.is_some()))
+    /// Whether `word` holds a span that a line never splits by its letters: a fitted span
+    /// (`w:fitText`) or a phonetic guide.
+    fn holds_unsplit_span(word: &[Piece]) -> bool {
+        word.iter().any(|p| {
+            matches!(p, Piece::Glyph(g)
+                if g.fit_text.is_some() || g.phonetic_guide == crate::text::PhoneticGuide::Inside)
+        })
     }
 
     /// Whether `word` is an extra trailing space (after a trailing space already placed on the
