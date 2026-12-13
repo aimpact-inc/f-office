@@ -1196,6 +1196,103 @@ fn draws_a_roman_missing_font_with_the_one_font_of_its_set_where_every_class_tak
     assert_eq!(drawn("Hangul"), [4, 4]);
 }
 
+/// [`Only`] fonts of which the faces of the names in the second list are made for East Asian
+/// text, as their code pages say.
+struct EastAsianOnly(&'static [&'static str], &'static [&'static str]);
+
+impl crate::Fonts for EastAsianOnly {
+    fn face(&self, family: &FamilyName, bold: bool, italic: bool) -> Option<crate::ChosenFace> {
+        let mut chosen = Only(self.0).face(family, bold, italic)?;
+        chosen.metrics.east_asian = self.1.iter().any(|name| family.is(name));
+        Some(chosen)
+    }
+
+    fn glyph(&self, font: f_office_fonts::FontId, ch: char) -> Option<u32> {
+        Only(self.0).glyph(font, ch)
+    }
+
+    fn advance(&self, font: f_office_fonts::FontId, glyph: u32) -> Option<u16> {
+        Only(self.0).advance(font, glyph)
+    }
+}
+
+/// The indexes of the fonts that a Latin letter and a Chinese character of a run in the missing
+/// font `name` take under `variant`, from fonts of which all but Times New Roman are made for East
+/// Asian text, and a font table whose entries name an East Asian set, a font class and an
+/// alternate: Times New Roman, SimSun, or a font that the fonts lack.
+fn latin_alternate_drawn(variant: crate::quirks::LatinAlternate, name: &str) -> Vec<u32> {
+    use std::fmt::Write as _;
+    const EAST_ASIAN: [&str; 7] = [
+        "SimSun",
+        "Yu Gothic",
+        "BIZ UDMincho Medium",
+        "Klee One",
+        "Dotum",
+        "MingLiU",
+        "Malgun Gothic",
+    ];
+    const FONTS: [&str; 8] = [
+        "Times New Roman",
+        "SimSun",
+        "Yu Gothic",
+        "BIZ UDMincho Medium",
+        "Klee One",
+        "Dotum",
+        "MingLiU",
+        "Malgun Gothic",
+    ];
+    let fonts = EastAsianOnly(&FONTS, &EAST_ASIAN);
+    let mut entries = String::new();
+    for (name, charset, class, alternate) in [
+        ("JisRoman", "80", Some("roman"), "Times New Roman"),
+        ("JisAuto", "80", Some("auto"), "Times New Roman"),
+        ("JisNone", "80", None, "Times New Roman"),
+        ("HangulSwiss", "81", Some("swiss"), "Times New Roman"),
+        ("Big5Modern", "88", Some("modern"), "Times New Roman"),
+        ("JisOtherSet", "80", Some("roman"), "SimSun"),
+        ("JisMissing", "80", Some("roman"), "Missing Alternate"),
+        ("HangulMissing", "81", Some("swiss"), "Missing Alternate"),
+    ] {
+        let class = class.map_or_else(String::new, |class| {
+            format!(r#"<w:family w:val="{class}"/>"#)
+        });
+        let _ = write!(
+            entries,
+            r#"<w:font w:name="{name}"><w:altName w:val="{alternate}"/><w:charset w:val="{charset}"/>{class}</w:font>"#
+        );
+    }
+    let settings = super::ShaperSettings::base_with(|p| {
+        p.with_variant(variant)
+            .with_variant(crate::quirks::CharsetClassFaces::RomanSerif)
+    });
+    entry_font_drawn(&fonts, &entries, name, &settings)
+}
+
+#[test]
+fn passes_over_an_alternate_not_made_for_east_asian_text_to_the_face_of_the_set_by_class() {
+    let drawn = |name| latin_alternate_drawn(crate::quirks::LatinAlternate::ClassFace, name);
+    // Times New Roman draws nothing: the class gives the face of the set, for both scripts.
+    assert_eq!(drawn("JisRoman"), [3, 3]);
+    assert_eq!(drawn("JisAuto"), [4, 4]);
+    assert_eq!(drawn("JisNone"), [4, 4]);
+    assert_eq!(drawn("HangulSwiss"), [5, 5]);
+    assert_eq!(drawn("Big5Modern"), [6, 6]);
+    // A font made for East Asian text draws the text, also of another set.
+    assert_eq!(drawn("JisOtherSet"), [1, 1]);
+    // A missing alternate counts as none: the face of the set without an alternate.
+    assert_eq!(drawn("JisMissing"), [2, 2]);
+    assert_eq!(drawn("HangulMissing"), [7, 7]);
+}
+
+#[test]
+fn draws_the_alternate_of_a_missing_font_whatever_it_is_made_for_where_the_target_does() {
+    let drawn = |name| latin_alternate_drawn(crate::quirks::LatinAlternate::Drawn, name);
+    assert_eq!(drawn("JisRoman"), [0, 0]);
+    assert_eq!(drawn("HangulSwiss"), [0, 0]);
+    assert_eq!(drawn("JisOtherSet"), [1, 1]);
+    assert_eq!(drawn("JisMissing"), [2, 2]);
+}
+
 /// The fonts of a run's Latin letter and ideograph in a missing font of the named entry, under
 /// the variant of `MissingFontSets`, `CharsetClassFaces::RomanSerif` and
 /// `MissingFontFallback::ByFontTable`, which gives the entries of other classes than roman
