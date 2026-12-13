@@ -759,8 +759,7 @@ quirk!(EquationSpaceStarts: Stepped, Restarted);
 /// How the device steps a glyph of an equation's math text that the steps place from another
 /// glyph of the equation's run, such as the second letter of an italic `ab` or the second digit
 /// of `12`; a run starts at a glyph of the equation after other text, after a space of the
-/// equation or at the line's first glyph, and with `DocumentRunChecked` at the first glyph of a
-/// run of the document (`grid::EdgeSteps`).
+/// equation or at the line's first glyph (`grid::EdgeSteps`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EquationRunSteps {
     /// The glyph steps from the glyph before as a glyph of other text does: its distance with
@@ -780,16 +779,8 @@ pub enum EquationRunSteps {
     /// - class: undocumented
     /// - status: derived
     RunChecked,
-    /// As `RunChecked`, and the run also ends where a run of the document ends: the first glyph
-    /// of a run of the document, such as a delimiter's character or the first glyph of the math
-    /// text inside a delimiter, starts a run of its own, which steps from the glyph before as a
-    /// glyph of other text does.
-    ///
-    /// - class: undocumented
-    /// - status: derived
-    DocumentRunChecked,
 }
-quirk!(EquationRunSteps: Checked, RunChecked, DocumentRunChecked);
+quirk!(EquationRunSteps: Checked, RunChecked);
 
 /// Where a centered or a right-aligned line of a paragraph that holds display equations alone
 /// (`m:oMathPara`) starts (`layout::line`).

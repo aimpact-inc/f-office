@@ -370,20 +370,7 @@ impl Device {
         // quirk: EquationRunSteps (src/quirks.rs)
         match self.quirks.equation_run_steps {
             crate::quirks::EquationRunSteps::Checked => {}
-            crate::quirks::EquationRunSteps::RunChecked
-            | crate::quirks::EquationRunSteps::DocumentRunChecked => edge.at_rounded_step(shift),
-        }
-    }
-
-    /// Whether a glyph of an equation's math text after another glyph of the equation's run
-    /// starts a run of its own because it is the first glyph of a run of the document
-    /// (`starts_document_run`): never, or where it is.
-    pub(crate) const fn ends_equation_run(self, starts_document_run: bool) -> bool {
-        // quirk: EquationRunSteps (src/quirks.rs)
-        match self.quirks.equation_run_steps {
-            crate::quirks::EquationRunSteps::Checked
-            | crate::quirks::EquationRunSteps::RunChecked => false,
-            crate::quirks::EquationRunSteps::DocumentRunChecked => starts_document_run,
+            crate::quirks::EquationRunSteps::RunChecked => edge.at_rounded_step(shift),
         }
     }
 
@@ -4666,27 +4653,5 @@ mod tests {
             Some((34, 33)),
         );
         assert!((written - excess).abs() <= 1);
-    }
-
-    /// A glyph of an equation's math text that is the first glyph of a run of the document
-    /// starts a run of its own only under `EquationRunSteps::DocumentRunChecked`, and a glyph
-    /// inside a run of the document goes on with its run under every reading.
-    #[test]
-    fn ends_an_equation_run_at_a_run_of_the_document_only_under_document_run_checked() {
-        use crate::quirks::EquationRunSteps;
-        let ends = |variant: EquationRunSteps, starts_document_run: bool| {
-            Device::per_inch_with(600, |p| p.with_variant(variant))
-                .ends_equation_run(starts_document_run)
-        };
-        assert!(!ends(EquationRunSteps::Checked, true));
-        assert!(!ends(EquationRunSteps::RunChecked, true));
-        assert!(ends(EquationRunSteps::DocumentRunChecked, true));
-        for variant in [
-            EquationRunSteps::Checked,
-            EquationRunSteps::RunChecked,
-            EquationRunSteps::DocumentRunChecked,
-        ] {
-            assert!(!ends(variant, false));
-        }
     }
 }

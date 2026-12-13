@@ -169,10 +169,9 @@ impl Layout<'_> {
     /// Tells the device's steps how `glyph` steps when it is a glyph of an equation's math text
     /// after another glyph of the equation's run (`Device::in_equation_run`), and keeps in
     /// `edge_steps` where the glyph stands in the run. A run starts at a glyph of an equation's
-    /// math text after other text, after a space of the equation, at the line's first glyph,
-    /// where the steps start again, and on a target that ends it there at the first glyph of a
-    /// run of the document (`Device::ends_equation_run`); the whole dots, a half up, by which
-    /// its first glyph lies from its exact place give the frame of its later glyphs.
+    /// math text after other text, after a space of the equation, at the line's first glyph or
+    /// where the steps start again; the whole dots, a half up, by which its first glyph lies
+    /// from its exact place give the frame of its later glyphs.
     fn step_equation_run(&self, edge_steps: &mut EdgeGlyphs, glyph: &crate::text::Glyph) {
         if edge_steps.run == EquationRun::First
             && let Some((exact, at)) = edge_steps.edge.last_placed()
@@ -182,9 +181,7 @@ impl Layout<'_> {
         }
         let in_equation = self.drawn_kind(glyph) == DrawnBefore::Equation;
         edge_steps.run = match (in_equation, edge_steps.before, edge_steps.run) {
-            (true, DrawnBefore::Equation, EquationRun::After(shift))
-                if !self.device.ends_equation_run(glyph.starts_run) =>
-            {
+            (true, DrawnBefore::Equation, EquationRun::After(shift)) => {
                 self.device.in_equation_run(&mut edge_steps.edge, shift);
                 EquationRun::After(shift)
             }
