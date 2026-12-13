@@ -53,8 +53,7 @@ struct Character {
 /// ([`Shaper::grow`]) for the ink of the delimiter's other pieces, its content, and the thin
 /// spaces before and after it lose their width unless that content counts as a subformula. A
 /// thin space between two delimiters is after the first and before the second, and keeps its
-/// width when either content counts as one. A thin space beside normal text whose run has a
-/// border that shows or frames it loses its width, as at the edge of the equation.
+/// width when either content counts as one.
 pub(in crate::layout) fn mark(
     (shaper, device): (&mut Shaper, Device),
     (grown, pieces): (&mut Grown, &mut Vec<Piece>),
@@ -100,12 +99,6 @@ pub(in crate::layout) fn mark(
         }
         GrownMark::SpaceAfter => {
             if !grown.sub_formula {
-                let last = pieces.len().checked_sub(1);
-                hide(pieces, last);
-            }
-        }
-        GrownMark::BesideText => {
-            if props.border.as_ref().is_some_and(|border| border.active) {
                 let last = pieces.len().checked_sub(1);
                 hide(pieces, last);
             }
@@ -300,60 +293,6 @@ mod tests {
         assert_eq!(ids.get(1..3), Some(&[0x28, 0x29][..]), "{ids:?}");
         assert!(matches!(ids.first(), Some(8000 | 8001)), "{ids:?}");
         assert_eq!(ids.first(), ids.last());
-    }
-
-    /// The widths of the thin spaces of the equation `math`, alone in a paragraph, with the
-    /// fonts [`FakeMath`], in hundredths of a point.
-    fn thin_spaces(math: &str) -> Vec<i64> {
-        let xml = format!(
-            r#"<w:hdr xmlns:w="{W}" xmlns:m="{M}"><w:p><m:oMath>{math}</m:oMath></w:p></w:hdr>"#
-        );
-        super::super::tests::measured(
-            &xml,
-            &FakeMath,
-            |p| p.with_variant(GrownDelimiters::Variant),
-            |_, pieces| {
-                pieces
-                    .iter()
-                    .filter_map(|piece| match piece {
-                        Piece::Glyph(g) if g.ch == '\u{2009}' => Some(g.advance.units()),
-                        _ => None,
-                    })
-                    .collect()
-            },
-        )
-    }
-
-    #[test]
-    fn takes_the_width_from_a_thin_space_beside_normal_text_with_a_run_border() {
-        // Brackets around a matrix of two fractions, which counts as a subformula, with normal
-        // text that holds a space on each side. Each thin space keeps its width beside normal
-        // text without a border, or with a border of the kind `none` that frames nothing, and
-        // has none beside a border that shows or one that frames the run.
-        let fraction = "<m:f><m:num><m:r><m:t>x</m:t></m:r></m:num><m:den><m:r><m:t>y</m:t></m:r></m:den></m:f>";
-        let grown = format!(
-            "<m:d><m:e><m:m><m:mr><m:e>{fraction}</m:e></m:mr><m:mr><m:e>{fraction}</m:e></m:mr></m:m></m:e></m:d>"
-        );
-        let math = |border: &str| {
-            let normal = format!(
-                r#"<m:r><m:rPr><m:nor/></m:rPr><w:rPr>{border}</w:rPr><m:t xml:space="preserve"> </m:t></m:r>"#
-            );
-            format!("{normal}{grown}{normal}")
-        };
-        for kept in [
-            "",
-            r#"<w:bdr w:val="none" w:sz="0" w:space="0" w:color="auto"/>"#,
-        ] {
-            let widths = thin_spaces(&math(kept));
-            assert_eq!(widths.len(), 2, "{kept}: {widths:?}");
-            assert!(widths.iter().all(|width| *width > 0), "{kept}: {widths:?}");
-        }
-        for border in [
-            r#"<w:bdr w:val="none" w:sz="0" w:space="0" w:color="auto" w:frame="1"/>"#,
-            r#"<w:bdr w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#,
-        ] {
-            assert_eq!(thin_spaces(&math(border)), [0, 0], "{border}");
-        }
     }
 
     /// [`FakeMath`] fonts whose parentheses also have the glyph assembly of

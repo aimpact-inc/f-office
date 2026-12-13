@@ -607,6 +607,7 @@ fn parse_run(
     if script.is_scaled() {
         props.math_script = Some(script.without_outermost());
     }
+    let framed = props.border.as_ref().is_some_and(|border| border.active);
     for (idx, piece) in parts.into_iter().enumerate() {
         match piece {
             MathRunPart::Break(br) => {
@@ -627,23 +628,65 @@ fn parse_run(
                     Content::Text(ch.to_string()),
                 ))));
             }
-            MathRunPart::Text(text) if normal => {
-                part.items.push(MathItem::NormalRun(Box::new(run_with_props(
-                    props.clone(),
-                    Content::Text(text),
-                ))));
-            }
             MathRunPart::Text(text) => {
-                part.items.push(MathItem::MathRun(Box::new(MathRunAtom {
-                    text,
-                    style,
-                    props: props.clone(),
-                    script,
-                    unary_leading_sign: unary_leading_sign && idx == 0,
-                })));
+                let unary_leading_sign = unary_leading_sign && idx == 0;
+                push_text_items(
+                    (text, framed),
+                    (&props, style, script),
+                    normal,
+                    unary_leading_sign,
+                    part,
+                );
             }
         }
     }
+}
+
+/// Pushes the items of the text `text` of a run with the properties `props`, the letter style
+/// `style` and the script `script` to `part`: normal text when `normal`, math otherwise, and the
+/// literal spaces of a run whose border shows or frames it (`framed`) as edges of the equation.
+/// The first piece of math text takes `unary_leading_sign`.
+fn push_text_items(
+    (text, framed): (String, bool),
+    (props, style, script): (&RunProps, LetterStyle, MathScript),
+    normal: bool,
+    unary_leading_sign: bool,
+    part: &mut MathPart,
+) {
+    for (n, (spaces, text)) in edge_chunks(text, framed).into_iter().enumerate() {
+        let item = if spaces {
+            MathItem::Edge(Box::new(run_with_props(props.clone(), Content::Text(text))))
+        } else if normal {
+            MathItem::NormalRun(Box::new(run_with_props(props.clone(), Content::Text(text))))
+        } else {
+            MathItem::MathRun(Box::new(MathRunAtom {
+                text,
+                style,
+                props: props.clone(),
+                script,
+                unary_leading_sign: unary_leading_sign && n == 0,
+            }))
+        };
+        part.items.push(item);
+    }
+}
+
+/// The pieces of the text of a run, each with whether it is literal spaces that stand as an
+/// edge of the equation: the whole text when the run has no border that shows or frames it
+/// (`framed`), and otherwise its spaces apart from the rest.
+fn edge_chunks(text: String, framed: bool) -> Vec<(bool, String)> {
+    if !framed {
+        return vec![(false, text)];
+    }
+    let mut chunks: Vec<(bool, String)> = Vec::new();
+    for ch in text.chars() {
+        let spaces = ch == ' ';
+        match chunks.last_mut() {
+            Some((last, chunk)) if *last == spaces => chunk.push(ch),
+            _ => chunks.push((spaces, ch.to_string())),
+        }
+    }
+    chunks
 }
 
 fn make_control(

@@ -2084,85 +2084,153 @@ fn puts_the_thin_space_after_a_unary_sign_and_before_a_delimiter_that_does_not_g
     assert_eq!(marks(&format!("{grown}{short}")), [start, end, after]);
 }
 
+/// The marks of grown delimiters among the runs of the equation `xml`, other than their
+/// characters.
+fn grown_marks(xml: &str) -> Vec<GrownMark> {
+    runs(xml)
+        .iter()
+        .flat_map(|run| run.content.iter())
+        .filter_map(|content| match content {
+            Content::Grown(GrownMark::Character(_)) => None,
+            Content::Grown(mark) => Some(*mark),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A math run of the text `text`, its spaces kept, with the run properties `props`.
+fn math_run_with(props: &str, text: &str) -> String {
+    format!(r#"<m:r><w:rPr>{props}</w:rPr><m:t xml:space="preserve">{text}</m:t></m:r>"#)
+}
+
+/// A run of normal text (`m:nor`) of the text `text`, its spaces kept, with the run properties
+/// `props`.
+fn normal_run_with(props: &str, text: &str) -> String {
+    format!(
+        r#"<m:r><m:rPr><m:nor/></m:rPr><w:rPr>{props}</w:rPr><m:t xml:space="preserve">{text}</m:t></m:r>"#
+    )
+}
+
+/// Parentheses around a over b.
+const GROWN: &str = "<m:d><m:e><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:e></m:d>";
+
+/// A run border of the kind `none` that frames its run.
+const FRAMED: &str = r#"<w:bdr w:val="none" w:sz="0" w:space="0" w:color="auto" w:frame="1"/>"#;
+
 #[test]
 fn a_space_of_normal_text_takes_the_thin_space_beside_a_grown_delimiter() {
-    // Normal text beside a grown delimiter, its spaces too, takes the thin space on that side
-    // as an operand does, and a run with the text's properties marks the space, so that the
-    // layout can read the text's run border. A literal space of a math run is read past.
-    let fraction =
-        r"<m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>";
-    let marks = |xml: &str| -> Vec<GrownMark> {
-        runs(xml)
-            .iter()
-            .flat_map(|run| run.content.iter())
-            .filter_map(|content| match content {
-                Content::Grown(GrownMark::Character(_)) | Content::Text(_) => None,
-                Content::Grown(mark) => Some(*mark),
-                _ => None,
-            })
-            .collect()
-    };
-    let run = |text: &str| format!(r#"<m:r><m:t xml:space="preserve">{text}</m:t></m:r>"#);
-    let normal = |text: &str| {
-        format!(
-            r#"<m:r><m:rPr><m:nor/></m:rPr><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/></w:rPr><m:t xml:space="preserve">{text}</m:t></m:r>"#
-        )
-    };
-    let grown = format!("<m:d><m:e>{fraction}</m:e></m:d>");
-    let (before, start, end, after, beside) = (
+    // Normal text beside a grown delimiter, its spaces too and in any font, takes the thin space
+    // on that side as an operand does. A literal space of a math run is read past.
+    let run = |text: &str| math_run_with("", text);
+    let normal =
+        |text: &str| normal_run_with(r#"<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/>"#, text);
+    let (before, start, end, after) = (
         GrownMark::SpaceBefore,
         GrownMark::Start,
         GrownMark::End,
         GrownMark::SpaceAfter,
-        GrownMark::BesideText,
     );
     let cases = [
+        (run("u") + &normal(" ") + GROWN, vec![before, start, end]),
+        (run("u=") + &normal(" ") + GROWN, vec![before, start, end]),
+        (run("−") + &normal(" ") + GROWN, vec![before, start, end]),
+        (normal("and ") + GROWN, vec![before, start, end]),
         (
-            run("u") + &normal(" ") + &grown,
-            vec![before, beside, start, end],
+            GROWN.to_owned() + &normal(" ") + &run("v"),
+            vec![start, end, after],
         ),
         (
-            run("u=") + &normal(" ") + &grown,
-            vec![before, beside, start, end],
+            GROWN.to_owned() + &normal(" ") + &run("="),
+            vec![start, end, after],
         ),
         (
-            run("−") + &normal(" ") + &grown,
-            vec![before, beside, start, end],
-        ),
-        (normal("and ") + &grown, vec![before, beside, start, end]),
-        (
-            grown.clone() + &normal(" ") + &run("v"),
-            vec![start, end, after, beside],
+            GROWN.to_owned() + &normal(" ") + GROWN,
+            vec![start, end, after, before, start, end],
         ),
         (
-            grown.clone() + &normal(" ") + &run("="),
-            vec![start, end, after, beside],
-        ),
-        (
-            grown.clone() + &normal(" ") + &grown,
-            vec![start, end, after, beside, before, beside, start, end],
-        ),
-        (
-            normal("if") + &grown + &normal("then"),
-            vec![before, beside, start, end, after, beside],
+            normal("if") + GROWN + &normal("then"),
+            vec![before, start, end, after],
         ),
         // Spaces of math runs are read past, and a relation takes no thin space.
         (
-            run("u ") + &grown + &run(" v"),
+            run("u ") + GROWN + &run(" v"),
             vec![before, start, end, after],
         ),
-        (run("u=") + &grown, vec![start, end]),
+        (run("u=") + GROWN, vec![start, end]),
     ];
     for (xml, expected) in &cases {
-        assert_eq!(&marks(xml), expected, "{xml}");
+        assert_eq!(&grown_marks(xml), expected, "{xml}");
     }
-    // The mark's run has the properties of the normal text beside the space.
-    let all = runs(&(grown.clone() + &normal(" ") + &run("v")));
-    let font = all
-        .iter()
-        .find(|run| run.content == [Content::Grown(beside)])
-        .and_then(|run| run.props.font_ascii.clone());
-    assert_eq!(font, Some(FontRef::Name("Calibri".into())));
+}
+
+#[test]
+fn a_space_in_a_run_with_an_active_border_stands_as_the_edge_of_the_equation() {
+    // A literal space of a run whose border frames it, of a math run or of normal text, leaves
+    // no thin space on either side, as at the edge of the equation. Its letters keep theirs, and
+    // a border of the kind `none` without a frame changes nothing.
+    let framed = |text: &str| normal_run_with(FRAMED, text);
+    let framed_math = |text: &str| math_run_with(FRAMED, text);
+    let single = |text: &str| {
+        normal_run_with(
+            r#"<w:bdr w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#,
+            text,
+        )
+    };
+    let unframed = |text: &str| {
+        normal_run_with(
+            r#"<w:bdr w:val="none" w:sz="0" w:space="0" w:color="auto"/>"#,
+            text,
+        )
+    };
+    let run = |text: &str| math_run_with("", text);
+    let (before, start, end, after) = (
+        GrownMark::SpaceBefore,
+        GrownMark::Start,
+        GrownMark::End,
+        GrownMark::SpaceAfter,
+    );
+    let cases = [
+        (
+            GROWN.to_owned() + &framed(" ") + GROWN,
+            vec![start, end, start, end],
+        ),
+        (
+            GROWN.to_owned() + &single(" ") + GROWN,
+            vec![start, end, start, end],
+        ),
+        (
+            GROWN.to_owned() + &framed_math(" ") + GROWN,
+            vec![start, end, start, end],
+        ),
+        (run("u") + &framed(" ") + GROWN, vec![start, end]),
+        (
+            GROWN.to_owned() + &framed(" ") + &run("v"),
+            vec![start, end],
+        ),
+        (
+            framed("if") + GROWN + &framed("then"),
+            vec![before, start, end, after],
+        ),
+        (
+            framed_math("u") + GROWN + &framed_math("v"),
+            vec![before, start, end, after],
+        ),
+        (
+            GROWN.to_owned() + &framed("a b") + GROWN,
+            vec![start, end, after, before, start, end],
+        ),
+        (
+            GROWN.to_owned() + &unframed(" ") + GROWN,
+            vec![start, end, after, before, start, end],
+        ),
+    ];
+    for (xml, expected) in &cases {
+        assert_eq!(&grown_marks(xml), expected, "{xml}");
+    }
+    // A relation before such a space has no space after it, as at the end of the equation.
+    let relation = text(&runs(&run("u=")));
+    let edged = text(&runs(&(run("u=") + &framed(" ") + &run("v"))));
+    assert_eq!(edged, format!("{relation} {}", text(&runs(&run("v")))));
 }
 
 #[test]
