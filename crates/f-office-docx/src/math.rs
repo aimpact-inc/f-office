@@ -391,18 +391,23 @@ fn parse_part(
     part
 }
 
-/// Makes the spaces of a run with an active border at the start or the end of `part`, with no
-/// other content before or after them in it, the items of their kind again: they stand as an
-/// edge only between other content.
+/// Settles the literal spaces at the ends of `part`. The spaces of a run with an active border
+/// before the first other content of the part are the items of their kind again, since such
+/// spaces stand as an edge only after other content. The spaces of normal text after the last
+/// other content stand as an edge, as the spaces of a run with an active border there do: they
+/// end the part for the spacing before them.
 fn settle_edges(part: &mut MathPart) {
-    let first = part.items.iter().position(MathItem::has_non_space);
-    let last = part.items.iter().rposition(MathItem::has_non_space);
-    let between = |at: usize| first.is_some_and(|f| f < at) && last.is_some_and(|l| at < l);
+    let content = |item: &MathItem| item.has_non_space() && !item.is_normal_space();
+    let first = part.items.iter().position(content);
+    let last = part.items.iter().rposition(content);
     part.items = std::mem::take(&mut part.items)
         .into_iter()
         .enumerate()
         .map(|(at, item)| match item {
-            MathItem::Edge(plain) if !between(at) => *plain,
+            MathItem::Edge(plain) if first.is_none_or(|first| at < first) => *plain,
+            item if item.is_normal_space() && last.is_some_and(|last| last < at) => {
+                MathItem::Edge(Box::new(item))
+            }
             item => item,
         })
         .collect();

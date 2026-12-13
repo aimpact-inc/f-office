@@ -2278,14 +2278,38 @@ fn an_operator_after_a_bordered_space_takes_the_class_of_one_after_an_operand() 
 }
 
 #[test]
-fn a_bordered_space_at_the_end_of_the_equation_is_one_of_its_kind() {
-    // With no content after it, a framed space of normal text is normal text, which takes the
-    // thin space after a grown delimiter as an operand.
+fn spaces_of_normal_text_at_the_end_of_their_part_end_it() {
+    // Spaces of normal text after the last other content of their part, with a run border or
+    // without one, stand as an edge: a grown delimiter before them takes no thin space after it,
+    // and a relation before them no space after it, as at the end of the equation. Their width
+    // stays. Normal text with a letter after its space is an operand.
+    let normal = |text: &str| normal_run_with("", text);
     let framed = |text: &str| normal_run_with(FRAMED, text);
+    let run = |text: &str| math_run_with("", text);
     let (start, end, after) = (GrownMark::Start, GrownMark::End, GrownMark::SpaceAfter);
+    let cases = [
+        (GROWN.to_owned() + &framed(" "), vec![start, end]),
+        (GROWN.to_owned() + &normal(" "), vec![start, end]),
+        (
+            GROWN.to_owned() + &normal(" ") + &framed("  "),
+            vec![start, end],
+        ),
+        (GROWN.to_owned() + &normal(" v"), vec![start, end, after]),
+        (
+            GROWN.to_owned() + &normal(" ") + &run("v"),
+            vec![start, end, after],
+        ),
+    ];
+    for (xml, expected) in &cases {
+        assert_eq!(&grown_marks(xml), expected, "{xml}");
+    }
     assert_eq!(
-        grown_marks(&(GROWN.to_owned() + &framed(" "))),
-        [start, end, after]
+        text(&runs(&(run("u=") + &normal(" ")))),
+        "\u{1D462}\u{a0}\u{200a}= "
+    );
+    assert_eq!(
+        text(&runs(&(run("u=") + &framed(" ")))),
+        "\u{1D462}\u{a0}\u{200a}= "
     );
 }
 
