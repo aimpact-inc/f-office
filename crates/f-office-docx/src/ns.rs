@@ -60,6 +60,11 @@ pub const DSP: &str = "http://schemas.microsoft.com/office/drawing/2008/diagram"
 /// Charts (`c:chart`, and the chart parts' `c:chartSpace`).
 pub const C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
 
+/// The additions of Office 2013 to charts (`c15`), such as the leader lines of the data labels of
+/// a bar or line chart (`c15:showLeaderLines`), which a chart part writes in an extension
+/// (`c:ext`).
+pub const C15: &str = "http://schemas.microsoft.com/office/drawing/2012/chart";
+
 /// The charts of Office 2016 and later (`cx:chart`), such as a waterfall chart, which F-Office
 /// does not read.
 pub const CX: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";

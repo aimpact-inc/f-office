@@ -18,7 +18,7 @@ use f_office_xml::{Document, NodeId};
 use crate::body::{Block, DrawingMut, visit_drawings};
 use crate::floating::{Floating, body_insets};
 use crate::lengths::KernedSize;
-use crate::ns::{A, C, R};
+use crate::ns::{A, C, C15, R};
 use crate::params::{
     CHART_DATA_LABEL_INSETS, CHART_EXPONENT_LIMIT, CHART_GAP_WIDTH, CHART_OVERLAP,
     CHART_QUOTIENT_DIGITS, CHART_STYLE_C14_OFFSET, CHART_STYLE_COLUMNS, CHART_STYLE_DARK_TINTS,
@@ -654,8 +654,9 @@ pub struct PieExplosion {
     pub slices: Vec<u32>,
 }
 
-/// The leader lines of a pie's data labels (`c:showLeaderLines` on, ECMA-376 Part 1, 21.2.2.189),
-/// which join each label that a manual layout moves to its slice.
+/// The leader lines of a chart's data labels, which join each label that a manual layout moves to
+/// its point: a pie's (`c:showLeaderLines` on, ECMA-376 Part 1, 21.2.2.189), and those of a bar,
+/// column or line chart that the labels' extension shows (`c15:showLeaderLines` on).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeaderLines {
     /// The look of the lines (`c:leaderLines/c:spPr`, read as a line's), or `None` when the part
@@ -1798,6 +1799,8 @@ enum LabelMarkup {
         point_formats: Vec<(usize, FormatCode)>,
         /// Sparse per-point overrides (`(point_index, override)`).
         point_overrides: Vec<(usize, MarkupPointLabel)>,
+        /// The leader lines that the labels' extension shows ([`extension_leader_lines`]).
+        leader_lines: Option<Box<Look<LeaderLines>>>,
     },
     /// Another form ([`SeriesLabels::Other`]).
     Other,
@@ -1844,6 +1847,7 @@ impl LabelMarkup {
                 parts,
                 point_formats,
                 point_overrides,
+                leader_lines,
             } => {
                 if show_default && !drawn_at.contains(&position) {
                     return SeriesLabels::Other;
@@ -1884,6 +1888,10 @@ impl LabelMarkup {
                 };
                 let fill = *fill;
                 warnings.extend(fill.warnings, std::convert::identity);
+                let leader_lines = leader_lines.map(|look| {
+                    warnings.extend(look.warnings, std::convert::identity);
+                    look.value
+                });
                 let (bold, italic) = emphasis.drawn(text.bold);
                 SeriesLabels::Values(Box::new(DataLabelText {
                     position,
@@ -1906,6 +1914,7 @@ impl LabelMarkup {
                     },
                     show_default,
                     point_overrides: resolved_points,
+                    leader_lines,
                 }))
             }
         }
@@ -2079,6 +2088,7 @@ fn resolve_point_overrides(
                             },
                             show_default: true,
                             point_overrides: Vec::new(),
+                            leader_lines: None,
                         },
                         rich_lines: spec.rich_lines,
                         layout: spec.layout,
@@ -2504,7 +2514,24 @@ fn label_markup(
         }),
         point_formats: linked_point_formats,
         point_overrides,
+        leader_lines: extension_leader_lines(reader, labels).map(Box::new),
     }
+}
+
+/// The leader lines that the extension of the data labels `labels` (`c:dLbls/c:extLst/c:ext`)
+/// shows, which Word draws in bar, column and line charts: `None` unless its flag
+/// (`c15:showLeaderLines`) is on, else the look of its `c15:leaderLines`.
+fn extension_leader_lines(reader: &PartReader, labels: NodeId) -> Option<Look<LeaderLines>> {
+    let doc = reader.doc;
+    let extensions = doc.child(labels, C, "extLst")?;
+    doc.child_elements(extensions)
+        .filter(|&extension| doc.is(extension, C, "ext"))
+        .find_map(|extension| {
+            let flag = doc.child(extension, C15, "showLeaderLines")?;
+            doc.attribute(flag, None, "val")
+                .is_none_or(f_office_drawingml::boolean)
+                .then(|| pie::leader_look(reader, doc.child(extension, C15, "leaderLines")))
+        })
 }
 
 /// `Ok` when each condition holds, else the reason of the first that does not.
@@ -3191,7 +3218,7 @@ impl DataLabelTurn {
 }
 
 /// What the data labels that show a series' values set of their text: their own `a:defRPr`, else
-/// the chart text's ([`ChartText`]), and the insets of their text box.
+/// the chart text's ([`ChartText`]), the insets of their text box, and their leader lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataLabelText {
     /// Where the labels stand (`c:dLblPos`).
@@ -3222,6 +3249,10 @@ pub struct DataLabelText {
     pub show_default: bool,
     /// Sparse per-point `<c:dLbl>` overrides indexed by point index (`c:idx`).
     pub point_overrides: Vec<(usize, PointLabelOverride)>,
+    /// The leader lines that their extension shows (`c15:showLeaderLines`), which join each label
+    /// that a manual layout moves to its point in a bar, column or line chart; `None` in a
+    /// point's own label, which takes its series'.
+    pub leader_lines: Option<LeaderLines>,
 }
 
 impl DataLabelText {

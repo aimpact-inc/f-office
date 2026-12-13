@@ -27,7 +27,7 @@ use f_office_effects::{
     WallSurface,
 };
 use f_office_paint::{
-    Image, ImageColor, ImageFormat, ImageItem, InkConversion, Item, Opacity, Rgb,
+    Image, ImageColor, ImageFormat, ImageItem, InkConversion, Item, Opacity, Point, Rgb,
 };
 use f_office_units::fixed;
 use f_office_units::scale::{DEGREE, PERCENT};
@@ -37,6 +37,7 @@ use super::bars::BarSpans;
 use super::labels::{
     LabelPoint, category_name_at, centered_data_label_place, data_label_place, resolve_point_label,
 };
+use super::leaders::LabelLeader;
 use super::legend::KeyFill;
 use super::scatter::{x_units, x_units_in_span};
 use super::wrap::WrappedLines;
@@ -323,6 +324,23 @@ impl Layout<'_> {
                 (clusters, spans, axis, value_span, (depth_x, depth_y)),
                 picture,
             )?;
+            let leader = series_labels
+                .leader_lines
+                .as_ref()
+                .filter(|_| !stacked)
+                .and_then(|lines| {
+                    let bar = column_3d_front_box(
+                        (horizontal, category, index, value),
+                        (clusters, spans, axis, value_span, (depth_x, depth_y)),
+                        picture,
+                    )?;
+                    let (x, y) = orient_pair(horizontal, (band_anchor, val_anchor_pt));
+                    Some(LabelLeader {
+                        lines,
+                        start: Point { x, y },
+                        bar: Some(bar),
+                    })
+                });
             let key_fill = KeyFill::of_point(&series.fill, cat_idx);
             let point = LabelPoint {
                 series_name: series.name.as_deref(),
@@ -335,7 +353,7 @@ impl Layout<'_> {
             self.push_resolved_label(
                 items,
                 (labels, &point, key_fill),
-                (layout, frame),
+                (layout, frame, leader),
                 |max_width, line_count, lines| {
                     place_3d_data_label(
                         (bar_dir, stacked),
@@ -826,6 +844,51 @@ fn column_3d_label_anchor(
     let (across, up) = orient_pair(horizontal, (band_mid, val_anchor));
     let pt = picture.page_point(pixels(across + depth_x)?, pixels(up + depth_y)?)?;
     Some(orient_pair(horizontal, pt))
+}
+
+/// The box on the page of the front of the clustered 3-D column or horizontal 3-D bar of the
+/// series `index` at the category `category` with the value `value`: the box of the corners of
+/// its front at the depth of its label's anchor ([`column_3d_label_anchor`]), across its band and
+/// from the value axis' crossing to its value.
+fn column_3d_front_box(
+    (horizontal, category, index, value): (bool, i64, i64, crate::chart::Decimal),
+    (clusters, spans, axis, value_span, (depth_x, depth_y)): (
+        &Clusters,
+        &BarSpans,
+        &ValueAxis,
+        Length,
+        (Length, Length),
+    ),
+    picture: &ColumnPicture,
+) -> Option<Edges<Length>> {
+    let band = clusters.start((category, index))?;
+    let (from, to) = spans.endpoints((index, category), (ZERO, value))?;
+    let inner = share(value_span, from.min(axis.high), axis.high)?;
+    let outer = share(value_span, to.min(axis.high), axis.high)?;
+    let corners: Vec<_> = [
+        (band, inner),
+        (band, outer),
+        (band + clusters.thickness, inner),
+        (band + clusters.thickness, outer),
+    ]
+    .into_iter()
+    .map(|pair| {
+        let (across, up) = orient_pair(horizontal, pair);
+        picture.page_point(pixels(across + depth_x)?, pixels(up + depth_y)?)
+    })
+    .collect::<Option<_>>()?;
+    let &(x0, y0) = corners.first()?;
+    let (left, top, right, bottom) = corners
+        .iter()
+        .fold((x0, y0, x0, y0), |(l, t, r, b), &(x, y)| {
+            (l.min(x), t.min(y), r.max(x), b.max(y))
+        });
+    Some(Edges {
+        left,
+        top,
+        right,
+        bottom,
+    })
 }
 
 /// Places one 3-D bar or column data label using the centered stacked or outside-end clustered rule.

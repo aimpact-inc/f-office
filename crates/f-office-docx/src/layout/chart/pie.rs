@@ -40,12 +40,11 @@ use crate::layout::Layout;
 use crate::layout::decisions::{self, SliceStroke, SolidPaint};
 use crate::layout::shadow::ChartShadow;
 use crate::params::{
-    CHART_LEADER_BEND, CHART_LEADER_COLOR, CHART_LEADER_LEAST_GAPS, CHART_LEADER_SIDE_GAP,
-    CHART_LEADER_WIDTH, CHART_LINES_UNTITLED_TOP, CHART_PIE_3D_MARGIN,
-    CHART_PIE_3D_PIXELS_PER_INCH, CHART_PIE_3D_THICKNESS, CHART_PIE_INNER_END_GAP,
-    CHART_PIE_OUTER_END_ACROSS, CHART_PIE_OUTER_END_DOWN, CHART_PIE_OUTER_END_SLIDE,
-    CHART_PIE_OUTER_END_WIDTH, CHART_PIE_OUTSIDE_LABEL_SHARE, CHART_PLOT_RIGHT, CHART_TITLE_TOP,
-    MAX_CHART_LINE_DASHES,
+    CHART_LEADER_BEND, CHART_LEADER_LEAST_GAPS, CHART_LEADER_SIDE_GAP, CHART_LEADER_WIDTH,
+    CHART_LINES_UNTITLED_TOP, CHART_PIE_3D_MARGIN, CHART_PIE_3D_PIXELS_PER_INCH,
+    CHART_PIE_3D_THICKNESS, CHART_PIE_INNER_END_GAP, CHART_PIE_OUTER_END_ACROSS,
+    CHART_PIE_OUTER_END_DOWN, CHART_PIE_OUTER_END_SLIDE, CHART_PIE_OUTER_END_WIDTH,
+    CHART_PIE_OUTSIDE_LABEL_SHARE, CHART_PLOT_RIGHT, CHART_TITLE_TOP,
 };
 use crate::props::RunProps;
 
@@ -490,46 +489,9 @@ impl Layout<'_> {
             .filter(|_| moved)
             .and_then(|leaders| {
                 let points = leaders.points(slice, label)?;
-                self.leader_items(leaders.lines, &points)
+                self.leader_items(leaders.lines, &points, CHART_LEADER_WIDTH)
             })
             .unwrap_or_default()
-    }
-
-    /// The items of a leader line through `points` in the look of `lines`: the line of their
-    /// properties, or [`CHART_LEADER_WIDTH`] in [`CHART_LEADER_COLOR`] when they write none,
-    /// with flat ends and round bends, in their preset dash; none for a line without a fill.
-    fn leader_items(&self, lines: &LeaderLines, points: &[Point]) -> Option<Vec<Item>> {
-        let (paint, width) = match &lines.look {
-            None => (SolidPaint::opaque(CHART_LEADER_COLOR), CHART_LEADER_WIDTH),
-            Some(look) => {
-                let Some((rgb, alpha, width)) = look.line(&self.shaper.theme().shapes) else {
-                    return Some(Vec::new());
-                };
-                (
-                    decisions::translucent_paint(&self.context.quirks, (rgb, alpha)),
-                    width,
-                )
-            }
-        };
-        let half = width.div_toward_zero(2);
-        let commands = match lines.dash {
-            None => stroke::flat_line(points, half),
-            Some(dash) => {
-                let pattern = dash
-                    .pattern()
-                    .iter()
-                    .map(|&widths| width.checked_mul(widths))
-                    .collect::<Option<Vec<_>>>()?;
-                stroke::dashes(
-                    points,
-                    half,
-                    &pattern,
-                    stroke::StrokeCap::Flat,
-                    MAX_CHART_LINE_DASHES,
-                )?
-            }
-        };
-        Some(vec![paint.layered_item(path(commands, paint.color))])
     }
 }
 

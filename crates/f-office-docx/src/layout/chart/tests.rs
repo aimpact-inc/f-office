@@ -1544,6 +1544,7 @@ fn labelled_columns(first: Decimal, (top, bottom): (Length, Length)) -> Columns 
             show_default: true,
             point_formats: Vec::new(),
             point_overrides: Vec::new(),
+            leader_lines: None,
         }));
     }
     chart
@@ -3131,6 +3132,7 @@ fn centers_the_data_labels_of_horizontal_bars_on_their_bars_and_keeps_the_gap_be
             show_default: true,
             point_formats: Vec::new(),
             point_overrides: Vec::new(),
+            leader_lines: None,
         }));
         let (runs, all) = data_label_runs(&chart, ChartDataLabels::OuterEnd, "1");
         assert_eq!(all, Some(true));
@@ -5067,6 +5069,7 @@ fn places_bar_inside_and_line_data_labels_with_marker_clearance() {
             show_default: true,
             point_formats: Vec::new(),
             point_overrides: Vec::new(),
+            leader_lines: None,
         }))
     };
     // Clustered column inEnd < ctr < inBase vertically (increasing y downward).
@@ -5341,6 +5344,7 @@ fn formats_pie_whole_percents_and_two_line_default_separator() {
             show_default: true,
             point_formats: Vec::new(),
             point_overrides: Vec::new(),
+            leader_lines: None,
         })),
     }];
     let (items, _) = font_line_items(&chart);
@@ -5387,6 +5391,7 @@ fn outside_end_values_text() -> DataLabelText {
         show_default: true,
         point_formats: Vec::new(),
         point_overrides: Vec::new(),
+        leader_lines: None,
     }
 }
 
@@ -6623,6 +6628,7 @@ fn pie_value_label(position: crate::chart::DataLabelPosition) -> DataLabelText {
         show_default: true,
         point_formats: Vec::new(),
         point_overrides: Vec::new(),
+        leader_lines: None,
     }
 }
 
@@ -8518,6 +8524,7 @@ fn draws_stacked_and_percent_area_charts_with_data_labels() {
             show_default: true,
             point_formats: Vec::new(),
             point_overrides: Vec::new(),
+            leader_lines: None,
         }));
     }
     let mut stacked_items = Vec::new();
@@ -10614,4 +10621,131 @@ fn casts_the_shadow_of_each_slice_before_the_first_slice() {
     );
     let plain = lay_out(ChartShadows::Unknown);
     assert_eq!(plain.len(), cast.len() - 2);
+}
+
+/// Lays out `group` with its first point's value label moved by `(dx, dy)` and red leader lines
+/// enabled, returning the count of drawn red leader paths and their endpoint x-coordinates.
+fn red_leader_paths(
+    group: ChartGroup,
+    frame: Edges<Length>,
+    (dx, dy): (&str, &str),
+) -> (usize, Vec<Length>) {
+    use crate::chart::{
+        DataLabelPosition, LeaderLines, PointLabelLayout, PointLabelOverride, PointLabelSpec,
+        SeriesLabels,
+    };
+    use crate::quirks::ChartDataLabels;
+    use f_office_paint::PathCommand;
+
+    let red = Rgb::from_hex("C00000").unwrap();
+    let mut base = outside_end_values_text();
+    if matches!(group, ChartGroup::Lines { .. }) {
+        base.position = DataLabelPosition::Default;
+    }
+    let point_label = base.clone();
+    base.leader_lines = Some(LeaderLines {
+        look: Some(ShapeLook::plain(
+            Geometry::Line,
+            None,
+            Some((red, points(2))),
+        )),
+        dash: None,
+    });
+    base.point_overrides = vec![(
+        0,
+        PointLabelOverride::Custom(Box::new(PointLabelSpec {
+            label: point_label,
+            rich_lines: None,
+            layout: PointLabelLayout::Offset {
+                dx: decimal(dx),
+                dy: decimal(dy),
+            },
+        })),
+    )];
+    let mut chart = three_reds(group);
+    chart.series[0].labels = SeriesLabels::Values(Box::new(base));
+    let mut out = None;
+    with_layout_on(
+        |p| {
+            p.with_variant(ChartPlotArea::FontLines)
+                .with_variant(ChartDataLabels::OuterEnd)
+        },
+        |layout| out = layout.columns(&chart, frame),
+    );
+    let items = out.unwrap().0;
+    let leaders = items
+        .iter()
+        .filter(|i| matches!(i, Item::Path(p) if p.color == red))
+        .count();
+    let xs = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Path(p) if p.color == red => Some(&p.commands),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|c| match c {
+            PathCommand::MoveTo(pt) | PathCommand::LineTo(pt) => Some(pt.x),
+            _ => None,
+        })
+        .collect();
+    (leaders, xs)
+}
+
+#[test]
+fn draws_bar_column_and_line_leader_lines_and_keeps_moved_labels_in_frame() {
+    use crate::chart::{BarStacking, ColumnView, WallLook};
+
+    let frame = Edges {
+        left: Length::ZERO,
+        top: Length::ZERO,
+        right: points(432),
+        bottom: points(252),
+    };
+    let cols = ChartGroup::Columns {
+        gap: 150,
+        overlap: 0,
+        stacking: BarStacking::Clustered,
+    };
+    let cols_3d = ChartGroup::Columns3D {
+        horizontal: false,
+        gap: 150,
+        gap_depth: 0,
+        stacking: BarStacking::Clustered,
+        view: ColumnView {
+            tilt: 20,
+            turn: 30,
+            depth: 150,
+            height_percent: None,
+        },
+        walls: Box::new([
+            WallLook::default(),
+            WallLook::default(),
+            WallLook::default(),
+        ]),
+        shapes: Vec::new(),
+    };
+    let bars = ChartGroup::Bars {
+        gap: 150,
+        overlap: 0,
+        stacking: BarStacking::Clustered,
+    };
+    let lines = ChartGroup::Lines {
+        looks: vec![plain_look(), plain_look(), plain_look()],
+        stacking: BarStacking::Clustered,
+        extras: None,
+        secondary: None,
+    };
+    assert_eq!(
+        red_leader_paths(cols.clone(), frame, ("-0.15", "-0.15")).0,
+        1
+    );
+    assert_eq!(red_leader_paths(cols.clone(), frame, ("0", "0")).0, 0);
+    assert_eq!(red_leader_paths(cols_3d, frame, ("0.15", "-0.15")).0, 1);
+    assert_eq!(red_leader_paths(bars, frame, ("0.15", "-0.15")).0, 1);
+    assert_eq!(red_leader_paths(lines, frame, ("-0.15", "-0.15")).0, 1);
+    // Label pushed far past the left frame edge stays inside the frame.
+    let (clamped, xs) = red_leader_paths(cols, frame, ("-0.9", "-0.05"));
+    assert_eq!(clamped, 1);
+    assert!(!xs.is_empty() && xs.iter().all(|&x| x >= frame.left && x <= frame.right));
 }

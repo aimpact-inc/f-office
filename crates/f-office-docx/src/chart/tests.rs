@@ -7472,3 +7472,62 @@ fn reads_the_outer_shadows_of_bar_series_and_of_pie_points() {
         )
     );
 }
+
+#[test]
+fn reads_c15_leader_lines_for_bar_column_and_line_data_labels() {
+    use super::LineDash;
+    use f_office_paint::Rgb;
+    use f_office_units::Length;
+
+    let read_labels = |labels_xml: &str| {
+        let xml = default_chart("b", TITLE).replacen(
+            "</c:ser>",
+            &format!("<c:dLbls><c:showVal val=\"1\"/>{labels_xml}</c:dLbls></c:ser>"),
+            1,
+        );
+        let doc = parse(&xml);
+        let part = read(&mut PartReader::new(&doc), doc.root().unwrap()).unwrap();
+        let SeriesLabels::Values(labels) = &part.columns.series[0].labels else {
+            panic!("expected value data labels");
+        };
+        labels.leader_lines.clone()
+    };
+
+    // 2007 flag alone draws no leader lines on bar/column charts.
+    assert_eq!(read_labels(r#"<c:showLeaderLines val="1"/>"#), None);
+
+    // c15 extension off draws none.
+    let ext_off = r#"<c:extLst><c:ext xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart" uri="{CE6537A1-D6FC-4f65-9D91-7224C49458BB}"><c15:showLeaderLines val="0"/></c:ext></c:extLst>"#;
+    assert_eq!(read_labels(ext_off), None);
+
+    // c15 extension on without c15:leaderLines keeps default look (`None`) and no dash.
+    let ext_plain = r#"<c:extLst><c:ext xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart" uri="{CE6537A1-D6FC-4f65-9D91-7224C49458BB}"><c15:showLeaderLines val="1"/></c:ext></c:extLst>"#;
+    assert_eq!(
+        read_labels(ext_plain),
+        Some(super::LeaderLines {
+            look: None,
+            dash: None,
+        })
+    );
+
+    // c15 extension on with c15:leaderLines/c:spPr/a:ln reads color, width and preset dash.
+    let ext_styled = concat!(
+        r#"<c:extLst><c:ext xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart" uri="{CE6537A1-D6FC-4f65-9D91-7224C49458BB}">"#,
+        r#"<c15:showLeaderLines val="1"/>"#,
+        r#"<c15:leaderLines><c:spPr><a:ln w="25400"><a:solidFill><a:srgbClr val="C00000"/></a:solidFill><a:prstDash val="dash"/></a:ln></c:spPr></c15:leaderLines>"#,
+        r#"</c:ext></c:extLst>"#,
+    );
+    let styled = read_labels(ext_styled).unwrap();
+    assert_eq!(styled.dash, Some(LineDash::Dash));
+    let look = styled.look.unwrap();
+    let (rgb, _, width) = look
+        .line(&f_office_drawingml::theme::ShapeTheme::default())
+        .unwrap();
+    assert_eq!(
+        (rgb, width),
+        (
+            Rgb::from_hex("C00000").unwrap(),
+            Length::from_emus(25_400).unwrap(),
+        )
+    );
+}

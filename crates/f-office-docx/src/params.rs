@@ -927,8 +927,10 @@ pub const CHART_PIE_BEST_FIT_PIXELS_PER_INCH: i64 = 96;
 /// - status: measured
 pub const CHART_LEADER_SIDE_GAP: Length = emus(19_050);
 
-/// The length of the last piece of a pie's leader line, from its bend to its end at the label,
-/// at right angles to the side of the label's text where it ends.
+/// The length of the last piece of a chart's leader line, from its bend to its end at the label,
+/// at right angles to the side of the label's text, or of its text box in a bar, column or line
+/// chart, where it ends. In a bar, column or line chart, a line also needs its start to lie
+/// farther than this beside the label's text box, or above or below it.
 ///
 /// - unit: points
 /// - status: measured
@@ -949,11 +951,19 @@ pub const CHART_LEADER_LEAST_GAPS: (Length, Length) = (emus(65_659), emus(76_200
 /// - status: measured
 pub const CHART_LEADER_WIDTH: Length = emus(12_700);
 
-/// The color of a pie's leader lines when their properties write no line (`a:ln`): `000000`.
+/// The color of the leader lines of a chart's data labels when their properties write no line
+/// (`a:ln`): `000000`, in pies and in bar, column and line charts alike.
 ///
 /// - unit: RGB
 /// - status: measured
 pub const CHART_LEADER_COLOR: Rgb = Rgb { r: 0, g: 0, b: 0 };
+
+/// The width of the leader lines of the data labels of a bar, column or line chart when their
+/// properties write no line (`a:ln`), half the width of a pie's.
+///
+/// - unit: points
+/// - status: measured
+pub const CHART_BAR_LEADER_WIDTH: Length = emus(6_350);
 
 /// The distance from the chart frame's top to the plot area's top, less the title's lines.
 ///

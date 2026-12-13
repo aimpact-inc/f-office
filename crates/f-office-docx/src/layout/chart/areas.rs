@@ -439,7 +439,7 @@ impl Layout<'_> {
                 self.push_resolved_label(
                     &mut items,
                     (labels, &point, key_fill),
-                    (layout, frame),
+                    (layout, frame, None),
                     |width, line_count, lines| {
                         centered_label_place(
                             (x, mid_y),

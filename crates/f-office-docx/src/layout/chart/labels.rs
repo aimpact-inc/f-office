@@ -11,11 +11,12 @@ use std::borrow::Cow;
 use f_office_drawingml::color::{DrawColor, on_white};
 use f_office_drawingml::theme::ShapeTheme;
 use f_office_fonts::FontId;
-use f_office_paint::{Glyph, GlyphRun, Item, Rgb};
+use f_office_paint::{Glyph, GlyphRun, Item, Point, Rgb};
 use f_office_units::{Edges, Length};
 
 use super::bars::{BarSpans, stacked_line_values};
 use super::categories;
+use super::leaders::{LabelLeader, label_text_box};
 use super::legend::{KeyFill, filled_key_item};
 use super::order::{self, LetterScript};
 use super::pie::SlicePercents;
@@ -31,8 +32,8 @@ use crate::chart::{
 };
 use crate::layout::{Layout, decisions};
 use crate::params::{
-    CHART_DATA_LABEL_GAP, CHART_LABEL_KEY_GAP, CHART_LABEL_KEY_LEAD, CHART_LEGEND_KEY,
-    CHART_LINE_DATA_LABEL_MARKER_MIN,
+    CHART_BAR_LEADER_WIDTH, CHART_DATA_LABEL_GAP, CHART_LABEL_KEY_GAP, CHART_LABEL_KEY_LEAD,
+    CHART_LEGEND_KEY, CHART_LINE_DATA_LABEL_MARKER_MIN,
 };
 use crate::props::{FontRef, RunProps, ThemeBidiScript};
 use crate::quirks::Quirks;
@@ -189,13 +190,16 @@ impl Layout<'_> {
 
     /// Shapes one resolved data label, computes its automatic place through `auto_place`,
     /// applies any per-point manual layout, and pushes its painted items into `items`: the
-    /// legend key in `key_fill` where the label shows it ([`LabelKey`]), and its text. `None`
-    /// when the label shows a key and `key_fill` is `None`.
+    /// leader line of `leader` when the manual layout moves an upright label and the target
+    /// draws one ([`Self::label_leader_items`]), the legend key in `key_fill` where the label
+    /// shows it ([`LabelKey`]), and its text. An upright label that the manual layout moves
+    /// keeps its text box ([`label_text_box`]) inside the chart frame `frame`
+    /// ([`kept_in_frame`]). `None` when the label shows a key and `key_fill` is `None`.
     pub(super) fn push_resolved_label(
         &mut self,
         items: &mut Vec<Item>,
         (labels, point, key_fill): (&DataLabelText, &LabelPoint<'_>, Option<KeyFill<'_>>),
-        (layout, frame): (PointLabelLayout, Edges<Length>),
+        (layout, frame, leader): (PointLabelLayout, Edges<Length>, Option<LabelLeader<'_>>),
         auto_place: impl FnOnce(Length, i64, LabelLines) -> Option<(Length, Length)>,
     ) -> Option<()> {
         let label = self.shaped_label((labels, point), (frame.right - frame.left, key_fill))?;
@@ -207,6 +211,20 @@ impl Layout<'_> {
             (label.width(), label.line_count, label.turn),
             (labels.insets, label.lines),
         )?;
+        let moved = layout != PointLabelLayout::Automatic && label.turn == DataLabelTurn::None;
+        let mut place = place;
+        if moved {
+            let text_box = label_text_box(
+                place,
+                (label.width(), label.line_count),
+                (labels.insets, label.lines),
+            )?;
+            let (text_box, (across, down)) = kept_in_frame(text_box, frame);
+            place = (place.0 + across, place.1 + down);
+            if let Some(leader) = leader {
+                items.extend(self.label_leader_items(leader, text_box, CHART_BAR_LEADER_WIDTH));
+            }
+        }
         label.push(items, place, self.label_looks())
     }
 
@@ -282,6 +300,18 @@ impl Layout<'_> {
                     BarDirection::Up => first,
                     BarDirection::Right => last,
                 };
+                let leader = series_labels.leader_lines.as_ref().and_then(|lines| {
+                    bar_leader_start(
+                        (axis, direction, plot),
+                        (&spans, value),
+                        ((first, last), (start, half)),
+                    )
+                    .map(|(start, bar)| LabelLeader {
+                        lines,
+                        start,
+                        bar: Some(bar),
+                    })
+                });
                 let key_fill = KeyFill::of_point(&one.fill, cat_idx);
                 let point = LabelPoint {
                     series_name: one.name.as_deref(),
@@ -294,7 +324,7 @@ impl Layout<'_> {
                 self.push_resolved_label(
                     &mut items,
                     (labels, &point, key_fill),
-                    (layout, frame),
+                    (layout, frame, leader),
                     |max_width, line_count, lines| {
                         bar_data_label_place(
                             (axis, direction, plot, frame),
@@ -356,10 +386,18 @@ impl Layout<'_> {
                     percent: None,
                     rich_lines,
                 };
+                let leader = series_labels
+                    .leader_lines
+                    .as_ref()
+                    .map(|lines| LabelLeader {
+                        lines,
+                        start: Point { x, y },
+                        bar: None,
+                    });
                 self.push_resolved_label(
                     &mut items,
                     (labels, &point, None),
-                    (layout, frame),
+                    (layout, frame, leader),
                     |max_width, line_count, lines| {
                         line_data_label_place(
                             (x, y),
@@ -831,6 +869,31 @@ pub(super) fn apply_point_layout(
     }
 }
 
+/// The box `text_box` of a moved data label moved the least way that keeps it inside the chart
+/// frame `frame`, its left and top sides first when it is wider or taller than the frame, and
+/// the `(across, down)` shift that takes a place of the label along.
+fn kept_in_frame(
+    text_box: Edges<Length>,
+    frame: Edges<Length>,
+) -> (Edges<Length>, (Length, Length)) {
+    let (width, height) = (
+        text_box.right - text_box.left,
+        text_box.bottom - text_box.top,
+    );
+    let left = text_box.left.min(frame.right - width).max(frame.left);
+    let top = text_box.top.min(frame.bottom - height).max(frame.top);
+    let shift = (left - text_box.left, top - text_box.top);
+    (
+        Edges {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        },
+        shift,
+    )
+}
+
 /// Returns the cached category name at `index`, if present.
 pub(super) fn category_name_at(chart: &Columns, index: usize) -> Option<&str> {
     chart
@@ -1209,6 +1272,52 @@ fn turned_line_data_label_place(
         (width, insets, lines),
         turn,
     ))
+}
+
+/// Where the leader line of a moved data label of a clustered bar starts, and the bar's box: the
+/// middle of the outer end of the bar that runs in the direction `direction` from the value
+/// axis' crossing to `value` on the axis `axis` in the plot area `plot`, across the edges
+/// `(first, last)` of its run, which start at `start` and are twice `half` thick as
+/// [`data_label_place`] takes them. `None` for a stacked bar, whose line these rules do not
+/// start, or when a value has no place.
+fn bar_leader_start(
+    (axis, direction, plot): (&ValueAxis, BarDirection, Edges<Length>),
+    (spans, value): (&BarSpans, Decimal),
+    ((first, last), (start, half)): ((Length, Length), (Length, Length)),
+) -> Option<(Point, Edges<Length>)> {
+    let BarSpans::Clustered = spans else {
+        return None;
+    };
+    let span = direction.values(plot);
+    let from = axis.along(span, axis.crossing)?;
+    let to = axis.along(span, value)?;
+    let (low, high) = (from.min(to), from.max(to));
+    Some(match direction {
+        BarDirection::Up => (
+            Point {
+                x: start + half,
+                y: to,
+            },
+            Edges {
+                left: first,
+                top: low,
+                right: last,
+                bottom: high,
+            },
+        ),
+        BarDirection::Right => (
+            Point {
+                x: to,
+                y: start - half,
+            },
+            Edges {
+                left: low,
+                top: first,
+                right: high,
+                bottom: last,
+            },
+        ),
+    })
 }
 
 /// Places one bar's data label at `position` (`Default` resolves to `OutsideEnd` for clustered

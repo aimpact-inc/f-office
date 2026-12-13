@@ -4170,6 +4170,7 @@ mod columns_3d;
 mod data_table;
 mod error_bars;
 mod labels;
+mod leaders;
 mod legend;
 mod legend_wraps;
 mod order;

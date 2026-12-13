@@ -271,9 +271,15 @@ fn leader_lines_of(reader: &PartReader, labels: NodeId) -> Option<Look<LeaderLin
     if !Flag::of(doc, labels, "showLeaderLines").reads_on(reader.missing_chart_flags(), false) {
         return None;
     }
-    let props = doc
-        .child(labels, C, "leaderLines")
-        .and_then(|lines| doc.child(lines, C, "spPr"));
+    Some(leader_look(reader, doc.child(labels, C, "leaderLines")))
+}
+
+/// The look of leader lines whose element is `lines` (`c:leaderLines` or `c15:leaderLines`): the
+/// line of its shape properties (`c:spPr/a:ln`) with its preset dash, or none when it writes no
+/// line, with the warnings of reading it.
+pub(super) fn leader_look(reader: &PartReader, lines: Option<NodeId>) -> Look<LeaderLines> {
+    let doc = reader.doc;
+    let props = lines.and_then(|lines| doc.child(lines, C, "spPr"));
     let mut warnings = Warnings::new();
     let lines = match props.and_then(|props| Some((props, doc.child(props, A, "ln")?))) {
         Some((props, ln)) => LeaderLines {
@@ -288,7 +294,7 @@ fn leader_lines_of(reader: &PartReader, labels: NodeId) -> Option<Look<LeaderLin
             dash: None,
         },
     };
-    Some(Warned::new(lines, warnings))
+    Warned::new(lines, warnings)
 }
 
 impl PieGroup {
