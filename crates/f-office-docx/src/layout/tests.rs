@@ -4655,6 +4655,84 @@ fn writes_the_spaces_at_the_end_of_a_right_to_left_line_at_its_left_where_the_ta
 }
 
 #[test]
+fn writes_the_end_space_of_each_stretched_right_to_left_line_of_a_paragraph_at_one_place() {
+    use f_office_paint::{Page, Painted};
+    // A justified right-to-left paragraph of Hebrew words of different lengths, one space
+    // between words, in one run, whose lines that do not end it stretch their spaces.
+    let words: Vec<&str> = ["אב", "גדהו", "זחט", "יכלמנ", "סע", "פצקר"]
+        .iter()
+        .cycle()
+        .take(90)
+        .copied()
+        .collect();
+    let text = words.join(" ");
+    let body = format!(
+        r#"<w:p><w:pPr><w:bidi/><w:jc w:val="both"/><w:ind w:right="5"/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1443"/></w:sectPr>"#
+    );
+    let bytes = crate::testing::docx(&body).zip().unwrap();
+    let package = f_office_opc::Package::open(&bytes, &f_office_opc::Limits::default()).unwrap();
+    let mut moved = 0;
+    for target in crate::Target::all() {
+        // For each line, from the top, the place of the leftmost space that lies left of every
+        // letter of the line, if one does.
+        let end_spaces = |variant: &str| -> Vec<Option<Length>> {
+            let options = crate::Options {
+                configuration: crate::Configuration::of(target),
+                overrides: crate::profile::Overrides::default()
+                    .with_quirk("RightToLeftEndSpaceObject", variant),
+                ..crate::Options::default()
+            };
+            let list = crate::layout(
+                &package,
+                (&super::testing::Fake, &crate::ArtPictures::new()),
+                &options,
+            )
+            .unwrap()
+            .value;
+            let mut lines: std::collections::BTreeMap<Length, Vec<(bool, Length)>> =
+                std::collections::BTreeMap::new();
+            for run in list
+                .pages()
+                .iter()
+                .flat_map(Page::painted)
+                .filter_map(|item| match item {
+                    Painted::Glyphs(run) => Some(run),
+                    _ => None,
+                })
+            {
+                for glyph in &run.glyphs {
+                    let space = run.glyph_text(glyph) == Some(" ");
+                    lines.entry(glyph.y).or_default().push((space, glyph.x));
+                }
+            }
+            lines
+                .values()
+                .map(|glyphs| {
+                    let leftmost = glyphs.iter().filter(|g| !g.0).map(|g| g.1).min()?;
+                    glyphs.iter().filter(|g| g.0 && g.1 < leftmost).map(|g| g.1).min()
+                })
+                .collect()
+        };
+        let after_line = end_spaces("AfterLine");
+        let leftmost_object = end_spaces("LeftmostObject");
+        // After the line, no space lies left of the letters. In the leftmost object, each line
+        // that stretches puts its end space at the one place that the paragraph's left edge
+        // gives, whatever the words before it, where the device steps by whole dots.
+        assert!(after_line.iter().all(Option::is_none), "{target:?}");
+        let stretched = leftmost_object.split_last().map_or(&[][..], |(_, lines)| lines);
+        if stretched.iter().all(Option::is_none) {
+            continue;
+        }
+        assert!(stretched.len() >= 2, "{target:?}");
+        let first = stretched.first().copied().flatten();
+        assert!(first.is_some(), "{target:?}");
+        assert!(stretched.iter().all(|place| *place == first), "{target:?}");
+        moved += 1;
+    }
+    assert!(moved > 0);
+}
+
+#[test]
 fn draws_an_inline_vml_picture_that_takes_a_scaled_size_on_the_device_s_dots() {
     use f_office_paint::Item;
     // A picture 80 by 20.2 pt in a `w:pict` at the start of the body, of an image 20 by 15

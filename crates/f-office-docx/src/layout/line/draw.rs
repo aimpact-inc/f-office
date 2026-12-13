@@ -697,10 +697,10 @@ impl Layout<'_> {
     /// where the device does so ([`Device::writes_left_end_spaces`]) and that glyph is
     /// right-to-left text and the last of the line's written text in reading order: the spaces
     /// after it in its face, from the first, with the exact places and justified shares `exact`
-    /// of the line's pieces, and the face's space that marks where the line's steps end. None on
-    /// a target that keeps the PDF writer's steps (`edge_steps` has no numbers), and on a
-    /// justified line whose spaces stretch or shrink, where the writer does not take their places
-    /// from the leftmost glyph's slot.
+    /// of the line's pieces, and the face's space that marks where the line's steps end. On a
+    /// justified line whose spaces stretch or shrink, the first space's slot ends where the
+    /// line's left edge gives ([`LeftEndSpaces::edge_end`]). None on a target that keeps the PDF
+    /// writer's steps (`edge_steps` has no numbers).
     fn left_end_spaces(
         &self,
         line: &Line,
@@ -713,7 +713,6 @@ impl Layout<'_> {
         if edge_steps.numbers.is_none()
             || !self.device.writes_left_end_spaces()
             || origin.right_to_left.is_none()
-            || origin.space_extra != Length::ZERO
             || content == 0
             || order.rtl.first() != Some(&true)
             || order.logical_index(0) + 1 != content
@@ -736,10 +735,19 @@ impl Layout<'_> {
                 written,
             }
         });
+        // A justified line whose spaces stretch or shrink ends the first space's slot on the dot
+        // of its exact left edge from the page's edge, which its glyphs lie right of as every
+        // glyph of the line lies right of its steps.
+        let edge_end = (origin.space_extra != Length::ZERO).then(|| {
+            self.device
+                .snap(self.device.line_start(self.column.left + origin.start))
+                + self.device.dots(params::RIGHT_TO_LEFT_LINE_DOTS)
+        });
         LeftEndSpaces {
             before: Some(0),
             spaces,
             steps_end,
+            edge_end,
             ..LeftEndSpaces::default()
         }
     }
@@ -3432,8 +3440,9 @@ struct EdgeGlyphs {
 /// ([`Layout::left_end_spaces`]). They step on in reading order after that glyph, on the
 /// device's steps of its stretch: the first one's slot starts where its own step starts, each
 /// next one's where the step before ends, and each space lies its own width left of the right
-/// end of its slot ([`EdgeGlyphs::place_stretch`]). Every other glyph of the line keeps its
-/// place.
+/// end of its slot ([`EdgeGlyphs::place_stretch`]). On a justified line whose spaces stretch or
+/// shrink, the first slot ends where the line's left edge gives instead, and the other spaces and
+/// the steps end keep their places from it. Every other glyph of the line keeps its place.
 #[derive(Default)]
 struct LeftEndSpaces {
     /// The visual index of the glyph before which they stand.
@@ -3452,6 +3461,13 @@ struct LeftEndSpaces {
     steps_end_place: Option<Length>,
     /// Whether the writer writes the face's space where the steps end.
     steps_end_written: bool,
+    /// On a justified line whose spaces stretch or shrink, where the first space's slot ends on
+    /// the page: `params::RIGHT_TO_LEFT_LINE_DOTS` dots right of the dot on which the line's
+    /// exact left edge lands, counted from the page's edge (`Device::line_start`). The spaces
+    /// and the steps end keep their places from that slot's end.
+    edge_end: Option<Length>,
+    /// Where the first space's slot ends on the steps, before the line's shift.
+    steps_slot_end: Option<Length>,
 }
 
 /// The face's space that the writer writes first in the text object of a line's
@@ -3502,6 +3518,7 @@ impl LeftEndSpaces {
         let mut right = stepped
             .first()
             .map_or(left, |first| left + (tail - first.at));
+        self.steps_slot_end = Some(right);
         self.places = stepped
             .iter()
             .zip(
@@ -3520,9 +3537,10 @@ impl LeftEndSpaces {
         self.steps_end_place = Some(right);
     }
 
-    /// Moves the places by `offset`, the line's shift, and pushes them into `object` from the
-    /// left, before the glyph that they stand before, which lies at `place`: the steps end space
-    /// first, where it does not lie on the place on its right, then the spaces.
+    /// Moves the places by `offset`, the line's shift, or onto [`Self::edge_end`] where the line
+    /// gives one, and pushes them into `object` from the left, before the glyph that they stand
+    /// before, which lies at `place`: the steps end space first, where it does not lie on the
+    /// place on its right, then the spaces.
     fn push(
         &mut self,
         device: &Device,
@@ -3532,6 +3550,12 @@ impl LeftEndSpaces {
         if self.places.len() != self.spaces.len() {
             return;
         }
+        // On a line whose spaces stretch, the spaces and the steps end move with the first
+        // space's slot onto the end that the line's left edge gives.
+        let offset = match (self.edge_end, self.steps_slot_end) {
+            (Some(end), Some(on_steps)) => end - on_steps,
+            _ => offset,
+        };
         for place in &mut self.places {
             *place += offset;
         }
