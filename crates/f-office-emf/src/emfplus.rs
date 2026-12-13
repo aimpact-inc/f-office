@@ -41,6 +41,62 @@ const MAX_CLIP_OUTLINES: usize = 64;
 /// Maximum count of rects/points in a single EMF+ draw record.
 const MAX_DRAW_COUNT: usize = 65_536;
 
+/// Maximum total EMF and EMF+ records processed across a play and all of its nested metafiles.
+pub(super) const MAX_TOTAL_RECORDS: usize = 200_000;
+
+/// Maximum total drawings produced across a play and all of its nested metafiles.
+pub(super) const MAX_TOTAL_DRAWINGS: usize = 100_000;
+
+/// Maximum total path/polygon/polyline vertices processed across a play and all nested metafiles.
+pub(super) const MAX_TOTAL_POINTS: usize = 1_000_000;
+
+/// Maximum total nested metafile plays across one top-level EMF+ playback.
+pub(super) const MAX_TOTAL_NESTED_PLAYS: usize = 1_024;
+
+/// Shared work budget across an EMF+ playback and all of its nested metafile plays.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct EpBudget {
+    records: usize,
+    drawings: usize,
+    points: usize,
+    nested_plays: usize,
+}
+
+impl EpBudget {
+    pub(super) const fn new() -> Self {
+        Self {
+            records: MAX_TOTAL_RECORDS,
+            drawings: MAX_TOTAL_DRAWINGS,
+            points: MAX_TOTAL_POINTS,
+            nested_plays: MAX_TOTAL_NESTED_PLAYS,
+        }
+    }
+
+    /// Consumes `count` records from the shared budget; `None` once exhausted.
+    fn take_records(&mut self, count: usize) -> Option<()> {
+        self.records = self.records.checked_sub(count)?;
+        Some(())
+    }
+
+    /// Consumes `count` drawings from the shared budget; `None` once exhausted.
+    fn take_drawings(&mut self, count: usize) -> Option<()> {
+        self.drawings = self.drawings.checked_sub(count)?;
+        Some(())
+    }
+
+    /// Consumes `count` vertices from the shared budget; `None` once exhausted.
+    fn take_points(&mut self, count: usize) -> Option<()> {
+        self.points = self.points.checked_sub(count)?;
+        Some(())
+    }
+
+    /// Consumes one nested metafile play from the shared budget; `None` once exhausted.
+    pub(super) fn take_nested_play(&mut self) -> Option<()> {
+        self.nested_plays = self.nested_plays.checked_sub(1)?;
+        Some(())
+    }
+}
+
 /// EMF+ record type codes (MS-EMFPLUS 2.1.1.1 `RecordType`).
 const REC_HEADER: u16 = 0x4001;
 const REC_EOF: u16 = 0x4002;
@@ -109,7 +165,12 @@ fn draws(kind: u16) -> bool {
 /// [`try_play`] does not take the file.
 pub(crate) fn gdi_stands_in(file: &[u8]) -> bool {
     let (mut drawing, mut outside, mut section) = (false, false, false);
+    let mut remaining = MAX_TOTAL_RECORDS;
     for record in records(file).skip(1) {
+        let Some(next) = remaining.checked_sub(1) else {
+            return false;
+        };
+        remaining = next;
         let kind = record.kind();
         if kind == codes::EMR_EOF {
             break;
@@ -118,8 +179,12 @@ pub(crate) fn gdi_stands_in(file: &[u8]) -> bool {
             let plus = record
                 .bytes
                 .get(16..)
-                .and_then(parse_comment_records)
+                .and_then(|payload| parse_comment_records(payload, remaining))
                 .unwrap_or_default();
+            let Some(next) = remaining.checked_sub(plus.len()) else {
+                return false;
+            };
+            remaining = next;
             section = plus.iter().any(|ep| ep.kind == REC_GET_DC);
             drawing |= plus.iter().any(|ep| draws(ep.kind));
         } else if kind != codes::EMR_COMMENT && !section {
@@ -131,10 +196,12 @@ pub(crate) fn gdi_stands_in(file: &[u8]) -> bool {
 
 /// Attempts to play an EMF file's EMF+ stream into `frame`.
 ///
-/// Returns `None` if the file has no EMF+ header, no EMF+ drawing records, or any unsupported
-/// EMF+ record or object, allowing the caller to fall back to plain GDI playback.
+/// Returns `None` if the file has no EMF+ header, no EMF+ drawing records, any unsupported
+/// EMF+ record or object, or if playback exceeds the shared record/drawing budget across nested
+/// metafiles, allowing the caller to fall back to plain GDI playback.
 pub(crate) fn try_play(file: &[u8], frame: Frame) -> Option<Warned<Vec<Drawing>>> {
-    play_canvas(file, frame, 0)
+    let mut budget = EpBudget::new();
+    play_canvas(file, frame, 0, &mut budget)
 }
 
 /// The header of an EMF file with the frame of its EMF+ canvas: Word maps EMF+ onto an
@@ -148,9 +215,14 @@ fn canvas_header(file: &[u8]) -> Option<Header> {
 }
 
 /// Plays an EMF file's EMF+ stream with its canvas in `frame`, inside `depth` files that draw it
-/// as an image.
-fn play_canvas(file: &[u8], frame: Frame, depth: usize) -> Option<Warned<Vec<Drawing>>> {
-    let mut ep = EpPlayer::new(canvas_header(file)?, frame, depth);
+/// as an image, sharing `budget` across all nested plays.
+fn play_canvas(
+    file: &[u8],
+    frame: Frame,
+    depth: usize,
+    budget: &mut EpBudget,
+) -> Option<Warned<Vec<Drawing>>> {
+    let mut ep = EpPlayer::new(canvas_header(file)?, frame, depth, budget);
     for record in records(file).skip(1) {
         if !ep.step_outer(&record)? {
             break;
@@ -182,11 +254,13 @@ impl Default for EpState {
 }
 
 /// Stateful pure-vector EMF+ player.
-struct EpPlayer {
+struct EpPlayer<'a> {
     header: Header,
     frame: Frame,
     /// The files around this one that draw it as an image.
     depth: usize,
+    /// Shared record and drawing budget across this play and all nested metafile plays.
+    budget: &'a mut EpBudget,
     dpi: (f64, f64),
     state: EpState,
     saved: Vec<(u32, EpState)>,
@@ -199,13 +273,14 @@ struct EpPlayer {
     run_clip: Vec<GroupClip>,
 }
 
-impl EpPlayer {
-    fn new(header: Header, frame: Frame, depth: usize) -> Self {
+impl<'a> EpPlayer<'a> {
+    fn new(header: Header, frame: Frame, depth: usize, budget: &'a mut EpBudget) -> Self {
         let dpi = (header.pixels_per_mm.0 * 25.4, header.pixels_per_mm.1 * 25.4);
         Self {
             header,
             frame,
             depth,
+            budget,
             dpi,
             state: EpState::default(),
             saved: Vec::new(),
@@ -222,10 +297,12 @@ impl EpPlayer {
     /// Processes one outer EMF record; returns `Some(false)` on `EMR_EOF`, `Some(true)` to
     /// continue, or `None` to fail closed to GDI.
     fn step_outer(&mut self, record: &crate::read::Record<'_>) -> Option<bool> {
+        self.budget.take_records(1)?;
         let kind = record.kind();
         if kind == codes::EMR_COMMENT && record.bytes.get(12..16) == Some(b"EMF+") {
-            let ep_records = parse_comment_records(record.bytes.get(16..)?)?;
+            let ep_records = parse_comment_records(record.bytes.get(16..)?, self.budget.records)?;
             for ep_rec in ep_records {
+                self.budget.take_records(1)?;
                 self.play_record(ep_rec)?;
             }
         } else if kind == codes::EMR_EOF {
@@ -427,6 +504,7 @@ impl EpPlayer {
                 let EpObject::Path(path) = self.objects.get(&path_id)?.clone() else {
                     return None;
                 };
+                self.budget.take_points(path.points.len())?;
                 let figs = path_to_figures(&path, self.world_to_page()?)?;
                 let operand = clip_operand(closed_commands(&figs)?, path_fill_rule(path.winding));
                 self.combine_clip(mode, operand)
@@ -451,6 +529,7 @@ impl EpPlayer {
                 clip_operand(closed_commands(&[fig])?, FillRule::NonZero)
             }
             EpRegion::Path(path) => {
+                self.budget.take_points(path.points.len())?;
                 let figs = path_to_figures(&path, self.world_to_page()?)?;
                 clip_operand(closed_commands(&figs)?, path_fill_rule(path.winding))
             }
@@ -554,8 +633,7 @@ impl EpPlayer {
         };
         let fig = rect_figure(rect, self.device_to_page());
         let drawings = fill_figures(&[fig], color, FillRule::NonZero)?;
-        self.push_clipped(drawings);
-        Some(())
+        self.push_clipped(drawings)
     }
 
     fn rec_fill_rects(&mut self, flags: u16, data: &[u8]) -> Option<()> {
@@ -565,6 +643,7 @@ impl EpPlayer {
         if count > MAX_DRAW_COUNT {
             return None;
         }
+        self.budget.take_drawings(count)?;
         let transform = self.world_to_page()?;
         let mut figs = Vec::with_capacity(count.min(256));
         for _ in 0..count {
@@ -572,7 +651,7 @@ impl EpPlayer {
             figs.push(rect_figure(rect, transform));
         }
         let drawings = fill_figures(&figs, color, FillRule::NonZero)?;
-        self.push_clipped(drawings);
+        self.push_clipped_uncounted(drawings);
         Some(())
     }
 
@@ -583,6 +662,7 @@ impl EpPlayer {
         if count > MAX_DRAW_COUNT {
             return None;
         }
+        self.budget.take_drawings(count)?;
         let transform = self.world_to_page()?;
         let mut figs = Vec::with_capacity(count.min(256));
         for _ in 0..count {
@@ -590,7 +670,7 @@ impl EpPlayer {
             figs.push(rect_figure(rect, transform));
         }
         let drawings = self.stroke_with_pen(&figs, &pen, transform)?;
-        self.push_clipped(drawings);
+        self.push_clipped_uncounted(drawings);
         Some(())
     }
 
@@ -601,6 +681,7 @@ impl EpPlayer {
         if count > MAX_DRAW_COUNT {
             return None;
         }
+        self.budget.take_points(count)?;
         let transform = self.world_to_page()?;
         let points: Vec<Point> = cursor
             .points(count, flags)?
@@ -612,8 +693,7 @@ impl EpPlayer {
             closed: true,
         };
         let drawings = fill_figures(&[fig], color, FillRule::EvenOdd)?;
-        self.push_clipped(drawings);
-        Some(())
+        self.push_clipped(drawings)
     }
 
     fn rec_draw_lines(&mut self, flags: u16, data: &[u8]) -> Option<()> {
@@ -623,6 +703,7 @@ impl EpPlayer {
         if count > MAX_DRAW_COUNT {
             return None;
         }
+        self.budget.take_points(count)?;
         let transform = self.world_to_page()?;
         let points: Vec<Point> = cursor
             .points(count, flags)?
@@ -634,8 +715,7 @@ impl EpPlayer {
             closed: flags & 0x2000 != 0,
         };
         let drawings = self.stroke_with_pen(&[fig], &pen, transform)?;
-        self.push_clipped(drawings);
-        Some(())
+        self.push_clipped(drawings)
     }
 
     fn rec_fill_ellipse(&mut self, flags: u16, data: &[u8]) -> Option<()> {
@@ -644,8 +724,7 @@ impl EpPlayer {
         let rect = read_rect(&mut cursor, flags)?;
         let fig = ellipse_figure(rect, self.world_to_page()?)?;
         let drawings = fill_figures(&[fig], color, FillRule::NonZero)?;
-        self.push_clipped(drawings);
-        Some(())
+        self.push_clipped(drawings)
     }
 
     fn rec_draw_ellipse(&mut self, flags: u16, data: &[u8]) -> Option<()> {
@@ -655,8 +734,7 @@ impl EpPlayer {
         let transform = self.world_to_page()?;
         let fig = ellipse_figure(rect, transform)?;
         let drawings = self.stroke_with_pen(&[fig], &pen, transform)?;
-        self.push_clipped(drawings);
-        Some(())
+        self.push_clipped(drawings)
     }
 
     fn rec_fill_path(&mut self, flags: u16, data: &[u8]) -> Option<()> {
@@ -666,10 +744,10 @@ impl EpPlayer {
         let EpObject::Path(path) = self.objects.get(&path_id)?.clone() else {
             return None;
         };
+        self.budget.take_points(path.points.len())?;
         let figs = path_to_figures(&path, self.world_to_page()?)?;
         let drawings = fill_figures(&figs, color, path_fill_rule(path.winding))?;
-        self.push_clipped(drawings);
-        Some(())
+        self.push_clipped(drawings)
     }
 
     fn rec_draw_path(&mut self, flags: u16, data: &[u8]) -> Option<()> {
@@ -679,11 +757,11 @@ impl EpPlayer {
         let EpObject::Path(path) = self.objects.get(&path_id)?.clone() else {
             return None;
         };
+        self.budget.take_points(path.points.len())?;
         let transform = self.world_to_page()?;
         let figs = path_to_figures(&path, transform)?;
         let drawings = self.stroke_with_pen(&figs, &pen, transform)?;
-        self.push_clipped(drawings);
-        Some(())
+        self.push_clipped(drawings)
     }
 
     /// `DrawImagePoints` (MS-EMFPLUS 2.3.4.9) of a bitmap or an EMF file: its source rectangle in
@@ -710,14 +788,13 @@ impl EpPlayer {
         let [top_left, top_right, bottom_left] = <[Point; 3]>::try_from(points).ok()?;
         let corners = [top_left, top_right, bottom_left].map(|p| transform.apply(p));
         let drawings = self.image_drawings(&image, source, corners)?;
-        self.push_clipped(drawings);
-        Some(())
+        self.push_clipped(drawings)
     }
 
     /// The drawings of a bitmap or an EMF file whose source rectangle lands on the parallelogram
     /// of `corners` on the page; `None` for another object.
     fn image_drawings(
-        &self,
+        &mut self,
         image: &EpObject,
         source: EpRect,
         corners: [Point; 3],
@@ -725,7 +802,7 @@ impl EpPlayer {
         match image {
             EpObject::Image(bitmap) => image::image_drawings(bitmap, source, corners),
             EpObject::Metafile(metafile) => {
-                nested::metafile_drawings(metafile, source, corners, self.depth)
+                nested::metafile_drawings(metafile, source, corners, self.depth, self.budget)
             }
             _ => None,
         }
@@ -761,8 +838,7 @@ impl EpPlayer {
         };
         let place = (self.world_to_page()?, self.state.page_unit, self.dpi);
         let line = string::string_line(&font, text, color, at, place)?;
-        self.push_clipped(vec![Drawing::Text(line)]);
-        Some(())
+        self.push_clipped(vec![Drawing::Text(line)])
     }
 
     /// `DrawDriverString` (MS-EMFPLUS 2.3.4.6) of characters that the font's character map
@@ -785,8 +861,7 @@ impl EpPlayer {
         }
         let place = (self.world_to_page()?, self.state.page_unit, self.dpi);
         let lines = string::driver_lines(&font, &glyphs, (color, matrix), place)?;
-        self.push_clipped(lines.into_iter().map(Drawing::Text).collect());
-        Some(())
+        self.push_clipped(lines.into_iter().map(Drawing::Text).collect())
     }
 
     fn stroke_with_pen(
@@ -805,7 +880,13 @@ impl EpPlayer {
         )
     }
 
-    fn push_clipped(&mut self, drawings: Vec<Drawing>) {
+    fn push_clipped(&mut self, drawings: Vec<Drawing>) -> Option<()> {
+        self.budget.take_drawings(drawings.len())?;
+        self.push_clipped_uncounted(drawings);
+        Some(())
+    }
+
+    fn push_clipped_uncounted(&mut self, drawings: Vec<Drawing>) {
         if drawings.is_empty() || self.state.clip_empty {
             return;
         }

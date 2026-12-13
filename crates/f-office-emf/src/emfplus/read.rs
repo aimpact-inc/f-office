@@ -77,12 +77,19 @@ pub(super) struct EpRecord<'a> {
     pub(super) data: &'a [u8],
 }
 
-/// Decodes all packed EMF+ records from an `EMR_COMMENT("EMF+")` payload (after the 4-byte
-/// `"EMF+"` signature). Returns `None` if any record header or size is malformed.
-pub(super) fn parse_comment_records(payload: &[u8]) -> Option<Vec<EpRecord<'_>>> {
+/// Decodes packed EMF+ records from an `EMR_COMMENT("EMF+")` payload (after the 4-byte `"EMF+"`
+/// signature), up to `max_records`. Returns `None` if any record header or size is malformed or
+/// if the payload holds more than `max_records` records.
+pub(super) fn parse_comment_records(
+    payload: &[u8],
+    max_records: usize,
+) -> Option<Vec<EpRecord<'_>>> {
     let mut records = Vec::new();
     let mut cursor = Cursor::new(payload);
     while !cursor.rest().is_empty() {
+        if records.len() >= max_records {
+            return None;
+        }
         records.push(parse_one_record(&mut cursor)?);
     }
     Some(records)

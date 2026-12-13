@@ -8,6 +8,7 @@ use crate::geometry::Point;
 use crate::player::page_box;
 use crate::{Clipped, Drawing, Frame};
 
+use super::EpBudget;
 use super::draw::{EpFigure, closed_commands};
 use super::image::EpMetafile;
 use super::read::EpRect;
@@ -21,18 +22,21 @@ pub(super) const MAX_NESTED_METAFILES: usize = 4;
 /// `corners`, cut at that rectangle. The canvas is the file's frame in its reference device's
 /// pixels, one pixel larger across and down, as for a picture of its own; the file plays onto
 /// the place that the source's landing on the rectangle gives the canvas. `depth` counts the
-/// files around the one that draws the image. `None` for a destination that is not an upright
-/// rectangle of a size, a source of no size, a nest deeper than [`MAX_NESTED_METAFILES`] and a
-/// file whose EMF+ records the player does not play whole.
+/// files around the one that draws the image, and `budget` limits the total records and drawings
+/// across the play and all of its nested plays. `None` for a destination that is not an upright
+/// rectangle of a size, a source of no size, a nest deeper than [`MAX_NESTED_METAFILES`], an
+/// exhausted budget and a file whose EMF+ records the player does not play whole.
 pub(super) fn metafile_drawings(
     metafile: &EpMetafile,
     source: EpRect,
     corners: [Point; 3],
     depth: usize,
+    budget: &mut EpBudget,
 ) -> Option<Vec<Drawing>> {
     if depth + 1 >= MAX_NESTED_METAFILES {
         return None;
     }
+    budget.take_nested_play()?;
     let [top_left, top_right, bottom_left] = corners;
     let (width, height) = (top_right.x - top_left.x, bottom_left.y - top_left.y);
     let (rise, lean) = (top_right.y - top_left.y, bottom_left.x - top_left.x);
@@ -54,7 +58,7 @@ pub(super) fn metafile_drawings(
         width: place.width,
         height: place.height,
     };
-    let drawings = super::play_canvas(&metafile.file, frame, depth + 1)?.value;
+    let drawings = super::play_canvas(&metafile.file, frame, depth + 1, budget)?.value;
     let figure = EpFigure {
         points: vec![
             top_left,

@@ -1184,3 +1184,25 @@ fn a_nested_file_that_the_player_does_not_play_whole_fails_closed() {
     assert!(nest(4).is_some());
     assert!(nest(5).is_none());
 }
+
+#[test]
+fn nested_metafile_amplification_fails_closed_at_shared_budget() {
+    let source = [0.0, 0.0, 101.0, 81.0];
+    let corners = [(0.0, 0.0), (101.0, 0.0), (0.0, 81.0)];
+    let amplify = |draws_per_level: usize| {
+        let mut file = nested_fill(None, [10.0, 20.0, 30.0, 40.0]);
+        for _ in 0..3 {
+            let mut ep = EpBuf::default();
+            ep.metafile_image(0, METAFILE_EMF_PLUS_ONLY, &file);
+            for _ in 0..draws_per_level {
+                ep.draw_image_points(0, source, corners);
+            }
+            file = nested_file(&ep);
+        }
+        super::try_play(&file, test_frame())
+    };
+    // Small fan-out (3^3 = 27 inner plays) fits comfortably within the shared budget.
+    assert!(amplify(3).is_some());
+    // Exponential fan-out (40^3 = 64,000 inner plays) exceeds the shared budget and fails closed.
+    assert!(amplify(40).is_none());
+}
