@@ -1,0 +1,700 @@
+//! Read queries, search, word count, and clipboard fragment export/import for [`super::EditableDoc`].
+
+use f_office_xml::escaped;
+
+use super::EditableDoc;
+use super::nodes::{
+    Alignment, BlockNode, BreakKind, BuiltInStyle, ClipboardPayload, DocPosition, DocRange,
+    EditRefusal, FindMatch, FindQuery, InlineNode, ParagraphNode, RunNode, RunProps,
+    SelectionFormat, StoryId, TriState, VerticalAlign, WordCount,
+};
+use super::ops::{OrderedSpan, normalize_inlines, props_at_offset, split_inlines_at};
+use super::parse::parse_ooxml_fragment;
+use super::serialize::serialize_ooxml_fragment;
+
+impl EditableDoc {
+    /// Computes the resolved formatting snapshot across `range` (or at the caret when collapsed).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditRefusal`] if `range` is invalid or spans multiple stories.
+    pub fn selection_format(&self, range: DocRange) -> Result<SelectionFormat, EditRefusal> {
+        let span = self.validate_ordered_span(range)?;
+        let mut run_samples = Vec::new();
+        let mut para_samples = Vec::new();
+        let mut active_link = None;
+
+        for idx in span.start_idx..=span.end_idx {
+            let BlockNode::Paragraph(para) = self.block_at(span.story, idx)? else {
+                continue;
+            };
+            para_samples.push(&para.props);
+            let from = if idx == span.start_idx {
+                span.start_offset
+            } else {
+                0
+            };
+            let to = if idx == span.end_idx {
+                span.end_offset
+            } else {
+                para.text_len()
+            };
+            collect_run_samples(para, from, to, &mut run_samples, &mut active_link);
+        }
+
+        Ok(build_selection_format(
+            &run_samples,
+            &para_samples,
+            active_link,
+        ))
+    }
+
+    /// Searches all editable paragraphs in `story` for `query`.
+    #[must_use]
+    pub fn find_all(&self, story: StoryId, query: &FindQuery) -> Vec<FindMatch> {
+        if query.needle.is_empty() {
+            return Vec::new();
+        }
+        let Some(tree) = self.stories.get(&story) else {
+            return Vec::new();
+        };
+        let mut matches = Vec::new();
+        for block in &tree.blocks {
+            let BlockNode::Paragraph(para) = block else {
+                continue;
+            };
+            let text = para.plain_text();
+            for (start, end) in find_in_text(&text, query) {
+                matches.push(FindMatch {
+                    range: DocRange::new(
+                        DocPosition::new(story, para.id, start),
+                        DocPosition::new(story, para.id, end),
+                    ),
+                });
+            }
+        }
+        matches
+    }
+
+    /// Computes word, character, paragraph, and line counts for the body (or `selection` if given).
+    #[must_use]
+    pub fn word_count(&self, selection: Option<DocRange>) -> WordCount {
+        if let Some(range) = selection
+            && !range.is_collapsed()
+            && let Ok(payload) = self.export_clipboard(range)
+        {
+            return count_plain_text(&payload.plain_text);
+        }
+        let Some(body) = self.stories.get(&StoryId::Body) else {
+            return WordCount::default();
+        };
+        let mut counts = WordCount {
+            pages: 1,
+            ..WordCount::default()
+        };
+        for block in &body.blocks {
+            let BlockNode::Paragraph(para) = block else {
+                continue;
+            };
+            counts.paragraphs += 1;
+            let text = para.plain_text();
+            accumulate_text_counts(&text, &mut counts);
+        }
+        counts
+    }
+
+    /// Exports `range` to a multi-format [`ClipboardPayload`] (OOXML fragment, HTML, plain text).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditRefusal`] if `range` is invalid or crosses stories.
+    pub fn export_clipboard(&self, range: DocRange) -> Result<ClipboardPayload, EditRefusal> {
+        let span = self.validate_ordered_span(range)?;
+        let sliced = self.slice_paragraphs(span)?;
+        let plain_lines: Vec<String> = sliced.iter().map(ParagraphNode::plain_text).collect();
+        let plain_text = plain_lines.join("\r\n");
+        let ooxml_fragment = (!sliced.is_empty()).then(|| serialize_ooxml_fragment(&sliced));
+        let html = (!sliced.is_empty()).then(|| render_sanitized_html(&sliced));
+        Ok(ClipboardPayload {
+            ooxml_fragment,
+            html,
+            plain_text,
+        })
+    }
+
+    /// Imports a [`ClipboardPayload`] at `range`, choosing OOXML fragment, then sanitized HTML,
+    /// then plain text (or plain text directly when `plain_only` is true).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditRefusal`] if `range` is invalid or targets an opaque/locked construct.
+    pub fn import_clipboard(
+        &mut self,
+        range: DocRange,
+        payload: &ClipboardPayload,
+        plain_only: bool,
+    ) -> Result<DocPosition, EditRefusal> {
+        let caret = self.delete_range(range)?;
+        if !plain_only {
+            if let Some(xml) = &payload.ooxml_fragment {
+                let parsed = parse_ooxml_fragment(xml);
+                if !parsed.is_empty() {
+                    return self.insert_parsed_paragraphs(caret, &parsed);
+                }
+            }
+            if let Some(html) = &payload.html {
+                let parsed = parse_sanitized_html(html);
+                if !parsed.is_empty() {
+                    return self.insert_parsed_paragraphs(caret, &parsed);
+                }
+            }
+        }
+        self.insert_multiline_plain(caret, &payload.plain_text)
+    }
+
+    /// Inserts plain text containing `\r\n` or `\n` paragraph breaks at `caret`.
+    fn insert_multiline_plain(
+        &mut self,
+        mut caret: DocPosition,
+        text: &str,
+    ) -> Result<DocPosition, EditRefusal> {
+        let normalized = text.replace("\r\n", "\n");
+        let mut first = true;
+        for line in normalized.split('\n') {
+            if !first {
+                caret = self.split_paragraph(caret)?;
+            }
+            first = false;
+            if !line.is_empty() {
+                caret = self.insert_text(caret, line, None)?;
+            }
+        }
+        Ok(caret)
+    }
+
+    /// Inserts rich parsed paragraphs at `caret`.
+    fn insert_parsed_paragraphs(
+        &mut self,
+        mut caret: DocPosition,
+        paras: &[ParagraphNode],
+    ) -> Result<DocPosition, EditRefusal> {
+        for (i, para) in paras.iter().enumerate() {
+            if i > 0 {
+                caret = self.split_paragraph(caret)?;
+            }
+            let block_idx = self.validate_editable_pos(caret)?;
+            let added_len = para.text_len();
+            let target = self.paragraph_mut_by_idx(caret.story, block_idx)?;
+            let (left, right) = split_inlines_at(&target.children, caret.offset)?;
+            let mut merged = left;
+            merged.extend(para.children.iter().cloned());
+            merged.extend(right);
+            target.children = normalize_inlines(merged);
+            if i > 0 && !para.props.is_empty() {
+                target.props = para.props.clone();
+            }
+            target.dirty = true;
+            self.mark_story_dirty(caret.story);
+            caret = DocPosition::new(caret.story, caret.node_id, caret.offset + added_len);
+        }
+        Ok(caret)
+    }
+
+    /// Extracts sliced paragraphs covering `span` for clipboard export.
+    fn slice_paragraphs(&self, span: OrderedSpan) -> Result<Vec<ParagraphNode>, EditRefusal> {
+        let mut out = Vec::new();
+        for idx in span.start_idx..=span.end_idx {
+            let BlockNode::Paragraph(para) = self.block_at(span.story, idx)? else {
+                continue;
+            };
+            let from = if idx == span.start_idx {
+                span.start_offset
+            } else {
+                0
+            };
+            let to = if idx == span.end_idx {
+                span.end_offset
+            } else {
+                para.text_len()
+            };
+            let (_, rest) = split_inlines_at(&para.children, from)?;
+            let (mid, _) = split_inlines_at(&rest, to.saturating_sub(from))?;
+            out.push(ParagraphNode {
+                id: para.id,
+                props: para.props.clone(),
+                children: normalize_inlines(mid),
+                raw_xml: None,
+                dirty: true,
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// Collects run formatting samples and any active hyperlink URL over `[from, to]` in `para`.
+fn collect_run_samples(
+    para: &ParagraphNode,
+    from: usize,
+    to: usize,
+    samples: &mut Vec<RunProps>,
+    active_link: &mut Option<String>,
+) {
+    if from == to {
+        samples.push(props_at_offset(para, from));
+        if active_link.is_none() {
+            *active_link = link_at_offset(para, from);
+        }
+        return;
+    }
+    let mut pos = 0usize;
+    for node in &para.children {
+        let len = node.text_len();
+        if pos < to && pos + len > from {
+            push_node_run_samples(node, samples, active_link);
+        }
+        pos += len;
+    }
+}
+
+/// Pushes run property samples from a single inline node.
+fn push_node_run_samples(
+    node: &InlineNode,
+    samples: &mut Vec<RunProps>,
+    active_link: &mut Option<String>,
+) {
+    match node {
+        InlineNode::Run(r) => samples.push(r.props.clone()),
+        InlineNode::Break { props, .. } => samples.push(props.clone()),
+        InlineNode::Hyperlink(h) => {
+            if active_link.is_none() {
+                *active_link = Some(h.url.clone());
+            }
+            for r in &h.runs {
+                samples.push(r.props.clone());
+            }
+        }
+        InlineNode::TrackedInsert(tr) => {
+            for r in &tr.runs {
+                samples.push(r.props.clone());
+            }
+        }
+        InlineNode::TrackedDelete(_) | InlineNode::Opaque(_) => {}
+    }
+}
+
+/// Returns the URL of a hyperlink covering `offset`, if any.
+fn link_at_offset(para: &ParagraphNode, offset: usize) -> Option<String> {
+    let mut pos = 0usize;
+    for node in &para.children {
+        let len = node.text_len();
+        if let InlineNode::Hyperlink(link) = node
+            && offset >= pos
+            && offset <= pos + len
+        {
+            return Some(link.url.clone());
+        }
+        pos += len;
+    }
+    None
+}
+
+/// Aggregates sampled run and paragraph properties into a [`SelectionFormat`].
+fn build_selection_format(
+    runs: &[RunProps],
+    paras: &[&super::nodes::ParagraphProps],
+    active_link_url: Option<String>,
+) -> SelectionFormat {
+    let first_para = paras.first().copied();
+    let style = uniform_opt(paras, |p| {
+        p.style_id
+            .as_deref()
+            .and_then(BuiltInStyle::from_style_id)
+            .or(Some(BuiltInStyle::Normal))
+    });
+    SelectionFormat {
+        bold: tri_bool(runs, |r| r.bold.unwrap_or(false)),
+        italic: tri_bool(runs, |r| r.italic.unwrap_or(false)),
+        underline: tri_bool(runs, |r| r.underline.unwrap_or(false)),
+        strike: tri_bool(runs, |r| r.strike.unwrap_or(false)),
+        superscript: tri_bool(runs, |r| {
+            r.vertical_align == Some(VerticalAlign::Superscript)
+        }),
+        subscript: tri_bool(runs, |r| r.vertical_align == Some(VerticalAlign::Subscript)),
+        font_family: uniform_opt(runs, |r| r.font_family.clone()),
+        font_size_half_pt: uniform_opt(runs, |r| r.font_size_half_pt),
+        text_color_hex: uniform_opt(runs, |r| r.color_hex.clone()),
+        highlight: uniform_opt(runs, |r| r.highlight),
+        style,
+        alignment: uniform_opt(paras, |p| Some(p.alignment.unwrap_or(Alignment::Left))),
+        line_spacing: uniform_opt(paras, |p| p.line_spacing),
+        has_space_before: first_para.is_some_and(|p| p.space_before_twips.unwrap_or(0) > 0),
+        has_space_after: first_para.is_some_and(|p| p.space_after_twips.unwrap_or(0) > 0),
+        list_kind: uniform_opt(paras, |p| p.list_kind()),
+        list_level: uniform_opt(paras, |p| p.num_level),
+        indent_left_twips: uniform_opt(paras, |p| Some(p.indent_left_twips.unwrap_or(0))),
+        indent_right_twips: uniform_opt(paras, |p| Some(p.indent_right_twips.unwrap_or(0))),
+        indent_first_line_twips: uniform_opt(paras, |p| {
+            Some(p.indent_first_line_twips.unwrap_or(0))
+        }),
+        active_link_url,
+        keep_with_next: first_para.is_some_and(|p| p.keep_with_next),
+        keep_lines_together: first_para.is_some_and(|p| p.keep_lines_together),
+        widow_control: first_para.is_none_or(|p| p.widow_control.unwrap_or(true)),
+        page_break_before: first_para.is_some_and(|p| p.page_break_before),
+    }
+}
+
+/// Computes a tri-state toggle across sampled items.
+fn tri_bool<T>(items: &[T], f: impl Fn(&T) -> bool) -> TriState {
+    let mut any_on = false;
+    let mut any_off = false;
+    for item in items {
+        if f(item) {
+            any_on = true;
+        } else {
+            any_off = true;
+        }
+    }
+    match (any_on, any_off) {
+        (true, false) => TriState::On,
+        (true, true) => TriState::Mixed,
+        (false, _) => TriState::Off,
+    }
+}
+
+/// Returns `Some(val)` when all sampled items share the same `Some(val)`, else `None`.
+fn uniform_opt<T, V: PartialEq>(items: &[T], f: impl Fn(&T) -> Option<V>) -> Option<V> {
+    let mut iter = items.iter();
+    let first = f(iter.next()?)?;
+    for item in iter {
+        if f(item).as_ref() != Some(&first) {
+            return None;
+        }
+    }
+    Some(first)
+}
+
+/// Finds all byte-offset `(start, end)` matches of `query` inside `text`.
+fn find_in_text(text: &str, query: &FindQuery) -> Vec<(usize, usize)> {
+    let mut results = Vec::new();
+    if query.match_case {
+        let mut cursor = 0usize;
+        while let Some(slice) = text.get(cursor..) {
+            let Some(rel) = slice.find(&query.needle) else {
+                break;
+            };
+            let start = cursor + rel;
+            let end = start + query.needle.len();
+            if !query.whole_word || is_word_boundary(text, start, end) {
+                results.push((start, end));
+            }
+            cursor = end.max(start + 1);
+        }
+    } else {
+        find_case_insensitive(text, &query.needle, query.whole_word, &mut results);
+    }
+    results
+}
+
+/// Case-insensitive UTF-8 search preserving exact original byte offsets.
+fn find_case_insensitive(
+    text: &str,
+    needle: &str,
+    whole_word: bool,
+    out: &mut Vec<(usize, usize)>,
+) {
+    let needle_chars: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    if needle_chars.is_empty() {
+        return;
+    }
+    let char_starts: Vec<(usize, char)> = text.char_indices().collect();
+    let mut i = 0usize;
+    while i < char_starts.len() {
+        if let Some(end_byte) = match_ci_at(&char_starts, i, text.len(), &needle_chars) {
+            let start_byte = char_starts.get(i).map_or(0, |&(b, _)| b);
+            if !whole_word || is_word_boundary(text, start_byte, end_byte) {
+                out.push((start_byte, end_byte));
+                while char_starts.get(i).is_some_and(|&(b, _)| b < end_byte) {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        i += 1;
+    }
+}
+
+/// Checks whether lowercase `needle_chars` matches `char_starts` beginning at index `start_idx`.
+fn match_ci_at(
+    char_starts: &[(usize, char)],
+    start_idx: usize,
+    total_len: usize,
+    needle_chars: &[char],
+) -> Option<usize> {
+    let mut idx = start_idx;
+    let mut matched = 0usize;
+    while matched < needle_chars.len() {
+        let &(_, ch) = char_starts.get(idx)?;
+        for lower in ch.to_lowercase() {
+            if needle_chars.get(matched) != Some(&lower) {
+                return None;
+            }
+            matched += 1;
+        }
+        idx += 1;
+    }
+    Some(char_starts.get(idx).map_or(total_len, |&(b, _)| b))
+}
+
+/// Checks whether `[start, end)` aligns to alphanumeric word boundaries.
+fn is_word_boundary(text: &str, start: usize, end: usize) -> bool {
+    let left_ok = text
+        .get(..start)
+        .and_then(|s| s.chars().next_back())
+        .is_none_or(|c| !c.is_alphanumeric());
+    let right_ok = text
+        .get(end..)
+        .and_then(|s| s.chars().next())
+        .is_none_or(|c| !c.is_alphanumeric());
+    left_ok && right_ok
+}
+
+/// Counts words, chars, paragraphs, and lines in plain text.
+fn count_plain_text(text: &str) -> WordCount {
+    let mut counts = WordCount {
+        pages: 1,
+        ..WordCount::default()
+    };
+    let normalized = text.replace("\r\n", "\n");
+    for para in normalized.split('\n') {
+        counts.paragraphs += 1;
+        accumulate_text_counts(para, &mut counts);
+    }
+    counts
+}
+
+/// Accumulates word, char, and line counts from one paragraph's text.
+fn accumulate_text_counts(text: &str, counts: &mut WordCount) {
+    counts.words += text.split_whitespace().count();
+    counts.chars_with_spaces += text.chars().count();
+    counts.chars_no_spaces += text.chars().filter(|c| !c.is_whitespace()).count();
+    counts.lines += text.chars().filter(|&c| c == '\n').count() + 1;
+}
+
+/// Renders sliced paragraphs into sanitized HTML for external clipboard compatibility.
+fn render_sanitized_html(paragraphs: &[ParagraphNode]) -> String {
+    let mut out = String::new();
+    for para in paragraphs {
+        out.push_str("<p>");
+        for child in &para.children {
+            render_inline_html(child, &mut out);
+        }
+        out.push_str("</p>");
+    }
+    out
+}
+
+/// Renders one inline node to sanitized HTML.
+fn render_inline_html(node: &InlineNode, out: &mut String) {
+    match node {
+        InlineNode::Run(run) => render_run_html(run, out),
+        InlineNode::Break { kind, .. } => match kind {
+            BreakKind::Line | BreakKind::Page => out.push_str("<br>"),
+            BreakKind::Tab => out.push('\t'),
+        },
+        InlineNode::Hyperlink(link) => {
+            out.push_str(r#"<a href=""#);
+            out.push_str(&escaped(&link.url));
+            out.push_str(r#"">"#);
+            for run in &link.runs {
+                render_run_html(run, out);
+            }
+            out.push_str("</a>");
+        }
+        InlineNode::TrackedInsert(tr) => {
+            for run in &tr.runs {
+                render_run_html(run, out);
+            }
+        }
+        InlineNode::TrackedDelete(_) | InlineNode::Opaque(_) => {}
+    }
+}
+
+/// Renders one styled run to semantic HTML tags (`strong`, `em`, `u`, `s`, `sup`, `sub`).
+fn render_run_html(run: &RunNode, out: &mut String) {
+    let tags = html_run_tags(&run.props);
+    for tag in &tags {
+        out.push('<');
+        out.push_str(tag);
+        out.push('>');
+    }
+    out.push_str(&escaped(&run.text));
+    for tag in tags.iter().rev() {
+        out.push_str("</");
+        out.push_str(tag);
+        out.push('>');
+    }
+}
+
+/// Collects active semantic HTML inline tags for `props`.
+fn html_run_tags(props: &RunProps) -> Vec<&'static str> {
+    let mut tags = Vec::new();
+    let pairs = [
+        (props.bold == Some(true), "strong"),
+        (props.italic == Some(true), "em"),
+        (props.underline == Some(true), "u"),
+        (props.strike == Some(true), "s"),
+        (
+            props.vertical_align == Some(VerticalAlign::Superscript),
+            "sup",
+        ),
+        (
+            props.vertical_align == Some(VerticalAlign::Subscript),
+            "sub",
+        ),
+    ];
+    for (enabled, tag) in pairs {
+        if enabled {
+            tags.push(tag);
+        }
+    }
+    tags
+}
+
+/// Minimal safe HTML sanitizer/importer supporting `<p>`, `<br>`, `<b>`/`<strong>`, `<i>`/`<em>`,
+/// `<u>`, `<s>`/`<del>`, `<sup>`, and `<sub>`. Drops scripts, styles, and unknown tags cleanly.
+fn parse_sanitized_html(html: &str) -> Vec<ParagraphNode> {
+    let mut state = HtmlImportState::new();
+    let mut cursor = 0usize;
+    while let Some(rest) = html.get(cursor..) {
+        let Some(lt) = rest.find('<') else {
+            state.push_text(rest);
+            break;
+        };
+        if lt > 0
+            && let Some(text) = rest.get(..lt)
+        {
+            state.push_text(text);
+        }
+        let after_lt = cursor + lt + 1;
+        let Some(tag_rest) = html.get(after_lt..) else {
+            break;
+        };
+        let Some(gt) = tag_rest.find('>') else {
+            break;
+        };
+        if let Some(tag_body) = tag_rest.get(..gt) {
+            state.handle_tag(tag_body);
+        }
+        cursor = after_lt + gt + 1;
+    }
+    state.finish()
+}
+
+struct HtmlImportState {
+    paragraphs: Vec<ParagraphNode>,
+    current: Vec<InlineNode>,
+    props: RunProps,
+    skip_depth: usize,
+    next_id: u64,
+}
+
+impl HtmlImportState {
+    fn new() -> Self {
+        Self {
+            paragraphs: Vec::new(),
+            current: Vec::new(),
+            props: RunProps::default(),
+            skip_depth: 0,
+            next_id: 1,
+        }
+    }
+
+    fn push_text(&mut self, raw: &str) {
+        if self.skip_depth > 0 {
+            return;
+        }
+        let decoded = decode_basic_entities(raw);
+        if decoded.is_empty() {
+            return;
+        }
+        self.current.push(InlineNode::Run(RunNode {
+            text: decoded,
+            props: self.props.clone(),
+        }));
+    }
+
+    fn handle_tag(&mut self, raw_tag: &str) {
+        let trimmed = raw_tag.trim();
+        let closing = trimmed.starts_with('/');
+        let name = trimmed
+            .trim_start_matches('/')
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(name.as_str(), "script" | "style") {
+            if closing {
+                self.skip_depth = self.skip_depth.saturating_sub(1);
+            } else {
+                self.skip_depth += 1;
+            }
+            return;
+        }
+        if self.skip_depth > 0 {
+            return;
+        }
+        self.apply_html_tag(&name, closing);
+    }
+
+    fn apply_html_tag(&mut self, name: &str, closing: bool) {
+        match name {
+            "b" | "strong" => self.props.bold = (!closing).then_some(true),
+            "i" | "em" => self.props.italic = (!closing).then_some(true),
+            "u" => self.props.underline = (!closing).then_some(true),
+            "s" | "del" | "strike" => self.props.strike = (!closing).then_some(true),
+            "sup" => {
+                self.props.vertical_align = (!closing).then_some(VerticalAlign::Superscript);
+            }
+            "sub" => {
+                self.props.vertical_align = (!closing).then_some(VerticalAlign::Subscript);
+            }
+            "br" if !closing => self.current.push(InlineNode::Break {
+                kind: BreakKind::Line,
+                props: self.props.clone(),
+            }),
+            "p" | "div" | "li" if closing => self.flush_paragraph(),
+            _ => {}
+        }
+    }
+
+    fn flush_paragraph(&mut self) {
+        let children = normalize_inlines(std::mem::take(&mut self.current));
+        let id = super::nodes::NodeId(self.next_id);
+        self.next_id += 1;
+        self.paragraphs.push(ParagraphNode {
+            id,
+            props: super::nodes::ParagraphProps::default(),
+            children,
+            raw_xml: None,
+            dirty: true,
+        });
+    }
+
+    fn finish(mut self) -> Vec<ParagraphNode> {
+        if !self.current.is_empty() {
+            self.flush_paragraph();
+        }
+        self.paragraphs
+    }
+}
+
+/// Decodes common HTML entities without external dependencies.
+fn decode_basic_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", "\u{00A0}")
+}

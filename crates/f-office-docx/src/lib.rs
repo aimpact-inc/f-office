@@ -17,6 +17,7 @@ mod chart;
 mod comments;
 pub mod configuration;
 mod dates;
+pub mod editable;
 mod embedded_fonts;
 mod enumerations;
 pub mod fields_eval;

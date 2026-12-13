@@ -1,0 +1,432 @@
+//! Unified typed editor commands, view state, and command outcomes.
+
+use f_office::editable::{
+    Alignment, BuiltInStyle, BulletChoice, ClipboardPayload, DocRange, FindQuery, HighlightColor,
+    LineSpacing, NumberingChoice, PageSetup, PaginationFlag, TabKind, TrackingAuthor,
+};
+
+/// Standard line spacing presets exposed in the editor UI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LineSpacingPreset {
+    /// Single spacing (1.0x = 240/240).
+    Single,
+    /// 1.15x spacing (276/240).
+    OnePointOneFive,
+    /// 1.5x spacing (360/240).
+    OnePointFive,
+    /// Double spacing (2.0x = 480/240).
+    Double,
+    /// 2.5x spacing (600/240).
+    TwoPointFive,
+    /// 3.0x spacing (720/240).
+    Triple,
+}
+
+impl LineSpacingPreset {
+    /// Converts a preset to a [`LineSpacing`] rule in 240ths of a line.
+    #[must_use]
+    pub const fn to_spacing(self) -> LineSpacing {
+        let lines_240 = match self {
+            Self::Single => 240,
+            Self::OnePointOneFive => 276,
+            Self::OnePointFive => 360,
+            Self::Double => 480,
+            Self::TwoPointFive => 600,
+            Self::Triple => 720,
+        };
+        LineSpacing::Auto { lines_240 }
+    }
+}
+
+/// Zoom setting for the document canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ZoomLevel {
+    /// Fit page width to viewport.
+    FitWidth,
+    /// Fixed zoom percentage in Word's range (`10..=500`, default `100`).
+    Percent(u16),
+    /// Standard 100% view.
+    #[default]
+    Actual,
+}
+
+impl ZoomLevel {
+    /// Clamps a typed percentage into Word's valid `10..=500` range.
+    #[must_use]
+    pub const fn clamped_percent(percent: u16) -> Self {
+        let clamped = if percent < 10 {
+            10
+        } else if percent > 500 {
+            500
+        } else {
+            percent
+        };
+        Self::Percent(clamped)
+    }
+
+    /// Numeric zoom percentage when fixed, or `None` for [`Self::FitWidth`].
+    #[must_use]
+    pub const fn percent(self) -> Option<u16> {
+        match self {
+            Self::FitWidth => None,
+            Self::Actual => Some(100),
+            Self::Percent(p) => Some(p),
+        }
+    }
+}
+
+/// Color theme mode for the editor chrome.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ThemeMode {
+    /// Follow host operating system appearance.
+    #[default]
+    System,
+    /// Light theme.
+    Light,
+    /// Dark theme.
+    Dark,
+}
+
+/// Modal dialog or popover requested by a UI command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UiDialog {
+    /// Focus the document title field in the header bar.
+    FocusTitle,
+    /// Page setup dialog (orientation, paper size, margins).
+    PageSetup,
+    /// Find bar (search row only).
+    Find,
+    /// Find and replace bar (search + replace rows).
+    FindAndReplace,
+    /// Insert / edit hyperlink popover.
+    LinkPopover,
+    /// Paragraph indentation options dialog.
+    Indentation,
+    /// Custom line & paragraph spacing dialog.
+    CustomSpacing,
+    /// Word count dialog.
+    WordCount,
+    /// Search-the-menus command palette.
+    MenuSearch,
+    /// Keyboard shortcuts dialog.
+    KeyboardShortcuts,
+}
+
+/// Active transient IME composition state (never committed to undo history until [`EditorCommand::ImeCommit`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImeComposition {
+    /// Pre-edit marked text shown underlined in the document's active font.
+    pub text: String,
+    /// Caret UTF-8 byte offset inside `text`, if supplied by the platform IME.
+    pub cursor_utf8: Option<usize>,
+    /// Range in the document that will be replaced when composition commits.
+    pub replace_range: DocRange,
+}
+
+/// Non-document editor view flags kept on [`super::EditorSession`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "EditorViewState holds independent UI toggle flags"
+)]
+pub struct EditorViewState {
+    /// Whether horizontal and vertical rulers are visible (off by default).
+    pub show_ruler: bool,
+    /// Whether non-printing formatting marks (`¶`, spaces, tabs) are visible.
+    pub show_formatting_marks: bool,
+    /// Whether menu bar and header are collapsed (`Ctrl+F1`).
+    pub compact_chrome: bool,
+    /// Whether the word count status pill is shown while typing.
+    pub show_word_count_pill: bool,
+    /// Active canvas zoom setting.
+    pub zoom: ZoomLevel,
+    /// Active UI theme mode.
+    pub theme: ThemeMode,
+    /// Currently open dialog or popover, if any.
+    pub active_dialog: Option<UiDialog>,
+}
+
+impl Default for EditorViewState {
+    fn default() -> Self {
+        Self {
+            show_ruler: true,
+            show_formatting_marks: false,
+            compact_chrome: false,
+            show_word_count_pill: true,
+            zoom: ZoomLevel::Actual,
+            theme: ThemeMode::System,
+            active_dialog: None,
+        }
+    }
+}
+
+/// Outcome returned when an [`EditorCommand`] succeeds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandOutcome {
+    /// Command was a valid no-op (e.g., Backspace at story start, cancelling an empty IME).
+    NoOp,
+    /// Document AST changed and revision incremented.
+    DocumentChanged {
+        /// New document revision number.
+        revision: u64,
+    },
+    /// Only selection or find-match highlight moved (document bytes unchanged).
+    SelectionChanged,
+    /// Clipboard payload produced by `Copy` or `Cut` (with optional document mutation for `Cut`).
+    Clipboard {
+        /// Multi-format payload to write to the platform clipboard.
+        payload: ClipboardPayload,
+        /// Whether the document was also mutated (`true` for `Cut`, `false` for `Copy`).
+        mutated: bool,
+    },
+    /// Result of `ReplaceAll`, giving the number of replaced occurrences.
+    Replaced {
+        /// Number of matches replaced in a single undo step.
+        count: usize,
+    },
+    /// View state or dialog visibility updated.
+    ViewUpdated,
+    /// Host should immediately flush a save of the current document bytes.
+    SaveRequested,
+}
+
+/// Single typed operation enum routed through [`super::EditorSession::dispatch`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorCommand {
+    // --- History & Save ---
+    /// Undo the last editing step (`Ctrl+Z`).
+    Undo,
+    /// Redo the last undone step (`Ctrl+Y`).
+    Redo,
+    /// Request an immediate save through the host (`Ctrl+S`).
+    SaveNow,
+
+    // --- Text Editing & Selection ---
+    /// Insert plain text at the current selection (replacing any non-collapsed selection).
+    InsertText(String),
+    /// Replace a specific explicit range with `text`.
+    ReplaceRange {
+        /// Target range to replace.
+        range: DocRange,
+        /// Replacement UTF-8 text.
+        text: String,
+    },
+    /// Delete backward (`Backspace`).
+    DeleteBackward,
+    /// Delete forward (`Delete`).
+    DeleteForward,
+    /// Delete to the start of the previous word (`Ctrl+Backspace`).
+    DeleteWordBackward,
+    /// Delete to the start of the next word (`Ctrl+Delete`).
+    DeleteWordForward,
+    /// Delete the active selection (`Edit > Delete`).
+    DeleteSelection,
+    /// Split the current paragraph (`Enter`).
+    SplitParagraph,
+    /// Insert a soft line break (`Shift+Enter`).
+    InsertLineBreak,
+    /// Insert an explicit page break (`Ctrl+Enter`).
+    InsertPageBreak,
+    /// Handle `Tab` (list demote, first-line indent at paragraph start, or literal tab).
+    InsertTab,
+    /// Handle `Shift+Tab` (list promote or outdent).
+    OutdentTab,
+    /// Select the entire active story (`Ctrl+A`).
+    SelectAll,
+    /// Update the active caret or selection range.
+    SetSelection(DocRange),
+    /// Update live IME pre-edit text without mutating the document or undo stack.
+    ImePreedit {
+        /// Marked pre-edit text.
+        text: String,
+        /// Caret UTF-8 byte offset within `text`.
+        cursor_utf8: Option<usize>,
+    },
+    /// Commit an IME composition as a single atomic undo step.
+    ImeCommit(String),
+    /// Cancel an active IME composition with zero change to document or undo history.
+    ImeCancel,
+
+    // --- Clipboard ---
+    /// Copy the active selection to a multi-format [`ClipboardPayload`] (`Ctrl+C`).
+    Copy,
+    /// Cut the active selection (copy + delete in a single undo step, `Ctrl+X`).
+    Cut,
+    /// Paste from a multi-format clipboard payload (`Ctrl+V`).
+    Paste(ClipboardPayload),
+    /// Paste plain text only, inheriting formatting at the caret (`Ctrl+Shift+V`).
+    PasteTextOnly(ClipboardPayload),
+
+    // --- Character Formatting ---
+    /// Toggle bold (`Ctrl+B`).
+    ToggleBold,
+    /// Toggle italic (`Ctrl+I`).
+    ToggleItalic,
+    /// Toggle single underline (`Ctrl+U`).
+    ToggleUnderline,
+    /// Toggle strikethrough.
+    ToggleStrikethrough,
+    /// Toggle superscript (`Ctrl+Shift+=`).
+    ToggleSuperscript,
+    /// Toggle subscript (`Ctrl+=`).
+    ToggleSubscript,
+    /// Set font family name.
+    SetFontFamily(String),
+    /// Set font size in half-points (`2..=3276`, e.g. `22` = 11 pt).
+    SetFontSize(u32),
+    /// Step font size up along Word's standard ladder (`Ctrl+Shift+.`).
+    GrowFont,
+    /// Step font size down along Word's standard ladder (`Ctrl+Shift+,`).
+    ShrinkFont,
+    /// Increase font size by 1 point (`Ctrl+]`).
+    GrowFontOnePoint,
+    /// Decrease font size by 1 point (`Ctrl+[`).
+    ShrinkFontOnePoint,
+    /// Set text RGB hex color (6 hex digits) or `None` for Automatic.
+    SetTextColor(Option<String>),
+    /// Set text highlight color or `None` for No Color.
+    SetHighlight(Option<HighlightColor>),
+    /// Reset direct character formatting (`Ctrl+Space`).
+    ResetCharacterFormatting,
+    /// Reset paragraph formatting (`Ctrl+Q`).
+    ResetParagraphFormatting,
+    /// Clear both character and paragraph direct formatting.
+    ClearFormatting,
+
+    // --- Paragraph, Lists & Tabs ---
+    /// Apply a built-in paragraph style (`Normal`, `Title`, `Subtitle`, `Heading1`..`Heading6`, `ListBullet`).
+    ApplyStyle(BuiltInStyle),
+    /// Set paragraph horizontal alignment (`Ctrl+L/E/R/J`).
+    Align(Alignment),
+    /// Increase indent or list nesting level (`Ctrl+M`).
+    IncreaseIndent,
+    /// Decrease indent or list nesting level (`Ctrl+Shift+M`).
+    DecreaseIndent,
+    /// Set explicit paragraph indents in twips.
+    SetIndents {
+        /// Left indent in twips.
+        left_twips: Option<i32>,
+        /// Right indent in twips.
+        right_twips: Option<i32>,
+        /// First-line (positive) or hanging (negative) indent in twips.
+        first_line_twips: Option<i32>,
+    },
+    /// Set line spacing to a standard preset.
+    SetLineSpacing(LineSpacingPreset),
+    /// Set custom line spacing and space before/after in twips.
+    SetCustomSpacing {
+        /// Line spacing rule.
+        line_spacing: Option<LineSpacing>,
+        /// Space before paragraph in twips.
+        space_before_twips: Option<u32>,
+        /// Space after paragraph in twips.
+        space_after_twips: Option<u32>,
+    },
+    /// Toggle 12 pt space before paragraph (`Ctrl+0`).
+    ToggleSpaceBefore,
+    /// Toggle 8 pt space after paragraph.
+    ToggleSpaceAfter,
+    /// Toggle a paragraph pagination flag.
+    TogglePagination(PaginationFlag),
+    /// Toggle bulleted list membership on the active paragraphs (`Ctrl+Shift+8`).
+    ToggleBulletedList,
+    /// Toggle numbered list membership on the active paragraphs (`Ctrl+Shift+7`).
+    ToggleNumberedList,
+    /// Apply or remove a bulleted list.
+    ApplyBullets(BulletChoice),
+    /// Apply or remove a numbered list.
+    ApplyNumbering(NumberingChoice),
+    /// Add a tab stop at `position_twips`.
+    AddTabStop(TabKind, i32),
+    /// Move a tab stop from `from_twips` to `to_twips`.
+    MoveTabStop {
+        /// Existing stop position in twips.
+        from_twips: i32,
+        /// New stop position in twips.
+        to_twips: i32,
+    },
+    /// Remove the tab stop at `position_twips`.
+    RemoveTabStop(i32),
+
+    // --- Links ---
+    /// Insert a new external/internal hyperlink or edit the link at the selection.
+    InsertOrEditLink {
+        /// Destination URL or `#bookmark`.
+        url: String,
+        /// Optional display text override (used when inserting or renaming link text).
+        text: Option<String>,
+        /// Optional hover tooltip.
+        tooltip: Option<String>,
+    },
+    /// Remove hyperlink markup at the selection while keeping its text.
+    RemoveLink,
+
+    // --- Page Setup ---
+    /// Apply a complete [`PageSetup`] (validated before committing).
+    SetPageSetup(PageSetup),
+    /// Update one or more page margins in twips (from ruler drag).
+    SetMargins {
+        /// Top margin in twips.
+        top_twips: Option<i32>,
+        /// Bottom margin in twips.
+        bottom_twips: Option<i32>,
+        /// Left margin in twips.
+        left_twips: Option<i32>,
+        /// Right margin in twips.
+        right_twips: Option<i32>,
+    },
+
+    // --- Tracked Changes ---
+    /// Enable or disable first-class OOXML tracked changes.
+    SetTrackChanges(Option<TrackingAuthor>),
+
+    // --- Find & Replace ---
+    /// Set active search query and jump to the first match after the caret.
+    SetFindQuery(FindQuery),
+    /// Advance to the next match (wrapping around).
+    FindNext,
+    /// Move to the previous match (wrapping around).
+    FindPrevious,
+    /// Replace the active match with `replacement` and advance to the next match.
+    ReplaceCurrent(String),
+    /// Replace every match in the document in a single undo step.
+    ReplaceAll(String),
+    /// Close the find bar while preserving the current selection.
+    CloseFind,
+
+    // --- View & Dialog Chrome Commands ---
+    /// Toggle horizontal and vertical rulers.
+    ToggleRuler,
+    /// Toggle non-printing formatting marks (`Ctrl+Shift+8`).
+    ToggleFormattingMarks,
+    /// Toggle compact chrome / hidden menus (`Ctrl+F1`).
+    ToggleCompactChrome,
+    /// Toggle the live word count status pill.
+    ToggleWordCountPill,
+    /// Set canvas zoom level.
+    SetZoom(ZoomLevel),
+    /// Set editor theme mode.
+    SetTheme(ThemeMode),
+    /// Focus the document title field.
+    FocusTitle,
+    /// Open the Page Setup dialog.
+    OpenPageSetup,
+    /// Open the Find bar (`Ctrl+F`).
+    OpenFind,
+    /// Open the Find and Replace bar (`Ctrl+H`).
+    OpenReplace,
+    /// Open the Insert/Edit Link popover (`Ctrl+K`).
+    OpenLinkPopover,
+    /// Open the Indentation Options dialog.
+    OpenIndentation,
+    /// Open the Custom Spacing dialog.
+    OpenSpacing,
+    /// Open the Word Count dialog (`Ctrl+Shift+G`).
+    OpenWordCount,
+    /// Open Search the Menus (`Alt+Q`).
+    OpenMenuSearch,
+    /// Open the Keyboard Shortcuts dialog (`Ctrl+/`).
+    OpenShortcuts,
+    /// Close any open modal dialog or popover.
+    CloseDialog,
+}

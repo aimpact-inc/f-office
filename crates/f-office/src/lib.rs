@@ -51,6 +51,8 @@ pub use f_office_docx::configuration;
 /// Why a target's ID names no target, or the configuration or the target's profile does not
 /// read: the error of `Target::from_str` and of [`Error::Configuration`].
 pub use f_office_docx::configuration::Error as ConfigurationError;
+/// OOXML-shaped editable document model with lossless selective serialization.
+pub use f_office_docx::editable;
 /// Opt-in Word field formula evaluation (`=`, numeric picture switches, and table grids).
 pub use f_office_docx::fields_eval;
 pub use f_office_docx::{

@@ -6,6 +6,7 @@
 mod boxes;
 mod hit;
 mod links;
+mod navigate;
 mod reading;
 mod search;
 mod units;
@@ -14,6 +15,7 @@ use f_office::{Address, LineTextEnd, LineTurn, StoryParagraph, TextLine, TextSto
 use f_office_paint::Turn;
 
 pub use crate::text::links::PageLink;
+pub use crate::text::navigate::CaretMove;
 pub use crate::text::reading::ReadingParagraph;
 pub(crate) use crate::text::search::Found;
 use crate::text::units::needs_dictionaries;

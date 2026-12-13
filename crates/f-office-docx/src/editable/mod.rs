@@ -1,0 +1,284 @@
+//! Pure-Rust OOXML-shaped editable document model ([`EditableDoc`]).
+//!
+//! [`EditableDoc`] parses a WordprocessingML package into typed editable nodes (paragraphs, runs,
+//! breaks, hyperlinks, lists, formatting, tracked changes, page setup, headers, footers) while
+//! keeping every unsupported or locked construct (tables, equations, locked SDTs, complex fields,
+//! charts, SmartArt, drawings, untouched parts) as verbatim opaque XML kept in place.
+//!
+//! On export ([`EditableDoc::to_docx_bytes`]), untouched paragraphs and untouched ZIP entries stay
+//! byte-for-byte identical, and transient revision IDs (`w:id`) are minted only at serialization
+//! time.
+
+pub mod nodes;
+mod ops;
+mod parse;
+mod query;
+mod serialize;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+
+use f_office_opc::{Limits, write_new_package};
+
+use crate::blank::{BlankDocument, BlankError};
+
+pub use nodes::{
+    Alignment, BlockNode, BreakKind, BuiltInStyle, BulletChoice, ClipboardPayload, DocPosition,
+    DocRange, EditRefusal, FindMatch, FindQuery, HighlightColor, HyperlinkNode, InlineNode,
+    LineSpacing, ListKind, NodeId, NumberingChoice, OpaqueBlockNode, OpaqueInlineNode, OpaqueKind,
+    PageOrientation, PageSetup, PaginationFlag, ParagraphNode, ParagraphProps, PropertyChange,
+    RunNode, RunProps, SelectionFormat, StoryId, TabKind, TabStop, TrackedRunNode, TriState,
+    VerticalAlign, WordCount,
+};
+
+/// Errors produced when opening, creating, or saving an [`EditableDoc`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditableError {
+    /// Failed to read the ZIP/OPC package.
+    Package(f_office_opc::Error),
+    /// Failed to parse an XML part.
+    Xml(f_office_xml::Error),
+    /// Failed to splice the updated ZIP package.
+    Write(f_office_opc::WriteError),
+    /// Required package part is missing.
+    MissingPart(String),
+    /// `word/document.xml` lacks a `<w:body>` element.
+    NoBody,
+    /// Blank document template construction failed.
+    Blank(BlankError),
+}
+
+impl fmt::Display for EditableError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Package(err) => write!(f, "package error: {err}"),
+            Self::Xml(err) => write!(f, "XML error: {err}"),
+            Self::Write(err) => write!(f, "package write error: {err}"),
+            Self::MissingPart(part) => write!(f, "missing package part: {part}"),
+            Self::NoBody => f.write_str("document part has no <w:body>"),
+            Self::Blank(err) => write!(f, "blank document error: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for EditableError {}
+
+/// Author metadata attached to tracked insertions, deletions, and property changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackingAuthor {
+    /// Author display name written to `w:author`.
+    pub author: String,
+    /// ISO-8601 UTC timestamp written to `w:date` (e.g. `"2026-12-14T00:00:00Z"`).
+    pub date: String,
+}
+
+/// One parsed WordprocessingML story (`Body`, `Header(i)`, `Footer(i)`, `Footnotes`, etc.).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoryTree {
+    /// Story identifier.
+    pub story: StoryId,
+    /// Package part path (e.g. `"word/document.xml"`).
+    pub part_name: String,
+    /// Exact XML bytes preceding the story's child blocks.
+    pub(crate) prefix_xml: String,
+    /// Exact XML bytes following the story's child blocks (and `<w:sectPr>` for `Body`).
+    pub(crate) suffix_xml: String,
+    /// Ordered top-level blocks inside the story.
+    pub blocks: Vec<BlockNode>,
+    /// Whether this story's block list or any child paragraph has been mutated.
+    pub dirty: bool,
+    pub(crate) is_main_body: bool,
+    pub(crate) rels_part_name: Option<String>,
+    pub(crate) raw_rels_xml: Option<String>,
+    pub(crate) existing_rel_ids: Vec<String>,
+}
+
+impl StoryTree {
+    /// Whether this story or any paragraph inside it has been modified.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.dirty || self.blocks.iter().any(BlockNode::is_dirty)
+    }
+
+    /// Returns the first editable paragraph position in this story, if any.
+    #[must_use]
+    pub fn start_position(&self) -> Option<DocPosition> {
+        self.blocks.iter().find_map(|block| match block {
+            BlockNode::Paragraph(p) => Some(DocPosition::new(self.story, p.id, 0)),
+            BlockNode::Opaque(_) => None,
+        })
+    }
+
+    /// Returns the end position of the last editable paragraph in this story, if any.
+    #[must_use]
+    pub fn end_position(&self) -> Option<DocPosition> {
+        self.blocks.iter().rev().find_map(|block| match block {
+            BlockNode::Paragraph(p) => Some(DocPosition::new(self.story, p.id, p.text_len())),
+            BlockNode::Opaque(_) => None,
+        })
+    }
+}
+
+/// Pure-Rust, OOXML-shaped editable document with lossless selective serialization.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditableDoc {
+    pub(crate) original_bytes: Arc<[u8]>,
+    pub(crate) stories: BTreeMap<StoryId, StoryTree>,
+    pub(crate) page_setup: PageSetup,
+    pub(crate) section_dirty: bool,
+    pub(crate) next_node_id: u64,
+    pub(crate) revision: u64,
+    pub(crate) track_changes: Option<TrackingAuthor>,
+}
+
+impl EditableDoc {
+    /// Opens an existing DOCX archive into an [`EditableDoc`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditableError`] if the archive or any required XML part is malformed.
+    pub fn from_docx_bytes(bytes: &[u8]) -> Result<Self, EditableError> {
+        parse::parse_docx(bytes)
+    }
+
+    /// Creates a new blank editable DOCX document using F-Office's default blank template.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditableError`] if the template package cannot be assembled or parsed.
+    pub fn blank() -> Result<Self, EditableError> {
+        let parts = BlankDocument::default()
+            .parts()
+            .map_err(EditableError::Blank)?;
+        let slices: Vec<(&str, &[u8])> = parts
+            .iter()
+            .map(|(name, xml)| (*name, xml.as_bytes()))
+            .collect();
+        let bytes = write_new_package(&slices, &Limits::default()).map_err(EditableError::Write)?;
+        Self::from_docx_bytes(&bytes)
+    }
+
+    /// Serializes the document back to DOCX bytes with selective lossless XML and ZIP passthrough.
+    ///
+    /// If no edits were made, returns the exact original bytes unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditableError::Write`] if ZIP splicing fails.
+    pub fn to_docx_bytes(&self) -> Result<Vec<u8>, EditableError> {
+        serialize::serialize_docx(self)
+    }
+
+    /// Current monotonically increasing document revision counter.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Whether any story or section setup has been mutated since opening.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.section_dirty || self.stories.values().any(StoryTree::is_dirty)
+    }
+
+    /// Returns the requested story tree, if present in the document.
+    #[must_use]
+    pub fn story(&self, story: StoryId) -> Option<&StoryTree> {
+        self.stories.get(&story)
+    }
+
+    /// All stories loaded from the document package.
+    #[must_use]
+    pub const fn stories(&self) -> &BTreeMap<StoryId, StoryTree> {
+        &self.stories
+    }
+
+    /// Current section page setup (`w:sectPr`).
+    #[must_use]
+    pub const fn page_setup(&self) -> &PageSetup {
+        &self.page_setup
+    }
+
+    /// Active tracked-changes author metadata, or `None` when tracking is off.
+    #[must_use]
+    pub const fn track_changes(&self) -> Option<&TrackingAuthor> {
+        self.track_changes.as_ref()
+    }
+
+    /// Enables or disables tracked changes (`w:ins`, `w:del`, `w:rPrChange`, `w:pPrChange`).
+    pub fn set_track_changes(&mut self, author: Option<TrackingAuthor>) {
+        self.track_changes = author;
+    }
+
+    /// Returns the first editable position in `story`.
+    #[must_use]
+    pub fn start_position(&self, story: StoryId) -> Option<DocPosition> {
+        self.stories.get(&story).and_then(StoryTree::start_position)
+    }
+
+    /// Returns the end position of the last editable paragraph in `story`.
+    #[must_use]
+    pub fn end_position(&self, story: StoryId) -> Option<DocPosition> {
+        self.stories.get(&story).and_then(StoryTree::end_position)
+    }
+
+    /// Returns a [`DocRange`] spanning the entire editable content of `story`.
+    #[must_use]
+    pub fn story_range(&self, story: StoryId) -> Option<DocRange> {
+        Some(DocRange::new(
+            self.start_position(story)?,
+            self.end_position(story)?,
+        ))
+    }
+
+    /// Looks up a block node by `(story, id)`.
+    #[must_use]
+    pub fn block(&self, story: StoryId, id: NodeId) -> Option<&BlockNode> {
+        self.stories
+            .get(&story)?
+            .blocks
+            .iter()
+            .find(|b| b.id() == id)
+    }
+
+    /// Looks up an editable paragraph by `(story, id)`.
+    #[must_use]
+    pub fn paragraph(&self, story: StoryId, id: NodeId) -> Option<&ParagraphNode> {
+        match self.block(story, id)? {
+            BlockNode::Paragraph(p) => Some(p),
+            BlockNode::Opaque(_) => None,
+        }
+    }
+
+    /// Joins the plain text of all editable paragraphs in `story` with `\n`.
+    #[must_use]
+    pub fn plain_text(&self, story: StoryId) -> String {
+        let Some(tree) = self.stories.get(&story) else {
+            return String::new();
+        };
+        let lines: Vec<String> = tree
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                BlockNode::Paragraph(p) => Some(p.plain_text()),
+                BlockNode::Opaque(_) => None,
+            })
+            .collect();
+        lines.join("\n")
+    }
+
+    /// Parses an OOXML paragraph fragment (`<w:p>...</w:p>`) into typed paragraphs.
+    #[must_use]
+    pub fn parse_ooxml_fragment(xml: &str) -> Vec<ParagraphNode> {
+        parse::parse_ooxml_fragment(xml)
+    }
+
+    /// Serializes paragraphs into an OOXML fragment (`<w:p>...</w:p>`).
+    #[must_use]
+    pub fn serialize_ooxml_fragment(paragraphs: &[ParagraphNode]) -> String {
+        serialize::serialize_ooxml_fragment(paragraphs)
+    }
+}

@@ -205,7 +205,7 @@ impl Viewer {
     fn click(&mut self, down: Down) -> Input {
         let clicks = self.count_clicks(down.at, down.time);
         let extend = down.shift && self.selection.is_some();
-        if extend || clicks > 1 {
+        if extend || clicks > 1 || self.caret_mode {
             self.pointer_down(down.at, clicks, extend);
             Input::selecting(down.time)
         } else {
@@ -286,8 +286,15 @@ impl Viewer {
             Input::Pending { at } | Input::Touching { at, .. } => {
                 if let Some(place) = self.text_place(at, None) {
                     self.pressed_story = place.story;
+                    if self.caret_mode {
+                        self.selection = Some((place, place));
+                        self.goal_x = None;
+                        return true;
+                    }
                 }
-                self.clear_selection();
+                if !self.caret_mode {
+                    self.clear_selection();
+                }
                 true
             }
             Input::Selecting { .. } => {

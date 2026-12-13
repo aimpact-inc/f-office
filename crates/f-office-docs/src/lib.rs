@@ -12,6 +12,7 @@
 //! map and the story text come from the engine (`f-office`).
 
 mod drawn;
+pub mod editor;
 mod input;
 mod places;
 mod text;
@@ -29,8 +30,8 @@ pub use crate::input::{
 };
 pub use crate::places::{GAP, PIXELS_PER_POINT, Rect};
 pub use crate::text::{
-    DictionaryError, PageBox, PageLink, ReadingParagraph, StoryOffset, TextPlace, TextRange, Unit,
-    Words,
+    CaretMove, DictionaryError, PageBox, PageLink, ReadingParagraph, StoryOffset, TextPlace,
+    TextRange, Unit, Words,
 };
 pub use crate::zoom::{SMALLEST, STEPS, Zoom};
 
@@ -127,6 +128,9 @@ pub struct Frame {
     /// width as tall as its line, none for an end that lies on no page near the viewport, and
     /// both none without a selection. A touch shell puts its handles there.
     pub selection_ends: [Option<Rect>; 2],
+    /// The collapsed caret box in scroll-area CSS pixels when the viewer holds a collapsed caret
+    /// selection on a near page, or `None` when a non-empty range or nothing is selected.
+    pub caret: Option<Rect>,
     /// The boxes of the search's matches, each match with its boxes.
     pub matches: Vec<Vec<Rect>>,
     /// The index in `matches` of the current match.
@@ -152,6 +156,10 @@ pub struct Viewer {
     texts: Texts,
     /// The selection's anchor and focus, both in one story.
     selection: Option<(TextPlace, TextPlace)>,
+    /// Whether single clicks place a collapsed caret instead of clearing selection.
+    caret_mode: bool,
+    /// Horizontal page-point target preserved across consecutive vertical caret moves.
+    goal_x: Option<f64>,
     press: Option<Press>,
     /// The input state of the pointer.
     input: Input,
@@ -213,6 +221,8 @@ impl Viewer {
             zoom: Zoom::default(),
             scroll: (0.0, 0.0),
             selection: None,
+            caret_mode: false,
+            goal_x: None,
             press: None,
             input: Input::Idle,
             last_click: None,
@@ -634,13 +644,16 @@ impl Viewer {
     /// with `extend` moves the focus of the selection there. A press away from the text clears
     /// the selection.
     pub(crate) fn pointer_down(&mut self, (x, y): (f64, f64), clicks: u32, extend: bool) {
+        self.goal_x = None;
         let kept = self.selection.filter(|_| extend);
         let place = match kept {
             Some((anchor, _)) => self.text_place((x, y), Some(anchor.story)),
             None => self.text_place((x, y), None),
         };
         let Some(place) = place else {
-            self.selection = kept;
+            if !self.caret_mode {
+                self.selection = kept;
+            }
             self.press = None;
             return;
         };
@@ -711,6 +724,103 @@ impl Viewer {
     pub fn clear_selection(&mut self) {
         self.selection = None;
         self.press = None;
+        self.goal_x = None;
+    }
+
+    /// Enables or disables caret mode, where clicking places a collapsed caret instead of
+    /// clearing the selection.
+    pub const fn set_caret_mode(&mut self, enabled: bool) {
+        self.caret_mode = enabled;
+    }
+
+    /// Whether caret mode is enabled.
+    #[must_use]
+    pub const fn caret_mode(&self) -> bool {
+        self.caret_mode
+    }
+
+    /// Sets the active selection or collapsed caret from a [`TextRange`], or clears it with
+    /// `None`.
+    pub fn set_selection(&mut self, range: Option<TextRange>) {
+        self.press = None;
+        self.goal_x = None;
+        self.selection = range.map(|r| {
+            self.pressed_story = r.story;
+            let anchor = TextPlace {
+                story: r.story,
+                at: r.start,
+                line_end: false,
+            };
+            let focus = TextPlace {
+                story: r.story,
+                at: r.end,
+                line_end: false,
+            };
+            (anchor, focus)
+        });
+    }
+
+    /// Sets the active directional selection `(anchor, focus)`, preserving wrap affinity.
+    pub fn set_selection_places(&mut self, places: Option<(TextPlace, TextPlace)>) {
+        self.press = None;
+        self.goal_x = None;
+        if let Some((anchor, _)) = places {
+            self.pressed_story = anchor.story;
+        }
+        self.selection = places;
+    }
+
+    /// Hit-tests `point` (in typographic points relative to `page`'s top-left corner) against
+    /// every story on `page`.
+    #[must_use]
+    pub fn text_place_at(&self, page: usize, point: (f64, f64)) -> Option<TextPlace> {
+        self.texts.hit(page, point, None)
+    }
+
+    /// Hit-tests `point` (in typographic points relative to `page`'s top-left corner) constrained
+    /// to `story`.
+    #[must_use]
+    pub fn text_place_at_in_story(
+        &self,
+        page: usize,
+        point: (f64, f64),
+        story: TextStory,
+    ) -> Option<TextPlace> {
+        self.texts.hit(page, point, Some(story))
+    }
+
+    /// Moves the caret (or extends the selection when `extend` is true) by `motion`.
+    ///
+    /// Preserves the horizontal goal coordinate across consecutive vertical line moves. Returns
+    /// `true` when the selection changed.
+    pub fn move_caret(&mut self, motion: CaretMove, extend: bool) -> bool {
+        let Some((anchor, focus)) = self.selection else {
+            return false;
+        };
+        if !extend
+            && anchor.at != focus.at
+            && matches!(motion, CaretMove::GraphemeLeft | CaretMove::GraphemeRight)
+        {
+            self.goal_x = None;
+            let target = if motion == CaretMove::GraphemeLeft {
+                if anchor.at <= focus.at { anchor } else { focus }
+            } else if anchor.at >= focus.at {
+                anchor
+            } else {
+                focus
+            };
+            self.selection = Some((target, target));
+            return true;
+        }
+        let next_focus = self.texts.move_place(focus, motion, &mut self.goal_x);
+        let next = if extend {
+            (anchor, next_focus)
+        } else {
+            (next_focus, next_focus)
+        };
+        let changed = self.selection != Some(next);
+        self.selection = Some(next);
+        changed
     }
 
     /// The selection's anchor and focus, none without a selection.
@@ -821,6 +931,7 @@ impl Viewer {
             drop,
             selection: self.selected().map_or_else(Vec::new, boxes),
             selection_ends: self.selection_ends(&places, zoom, &near),
+            caret: self.collapsed_caret(&places, zoom, &near),
             matches: self
                 .matches
                 .iter()
@@ -947,6 +1058,20 @@ impl Viewer {
             area_rect(places, zoom, found)
         };
         [caret(range.start, false), caret(range.end, true)]
+    }
+
+    /// The collapsed caret box in scroll-area CSS pixels when `self.selection` is collapsed.
+    fn collapsed_caret(&self, places: &Places, zoom: f64, pages: &[usize]) -> Option<Rect> {
+        let (anchor, focus) = self.selection?;
+        if anchor.at != focus.at || anchor.story != focus.story {
+            return None;
+        }
+        let found = self
+            .texts
+            .caret(focus.story, focus.at, focus.line_end, |page| {
+                pages.contains(&page)
+            })?;
+        area_rect(places, zoom, found)
     }
 
     /// The boxes of `range` on the pages of `pages` in the scroll area.
