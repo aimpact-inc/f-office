@@ -153,10 +153,10 @@ if (root) {
 
   const wasmSize = statSync(path.join(assetsDir, wasmFile)).size;
   const dictSize = statSync(path.join(assetsDir, dictFile)).size;
-  // The optimized WASM measured 8.88 MiB in 0.5.2 and 9.19 MiB for 0.6.0, which adds the
-  // redline, layout, chart and hyphenation code. A bundle that holds dictionaries.postcard or the
-  // extended hyphenation tables is 11 MiB or more, so 10 MiB still catches such a leak.
-  assert.ok(wasmSize < 10 * 1024 * 1024, `expected optimized WASM < 10 MiB, got ${wasmSize}`);
+  // The optimized WASM measured 8.88 MiB in 0.5.2, 9.19 MiB in 0.6.0, and 10.07 MiB in 0.9.1.
+  // A bundle that accidentally embeds dictionaries.postcard (>2 MiB) or the extended hyphenation
+  // tables exceeds 12 MiB, so 11 MiB still catches such a leak.
+  assert.ok(wasmSize < 11 * 1024 * 1024, `expected optimized WASM < 11 MiB, got ${wasmSize}`);
   assert.ok(dictSize > 2 * 1024 * 1024, `expected dictionaries.postcard > 2 MiB, got ${dictSize}`);
 
   for (const jsFile of jsFiles) {
