@@ -1,16 +1,19 @@
 //! The 3-D bar groups of a chart part (`c:bar3DChart`, ECMA-376 Part 1, 21.2.2.15): what a 3-D
 //! group adds to a bar group as the part writes it, and the drawn cases of clustered, stacked, and
-//! 100%-stacked columns of box shape seen with right-angle axes that a target whose plot rules
-//! draw them ([`PlotRules::draws_columns_3d`]) draws.
+//! 100%-stacked columns of box shape and clustered columns of the other shapes, seen with
+//! right-angle axes, that a target whose plot rules draw them ([`PlotRules::draws_columns_3d`])
+//! draws.
 
 use f_office_drawingml::color::DrawColor;
 use f_office_drawingml::shape::ShapeLook;
 use f_office_units::scale::{DEGREE, PERCENT, QUARTER_TURN};
 use f_office_warnings::Warnings;
+use f_office_xml::enumeration::{Values, own};
 use f_office_xml::{Document, NodeId};
 
 use super::{
     BarDirection, BarGrouping, BarStacking, ChartGroup, ChartReason, Flag, PlotRules, read_value,
+    val_case,
 };
 use crate::ns::{A, C};
 use crate::params::{
@@ -21,6 +24,36 @@ use crate::reader::PartReader;
 
 /// The largest tilt and turn of a drawn 3-D column chart's view, in degrees: a quarter turn.
 const LARGEST_ANGLE: i64 = QUARTER_TURN / DEGREE;
+
+/// The shape of a 3-D bar series' columns (`ST_Shape`, ECMA-376 Part 1, 21.2.3.40).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BarShape {
+    /// A box (`box`), the default.
+    #[default]
+    Box,
+    /// An elliptic cylinder in the box's footprint (`cylinder`).
+    Cylinder,
+    /// A cone in the box's footprint with its apex at the column's value (`cone`).
+    Cone,
+    /// A cone in the box's footprint with its apex at the chart's largest value, cut flat at the
+    /// column's value (`coneToMax`).
+    ConeToMax,
+    /// A pyramid on the box's footprint with its apex at the column's value (`pyramid`).
+    Pyramid,
+    /// A pyramid on the box's footprint with its apex at the chart's largest value, cut flat at
+    /// the column's value (`pyramidToMax`).
+    PyramidToMax,
+}
+
+/// `ST_Shape`, the shape of a 3-D bar series' columns.
+const BAR_SHAPE: &Values<BarShape> = &Values::new(&[
+    own("box", BarShape::Box),
+    own("cylinder", BarShape::Cylinder),
+    own("cone", BarShape::Cone),
+    own("coneToMax", BarShape::ConeToMax),
+    own("pyramid", BarShape::Pyramid),
+    own("pyramidToMax", BarShape::PyramidToMax),
+]);
 
 /// The fill and solid outline of one 3-D chart wall (`c:floor`, `c:sideWall`, or `c:backWall`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -37,9 +70,9 @@ pub(super) struct Solid {
     /// The gap in depth in front of and behind the columns, as a percentage of a column's
     /// depth (`c:gapDepth`), [`CHART_GAP_DEPTH`] when it does not read.
     gap_depth: i64,
-    /// Whether the group's columns are boxes: `c:shape` of the group and of each series
-    /// `box`, or not written.
-    boxes: bool,
+    /// The shape of each series' columns, in the order of the series: the series' own
+    /// `c:shape`, else the group's, else a box.
+    shapes: Vec<BarShape>,
     /// The chart's view, `None` when it is not one of right-angle axes with a tilt and a
     /// turn from 0 to a quarter turn.
     view: Option<ColumnView>,
@@ -73,21 +106,21 @@ impl Solid {
         (view, walls): (Option<NodeId>, Option<[WallLook; 3]>),
     ) -> Self {
         let doc = reader.doc;
-        let box_shape = |at: NodeId| {
-            doc.child(at, C, "shape")
-                .is_none_or(|shape| doc.attribute(shape, None, "val").is_none_or(|v| v == "box"))
-        };
-        let boxes = box_shape(node)
-            && doc
-                .child_elements(node)
-                .filter(|&n| doc.is(n, C, "ser"))
-                .all(box_shape);
+        let group_shape = val_case(reader, node, "shape", BAR_SHAPE).unwrap_or_default();
+        let series: Vec<NodeId> = doc
+            .child_elements(node)
+            .filter(|&n| doc.is(n, C, "ser"))
+            .collect();
+        let shapes = series
+            .into_iter()
+            .map(|ser| val_case(reader, ser, "shape", BAR_SHAPE).unwrap_or(group_shape))
+            .collect();
         let gap_depth = read_value(reader, node, "gapDepth", f_office_drawingml::chart_percent)
             .filter(|gap| (0..=CHART_LARGEST_GAP).contains(gap))
             .unwrap_or(CHART_GAP_DEPTH);
         Self {
             gap_depth,
-            boxes,
+            shapes,
             view: view.and_then(|view| ColumnView::read(reader, view)),
             walls: walls.map(Box::new),
         }
@@ -95,7 +128,8 @@ impl Solid {
 
     /// The drawn group of these 3-D columns of `direction` and `grouping`, with the gap width
     /// `gap` and overlap `overlap`, on a target that draws 3-D columns (`rules`), or why it is
-    /// not one: [`ChartReason::OtherGroup`] for another form.
+    /// not one: [`ChartReason::OtherGroup`] for another form. Columns of a shape other than a
+    /// box are drawn clustered and upright only.
     pub(super) fn drawn(
         &self,
         (direction, grouping): (BarDirection, BarGrouping),
@@ -114,9 +148,10 @@ impl Solid {
         };
         let stacking = raw_stacking.and_then(|s| rules.bar_stacking(Some(s)).ok());
         let horizontal = direction == BarDirection::Horizontal;
-        let drawn = rules.draws_columns_3d()
-            && self.boxes
-            && (!horizontal || rules.draws_horizontal_bars());
+        let boxes = self.shapes.iter().all(|&shape| shape == BarShape::Box);
+        let shaped = boxes || (!horizontal && stacking == Some(BarStacking::Clustered));
+        let drawn =
+            rules.draws_columns_3d() && shaped && (!horizontal || rules.draws_horizontal_bars());
         // quirk: ChartColumns3D::Picture (src/quirks.rs)
         match (self.view, stacking, &self.walls) {
             (Some(view), Some(stacking), Some(walls)) if drawn => Ok(ChartGroup::Columns3D {
@@ -126,6 +161,7 @@ impl Solid {
                 stacking,
                 view,
                 walls: walls.clone(),
+                shapes: self.shapes.clone(),
             }),
             _ => Err(ChartReason::OtherGroup),
         }

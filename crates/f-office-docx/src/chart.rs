@@ -787,11 +787,12 @@ pub enum ChartGroup {
         /// The leader lines of the first series' data labels, or `None` when they show none.
         leaders: Option<Box<LeaderLines>>,
     },
-    /// Clustered, stacked, or 100%-stacked columns or horizontal bars of box shape in 3-D
-    /// (`c:bar3DChart` with `c:barDir` `col` or `bar`), seen with right-angle axes, on a target
-    /// that draws them (`PlotRules::draws_columns_3d`): each series' columns or bars side by side
-    /// or stacked as [`ChartGroup::Columns`] / [`ChartGroup::Bars`] place their fronts, with
-    /// their depth, on a floor between walls, all in one picture.
+    /// Clustered, stacked, or 100%-stacked columns or horizontal bars of box shape, or clustered
+    /// columns of another shape, in 3-D (`c:bar3DChart` with `c:barDir` `col` or `bar`), seen
+    /// with right-angle axes, on a target that draws them (`PlotRules::draws_columns_3d`): each
+    /// series' columns or bars side by side or stacked as [`ChartGroup::Columns`] /
+    /// [`ChartGroup::Bars`] place their fronts, with their depth, on a floor between walls, all
+    /// in one picture.
     Columns3D {
         /// Whether the bars run horizontally (`c:barDir val="bar"`) instead of vertically (`col`).
         horizontal: bool,
@@ -806,6 +807,8 @@ pub enum ChartGroup {
         view: ColumnView,
         /// The floor, side wall, and back wall fills and outlines (`[floor, sideWall, backWall]`).
         walls: Box<[WallLook; 3]>,
+        /// The shape of each series' columns, in the order of the series.
+        shapes: Vec<BarShape>,
     },
     /// A doughnut (`c:doughnutChart`), on a target that draws it (`PlotRules::doughnut_group`):
     /// one concentric annular ring per series from inside (`hole_size` percent of the outer
@@ -8683,7 +8686,7 @@ mod error_bars;
 mod label_format;
 mod pie;
 
-pub(crate) use columns_3d::{ColumnView, WallLook};
+pub(crate) use columns_3d::{BarShape, ColumnView, WallLook};
 pub use error_bars::{ErrorBarType, ErrorBarValue, ErrorBars};
 pub(crate) use pie::PieView;
 

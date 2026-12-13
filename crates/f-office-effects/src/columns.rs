@@ -1,9 +1,11 @@
 //! The triangles of a 3-D column chart in its picture: the gridlines on its walls, then each
-//! column's right side, top and front, each over what comes before it, in an oblique
-//! projection.
+//! column, each over what comes before it, in an oblique projection: a box column's right
+//! side, top and front, or the lit surface of a round or pointed column.
 
-use crate::samples::{Projected, Triangle};
-use crate::{ColumnChart, PicturePoint, PixelLength, SUBPIXELS, Share, WHOLE, trig};
+mod shapes;
+
+use crate::samples::{CornerLight, Projected, Triangle, TriangleFill};
+use crate::{ColumnChart, ColumnShape, PicturePoint, PixelLength, SUBPIXELS, Share, WHOLE, trig};
 
 /// The figure of a chart in a picture: the scales from the chart's pixels to the picture's
 /// across and down, where the floor's front left corner lands, and the steps of one unit of
@@ -189,6 +191,10 @@ fn push_walls(
 
 /// Paints one 3-D column segment from `column.bottom` to `column.bottom + column.height`.
 fn push_column(projection: &Projection, faces: &mut Faces, column: &crate::Column) {
+    if column.shape != ColumnShape::Box {
+        shapes::push(projection, faces, column);
+        return;
+    }
     let (left, right) = (pixels(column.left), pixels(column.right));
     let (front, back) = (pixels(column.front), pixels(column.back));
     let bottom = pixels(column.bottom);
@@ -244,6 +250,19 @@ impl Faces {
         let [a, b, c, d] = corners.map(|(x, y)| Projected { x, y, depth });
         self.triangles.push(Triangle::solid([a, b, c], color));
         self.triangles.push(Triangle::solid([a, c, d], color));
+    }
+
+    /// Adds the face of the triangles `triangles`, each corner a place in the picture with its
+    /// light, over the faces before it.
+    fn lit(&mut self, triangles: &[[((f64, f64), CornerLight); 3]]) {
+        self.count += 1;
+        let depth = 1.0 / f64::from(self.count);
+        for corners in triangles {
+            self.triangles.push(Triangle {
+                corners: corners.map(|((x, y), _)| Projected { x, y, depth }),
+                fill: TriangleFill::Lit(corners.map(|(_, light)| light)),
+            });
+        }
     }
 
     /// Adds the line from `from` to `to`, `half` on each side and past each end, in `color`.

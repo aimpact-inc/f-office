@@ -738,6 +738,22 @@ fn reads_the_bytes_of_a_column_chart_that_it_writes() {
 }
 
 #[test]
+fn reads_the_bytes_of_the_shape_of_each_column_that_it_writes() {
+    let mut chart = column_chart();
+    chart.columns[0] = chart.columns[0].with_shape(ColumnShape::Cone { apex: whole(200) });
+    chart.columns[1] = chart.columns[1].with_shape(ColumnShape::Pyramid { apex: whole(50) });
+    chart
+        .columns
+        .push(chart.columns[1].with_shape(ColumnShape::Cylinder));
+    let picture = Picture {
+        width: 500,
+        height: 300,
+        scene: Scene::Columns(chart),
+    };
+    assert_eq!(bytes::read(&picture.encode()), Some(picture));
+}
+
+#[test]
 fn fits_the_box_of_the_figure_to_the_front_in_one_direction() {
     let chart = column_chart();
     // The figure needs 400 + 110 sin 30 + 10 = 465 across and 200 + 65 = 265 down: its box

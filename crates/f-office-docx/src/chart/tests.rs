@@ -3095,6 +3095,7 @@ fn reads_clustered_3d_columns_of_box_shape_seen_with_right_angle_axes() {
             stacking: super::BarStacking::Clustered,
             view,
             walls: plain_walls.clone(),
+            shapes: vec![super::BarShape::Box; 2],
         })
     );
     // Without a gap depth, a shape or a depth, the defaults: 150, a box and 100.
@@ -3109,6 +3110,7 @@ fn reads_clustered_3d_columns_of_box_shape_seen_with_right_angle_axes() {
             stacking: super::BarStacking::Clustered,
             view,
             walls: plain_walls,
+            shapes: vec![super::BarShape::Box; 2],
         })
     );
     // Not on a target that draws no 3-D columns, and not in the forms that it has not measured.
@@ -3122,7 +3124,6 @@ fn reads_clustered_3d_columns_of_box_shape_seen_with_right_angle_axes() {
             r#"<c:rAngAx val="1"/>"#,
             r#"<c:rAngAx val="1"/><c:hPercent val="600"/>"#,
         ),
-        (r#"<c:shape val="box"/>"#, r#"<c:shape val="cylinder"/>"#),
         (
             r#"<c:grouping val="clustered"/>"#,
             r#"<c:grouping val="standard"/>"#,
@@ -3148,11 +3149,68 @@ fn reads_clustered_3d_columns_of_box_shape_seen_with_right_angle_axes() {
         )),
         other
     );
-    // A series of another shape keeps the group out too.
-    assert_eq!(
-        picture(&xml.replaced(FIRST_FILL, &format!("{FIRST_FILL}<c:shape val=\"cone\"/>"))),
-        other
+}
+
+#[test]
+fn reads_the_shape_of_each_series_of_3d_columns_and_draws_shapes_in_clustered_columns() {
+    use crate::quirks::ChartColumns3D;
+    use crate::reader::settings::PlotRules;
+    let group = |xml: &str, rules: PlotRules| {
+        let doc = parse(xml);
+        super::read(&mut PartReader::new(&doc), doc.root().unwrap(), rules)
+            .map(|part| part.columns.group)
+    };
+    let picture =
+        PlotRules::with_area(ChartPlotArea::FontLines).with_columns_3d(ChartColumns3D::Picture);
+    let shapes_of = |xml: &str| match group(xml, picture) {
+        Ok(ChartGroup::Columns3D { shapes, .. }) => Some(shapes),
+        _ => None,
+    };
+    let xml = columns_3d_chart(
+        RIGHT_ANGLE_VIEW,
+        r#"<c:gapDepth val="80"/><c:shape val="box"/>"#,
+        "",
     );
+    let cylinders = xml.replaced(r#"<c:shape val="box"/>"#, r#"<c:shape val="cylinder"/>"#);
+    // The group's shape for each series, and a series' own shape before it.
+    assert_eq!(
+        shapes_of(&cylinders),
+        Some(vec![super::BarShape::Cylinder; 2])
+    );
+    assert_eq!(
+        shapes_of(&cylinders.replaced(
+            FIRST_FILL,
+            &format!("{FIRST_FILL}<c:shape val=\"pyramidToMax\"/>")
+        )),
+        Some(vec![
+            super::BarShape::PyramidToMax,
+            super::BarShape::Cylinder
+        ])
+    );
+    assert_eq!(
+        shapes_of(&xml.replaced(FIRST_FILL, &format!("{FIRST_FILL}<c:shape val=\"cone\"/>"))),
+        Some(vec![super::BarShape::Cone, super::BarShape::Box])
+    );
+    // Not on a target that draws no 3-D columns.
+    let other = Err(ChartReason::OtherGroup);
+    let unknown =
+        PlotRules::with_area(ChartPlotArea::FontLines).with_columns_3d(ChartColumns3D::Unknown);
+    assert_eq!(group(&cylinders, unknown), other);
+    // Box columns are drawn as horizontal bars and stacked on a target that draws those, and
+    // shapes other than boxes in clustered upright columns only.
+    let all = picture
+        .with_horizontal_bars(crate::quirks::ChartHorizontalBars::Turned)
+        .with_stacked_bars(crate::quirks::ChartStackedBars::Stacked);
+    for (old, new) in [
+        (r#"<c:barDir val="col"/>"#, r#"<c:barDir val="bar"/>"#),
+        (
+            r#"<c:grouping val="clustered"/>"#,
+            r#"<c:grouping val="stacked"/>"#,
+        ),
+    ] {
+        assert!(group(&xml.replaced(old, new), all).is_ok(), "{new}");
+        assert_eq!(group(&cylinders.replaced(old, new), all), other, "{new}");
+    }
 }
 
 #[test]

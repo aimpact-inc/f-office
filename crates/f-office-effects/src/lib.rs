@@ -509,7 +509,8 @@ impl WallLine {
     }
 }
 
-/// A column of a [`ColumnChart`]: a box standing on the floor.
+/// A column of a [`ColumnChart`]: a box standing on the floor, or a round or pointed shape in
+/// that box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Column {
@@ -525,12 +526,16 @@ pub struct Column {
     pub front: PixelLength,
     /// The depth of its back, from the floor's front edge.
     pub back: PixelLength,
-    /// The colors of its front, its top and its right side.
+    /// The colors of its front, its top and its right side. A shape other than
+    /// [`ColumnShape::Box`] lights the front's color, its fill, by the direction of its surface
+    /// at each point and leaves the other two unused.
     pub colors: [[u8; 3]; 3],
+    /// Its shape in its box.
+    pub shape: ColumnShape,
 }
 
 impl Column {
-    /// A column from `left` to `right` across, `height` high from the floor, from the depth
+    /// A box column from `left` to `right` across, `height` high from the floor, from the depth
     /// `front` to `back`, with the colors of its front, its top and its right side.
     #[must_use]
     pub const fn new(
@@ -547,6 +552,7 @@ impl Column {
             front,
             back,
             colors,
+            shape: ColumnShape::Box,
         }
     }
 
@@ -556,6 +562,38 @@ impl Column {
         self.bottom = bottom;
         self
     }
+
+    /// Returns this column in the shape `shape`.
+    #[must_use]
+    pub const fn with_shape(mut self, shape: ColumnShape) -> Self {
+        self.shape = shape;
+        self
+    }
+}
+
+/// The shape of a [`Column`] in its box (`c:shape`). A round or pointed shape stands in the
+/// box's footprint: its base is the ellipse inscribed in the footprint or, for a pyramid, the
+/// footprint itself, and its apex stands over the footprint's middle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ColumnShape {
+    /// The box, its front, top and right side each in its own color.
+    #[default]
+    Box,
+    /// The elliptic cylinder on the base ellipse, as high as the box.
+    Cylinder,
+    /// The cone on the base ellipse whose apex stands `apex` above the base, cut flat at the
+    /// box's height when the apex stands higher.
+    Cone {
+        /// The height of the apex above the base.
+        apex: PixelLength,
+    },
+    /// The pyramid on the footprint whose apex stands `apex` above the base, cut flat at the
+    /// box's height when the apex stands higher.
+    Pyramid {
+        /// The height of the apex above the base.
+        apex: PixelLength,
+    },
 }
 
 /// Where a point of a picture's scene lands in the picture: its shares of the picture's width

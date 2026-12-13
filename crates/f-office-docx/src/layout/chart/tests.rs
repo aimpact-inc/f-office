@@ -5708,6 +5708,7 @@ fn places_manual_3d_columns_in_their_layout_box_with_automatic_right_legend() {
             WallLook::default(),
             WallLook::default(),
         ]),
+        shapes: Vec::new(),
     };
     let manual = |inner, x, y, w, h| Columns {
         plot_place: PlotPlace::Manual(PlotLayout {
@@ -7168,6 +7169,7 @@ fn lay_out_3d_column_labels(
             crate::chart::WallLook::default(),
             crate::chart::WallLook::default(),
         ]),
+        shapes: Vec::new(),
     });
     let mut lbl = pie_value_label(DataLabelPosition::Default);
     lbl.parts.legend_key = legend_key;
@@ -8004,6 +8006,7 @@ fn lays_out_stacked_3d_columns_with_reversed_side_legend_centered_labels_walls_a
             height_percent: Some(48),
         },
         walls,
+        shapes: Vec::new(),
     });
     chart.legend = Some(LegendPlace::Right);
     chart.series[0].name = Some("Alpha".into());
@@ -9152,6 +9155,7 @@ fn paints_3d_column_data_table_on_front_and_reverses_stacked_rows() {
                 WallLook::default(),
                 WallLook::default(),
             ]),
+            shapes: Vec::new(),
         });
         chart.legend = None;
         chart.title = None;
@@ -9735,6 +9739,7 @@ fn wraps_data_table_category_headers_on_2d_and_3d_charts() {
                 WallLook::default(),
                 WallLook::default(),
             ]),
+            shapes: Vec::new(),
         },
         vec![
             "North".into(),
@@ -10434,6 +10439,7 @@ fn draws_horizontal_3d_bars_with_vertical_gridlines_and_legend_order() {
                 WallLook::default(),
                 WallLook::default(),
             ]),
+            shapes: Vec::new(),
         });
         chart.categories = 2;
         chart.category_names = Some(vec!["Q1".into(), "Q2".into()]);

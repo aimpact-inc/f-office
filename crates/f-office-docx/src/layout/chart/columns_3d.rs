@@ -23,7 +23,8 @@
 use f_office_drawingml::color::on_white;
 use f_office_drawingml::theme::ShapeTheme;
 use f_office_effects::{
-    Angle, Column, ColumnChart, Picture, PixelLength, Scene, Share, WallLine, WallSurface,
+    Angle, Column, ColumnChart, ColumnShape, Picture, PixelLength, Scene, Share, WallLine,
+    WallSurface,
 };
 use f_office_paint::{
     Image, ImageColor, ImageFormat, ImageItem, InkConversion, Item, Opacity, Rgb,
@@ -44,7 +45,8 @@ use super::{
     holds_all_data_labels, layout_edges, room_units, share,
 };
 use crate::chart::{
-    BarStacking, ColumnView, Columns, LegendPlace, PlotPlace, Series, SeriesLabels, WallLook,
+    BarShape, BarStacking, ColumnView, Columns, LegendPlace, PlotPlace, Series, SeriesLabels,
+    WallLook,
 };
 use crate::layout::{Layout, decisions};
 use crate::params::{
@@ -54,8 +56,18 @@ use crate::params::{
     CHART_COLUMN_3D_TOP_TONE, CHART_COLUMN_3D_VALUE_BASELINE_DESCENTS, CHART_PLOT_RIGHT,
 };
 
-/// Shape parameters of a 3-D column or horizontal bar chart passed through layout helpers.
-type ColumnShape<'a> = (bool, i64, i64, BarStacking, ColumnView, &'a [WallLook; 3]);
+/// The form of a 3-D column or horizontal bar chart passed through layout helpers: whether its
+/// bars run horizontally, its gap width, its gap depth, its stacking, its view, its walls and the
+/// shape of each series' columns.
+type ColumnForm<'a> = (
+    bool,
+    i64,
+    i64,
+    BarStacking,
+    ColumnView,
+    &'a [WallLook; 3],
+    &'a [BarShape],
+);
 
 /// Resolved 2-D twin geometry for a 3-D column or horizontal 3-D bar chart.
 struct Twin3d {
@@ -74,13 +86,13 @@ impl Layout<'_> {
     pub(super) fn columns_3d(
         &mut self,
         chart: &Columns,
-        shape: ColumnShape<'_>,
+        shape: ColumnForm<'_>,
         frame: Edges<Length>,
     ) -> Option<(Vec<Item>, DrawnParts)> {
         if chart.plot_place == PlotPlace::Other {
             return None;
         }
-        let (horizontal, _, _, _, view, _) = shape;
+        let (horizontal, _, _, _, view, _, _) = shape;
         let resolved = if horizontal {
             self.flush_horizontal_axis_and_plot(chart, frame)?
         } else {
@@ -243,7 +255,7 @@ impl Layout<'_> {
     fn column_3d_data_labels(
         &mut self,
         chart: &Columns,
-        (horizontal, gap, gap_depth, stacking, view, _): ColumnShape<'_>,
+        (horizontal, gap, gap_depth, stacking, view, _, _): ColumnForm<'_>,
         (axis, plot, frame): (&ValueAxis, Edges<Length>, Edges<Length>),
         picture: &ColumnPicture,
     ) -> Option<Vec<Item>> {
@@ -380,10 +392,10 @@ impl Layout<'_> {
     fn flush_axis_and_plot(
         &mut self,
         chart: &Columns,
-        shape: ColumnShape<'_>,
+        shape: ColumnForm<'_>,
         frame: Edges<Length>,
     ) -> Option<Twin3d> {
-        let (_, _, _, _, view, _) = shape;
+        let (_, _, _, _, view, _, _) = shape;
         let axis = ValueAxis::flush_for_chart(chart, CHART_AXIS_STEPS)?;
         let plot = self.font_line_plot_with(chart, (&axis, None), frame)?;
         let plot = self.fit_3d_data_table_twin(chart, shape, &axis, plot)?;
@@ -430,7 +442,7 @@ impl Layout<'_> {
     fn fit_3d_data_table_twin(
         &mut self,
         chart: &Columns,
-        shape: ColumnShape<'_>,
+        shape: ColumnForm<'_>,
         axis: &ValueAxis,
         mut twin: Edges<Length>,
     ) -> Option<Edges<Length>> {
@@ -440,7 +452,7 @@ impl Layout<'_> {
         if chart.plot_place != PlotPlace::Automatic {
             return Some(twin);
         }
-        let (_, _, _, _, view, _) = shape;
+        let (_, _, _, _, view, _, _) = shape;
         let base_bottom = twin.bottom;
         for _ in 0..2 {
             let moved = moved(twin);
@@ -467,7 +479,7 @@ impl Layout<'_> {
     fn column_picture(
         &self,
         chart: &Columns,
-        (horizontal, gap, gap_depth, stacking, view, walls): ColumnShape<'_>,
+        (horizontal, gap, gap_depth, stacking, view, walls, shapes): ColumnForm<'_>,
         (axis, plot): (&ValueAxis, Edges<Length>),
     ) -> Option<ColumnPicture> {
         let width = plot.right - plot.left;
@@ -490,6 +502,8 @@ impl Layout<'_> {
             axis,
             value_span,
             depths: (front_depth, depth),
+            shapes,
+            largest: largest_height(chart, axis, value_span)?,
         };
         scene.columns = self.solid_columns(chart, stacking, &fronts)?;
         ColumnPicture::placed(plot, scene)
@@ -641,6 +655,11 @@ struct ColumnFronts<'a> {
     value_span: Length,
     /// The depth of the columns' fronts behind the floor's front edge, and of the columns.
     depths: (Length, Length),
+    /// The shape of each series' columns, in the order of the series.
+    shapes: &'a [BarShape],
+    /// The height of the chart's largest value, where the apex of a shape cut at the largest
+    /// value stands.
+    largest: Length,
 }
 
 impl ColumnFronts<'_> {
@@ -678,6 +697,7 @@ impl ColumnFronts<'_> {
         let (left, right, bottom, bar_height) =
             self.column_rect((category, index, stacked), (from, to))?;
         let (front, depth) = self.depths;
+        let shape = self.shape(index, bar_height)?;
         columns.push(
             Column::new(
                 (pixels(left)?, pixels(right)?),
@@ -689,9 +709,37 @@ impl ColumnFronts<'_> {
                     tone(fill, CHART_COLUMN_3D_SIDE_TONE),
                 ],
             )
-            .with_bottom(pixels(bottom)?),
+            .with_bottom(pixels(bottom)?)
+            .with_shape(shape),
         );
         Some(())
+    }
+
+    /// The shape of the columns at the place `index` of their cluster, whose front is
+    /// `bar_height` high: a cone or a pyramid has its apex at the column's height, or, cut at
+    /// the largest value, at the height of the chart's largest value.
+    fn shape(&self, index: i64, bar_height: Length) -> Option<ColumnShape> {
+        let shape = self
+            .shapes
+            .get(usize::try_from(index).ok()?)
+            .copied()
+            .unwrap_or_default();
+        Some(match shape {
+            BarShape::Box => ColumnShape::Box,
+            BarShape::Cylinder => ColumnShape::Cylinder,
+            BarShape::Cone => ColumnShape::Cone {
+                apex: pixels(bar_height)?,
+            },
+            BarShape::ConeToMax => ColumnShape::Cone {
+                apex: pixels(self.largest)?,
+            },
+            BarShape::Pyramid => ColumnShape::Pyramid {
+                apex: pixels(bar_height)?,
+            },
+            BarShape::PyramidToMax => ColumnShape::Pyramid {
+                apex: pixels(self.largest)?,
+            },
+        })
     }
 
     /// Front-face `(left, right, bottom, height)` rectangle of one 3-D column or horizontal bar.
@@ -715,6 +763,20 @@ impl ColumnFronts<'_> {
                 val_to - val_from,
             )
         })
+    }
+}
+
+/// The height of `chart`'s largest value on the value axis `axis` over `span`, or zero when no
+/// value lies above zero: a shape cut at the largest value has its apex there.
+fn largest_height(chart: &Columns, axis: &ValueAxis, span: Length) -> Option<Length> {
+    let largest = chart
+        .bar_series()
+        .iter()
+        .flat_map(|series| series.values.iter().flatten().copied())
+        .max();
+    match largest {
+        Some(value) if value.digits > 0 => share(span, value, axis.high),
+        _ => Some(Length::ZERO),
     }
 }
 

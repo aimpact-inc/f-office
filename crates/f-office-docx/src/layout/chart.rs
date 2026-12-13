@@ -2033,12 +2033,21 @@ impl Layout<'_> {
                 stacking,
                 view,
                 walls,
+                shapes,
             } => SpecialLayout::Handled(
                 allowed
                     .then(|| {
                         self.columns_3d(
                             chart,
-                            (*horizontal, *gap, *gap_depth, *stacking, *view, walls),
+                            (
+                                *horizontal,
+                                *gap,
+                                *gap_depth,
+                                *stacking,
+                                *view,
+                                walls,
+                                shapes,
+                            ),
                             frame,
                         )
                     })

@@ -2,16 +2,17 @@
 //! values, every number little-endian. A pie's values are its thickness and margin, its tilt
 //! and angle of view, and each slice. A shadow's values are its blur, its color and its
 //! opacity, and each outline: its rule and its pieces, each a kind and its places. A column
-//! chart's values are its view, its lengths, each gridline and each column. A stencil's values
+//! chart's values are its view, its lengths, each gridline and each column, a column's last its
+//! shape: a box, a cylinder, or a cone or a pyramid with its apex' height. A stencil's values
 //! are its color and one bit for each pixel, row by row from the top left, eight to a byte from
 //! the highest bit, the last byte filled with clear bits. A picture of given pixels' values are
 //! four bytes for each pixel, its red, green, blue and alpha, row by row from the top left.
 
 use crate::{
-    Angle, ColoredLayer, Column, ColumnChart, FillRule, Gradient, GradientKind, GradientStop,
-    InnerShadow, MaskFormat, MaskSource, Outline, Picture, PictureMask, Pie, PixelLength, Pixels,
-    Place, Reflection, ReflectionContent, Scene, Segment, Shadow, Share, Slice, SliceGradient,
-    SoftEdge, SoftEdgeBorder, Stencil, SurfaceReflection, WallLine,
+    Angle, ColoredLayer, Column, ColumnChart, ColumnShape, FillRule, Gradient, GradientKind,
+    GradientStop, InnerShadow, MaskFormat, MaskSource, Outline, Picture, PictureMask, Pie,
+    PixelLength, Pixels, Place, Reflection, ReflectionContent, Scene, Segment, Shadow, Share,
+    Slice, SliceGradient, SoftEdge, SoftEdgeBorder, Stencil, SurfaceReflection, WallLine,
 };
 
 /// The first bytes of a picture.
@@ -35,6 +36,11 @@ const REFLECTION: u8 = 5;
 const SURFACE_REFLECTION: u8 = 6;
 /// The kind of a column chart's scene.
 const COLUMNS: u8 = 7;
+/// The shapes of a column chart's columns.
+const SHAPE_BOX: u8 = 0;
+const SHAPE_CYLINDER: u8 = 1;
+const SHAPE_CONE: u8 = 2;
+const SHAPE_PYRAMID: u8 = 3;
 /// The kind of a stencil's scene.
 const STENCIL: u8 = 8;
 /// The kind of an inner shadow's scene.
@@ -165,6 +171,23 @@ fn write_columns(chart: &ColumnChart, out: &mut Vec<u8>) {
         }
         for color in column.colors {
             out.extend(color);
+        }
+        write_column_shape(column.shape, out);
+    }
+}
+
+/// The shape `shape` of a column, added to `out`.
+fn write_column_shape(shape: ColumnShape, out: &mut Vec<u8>) {
+    match shape {
+        ColumnShape::Box => out.push(SHAPE_BOX),
+        ColumnShape::Cylinder => out.push(SHAPE_CYLINDER),
+        ColumnShape::Cone { apex } => {
+            out.push(SHAPE_CONE);
+            out.extend(apex.0.to_le_bytes());
+        }
+        ColumnShape::Pyramid { apex } => {
+            out.push(SHAPE_PYRAMID);
+            out.extend(apex.0.to_le_bytes());
         }
     }
 }
@@ -626,12 +649,30 @@ fn read_columns(input: &mut Input) -> Option<ColumnChart> {
             let [left, right, bottom, height, front, back] =
                 [(); 6].map(|()| input.i64().map(PixelLength));
             let colors = [input.take::<3>()?, input.take::<3>()?, input.take::<3>()?];
+            let shape = read_column_shape(input)?;
             Some(
-                Column::new((left?, right?), height?, (front?, back?), colors).with_bottom(bottom?),
+                Column::new((left?, right?), height?, (front?, back?), colors)
+                    .with_bottom(bottom?)
+                    .with_shape(shape),
             )
         })
         .collect::<Option<_>>()?;
     Some(chart)
+}
+
+/// The shape of a column from `input`.
+fn read_column_shape(input: &mut Input) -> Option<ColumnShape> {
+    Some(match input.take::<1>()? {
+        [SHAPE_BOX] => ColumnShape::Box,
+        [SHAPE_CYLINDER] => ColumnShape::Cylinder,
+        [SHAPE_CONE] => ColumnShape::Cone {
+            apex: PixelLength(input.i64()?),
+        },
+        [SHAPE_PYRAMID] => ColumnShape::Pyramid {
+            apex: PixelLength(input.i64()?),
+        },
+        _ => return None,
+    })
 }
 
 /// Reads a length-prefixed sequence of 3-D wall gridlines from `input`.

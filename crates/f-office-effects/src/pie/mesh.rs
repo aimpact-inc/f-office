@@ -322,11 +322,6 @@ fn brightness((x, y, z): (f64, f64, f64)) -> f64 {
 }
 
 /// `color` at `share` of each channel, rounded to the nearest, at most 255.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the value is clamped to a channel's range before the cast"
-)]
 pub(crate) fn tone(color: [u8; 3], share: f64) -> [u8; 3] {
-    color.map(|channel| (f64::from(channel) * share).round().clamp(0.0, 255.0) as u8)
+    color.map(|channel| crate::samples::level(f64::from(channel) * share))
 }

@@ -1492,9 +1492,10 @@ impl PlotRules {
         }
     }
 
-    /// Whether the target draws a chart whose plot area holds a 3-D bar group of clustered
-    /// columns of box shape seen with right-angle axes, as one picture of its floor, walls and
-    /// columns: never under `ChartColumns3D::Unknown`, always under `Picture`.
+    /// Whether the target draws a chart whose plot area holds a 3-D bar group of columns seen
+    /// with right-angle axes, boxes or clustered columns of the other shapes, as one picture of
+    /// its floor, walls and columns: never under `ChartColumns3D::Unknown`, always under
+    /// `Picture`.
     pub(crate) const fn draws_columns_3d(self) -> bool {
         match self.columns_3d {
             ChartColumns3D::Unknown => false,

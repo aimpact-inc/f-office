@@ -12,8 +12,9 @@ pub(crate) struct Projected {
     pub(crate) depth: f64,
 }
 
-/// How a [`Triangle`] is shaded: one flat lit RGB color, or a linear gradient sampled per covered
-/// sample using perspective-correct vertex parameters `t` and a face brightness multiplier.
+/// How a [`Triangle`] is shaded: one flat lit RGB color, a linear gradient sampled per covered
+/// sample using perspective-correct vertex parameters `t` and a face brightness multiplier, or
+/// the light of each corner blended across the triangle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum TriangleFill {
     Solid([u8; 3]),
@@ -22,6 +23,16 @@ pub(crate) enum TriangleFill {
         t: [f64; 3],
         brightness: f64,
     },
+    Lit([CornerLight; 3]),
+}
+
+/// The light of one corner of a lit triangle, in levels of 0 to 255: the part of its fill that
+/// it keeps, each channel, and the white of its highlight. Each part blends across the triangle
+/// on its own, and a sample's color is their sum, at most 255.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CornerLight {
+    pub(crate) colored: [f64; 3],
+    pub(crate) white: f64,
 }
 
 /// One triangle of the picture with its shading.
@@ -177,7 +188,29 @@ fn sample_color(
             let [r, g, b, _] = crate::gradient::sample_stops(stops, param);
             crate::pie::tone([r, g, b], brightness)
         }
+        TriangleFill::Lit(corners) => {
+            let weights = inv.map(|w| w / nearness);
+            let blend = |part: fn(&CornerLight) -> f64| -> f64 {
+                weights.iter().zip(&corners).map(|(w, c)| w * part(c)).sum()
+            };
+            let white = blend(|c| c.white);
+            [
+                level(blend(|c| c.colored[0]) + white),
+                level(blend(|c| c.colored[1]) + white),
+                level(blend(|c| c.colored[2]) + white),
+            ]
+        }
     }
+}
+
+/// The level of `value`, rounded to the nearest and cut at 0 and 255.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the value is clamped to 0 to 255 before the cast"
+)]
+pub(crate) fn level(value: f64) -> u8 {
+    value.round().clamp(0.0, 255.0) as u8
 }
 
 /// Twice the signed area of the triangle `from`, `to`, `point`.
