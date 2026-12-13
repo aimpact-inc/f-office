@@ -721,6 +721,11 @@ value = "Nearest"
 [quirks.EquationSpaceStarts]
 value = "Stepped"
 
+# A mathematical alphanumeric symbol or a digit of an equation's math text right after such a
+# glyph steps from it as a glyph of other text does.
+[quirks.EquationRunSteps]
+value = "Checked"
+
 # A line of a paragraph of display equations alone starts as a centered or a right-aligned line
 # of text does.
 [quirks.DisplayStarts]

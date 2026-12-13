@@ -154,12 +154,40 @@ impl Layout<'_> {
         (drawn, end)
     }
 
-    /// Tells the device's steps where `glyph` goes where they start again before it: when it
-    /// enters a `w:fitText` span ([`Self::step_fit_text_start`]), and when it is the first glyph
-    /// of an equation's math text after spaces of the equation ([`Self::step_equation_space`]).
-    fn step_glyph_start(&self, edge_steps: &mut EdgeGlyphs, glyph: &crate::text::Glyph) {
+    /// Tells the device's steps where `glyph`, whose exact place is `x` and whose advance is
+    /// `advance`, goes where they start again before it or step from the glyph before in
+    /// another way: when it enters a `w:fitText` span ([`Self::step_fit_text_start`]), when it
+    /// is the first glyph of an equation's math text after spaces of the equation
+    /// ([`Self::step_equation_space`]), and when it follows a glyph of the same equation's math
+    /// text with nothing between them ([`Self::step_equation_run`]).
+    fn step_glyph_start(
+        &self,
+        edge_steps: &mut EdgeGlyphs,
+        glyph: &crate::text::Glyph,
+        (x, advance): (Length, Length),
+    ) {
         Self::step_fit_text_start(edge_steps, glyph.fit_text);
+        self.step_equation_run(edge_steps, glyph, (x, advance));
         self.step_equation_space(edge_steps, glyph);
+    }
+
+    /// Tells the device's steps how `glyph`, whose exact place is `x` and whose advance is
+    /// `advance`, steps when it is a mathematical alphanumeric symbol or a digit of an equation's
+    /// math text that follows such a glyph with nothing between them, its exact place at the
+    /// exact end of that glyph (`Device::in_equation_run`), and keeps in `edge_steps` where such
+    /// a glyph ends.
+    fn step_equation_run(
+        &self,
+        edge_steps: &mut EdgeGlyphs,
+        glyph: &crate::text::Glyph,
+        (x, advance): (Length, Length),
+    ) {
+        let in_run = self.drawn_kind(glyph) == DrawnBefore::Equation
+            && (CharacterClass::MathAlphanumeric.contains(glyph.ch) || glyph.ch.is_ascii_digit());
+        if in_run && edge_steps.run_end == Some(x) {
+            self.device.in_equation_run(&mut edge_steps.edge);
+        }
+        edge_steps.run_end = in_run.then_some(x + advance);
     }
 
     /// Snaps the next glyph to the nearest exact device dot when entering a `w:fitText` span
@@ -309,7 +337,7 @@ impl Layout<'_> {
             }
             edge_steps.last_glyph = steps.trailing(&glyph, index, trailing);
             self.set_scaled_glyph(&mut edge_steps, &glyph, size);
-            self.step_glyph_start(&mut edge_steps, &glyph);
+            self.step_glyph_start(&mut edge_steps, &glyph, (x, placed.advance));
             let at = edge_steps
                 .place(
                     &self.device,
@@ -3426,6 +3454,9 @@ struct EdgeGlyphs {
     /// What the glyph drawn last is, for the first glyph of an equation's math text
     /// ([`Layout::step_equation_space`]).
     before: DrawnBefore,
+    /// The exact end of the glyph drawn last when it is a mathematical alphanumeric symbol or a
+    /// digit of an equation's math text ([`Layout::step_equation_run`]).
+    run_end: Option<Length>,
     /// The line's spaces at its end that the writer writes at its left
     /// ([`Layout::left_end_spaces`]).
     left_ends: LeftEndSpaces,

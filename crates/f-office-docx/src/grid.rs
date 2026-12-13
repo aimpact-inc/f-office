@@ -361,6 +361,19 @@ impl Device {
         }
     }
 
+    /// Tells `edge` how its next glyph steps when that glyph is a mathematical alphanumeric
+    /// symbol or a digit of an equation's math text right after such a glyph of the equation,
+    /// with nothing between them: as a glyph of other text, or by their exact distance at the
+    /// drawn size rounded to the nearest dot, without the bias and the edge check's move
+    /// ([`EdgeSteps::at_rounded_step`]).
+    pub(crate) const fn in_equation_run(self, edge: &mut EdgeSteps) {
+        // quirk: EquationRunSteps (src/quirks.rs)
+        match self.quirks.equation_run_steps {
+            crate::quirks::EquationRunSteps::Checked => {}
+            crate::quirks::EquationRunSteps::Rounded => edge.at_rounded_step(),
+        }
+    }
+
     /// Tells `edge` where the first glyph of an equation's math text after a glyph of other text,
     /// or at the line's start, goes: one step after the glyph before, or at the dot nearest to
     /// its exact place counted from the glyph that started the steps last, without starting them

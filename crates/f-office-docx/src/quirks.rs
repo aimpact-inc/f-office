@@ -756,6 +756,29 @@ pub enum EquationSpaceStarts {
 }
 quirk!(EquationSpaceStarts: Stepped, Restarted);
 
+/// How the device steps a glyph of an equation's math text that is a mathematical alphanumeric
+/// symbol or a digit and that follows such a glyph of the equation with nothing between them,
+/// such as the second letter of an italic `ab` or the second digit of `12`
+/// (`grid::EdgeSteps`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EquationRunSteps {
+    /// The glyph steps from the glyph before as a glyph of other text does: its distance with
+    /// the bias rounded to the nearest dot, and the edge check's move. This keeps F-Office's
+    /// existing places rather than asserting a behavior of the targets that choose it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Checked,
+    /// The glyph steps from the glyph before by their exact distance at the drawn size rounded
+    /// to the nearest dot, without the bias, the device width of the glyph before, the edge
+    /// check's move and the segment rule's start of the steps.
+    ///
+    /// - class: undocumented
+    /// - status: unknown
+    Rounded,
+}
+quirk!(EquationRunSteps: Checked, Rounded);
+
 /// Where a centered or a right-aligned line of a paragraph that holds display equations alone
 /// (`m:oMathPara`) starts (`layout::line`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9621,6 +9644,8 @@ pub struct Quirks {
     pub(crate) math_bar_dots: MathBarDots,
     /// See [`EquationSpaceStarts`].
     pub(crate) equation_space_starts: EquationSpaceStarts,
+    /// See [`EquationRunSteps`].
+    pub(crate) equation_run_steps: EquationRunSteps,
     /// See [`DisplayStarts`].
     pub(crate) display_starts: DisplayStarts,
     /// See [`EquationEndItalic`].
@@ -10260,6 +10285,7 @@ pub const NAMES: &[&str] = &[
     EquationObjects::NAME,
     MathBarDots::NAME,
     EquationSpaceStarts::NAME,
+    EquationRunSteps::NAME,
     DisplayStarts::NAME,
     EquationEndItalic::NAME,
     EquationTextStarts::NAME,
@@ -10698,6 +10724,7 @@ impl Quirks {
             equation_objects: one(variant)?,
             math_bar_dots: one(variant)?,
             equation_space_starts: one(variant)?,
+            equation_run_steps: one(variant)?,
             display_starts: one(variant)?,
             equation_end_italic: one(variant)?,
             equation_text_starts: one(variant)?,
@@ -11104,6 +11131,7 @@ impl Quirks {
             chosen(self.equation_objects),
             chosen(self.math_bar_dots),
             chosen(self.equation_space_starts),
+            chosen(self.equation_run_steps),
             chosen(self.display_starts),
             chosen(self.equation_end_italic),
             chosen(self.equation_text_starts),

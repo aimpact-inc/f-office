@@ -282,6 +282,10 @@ enum NextPlace {
     /// Later glyph of a `FORMDROPDOWN` form field's entry: stepped from the glyph before by its
     /// device width without edge-check moves or segment restarts.
     DropDownGlyph,
+    /// Stepped from the glyph before by their exact distance at the drawn size rounded to the
+    /// nearest dot, without the bias, the device width of the glyph before, the edge check's
+    /// move and the segment rule's start of the steps ([`EdgeSteps::at_rounded_step`]).
+    RoundedStep,
 }
 
 /// What the edge check of the right-edge steps found at a glyph that the steps placed from the
@@ -519,6 +523,19 @@ impl EdgeSteps {
         self.before_without_bias = true;
         self.checked = None;
         self.start_place = None;
+    }
+
+    /// Says that the next glyph, when the steps place it from the glyph before without another
+    /// special placement, steps from it by their exact distance at the drawn size rounded to the
+    /// nearest dot, without the bias, the device width of the glyph before and the edge check's
+    /// move, as a glyph of an equation's run of letters or digits does
+    /// (`Device::in_equation_run`). The segment rule does not start the steps again at it, and
+    /// the exact places that the edge check counts after it go on from the glyph that started
+    /// the steps.
+    pub const fn at_rounded_step(&mut self) {
+        if matches!(self.next_place, NextPlace::Stepped) {
+            self.next_place = NextPlace::RoundedStep;
+        }
     }
 
     /// Says that the next glyph, when the steps place it from the glyph before without another
@@ -864,9 +881,10 @@ impl EdgeSteps {
     }
 
     /// Advances or skips segment tracking and accumulates segment rounding/share for the next
-    /// glyph. Note-mark glyphs (`NoteRefStart` / `NoteMarkStep`) do not trigger segment restarts
-    /// or add rounding to the surrounding segment; [`Self::place_note_mark`] advances the active
-    /// segment by `(advance, device_width)` directly.
+    /// glyph. Note-mark glyphs (`NoteRefStart` / `NoteMarkStep`) and a glyph that steps by its
+    /// rounded distance (`RoundedStep`) do not trigger segment restarts or add rounding to the
+    /// surrounding segment; [`Self::place_note_mark`] advances the active segment by
+    /// `(advance, device_width)` directly.
     fn segment_step(
         &mut self,
         device: &Device,
@@ -875,7 +893,7 @@ impl EdgeSteps {
     ) -> (Option<Restart>, Length, Exact, Exact) {
         if matches!(
             self.next_place,
-            NextPlace::NoteRefStart | NextPlace::NoteMarkStep
+            NextPlace::NoteRefStart | NextPlace::NoteMarkStep | NextPlace::RoundedStep
         ) {
             let first = self.segment.map_or(x, |s| s.first);
             let _ = std::mem::take(&mut self.spacing);
@@ -970,6 +988,14 @@ impl EdgeSteps {
                 );
                 let at = drawn + out + justified + widened + overhang + lead_dots;
                 match next_place {
+                    NextPlace::RoundedStep => {
+                        self.checked = None;
+                        self.start_place = None;
+                        drawn
+                            + device.snap(drawn_distance(out_scale, x_box - exact - extra.length()))
+                            + justified
+                            + lead_dots
+                    }
                     NextPlace::Restepped => self.restepped(device, first, (x, at), counted),
                     NextPlace::NoteRefStart | NextPlace::NoteMarkStep => {
                         self.place_note_mark(device, next_place, (x, advance), (own + widens, at))
@@ -1963,6 +1989,38 @@ pub(in crate::grid) mod tests {
         // check takes its own.
         assert_eq!(dots(&[true, false, false]), [0, 23, 47]);
         assert_eq!(dots(&[false, true, true]), [0, 24, 47]);
+    }
+
+    #[test]
+    fn steps_a_glyph_of_an_equation_run_by_its_rounded_distance_without_the_edge_check() {
+        // A glyph whose exact advance is 23.461 dots of a quarter point: stepped as other text,
+        // with the bias, it steps 24 dots and the edge check moves it a dot left at every other
+        // glyph. Stepped by its rounded distance, it steps 23 dots each time, and the edge
+        // check does not move it, however far its steps drift from its exact places; nor does
+        // a segment of 50 dots start the steps again at the glyph that passes its end.
+        let device = Device::per_inch(288).unwrap();
+        let advance = Length::from_units(148_977);
+        let dots = |rounded: bool, segment: i64| -> Vec<i64> {
+            let mut edge = EdgeSteps::default();
+            (0..6)
+                .map(|k| {
+                    if rounded && k > 0 {
+                        edge.at_rounded_step();
+                    }
+                    edge.place(&device, quarter_numbers(segment), advance * k, advance)
+                        .units()
+                        / device.dots(1).units()
+                })
+                .collect()
+        };
+        assert_eq!(dots(false, SEGMENT), [0, 24, 47, 71, 94, 118]);
+        assert_eq!(dots(true, SEGMENT), [0, 23, 46, 69, 92, 115]);
+        // A start of the steps would put a glyph at the dot nearest to its exact place, one of
+        // 47, 70, 94 and 117.
+        assert_eq!(
+            dots(true, 50 * device.dots(1).units()),
+            [0, 23, 46, 69, 92, 115]
+        );
     }
 
     #[test]

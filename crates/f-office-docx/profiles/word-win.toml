@@ -387,6 +387,12 @@ value = "SixtyFourths"
 [quirks.EquationSpaceStarts]
 value = "Restarted"
 
+# A mathematical alphanumeric symbol or a digit of an equation's math text right after such a
+# glyph, such as the second letter of an italic `ab`, steps from it by their exact distance at
+# the drawn size rounded to the nearest dot, without the bias, the edge check and the segment rule.
+[quirks.EquationRunSteps]
+value = "Rounded"
+
 # A line of a paragraph of display equations alone starts at its exact place, without whole
 # dots: its first glyph goes to the dot nearest to it, and its glyphs count their exact places
 # from it.
