@@ -133,6 +133,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - uses: oven-sh/setup-bun@v2
       - name: Install wasm-bindgen-cli and binaryen
         run: |
           cargo install wasm-bindgen-cli --version 0.2.130 --locked
