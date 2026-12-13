@@ -5471,26 +5471,7 @@ impl<'a> Shaper<'a> {
             self.settings
                 .missing_complex_font(|| self.missing_complex_by_table(family))
         };
-        let set = family.map(|family| {
-            let charset = self.table.east_asian_charset(family).map(|set| EntrySet {
-                set,
-                source: SetSource::CodePage,
-            });
-            let no_substitute = || self.fonts.family_substitute_name(family).is_none();
-            self.settings.missing_font_set(
-                charset,
-                || {
-                    no_substitute()
-                        .then(|| self.table.signature_set(family))
-                        .flatten()
-                },
-                || {
-                    (self.table.entry(family) == FontEntry::Absent && no_substitute())
-                        .then(|| name_set(family))
-                        .flatten()
-                },
-            )
-        });
+        let set = family.map(|family| self.missing_font_set(family));
         let passed = self.passes_alternate(family, alternate);
         let alternate = alternate.filter(|_| !passed);
         let charset = family.zip(set.as_ref()).and_then(|(family, set)| {
@@ -5556,6 +5537,33 @@ impl<'a> Shaper<'a> {
                 FaceSource::Fallback(Cow::Owned(fallback)),
                 FaceSource::Fallback(Cow::Owned(LAST_RESORT)),
             ])
+    }
+
+    /// What the font table entry or the name of the missing font `family` gives its text
+    /// ([`MissingFontSet`]): the set of the entry's character set (`w:charset`); where the target
+    /// reads the signature too and has no substitute of its own for the name, the set of the
+    /// signature's code pages or range of Bopomofo; and where the target reads the name too, for
+    /// a name without an entry and without such a substitute, what Word knows of the name
+    /// ([`name_set`]).
+    fn missing_font_set(&self, family: &FamilyName) -> MissingFontSet {
+        let charset = self.table.east_asian_charset(family).map(|set| EntrySet {
+            set,
+            source: SetSource::CodePage,
+        });
+        let no_substitute = || self.fonts.family_substitute_name(family).is_none();
+        self.settings.missing_font_set(
+            charset,
+            || {
+                no_substitute()
+                    .then(|| self.table.signature_set(family))
+                    .flatten()
+            },
+            || {
+                (self.table.entry(family) == FontEntry::Absent && no_substitute())
+                    .then(|| name_set(family))
+                    .flatten()
+            },
+        )
     }
 
     /// Whether the missing font `family` passes over its alternate name `alternate`: where its
