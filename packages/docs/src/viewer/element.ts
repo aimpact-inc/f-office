@@ -277,10 +277,10 @@ export class FOfficeViewer extends BaseElement {
         ...moduleUrls((name) => this.getAttribute(name), document.baseURI),
       })
       .then((answer) => {
-        this.#engineReady = true;
         this.#pendingEngineProgress = null;
         if (this.#opening) {
-          // The engine's own progress may have had no size; it is done now.
+          // The engine's own progress may have had no size; it is done now. This counts before
+          // the engine is ready, as the progress drops the engine's steps after that.
           this.#recordProgress({
             stage: "engine",
             fraction: 1,
@@ -288,6 +288,7 @@ export class FOfficeViewer extends BaseElement {
             complete: false,
           });
         }
+        this.#engineReady = true;
         this.#scheduleWarm();
         return answer;
       });
@@ -369,7 +370,7 @@ export class FOfficeViewer extends BaseElement {
         : source;
       await this.#ready;
       if (seq !== this.#openSeq) {
-        throw new Error("a newer file was opened");
+        throw this.#replaced();
       }
       this.#controls.status.textContent = "Opening…";
       const docx: ArrayBuffer | Blob =
@@ -387,18 +388,18 @@ export class FOfficeViewer extends BaseElement {
         transfer,
       );
       if (seq !== this.#openSeq) {
-        throw new Error("a newer file was opened");
+        throw this.#replaced();
       }
       const fonts = await this.#fonts(
         needs.kind === "needs" ? needs.needs : [],
         seq,
       );
       if (seq !== this.#openSeq) {
-        throw new Error("a newer file was opened");
+        throw this.#replaced();
       }
       await this.#moreFonts(fonts, seq);
       if (seq !== this.#openSeq) {
-        throw new Error("a newer file was opened");
+        throw this.#replaced();
       }
       this.#openAsked = seq;
       this.#workerHasDoc = true;
@@ -413,7 +414,7 @@ export class FOfficeViewer extends BaseElement {
         if (this.#closedSeq === this.#openSeq) {
           this.#closeInWorker().catch(() => undefined);
         }
-        throw new Error("a newer file was opened");
+        throw this.#replaced();
       }
       this.#controls.status.textContent = "";
       if (opened.kind === "opened") {
@@ -433,6 +434,16 @@ export class FOfficeViewer extends BaseElement {
       }
       throw error;
     }
+  }
+
+  /** The error of an open that a close or a newer open replaced, in the words of the channel's
+   * own error for the asks that either replaces. */
+  #replaced(): Error {
+    return new Error(
+      this.#closedSeq === this.#openSeq
+        ? "the document was closed"
+        : "a newer file was opened",
+    );
   }
 
   /** Closes the open document. The worker keeps its engine for the next document, and is
