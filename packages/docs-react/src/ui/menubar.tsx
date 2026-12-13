@@ -1,14 +1,15 @@
 import type { ComponentProps } from "react";
 import { CheckIcon, ChevronRightIcon, CircleIcon } from "lucide-react";
 import { Menubar as MenuPrimitive } from "radix-ui";
+import {
+  MENU_CHECK_COLUMN,
+  MENU_ITEM,
+  MENU_LABEL,
+  MENU_PANEL,
+  MENU_SEPARATOR,
+} from "./menu-style.js";
 import { cn } from "./utils.js";
 import { usePortalTheme } from "./portal-theme.js";
-
-const ITEM =
-  "relative flex cursor-default select-none items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50";
-
-const PANEL =
-  "f-office-docs-portal z-50 min-w-48 overflow-hidden rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg";
 
 function MenubarMenu(props: ComponentProps<typeof MenuPrimitive.Menu>) {
   return <MenuPrimitive.Menu {...props} />;
@@ -65,7 +66,7 @@ function MenubarContent({
         data-f-office-theme={theme}
         align={align}
         sideOffset={sideOffset}
-        className={cn(PANEL, className)}
+        className={cn(MENU_PANEL, className)}
         {...props}
       />
     </MenuPrimitive.Portal>
@@ -79,7 +80,7 @@ function MenubarItem({
   return (
     <MenuPrimitive.Item
       data-slot="menubar-item"
-      className={cn(ITEM, className)}
+      className={cn(MENU_ITEM, className)}
       {...props}
     />
   );
@@ -93,10 +94,10 @@ function MenubarCheckboxItem({
   return (
     <MenuPrimitive.CheckboxItem
       data-slot="menubar-checkbox-item"
-      className={cn(ITEM, "pl-8", className)}
+      className={cn(MENU_ITEM, className)}
       {...props}
     >
-      <span className="absolute left-2 flex size-4 items-center justify-center">
+      <span className={MENU_CHECK_COLUMN}>
         <MenuPrimitive.ItemIndicator>
           <CheckIcon className="size-4" />
         </MenuPrimitive.ItemIndicator>
@@ -114,10 +115,10 @@ function MenubarRadioItem({
   return (
     <MenuPrimitive.RadioItem
       data-slot="menubar-radio-item"
-      className={cn(ITEM, "pl-8", className)}
+      className={cn(MENU_ITEM, className)}
       {...props}
     >
-      <span className="absolute left-2 flex size-4 items-center justify-center">
+      <span className={MENU_CHECK_COLUMN}>
         <MenuPrimitive.ItemIndicator>
           <CircleIcon className="size-2 fill-current" />
         </MenuPrimitive.ItemIndicator>
@@ -135,7 +136,7 @@ function MenubarSubTrigger({
   return (
     <MenuPrimitive.SubTrigger
       data-slot="menubar-sub-trigger"
-      className={cn(ITEM, "data-[state=open]:bg-accent", className)}
+      className={cn(MENU_ITEM, "data-[state=open]:bg-accent", className)}
       {...props}
     >
       {children}
@@ -154,7 +155,7 @@ function MenubarSubContent({
       <MenuPrimitive.SubContent
         data-slot="menubar-sub-content"
         data-f-office-theme={theme}
-        className={cn(PANEL, "min-w-36", className)}
+        className={cn(MENU_PANEL, "min-w-36", className)}
         {...props}
       />
     </MenuPrimitive.Portal>
@@ -168,7 +169,7 @@ function MenubarSeparator({
   return (
     <MenuPrimitive.Separator
       data-slot="menubar-separator"
-      className={cn("-mx-1 my-1 h-px bg-border", className)}
+      className={cn(MENU_SEPARATOR, className)}
       {...props}
     />
   );
@@ -181,7 +182,7 @@ function MenubarLabel({
   return (
     <MenuPrimitive.Label
       data-slot="menubar-label"
-      className={cn("px-2 py-1.5 text-xs text-muted-foreground", className)}
+      className={cn(MENU_LABEL, className)}
       {...props}
     />
   );

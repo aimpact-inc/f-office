@@ -238,6 +238,7 @@ function ViewMenu(
       >
         Outline
       </MenubarCheckboxItem>
+      <MenubarSeparator />
       <ZoomMenu {...props} />
       <FontsMenu {...props} />
       <MenubarSub>
