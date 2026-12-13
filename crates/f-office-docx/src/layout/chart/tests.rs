@@ -5663,11 +5663,10 @@ fn counts_the_pixels_of_a_3d_column_picture_from_its_box_rounded_up_and_one_more
 }
 
 #[test]
-fn tones_the_faces_of_a_3d_column_by_their_shares() {
+fn steps_the_faces_of_a_3d_box_column_by_their_tones() {
     use super::columns_3d::stepped;
     use crate::params::{
-        CHART_COLUMN_3D_FRONT_TONE, CHART_COLUMN_3D_LINE_TONE, CHART_COLUMN_3D_SIDE_TONE,
-        CHART_COLUMN_3D_TOP_TONE,
+        CHART_COLUMN_3D_FRONT_TONE, CHART_COLUMN_3D_SIDE_TONE, CHART_COLUMN_3D_TOP_TONE,
     };
     let fill = Rgb {
         r: 0x44,
@@ -5682,8 +5681,13 @@ fn tones_the_faces_of_a_3d_column_by_their_shares() {
     );
     assert_eq!(stepped(fill, CHART_COLUMN_3D_TOP_TONE), [0x34, 0x56, 0x95]);
     assert_eq!(stepped(fill, CHART_COLUMN_3D_SIDE_TONE), [0x2A, 0x48, 0x7E]);
-    // The step 64 of a channel of 128 is 127.5 levels, a half that rounds down, and a full
-    // channel stays full.
+}
+
+#[test]
+fn rounds_a_half_step_of_a_3d_face_down_and_keeps_a_full_channel() {
+    use super::columns_3d::stepped;
+    use crate::params::CHART_COLUMN_3D_FRONT_TONE;
+    // The step 64 of a channel of 128 is 127.5 levels, a half that rounds down.
     let dark_red = Rgb {
         r: 0x80,
         g: 0,
@@ -5705,6 +5709,11 @@ fn tones_the_faces_of_a_3d_column_by_their_shares() {
         stepped(back_wall, CHART_COLUMN_3D_FRONT_TONE),
         [0xFF, 0x5A, 0xB3]
     );
+}
+
+#[test]
+fn tones_a_3d_gridline_by_its_share() {
+    use crate::params::CHART_COLUMN_3D_LINE_TONE;
     let line = Rgb {
         r: 0xD9,
         g: 0xD9,
