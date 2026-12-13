@@ -944,18 +944,157 @@ fn the_scan_names_the_style_that_a_stand_in_draws_without() {
     shaper.measure(&props, "a\u{4E2D}", &mut Vec::new());
     // The stand-in of MS Mincho draws the East Asian character in a synthetic bold, and the
     // layout notes MS Mincho as a family without its bold face.
-    let mincho = (Some("MS Mincho".to_owned()), vec!["MS Mincho".to_owned()]);
-    let noted = shaper.take_notes().unstyled;
-    let noted: Vec<_> = (noted.iter())
-        .filter(|((asked, _), _)| asked == &mincho.0)
-        .flat_map(|(_, styles)| styles.iter().copied())
+    let noted: Vec<_> = (shaper.take_notes().unstyled.into_iter())
+        .filter(|((asked, _), _)| asked.as_deref() == Some("MS Mincho"))
+        .flat_map(|(font, styles)| styles.into_iter().map(move |style| (font.clone(), style)))
         .collect();
-    assert_eq!(noted, [super::FaceStyle::Bold]);
+    assert_eq!(
+        noted.iter().map(|(_, style)| *style).collect::<Vec<_>>(),
+        [super::FaceStyle::Bold]
+    );
     // The scan names that face, so that a caller that has the family's own face fetches it
     // before the layout.
     let mut needs = Vec::new();
     shaper.collect_run_needs(&props, "a\u{4E2D}", &mut needs);
-    assert!(needs.contains(&(mincho.0, mincho.1, super::FaceStyle::Bold)));
+    for ((asked, tried), style) in noted {
+        assert!(needs.contains(&(asked, tried, style)), "{needs:?}");
+    }
+}
+
+/// [`Only`] fonts in which each family lacks the characters listed with it.
+struct Lacking(&'static [(&'static str, &'static [char])]);
+
+impl crate::Fonts for Lacking {
+    fn face(&self, family: &FamilyName, bold: bool, italic: bool) -> Option<crate::ChosenFace> {
+        let index = self.0.iter().position(|(name, _)| family.is(name))?;
+        let font = f_office_fonts::FontId::from_index(u32::try_from(index).ok()?);
+        Joining
+            .face(family, bold, italic)
+            .map(|chosen| crate::ChosenFace { font, ..chosen })
+    }
+
+    fn glyph(&self, font: f_office_fonts::FontId, ch: char) -> Option<u32> {
+        let index = usize::try_from(font.index()).ok()?;
+        let (_, lacks) = self.0.get(index)?;
+        (!lacks.contains(&ch))
+            .then(|| Joining.glyph(font, ch))
+            .flatten()
+    }
+
+    fn advance(&self, font: f_office_fonts::FontId, glyph: u32) -> Option<u16> {
+        Joining.advance(font, glyph)
+    }
+
+    fn family_name(&self, font: f_office_fonts::FontId) -> Option<String> {
+        let index = usize::try_from(font.index()).ok()?;
+        self.0.get(index).map(|(name, _)| (*name).to_owned())
+    }
+}
+
+/// A font that the layout or the scan names: the family asked for and the style of its face.
+type NamedFace = (Option<String>, super::FaceStyle);
+
+/// The faces that the layout of `text` in a run with `props` looks for and the caller of
+/// `shaper` lacks, by its notes of faces of which it found none, of the style or at all, and
+/// the faces that the scan of font needs names for that run.
+fn noted_and_scanned(
+    shaper: &mut super::Shaper<'_>,
+    props: &RunProps,
+    text: &str,
+) -> (
+    std::collections::BTreeSet<NamedFace>,
+    std::collections::BTreeSet<NamedFace>,
+) {
+    shaper.measure(props, text, &mut Vec::new());
+    let taken = shaper.take_notes();
+    let noted = [taken.not_drawn, taken.faceless, taken.unstyled]
+        .into_iter()
+        .flatten()
+        .flat_map(|((asked, _), styles)| styles.into_iter().map(move |s| (asked.clone(), s)))
+        .collect();
+    let mut needs = Vec::new();
+    shaper.collect_run_needs(props, text, &mut needs);
+    let scanned = (needs.into_iter())
+        .map(|(asked, _, style)| (asked, style))
+        .collect();
+    (noted, scanned)
+}
+
+#[test]
+fn the_scan_names_the_substitutes_of_an_en_space_only_outside_form_text() {
+    use crate::props::FontRef;
+    use crate::quirks::SubstituteFaces::ByBlock;
+    let (theme, table) = (
+        crate::styles::Theme::default(),
+        crate::styles::FontTable::default(),
+    );
+    // The caller has Latin alone, which lacks the en space.
+    let fonts = Lacking(&[("Latin", &['\u{2002}'])]);
+    let settings = super::ShaperSettings::base_with(|p| p.with_variant(ByBlock));
+    for form_text in [false, true] {
+        let props = RunProps {
+            font_ascii: Some(FontRef::Name("Latin".into())),
+            form_text: Some(form_text),
+            ..RunProps::default()
+        };
+        let mut shaper = super::Shaper::new(&fonts, &theme, &table, &settings);
+        let (noted, scanned) = noted_and_scanned(&mut shaper, &props, "a\u{2002}b");
+        // Outside form text the layout looks for the en space in its substitutes, which the
+        // caller lacks; form text keeps it in Latin and looks in no other face.
+        assert_eq!(noted.is_empty(), form_text, "form text {form_text}");
+        assert_eq!(scanned, noted, "form text {form_text}");
+    }
+}
+
+#[test]
+fn the_scan_names_the_complex_script_style_of_the_ascii_font_of_right_to_left_digits() {
+    use crate::props::FontRef;
+    let (theme, table) = (
+        crate::styles::Theme::default(),
+        crate::styles::FontTable::default(),
+    );
+    // Each font has a regular face alone, so that bold text takes a synthetic bold.
+    let fonts = Only(&["Latin", "Arabic"]);
+    let props = RunProps {
+        font_ascii: Some(FontRef::Name("Latin".into())),
+        font_cs: Some(Box::new(FontRef::Name("Arabic".into()))),
+        rtl: Some(true),
+        bold_cs: Some(true),
+        ..RunProps::default()
+    };
+    let settings = super::ShaperSettings::base();
+    let mut shaper = super::Shaper::new(&fonts, &theme, &table, &settings);
+    let (noted, scanned) = noted_and_scanned(&mut shaper, &props, "\u{0627} 12");
+    // The digits take Latin with the complex script bold, which the caller lacks.
+    let latin_bold = (Some("Latin".to_owned()), super::FaceStyle::Bold);
+    assert!(noted.contains(&latin_bold), "{noted:?}");
+    assert_eq!(scanned, noted);
+}
+
+#[test]
+fn the_scan_names_no_substitute_of_an_operator_that_a_math_run_draws_in_the_math_font() {
+    use crate::props::FontRef;
+    use crate::quirks::SubstituteFaces::ByBlock;
+    let (theme, table) = (
+        crate::styles::Theme::default(),
+        crate::styles::FontTable::default(),
+    );
+    // A math run in Latin, where neither Latin nor the math font has the arrow.
+    let fonts = Lacking(&[
+        ("Latin", &['\u{2192}']),
+        (crate::math::MATH_FONT, &['\u{2192}']),
+    ]);
+    let props = RunProps {
+        font_ascii: Some(FontRef::Name("Latin".into())),
+        math: Some(true),
+        ..RunProps::default()
+    };
+    let settings = super::ShaperSettings::base_with(|p| p.with_variant(ByBlock));
+    let mut shaper = super::Shaper::new(&fonts, &theme, &table, &settings);
+    let (noted, scanned) = noted_and_scanned(&mut shaper, &props, "a\u{2192}b");
+    // The layout draws the arrow in the math font and looks in no substitute.
+    assert_eq!(noted, std::collections::BTreeSet::new());
+    assert_eq!(scanned, noted);
 }
 
 #[test]
@@ -6249,27 +6388,6 @@ fn reads_the_hint_language_of_a_run() {
     }
 }
 
-/// Fonts that have only the families in the list, as [`Only`] does, where the first family has
-/// no glyph for the characters of `lacks`.
-struct Lacking(&'static [&'static str], &'static [char]);
-
-impl crate::Fonts for Lacking {
-    fn face(&self, family: &FamilyName, bold: bool, italic: bool) -> Option<crate::ChosenFace> {
-        Only(self.0).face(family, bold, italic)
-    }
-
-    fn glyph(&self, font: f_office_fonts::FontId, ch: char) -> Option<u32> {
-        if font.index() == 0 && self.1.contains(&ch) {
-            return None;
-        }
-        Joining.glyph(font, ch)
-    }
-
-    fn advance(&self, font: f_office_fonts::FontId, glyph: u32) -> Option<u16> {
-        Joining.advance(font, glyph)
-    }
-}
-
 /// In a Chinese run with the hint, a letter between ideographs takes the East Asian side where
 /// the run's East Asian face has its glyph, and stays open where that face lacks it even when
 /// the face that draws the letter has it; in a Japanese run the letter takes the other side by
@@ -6300,7 +6418,7 @@ fn asks_the_face_of_the_side_for_a_hinted_letter() {
     };
     let (chinese, japanese) = (EastAsianScript::Simplified, EastAsianScript::Japanese);
     let by_language = HintedFontSide::ByLanguage;
-    let full = Lacking(&["East", "Latin"], &[]);
+    let full = Lacking(&[("East", &[]), ("Latin", &[])]);
     assert_eq!(
         sides(&full, chinese, by_language),
         [EastAsian, EastAsian, EastAsian]
@@ -6309,7 +6427,7 @@ fn asks_the_face_of_the_side_for_a_hinted_letter() {
         sides(&full, japanese, by_language),
         [EastAsian, Other, EastAsian]
     );
-    let lacking = Lacking(&["East", "Latin"], &['\u{00E9}']);
+    let lacking = Lacking(&[("East", &['\u{00E9}']), ("Latin", &[])]);
     assert_eq!(
         sides(&lacking, chinese, by_language),
         [EastAsian, Open, EastAsian]
@@ -6318,7 +6436,7 @@ fn asks_the_face_of_the_side_for_a_hinted_letter() {
         sides(&lacking, japanese, by_language),
         [EastAsian, Other, EastAsian]
     );
-    let latin_lacking = Lacking(&["Latin", "East"], &['\u{00E9}']);
+    let latin_lacking = Lacking(&[("Latin", &['\u{00E9}']), ("East", &[])]);
     assert_eq!(
         sides(&latin_lacking, japanese, by_language),
         [EastAsian, Open, EastAsian]
