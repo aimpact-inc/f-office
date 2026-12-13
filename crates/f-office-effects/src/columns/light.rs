@@ -1,5 +1,6 @@
 //! The light of the flat faces of a 3-D column figure: the front, top and right side of a box
-//! column and the floor, the side wall and the back wall.
+//! column, the floor, the side wall and the back wall, and the flat parts of the round and
+//! pointed columns: a cylinder's top, a cut cone's top and a pyramid's faces and cut top.
 //!
 //! A face keeps a share of each channel of its fill, [`AMBIENT`] and [`DIFFUSE`] times the
 //! cosine of the angle between the face's direction and the light, in [`STEPS`] steps: the step
@@ -9,8 +10,13 @@
 //! of the angle between the mirrored light and the viewer to the power [`SHININESS`], rounded
 //! down to whole levels, at most 255 with the step. Seen from the front at a tilt and a turn of
 //! 0 to 90 degrees, only a front and the back wall take a white part.
+//!
+//! A round column's flat parts take the light in the column's own space, where its depth is as
+//! long as its width: the depth of the direction toward the light is divided by the column's
+//! depth as a share of its width, and so is the depth of the direction toward the viewer.
 
 use super::{UP, Vector, dot, unit};
+use crate::samples::CornerLight;
 
 /// The share of each channel of a fill that a face keeps without light.
 const AMBIENT: f64 = 0.4;
@@ -43,6 +49,7 @@ pub(super) const SIDE: Vector = [1.0, 0.0, 0.0];
 
 /// The light of the flat faces of a figure: the directions toward the light and toward the
 /// viewer.
+#[derive(Clone, Copy)]
 pub(super) struct FlatLight {
     toward_light: Vector,
     toward_viewer: Vector,
@@ -59,8 +66,42 @@ impl FlatLight {
         }
     }
 
+    /// The light of the flat parts of a round column whose depth is `ratio` of its width, in
+    /// its own space, seen at the sines `view` of its turn and its tilt: the depth of the
+    /// direction toward the light is divided by `ratio` and the direction made of length one
+    /// again; the direction toward the viewer is the direction of the projection with its depth
+    /// divided by `ratio`, over the length of the direction of the projection.
+    pub(super) fn own(ratio: f64, (sin_turn, sin_tilt): (f64, f64)) -> Self {
+        let length = (sin_turn * sin_turn + sin_tilt * sin_tilt + 1.0).sqrt();
+        Self {
+            toward_light: unit([TOWARD_LIGHT[0], TOWARD_LIGHT[1], TOWARD_LIGHT[2] / ratio]),
+            toward_viewer: [
+                sin_turn / length,
+                sin_tilt / length,
+                -1.0 / (ratio * length),
+            ],
+        }
+    }
+
     /// The color of a face of the fill `fill` whose direction is `normal`.
     pub(super) fn face(&self, normal: Vector, fill: [u8; 3]) -> [u8; 3] {
+        let (share, white) = self.parts(normal);
+        fill.map(|channel| stepped(channel, share).saturating_add(white))
+    }
+
+    /// The light of a corner of a flat part of the fill `fill` whose direction is `normal`:
+    /// each channel's level in steps as the colored part, and the white part in whole levels.
+    pub(super) fn corner(&self, normal: Vector, fill: [u8; 3]) -> CornerLight {
+        let (share, white) = self.parts(normal);
+        CornerLight {
+            colored: fill.map(|channel| f64::from(stepped(channel, share))),
+            white: f64::from(white),
+        }
+    }
+
+    /// The share of each channel that a face whose direction is `normal` keeps, and its white
+    /// part in whole levels.
+    fn parts(&self, normal: Vector) -> (f64, u8) {
         let lit = dot(normal, self.toward_light);
         let share = AMBIENT + DIFFUSE * lit.max(0.0);
         let white = if lit > 0.0 {
@@ -75,7 +116,7 @@ impl FlatLight {
         } else {
             0
         };
-        fill.map(|channel| stepped(channel, share).saturating_add(white))
+        (share, white)
     }
 }
 
@@ -187,6 +228,30 @@ mod tests {
                 "{tilt} {turn}"
             );
         }
+    }
+
+    #[test]
+    fn lights_a_round_columns_top_in_its_own_space() {
+        // The top of a cylinder of 800000 in the view of a tilt of 15 and a turn of 20 degrees:
+        // 480000 at the depth 40, 620000 at the depth 100 as a box column's top, and 720000 at
+        // the depth 175, where a box column's top stays 620000.
+        let (sin_turn, _) = trig::sin_cos(20 * DEGREE);
+        let (sin_tilt, _) = trig::sin_cos(15 * DEGREE);
+        let view = (sin_turn, sin_tilt);
+        let fill = [0x80, 0, 0];
+        assert_eq!(FlatLight::own(0.4, view).face(TOP, fill), [0x48, 0, 0]);
+        assert_eq!(FlatLight::own(1.0, view).face(TOP, fill), [0x62, 0, 0]);
+        assert_eq!(FlatLight::own(1.75, view).face(TOP, fill), [0x72, 0, 0]);
+        assert_eq!(FlatLight::of(view).face(TOP, fill), [0x62, 0, 0]);
+    }
+
+    #[test]
+    fn gives_a_corner_the_color_of_its_face() {
+        let light = seen(0, 0);
+        let fill = [0xAE, 0, 0];
+        let corner = light.corner(FRONT, fill);
+        let color = corner.colored.map(|part| part + corner.white);
+        assert_eq!(color, light.face(FRONT, fill).map(f64::from));
     }
 
     #[test]

@@ -11,13 +11,15 @@
 //! the directions of the whole cone, and the cut has a top like a cylinder's. A pyramid is its
 //! faces that face the viewer, each one triangle, or two below its cut, and the cut's top.
 //!
-//! A corner keeps a share of each channel of its fill, [`AMBIENT`] and [`DIFFUSE`] times the
-//! cosine of the angle between the surface's direction and the light, at most 255, and adds the
-//! white of a highlight where the light that the surface mirrors meets the viewer. A round
-//! column takes its light and its directions in its own space, where its depth is as long as its
-//! width; a pyramid takes the light of a box column whose depth is as long as its width, with
-//! the directions of its faces in the chart.
+//! A corner of a curved side keeps a share of each channel of its fill, [`AMBIENT`] and
+//! [`DIFFUSE`] times the cosine of the angle between the surface's direction and the light, at
+//! most 255, and adds the white of a highlight where the light that the surface mirrors meets
+//! the viewer. A round column takes its light and its directions in its own space, where its
+//! depth is as long as its width. The flat parts take the stepped light of a box column's
+//! faces: a cylinder's top and a cut cone's top in the column's own space, and a pyramid's faces
+//! and cut top as a box column's faces, with the directions of the faces in the chart.
 
+use super::light::FlatLight;
 use super::{Faces, Projection, UP, Vector, dot, pixels, unit};
 use crate::samples::CornerLight;
 use crate::{Column, ColumnShape, DEGREE, trig};
@@ -93,7 +95,27 @@ struct Place {
 }
 
 /// One face of a shape, the later over the earlier: its triangles and its light.
-type Face = (Vec<Corners>, Light);
+type Face = (Vec<Corners>, FaceLight);
+
+/// The light of one face of a shape: the light of a curved side, or the stepped light of a box
+/// column's faces for a flat part.
+#[derive(Clone, Copy)]
+enum FaceLight {
+    /// The light of a curved side, without steps.
+    Round(Light),
+    /// The light of a flat part, in the steps of a box column's faces.
+    Flat(FlatLight),
+}
+
+impl FaceLight {
+    /// The light of a corner of the fill `fill` whose surface faces `normal`.
+    fn corner(&self, normal: Vector, fill: [u8; 3]) -> CornerLight {
+        match self {
+            Self::Round(light) => light.corner(normal, fill),
+            Self::Flat(light) => light.corner(normal, fill),
+        }
+    }
+}
 
 impl Place {
     /// The place of `column`, or `None` when its footprint has no width or no depth.
@@ -158,13 +180,13 @@ impl Place {
                         (top.0, normal_from),
                     ],
                 ],
-                Light::of(self.ratio(), view),
+                FaceLight::Round(Light::of(self.ratio(), view)),
             ));
         }
         if view.1 > 0.0 {
             out.push((
                 self.fan(self.top, |angle| self.ring(angle, self.top)),
-                Light::of(self.ratio(), view),
+                FaceLight::Flat(FlatLight::own(self.ratio(), view)),
             ));
         }
         out
@@ -204,7 +226,7 @@ impl Place {
                     ]
                 }
             };
-            out.push((triangles, Light::of(self.ratio(), view)));
+            out.push((triangles, FaceLight::Round(Light::of(self.ratio(), view))));
         }
         if let Some(reach) = reach
             && view.1 > 0.0
@@ -213,7 +235,7 @@ impl Place {
                 self.fan(self.top, |angle| {
                     toward(self.ring(angle, self.bottom), tip, reach)
                 }),
-                Light::of(self.ratio(), view),
+                FaceLight::Flat(FlatLight::own(self.ratio(), view)),
             ));
         }
         out
@@ -259,7 +281,7 @@ impl Place {
                     ]
                 }
             };
-            out.push((triangles, Light::of(1.0, view)));
+            out.push((triangles, FaceLight::Flat(FlatLight::of(view))));
         }
         if let Some(reach) = reach
             && view.1 > 0.0
@@ -271,7 +293,7 @@ impl Place {
                     [(cut[0], UP), (cut[1], UP), (cut[2], UP)],
                     [(cut[0], UP), (cut[2], UP), (cut[3], UP)],
                 ],
-                Light::of(1.0, view),
+                FaceLight::Flat(FlatLight::of(view)),
             ));
         }
         out
@@ -328,7 +350,8 @@ fn toward(from: Vector, to: Vector, reach: f64) -> Vector {
     ]
 }
 
-/// The light of a column: the directions toward the light and toward the viewer.
+/// The light of a round column's curved side: the directions toward the light and toward the
+/// viewer.
 #[derive(Clone, Copy)]
 struct Light {
     toward_light: Vector,
@@ -499,8 +522,8 @@ mod tests {
     #[test]
     fn draws_a_cylinders_flat_top_in_the_light_of_its_corners() {
         // One cylinder 100 pixels wide and deep and 100 high, seen at a turn and a tilt of 30
-        // degrees: the middle of its top is the light of a corner facing up, the colored part
-        // and the white part added, on every sample of its pixel.
+        // degrees: the middle of its top has the color of a box column's top, on every sample
+        // of its pixel.
         let whole = |pixels: i64| crate::PixelLength(pixels * crate::SUBPIXELS);
         let mut chart = crate::ColumnChart::new(
             (crate::Angle(30 * DEGREE), crate::Angle(30 * DEGREE)),
@@ -529,14 +552,31 @@ mod tests {
             reason = "the point lies inside the picture"
         )]
         let at = (y as usize * 300 + x as usize) * 4;
-        let corner = Light::of(1.0, projection.depth_step).corner(UP, fill);
-        let expected = corner
-            .colored
-            .map(|part| crate::samples::level(part + corner.white));
+        let expected = FlatLight::of(projection.depth_step).face(UP, fill);
         assert_eq!(
             pixels[at..at + 4],
             [expected[0], expected[1], expected[2], 255]
         );
+    }
+
+    #[test]
+    fn a_pyramids_faces_and_cut_top_have_the_colors_of_a_box_columns_faces() {
+        let place = Place {
+            middle: (50.0, 50.0),
+            half: (50.0, 50.0),
+            bottom: 0.0,
+            top: 50.0,
+        };
+        let view = (0.342, 0.259);
+        let fill = [0x80, 0x40, 0xC0];
+        for (triangles, light) in place.pyramid(view, 100.0) {
+            let (_, normal) = triangles[0][0];
+            let corner = light.corner(normal, fill);
+            assert_eq!(
+                corner.colored.map(|part| part + corner.white),
+                FlatLight::of(view).face(normal, fill).map(f64::from)
+            );
+        }
     }
 
     #[test]
