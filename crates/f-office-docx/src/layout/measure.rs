@@ -3154,7 +3154,8 @@ impl Layout<'_> {
     }
 
     /// Marks glyphs of any character-bordered sub-run that begins with ordinary whitespace
-    /// (anything with `char::is_whitespace()` except `SpaceKind::Fixed` form blanks) as
+    /// (anything with `char::is_whitespace()` except `SpaceKind::Fixed` spaces and
+    /// `SpaceKind::FormBlank` form blanks) as
     /// [`crate::text::LineSizing::ByFaceNoBorderRoom`], so the sub-run keeps its font metrics and
     /// drawn border box without expanding line ascent/descent across any lines it spans.
     ///
@@ -3196,7 +3197,7 @@ impl Layout<'_> {
             }
             let bucket = border_run_bucket(g, split_east_asia, all_complex);
             let visible = g.sizing == crate::text::LineSizing::ByFace
-                && (!g.ch.is_whitespace() || g.space == crate::text::SpaceKind::Fixed);
+                && (!g.ch.is_whitespace() || g.space.is_fixed());
             let counts = match active {
                 Some((prev_bucket, prev)) if !g.starts_run && prev_bucket == bucket => prev,
                 _ => {

@@ -3616,7 +3616,10 @@ fn word_end_with(pieces: &[Piece], i: usize, frame: &Frame, break_auto_hyphen: b
                 if !is_trailing_space_char(g.ch)
                     || matches!(
                         g.space,
-                        SpaceKind::Equation | SpaceKind::Assembly | SpaceKind::Fixed
+                        SpaceKind::Equation
+                            | SpaceKind::Assembly
+                            | SpaceKind::Fixed
+                            | SpaceKind::FormBlank
                     ) =>
             {
                 j += 1;
@@ -4613,8 +4616,8 @@ pub(crate) fn kerned_pair(
 /// Whether a character is a breakable space that Word strips at the end of a line or
 /// tab-aligned segment and allows to hang past the right margin: plain space (`U+0020`), en
 /// space (`U+2002`), em space (`U+2003`), four-per-em space (`U+2005`), and ideographic space
-/// (`U+3000`).
-const fn is_trailing_space_char(ch: char) -> bool {
+/// (`U+3000`). The same spaces size a line only when it holds nothing else.
+pub(crate) const fn is_trailing_space_char(ch: char) -> bool {
     matches!(ch, ' ' | '\u{2002}' | '\u{2003}' | '\u{2005}' | '\u{3000}')
 }
 

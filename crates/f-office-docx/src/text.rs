@@ -2885,7 +2885,7 @@ impl<'a> Shaper<'a> {
         }
         for glyph in measured {
             if glyph.ch == '\u{2002}' {
-                glyph.space = SpaceKind::Fixed;
+                glyph.space = SpaceKind::FormBlank;
             }
         }
     }

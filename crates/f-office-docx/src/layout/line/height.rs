@@ -10,7 +10,7 @@ use crate::layout::{BaselineForm, Layout, Within};
 use crate::lines::{Line, LineEnd, Piece, Placed};
 use crate::params;
 use crate::props::{LineSpacing, ParaProps};
-use crate::text::{Face, FaceIndex, LineSizing, MathRoom, SpaceKind};
+use crate::text::{Face, FaceIndex, LineSizing, MathRoom};
 
 /// The size of a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1105,8 +1105,8 @@ impl Layout<'_> {
             let Piece::Glyph(g) = placed.piece else {
                 continue;
             };
-            let visible = g.sizing == LineSizing::ByFace
-                && (!g.ch.is_whitespace() || g.space == SpaceKind::Fixed);
+            let visible =
+                g.sizing == LineSizing::ByFace && (!g.ch.is_whitespace() || g.space.is_fixed());
             let Some(face) = self
                 .shaper
                 .faces()
@@ -3345,12 +3345,14 @@ fn blank_line_end_face(end: LineEnd, mark: Option<FaceIndex>, last: bool) -> Opt
 }
 
 /// Whether a piece is a space of the text, also one that an equation holds, or a tab, which
-/// sizes its line only when the line holds nothing else. A list label sizes its line by its font
-/// whatever its characters, so the spaces of a label are not blank; the tab after it is.
-/// Continuation glyphs of math assemblies carry `' '` for text extraction but draw ink and are
-/// not blank.
+/// sizes its line only when the line holds nothing else. The spaces are the space `U+0020`, the
+/// en, em and four-per-em spaces (`U+2002`, `U+2003`, `U+2005`) and the ideographic space
+/// `U+3000`; the other spaces, such as the no-break, thin, hair and figure spaces, size their line
+/// as any other glyph does, as does the en space of a form field's blank. A list label sizes its line by its font whatever its characters, so
+/// the spaces of a label are not blank; the tab after it is. Continuation glyphs of math
+/// assemblies carry `' '` for text extraction but draw ink and are not blank.
 pub(super) fn is_blank(placed: &Placed) -> bool {
-    matches!(placed.piece, Piece::Glyph(g) if g.ch == ' ' && !g.label && g.space != crate::text::SpaceKind::Assembly)
+    matches!(placed.piece, Piece::Glyph(g) if crate::lines::is_trailing_space_char(g.ch) && !g.label && !matches!(g.space, crate::text::SpaceKind::Assembly | crate::text::SpaceKind::FormBlank))
         || matches!(
             placed.piece,
             Piece::Tab(_) | Piece::LabelTab(_) | Piece::PositionTab(..)

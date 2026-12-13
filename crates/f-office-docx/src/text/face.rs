@@ -780,11 +780,13 @@ pub enum SpaceKind {
     /// character: a line does not break at it, a justified line does not stretch it, and its ink
     /// still sizes the line.
     Assembly,
-    /// A fixed space that neither breaks words nor strips or hangs at line end: an en space
-    /// (`U+2002`) inside a `FORMTEXT` form field result (Word's visible form blank), or a
+    /// A fixed space that neither breaks words nor strips or hangs at line end, such as a
     /// Unicode space (`U+2002`, `U+2003`, `U+2005`, `U+3000`) under non-Korean East Asian
-    /// `w:wordWrap w:val="0"`.
+    /// `w:wordWrap w:val="0"`. It sizes its line as a space does.
     Fixed,
+    /// An en space (`U+2002`) inside a `FORMTEXT` form field result, Word's visible form blank:
+    /// a fixed space that also sizes its line as any other glyph does.
+    FormBlank,
     /// A space widened under `w:balanceSingleByteDoubleByteWidth`: a line may break at it and
     /// strip or hang it at line end, but a justified line neither stretches nor shrinks it.
     Balanced,
@@ -807,6 +809,12 @@ pub enum SpaceKind {
 }
 
 impl SpaceKind {
+    /// Whether a space of this kind is fixed: a [`Self::Fixed`] space or a [`Self::FormBlank`].
+    #[must_use]
+    pub(crate) const fn is_fixed(self) -> bool {
+        matches!(self, Self::Fixed | Self::FormBlank)
+    }
+
     /// Whether a line may break at and strip/hang a space of this kind.
     #[must_use]
     pub(crate) const fn is_breakable(self) -> bool {

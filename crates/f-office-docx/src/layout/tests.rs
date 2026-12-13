@@ -5960,3 +5960,56 @@ fn a_header_break_drops_the_lines_before_it_on_a_target_that_paginates_the_story
         assert_eq!(shown, ['z'], "{kind}");
     }
 }
+
+#[test]
+fn en_em_four_per_em_and_ideographic_spaces_size_a_line_only_alone() {
+    use super::testing::{NORMAL, find, lay_out};
+    // A 24 pt run before 10 pt text: the space, the en, em and four-per-em spaces and the
+    // ideographic space leave the line as tall as the text alone; a no-break, thin or figure
+    // space, like a letter, makes it as tall as the 24 pt run.
+    let x_after = |lead: char| {
+        let body = format!(
+            r#"<w:p><w:r><w:rPr><w:sz w:val="48"/></w:rPr><w:t xml:space="preserve">{lead}</w:t></w:r><w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t>X</w:t></w:r></w:p>"#
+        );
+        find(&lay_out(&body, NORMAL, None), 'X').2
+    };
+    let alone = find(
+        &lay_out(
+            r#"<w:p><w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t>X</w:t></w:r></w:p>"#,
+            NORMAL,
+            None,
+        ),
+        'X',
+    )
+    .2;
+    for space in [' ', '\u{2002}', '\u{2003}', '\u{2005}', '\u{3000}'] {
+        assert_eq!(x_after(space), alone, "{space:?}");
+    }
+    for glyph in ['\u{00A0}', '\u{2009}', '\u{2007}', 'A'] {
+        assert!(x_after(glyph) > alone, "{glyph:?}");
+    }
+}
+
+#[test]
+fn the_en_spaces_of_a_form_field_blank_size_their_line() {
+    use super::testing::{NORMAL, find, lay_out};
+    // Five 24 pt en spaces before 10 pt text make the line as tall as 24 pt text inside the
+    // result of a text form field (`FORMTEXT`), and leave it as tall as the text outside a
+    // field or inside the result of another field.
+    let x_after = |lead: &str| {
+        let body =
+            format!(r#"<w:p>{lead}<w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t>X</w:t></w:r></w:p>"#);
+        find(&lay_out(&body, NORMAL, None), 'X').2
+    };
+    let blank = "<w:r><w:rPr><w:sz w:val=\"48\"/></w:rPr><w:t>\u{2002}\u{2002}\u{2002}\u{2002}\u{2002}</w:t></w:r>";
+    let in_field = |code: &str| {
+        format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{blank}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+        )
+    };
+    let alone = x_after("");
+    let letter = x_after(r#"<w:r><w:rPr><w:sz w:val="48"/></w:rPr><w:t>A</w:t></w:r>"#);
+    assert_eq!(x_after(&in_field("FORMTEXT")), letter);
+    assert_eq!(x_after(blank), alone);
+    assert_eq!(x_after(&in_field(r#"QUOTE "x""#)), alone);
+}
