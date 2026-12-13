@@ -151,6 +151,10 @@ enum Preceding {
     /// Normal text (`m:nor`) that ends with a space, which a grown delimiter after it takes as
     /// an operand.
     NormalSpace,
+    /// The literal spaces of a run whose border shows or frames it, after which the math starts
+    /// as at the start of the equation, but for an operator after an operand beyond them
+    /// (`beyond_operand`), which keeps the class of one between operands.
+    Edge { beyond_operand: bool },
 }
 
 /// Cross-run punctuation state carried from the end of one non-normal math run to the next.
@@ -224,6 +228,17 @@ impl PrevState {
         }
         self.preceding = Preceding::Other;
         self.trailing_punct = TrailingPunct::None;
+    }
+
+    /// Updates state after the literal spaces of a run whose border shows or frames it, which
+    /// stand as an edge of the equation: the math after them starts as at the equation's start,
+    /// and an operand before them is kept for the class of an operator after them.
+    fn on_edge(&mut self) {
+        let beyond_operand = self.after_operand();
+        *self = Self {
+            preceding: Preceding::Edge { beyond_operand },
+            ..Self::default()
+        };
     }
 
     /// Updates state after an emitted text piece (math run or control symbol).
@@ -527,10 +542,7 @@ fn emit_item(
             runs.push((**run).clone());
             state.on_closed_mark(false);
         }
-        MathItem::Edge(run) => {
-            runs.push((**run).clone());
-            *state = PrevState::default();
-        }
+        MathItem::Edge(run) => emit_edge(run, state, runs),
         MathItem::Equation(part, script) => {
             let mut own = PrevState::default();
             emit_part(
@@ -549,6 +561,25 @@ fn emit_item(
             emit_structure(structure, (rest, next_item, next_tail), ctx, state, runs);
         }
     }
+}
+
+/// Emits the literal spaces `run` of a run whose border shows or frames it, as an edge of the
+/// equation. A comma or a period of a math run right before them takes the first space, as it
+/// takes a literal space after it, and the edge leaves it no spacing.
+fn emit_edge(run: &Run, state: &mut PrevState, runs: &mut Vec<Run>) {
+    let after_mark = matches!(
+        state.trailing_punct,
+        TrailingPunct::Comma | TrailingPunct::Period
+    );
+    state.on_edge();
+    let mut out = run.clone();
+    if after_mark && let Some(Content::Text(text)) = out.content.first_mut() {
+        text.remove(0);
+        if text.is_empty() {
+            return;
+        }
+    }
+    runs.push(out);
 }
 
 fn emit_normal_run(
@@ -596,6 +627,12 @@ fn emit_math_run(
         after,
         prev_char: state.last_char,
         unary_leading_sign: run.unary_leading_sign,
+        beyond_edge_operand: matches!(
+            state.preceding,
+            Preceding::Edge {
+                beyond_operand: true
+            }
+        ),
         next_after,
     };
     let next_takes_comma_space = next_run_swallows_comma_space(rest);
@@ -680,9 +717,11 @@ fn emit_grown_space_before_runs(
     }
 }
 
+/// Whether a structure follows the runs at the start of `rest`, before an edge of the equation.
 fn has_structure_after_runs(rest: &[MathItem]) -> bool {
     rest.iter()
         .skip_while(|item| matches!(item, MathItem::MathRun(_) | MathItem::NormalRun(_)))
+        .take_while(|item| !matches!(item, MathItem::Edge(_)))
         .any(MathItem::has_non_space)
 }
 
@@ -1374,7 +1413,11 @@ fn emit_delimiter_start(
         return;
     }
     if control.script.style() < MathStyle::Script
-        && (state.after_operand() || state.preceding != Preceding::Other)
+        && (state.after_operand()
+            || matches!(
+                state.preceding,
+                Preceding::UnarySign | Preceding::NormalSpace
+            ))
         && !state.ends_with_math_space()
     {
         let mut space = control.symbol(&THIN_SPACE.to_string());
@@ -2529,6 +2572,10 @@ struct RunContext {
     after: AfterRun,
     prev_char: Option<char>,
     unary_leading_sign: bool,
+    /// Whether the run comes right after an edge of the equation with an operand beyond it, so
+    /// that an operator that starts it keeps the class of one between operands and only the
+    /// space after it.
+    beyond_edge_operand: bool,
     next_after: NextAfter,
 }
 
@@ -2552,19 +2599,32 @@ fn styled(
         chars.len()
     };
     let mut index = start;
+    let mut beyond_edge = ctx.beyond_edge_operand;
     while index < limit {
         let Some(&ch) = chars.get(index) else {
             break;
         };
         let unary_sign = ctx.unary_leading_sign && index == start;
-        let step = emit_math_char(
-            &mut out,
-            (style, script, ctx),
-            &chars,
-            index,
-            (after_operand, after_ellipsis, unary_sign),
-        );
+        let step = if beyond_edge && !unary_sign && operator_class(ch).is_some() {
+            let next_after = next_after_in_run(&chars, index, ctx.next_after);
+            leading(
+                &mut out,
+                script,
+                ch,
+                next_after.is_some() && !next_after.stops_after(),
+            );
+            1
+        } else {
+            emit_math_char(
+                &mut out,
+                (style, script, ctx),
+                &chars,
+                index,
+                (after_operand, after_ellipsis, unary_sign),
+            )
+        };
         if ch != BAR && ch != ' ' {
+            beyond_edge = false;
             after_operand = ends_operand(ch);
             after_ellipsis = ELLIPSES.contains(&ch);
         }
