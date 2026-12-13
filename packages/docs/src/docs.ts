@@ -140,7 +140,7 @@ export class FOfficeDocs {
     return this.#zoomSetting;
   }
 
-  /** Opens a DOCX document from bytes, `ArrayBuffer`, or `File`/`Blob`. */
+  /** Opens a DOCX document from bytes, `ArrayBuffer`, `File`/`Blob`, or a download of it. */
   async open(source: DocsSource, name?: string): Promise<LoadedDocumentInfo> {
     if (this.#destroyed) {
       throw new Error("FOfficeDocs instance has been destroyed");

@@ -1,4 +1,5 @@
 import type { FontFetcher, PageRect, TargetId } from "@f-office/core";
+import type { DocsDownload } from "./viewer/download.js";
 import type {
   FidelityLevel,
   FidelityReport,
@@ -13,6 +14,7 @@ import type {
 } from "./viewer/protocol.js";
 
 export type {
+  DocsDownload,
   FidelityLevel,
   FidelityReport,
   FontMatchKind,
@@ -45,8 +47,11 @@ export interface ScrollToOptions {
   block?: ScrollBlock;
 }
 
-/** Input accepted by `FOfficeDocs.open()`. */
-export type DocsSource = Uint8Array | ArrayBuffer | Blob;
+/**
+ * Input accepted by `FOfficeDocs.open()`: the document's bytes, or a download of it, whose bytes
+ * the viewer counts in the open's progress as they come.
+ */
+export type DocsSource = Uint8Array | ArrayBuffer | Blob | DocsDownload;
 
 /** Zoom setting: an explicit scale factor (`1.0` = 96 CSS px/in) or an automatic fit mode. */
 export type ZoomSetting = number | "fit-width" | "fit-page";

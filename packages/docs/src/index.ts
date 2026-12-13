@@ -51,6 +51,7 @@ export {
 } from "./viewer/fonts.js";
 export type {
   DocsChrome,
+  DocsDownload,
   DocsOptions,
   DocsSource,
   FidelityLevel,

@@ -1,3 +1,4 @@
+import type { DocsDownload } from "@f-office/docs";
 import { useEffect, useEffectEvent } from "react";
 
 /** Query parameter naming a same-origin DOCX file to open (`?file=URL`). */
@@ -7,12 +8,6 @@ export const FILE_PARAMETER = "file";
 export type AskedFile =
   | { readonly kind: "address"; readonly address: URL }
   | { readonly kind: "refused"; readonly why: string };
-
-/** Document fetched from a same-origin URL. */
-export type FetchedFile = {
-  readonly name: string;
-  readonly bytes: ArrayBuffer;
-};
 
 function otherSite(address: URL, page: URL): string {
   return `The address names a file on ${address.origin}. F-Office Docs opens files only from ${page.origin}, the site of this page.`;
@@ -48,23 +43,21 @@ export function fileName(address: URL): string {
   return name || "document.docx";
 }
 
-/** Fetches a same-origin document, rejecting cross-origin redirects and non-2xx responses. */
-export async function fetchAskedFile(
+/**
+ * The server's answer for a same-origin document, whose body its readers read as it comes;
+ * rejects a redirect to another site. Whether the answer holds the document is for its readers.
+ */
+export async function askedAnswer(
   address: URL,
   signal?: AbortSignal,
   read: typeof fetch = fetch,
-): Promise<FetchedFile> {
+): Promise<Response> {
   const response = await read(address.href, signal ? { signal } : {});
   const reached = response.url ? new URL(response.url) : address;
   if (reached.origin !== address.origin) {
     throw new Error(otherSite(reached, address));
   }
-  if (!response.ok) {
-    throw new Error(
-      `The file ${fileName(address)} cannot be read: the server answered HTTP ${String(response.status)}.`,
-    );
-  }
-  return { name: fileName(address), bytes: await response.arrayBuffer() };
+  return response;
 }
 
 /** Removes the `file` query parameter from the current URL while preserving other params. */
@@ -82,20 +75,16 @@ export function dropFileParameter(): void {
   );
 }
 
-function sentence(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 /**
- * Fetches the file that `readAsked` gives, once, after the first render (using React 19
- * `useEffectEvent` so callbacks need not be memoized).
+ * Opens the file that `readAsked` gives as a download, once, after the first render (using React
+ * 19 `useEffectEvent` so callbacks need not be memoized).
  */
 export function useAskedFile(
   readAsked: () => AskedFile | null,
-  take: (file: FetchedFile) => void,
+  open: (name: string, download: DocsDownload) => void,
   refuse: (why: string) => void,
 ): void {
-  const onTake = useEffectEvent(take);
+  const onOpen = useEffectEvent(open);
   const onRefuse = useEffectEvent(refuse);
   useEffect(() => {
     const asked = readAsked();
@@ -106,16 +95,9 @@ export function useAskedFile(
       return;
     }
     const stop = new AbortController();
-    fetchAskedFile(asked.address, stop.signal).then(
-      (fetched) => {
-        onTake(fetched);
-      },
-      (error: unknown) => {
-        if (!stop.signal.aborted) {
-          onRefuse(sentence(error));
-        }
-      },
-    );
+    onOpen(fileName(asked.address), {
+      response: askedAnswer(asked.address, stop.signal),
+    });
     return () => {
       stop.abort();
     };

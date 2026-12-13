@@ -1,9 +1,18 @@
 import type { FontFetcher, PageRect } from "@f-office/core";
 import { compatifontCdnSource } from "./viewer/compatifont-cdn.js";
 import { FOfficeViewer } from "./viewer/element.js";
-import { candidates, createBufferCache, type FontSource } from "./viewer/fonts.js";
+import {
+  candidates,
+  createBufferCache,
+  type FontSource,
+} from "./viewer/fonts.js";
 import type { HighlightItem as ViewerHighlightItem } from "./viewer/protocol.js";
-import type { DocsSource, HighlightItem, ScrollToOptions, ZoomSetting } from "./types.js";
+import type {
+  DocsSource,
+  HighlightItem,
+  ScrollToOptions,
+  ZoomSetting,
+} from "./types.js";
 
 /** Default custom element tag name registered by `defineFOfficeDocsElement()`. */
 export const DOCS_TAG_NAME = "f-office-docs";
@@ -73,7 +82,9 @@ export class FOfficeDocsElement extends FOfficeViewer {
 
   set fontFetcher(fetcher: FontFetcher | undefined) {
     this.#fontFetcher = fetcher;
-    this.fontSource = fetcher ? fontFetcherToSource(fetcher) : compatifontCdnSource();
+    this.fontSource = fetcher
+      ? fontFetcherToSource(fetcher)
+      : compatifontCdnSource();
   }
 
   /** Whether the element is in read-only mode (`true` by default). */
@@ -149,7 +160,8 @@ export class FOfficeDocsElement extends FOfficeViewer {
     }
   }
 
-  /** Opens a DOCX document from bytes, `ArrayBuffer`, or `File`/`Blob` (zero-copy in worker). */
+  /** Opens a DOCX document from bytes, `ArrayBuffer`, `File`/`Blob` (zero-copy in worker), or a
+   * download of it, whose bytes count in the open's progress as they come. */
   async openSource(source: DocsSource, name?: string): Promise<void> {
     const label =
       name ??
@@ -203,24 +215,17 @@ export class FOfficeDocsElement extends FOfficeViewer {
     return new Blob([md], { type: "text/markdown;charset=utf-8" });
   }
 
+  /** Opens the document at `url` as a download, whose bytes count in the open's progress; the
+   * viewer tells of a failure with its `error` event. */
   async #loadFromUrl(url: string): Promise<void> {
     this.#loadAbort?.abort();
     const controller = new AbortController();
     this.#loadAbort = controller;
-    try {
-      const response = await fetch(url, { signal: controller.signal });
-      if (!response.ok) {
-        throw new Error(`failed to fetch ${url}: HTTP ${response.status}`);
-      }
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (controller.signal.aborted) return;
-      const name = url.split("/").pop()?.split("?")[0] ?? "document.docx";
-      await this.openSource(bytes, name);
-    } catch (err) {
-      if (controller.signal.aborted) return;
-      const message = err instanceof Error ? err.message : String(err);
-      this.dispatchEvent(new CustomEvent("error", { detail: { message } }));
-    }
+    const name = url.split("/").pop()?.split("?")[0] ?? "document.docx";
+    await this.openSource(
+      { response: fetch(url, { signal: controller.signal }) },
+      name,
+    ).catch(() => undefined);
   }
 }
 

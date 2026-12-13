@@ -1,10 +1,11 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { answerBytes } from "../src/download.js";
 import { Keeper } from "../src/keep.js";
 import {
+  askedAnswer,
   askedFile,
   dropFileParameter,
-  fetchAskedFile,
   fileName,
 } from "../src/url-file.js";
 import { MemorySlots } from "./fake.js";
@@ -60,14 +61,17 @@ describe("URL ?file= loading", () => {
     expect(at("/docs/")).toBe("document.docx");
   });
 
-  it("fetches same-origin files and rejects HTTP errors or cross-origin redirects", async () => {
+  it("answers for same-origin files, whose bytes refuse HTTP errors, and rejects cross-origin redirects", async () => {
     const address = new URL("/docs/a.docx", PAGE);
     serve();
-    const fetched = await fetchAskedFile(address);
-    expect(fetched.name).toBe("a.docx");
-    expect([...new Uint8Array(fetched.bytes)]).toEqual([1, 2, 3]);
+    const answer = await askedAnswer(address);
+    expect([...new Uint8Array(await answerBytes(answer, "a.docx"))]).toEqual([
+      1, 2, 3,
+    ]);
     serve(404);
-    await expect(fetchAskedFile(address)).rejects.toThrow(
+    await expect(
+      answerBytes(await askedAnswer(address), "a.docx"),
+    ).rejects.toThrow(
       "The file a.docx cannot be read: the server answered HTTP 404.",
     );
     const moved = new Response(new Uint8Array([1]));
@@ -75,7 +79,7 @@ describe("URL ?file= loading", () => {
       value: "https://other.example/a.docx",
     });
     const read = vi.fn(() => Promise.resolve(moved));
-    await expect(fetchAskedFile(address, undefined, read)).rejects.toThrow(
+    await expect(askedAnswer(address, undefined, read)).rejects.toThrow(
       "The address names a file on https://other.example.",
     );
   });

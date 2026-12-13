@@ -80,7 +80,12 @@ export const frameSchema = z.object({
 export type Frame = z.infer<typeof frameSchema>;
 
 /** The style of a face of a font: regular, bold, italic or bold italic. */
-export const faceStyleSchema = z.enum(["regular", "bold", "italic", "bold-italic"]);
+export const faceStyleSchema = z.enum([
+  "regular",
+  "bold",
+  "italic",
+  "bold-italic",
+]);
 export type FaceStyle = z.infer<typeof faceStyleSchema>;
 
 /** A font that a document's text asks for, the families that the target tries for it, and the
@@ -146,15 +151,18 @@ export type MenuRequest = {
   selected: boolean;
 };
 
-/** Stage of progressive document opening reported via `"progress"` events. */
+/**
+ * Stage of progressive document opening reported via `"progress"` events. `"engine"` and
+ * `"download"` run at the same time when a document comes as a download while the engine starts.
+ */
 export type OpenProgressStage =
-  "engine" | "scan" | "fonts" | "layout" | "render";
+  "engine" | "download" | "scan" | "fonts" | "layout" | "render";
 
 /** Structured progress snapshot emitted while opening and incrementally paginating a document. */
 export type OpenProgress = {
   /** Current active stage. */
   stage: OpenProgressStage;
-  /** Completed units in `stage` (bytes for engine, files/families for fonts, blocks for layout). */
+  /** Completed units in `stage` (bytes for engine and download, files/families for fonts, blocks for layout). */
   loaded?: number;
   /** Total units in `stage` when known (`undefined` if indeterminate). */
   total?: number;

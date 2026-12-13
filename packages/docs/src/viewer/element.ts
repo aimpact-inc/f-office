@@ -1,5 +1,6 @@
 import type { CommentInfo, MarkupMode, Revision } from "@f-office/core";
 import { isAnswer, WorkerChannel, type WorkerLike } from "./channel.js";
+import { isDownload, readDownload, type DocsDownload } from "./download.js";
 import { takeKey, type ElementCommands } from "./element-keys.js";
 import { moduleUrls } from "./files.js";
 import { fontFolder, type FontSource } from "./fonts.js";
@@ -164,6 +165,9 @@ export class FOfficeViewer extends BaseElement {
   /** Stops the font source's fetch ahead, which an open or a disconnect ends; null while none
    * runs. */
   #warmStop: AbortController | null = null;
+  /** Stops the download of the document that an open reads, which a newer open, a close or a
+   * disconnect ends; null while none runs. */
+  #downloadStop: AbortController | null = null;
   readonly #onBeforePrint = (): void => {
     this.preparePrintCopies();
   };
@@ -217,6 +221,7 @@ export class FOfficeViewer extends BaseElement {
 
   disconnectedCallback(): void {
     this.#stopWarm();
+    this.#stopDownload();
     this.#openSeq += 1;
     this.#opening = false;
     this.#pendingEngineProgress = null;
@@ -316,33 +321,33 @@ export class FOfficeViewer extends BaseElement {
   }
 
   /**
-   * Opens a DOCX file from bytes or a `Blob`/`File` (sliced lazily in the worker without copying
-   * the whole archive into WASM linear memory). Resolves with the page count.
+   * Opens a DOCX file from bytes, a `Blob`/`File` (sliced lazily in the worker without copying
+   * the whole archive into WASM linear memory), or a download, whose bytes the viewer counts in
+   * the open's progress as they come while the engine starts. Shows `name` at once. Resolves with
+   * the page count.
    */
   async open(
-    bytes: ArrayBuffer | Uint8Array | Blob,
+    source: ArrayBuffer | Uint8Array | Blob | DocsDownload,
     name: string,
   ): Promise<number> {
     const seq = ++this.#openSeq;
     let openRequested = false;
     this.#stopWarm();
+    this.#stopDownload();
     try {
       if (this.#lastMemoryBytes > RECYCLE_MEMORY_BYTES) {
         this.#recycleWorker();
       }
       this.#opening = true;
-      if (this.#engineReady) {
-        this.#progress.reset(false);
-      } else if (this.#pendingEngineProgress !== null) {
-        const pending = this.#pendingEngineProgress;
-        this.#pendingEngineProgress = null;
-        this.#emit("progress", pending);
-      }
+      this.#beginProgress(isDownload(source));
+      this.#controls.name.textContent = name;
+      const bytes = isDownload(source)
+        ? await this.#download(source, seq)
+        : source;
       await this.#ready;
       if (seq !== this.#openSeq) {
         throw new Error("a newer file was opened");
       }
-      this.#controls.name.textContent = name;
       this.#controls.status.textContent = "Opening…";
       const docx: ArrayBuffer | Blob =
         bytes instanceof Blob
@@ -407,6 +412,7 @@ export class FOfficeViewer extends BaseElement {
   /** Closes the open document. The worker keeps its engine for the next document, and is
    * replaced only when the engine's memory went over 128 MiB. */
   async close(): Promise<void> {
+    this.#stopDownload();
     this.#openSeq += 1;
     this.#closedSeq = this.#openSeq;
     this.#opening = false;
@@ -440,6 +446,49 @@ export class FOfficeViewer extends BaseElement {
   #stopWarm(): void {
     this.#warmStop?.abort();
     this.#warmStop = null;
+  }
+
+  /**
+   * Starts the progress of an open: from its scan when the engine is ready, else from the
+   * engine's progress so far, with the document's download beside the engine's start when the
+   * document comes as a download.
+   */
+  #beginProgress(download: boolean): void {
+    if (this.#engineReady) {
+      this.#progress.reset(false);
+    }
+    this.#progress.begin(download);
+    const pending = this.#pendingEngineProgress;
+    this.#pendingEngineProgress = null;
+    if (!this.#engineReady && pending !== null) {
+      this.#emit("progress", this.#progress.update(pending));
+    }
+  }
+
+  /**
+   * Reads the document of `download`, with its bytes in the open's progress, until it ends or a
+   * newer open, a close or a disconnect stops it.
+   */
+  async #download(download: DocsDownload, seq: number): Promise<Blob> {
+    const stop = new AbortController();
+    this.#downloadStop = stop;
+    this.#controls.status.textContent = "Downloading…";
+    try {
+      return await readDownload(
+        download,
+        (snapshot) => {
+          if (seq === this.#openSeq) this.#recordProgress(snapshot);
+        },
+        stop.signal,
+      );
+    } finally {
+      if (this.#downloadStop === stop) this.#downloadStop = null;
+    }
+  }
+
+  #stopDownload(): void {
+    this.#downloadStop?.abort();
+    this.#downloadStop = null;
   }
 
   /** Closes the doc in the worker, which keeps its engine for the next doc, and makes a new
@@ -879,7 +928,8 @@ export class FOfficeViewer extends BaseElement {
 
   #recordProgress(raw: OpenProgress): void {
     if (!this.#opening && raw.stage === "engine") {
-      this.#pendingEngineProgress = this.#progress.update(raw);
+      // The engine's progress before an open shows when an open begins.
+      this.#pendingEngineProgress = raw;
       return;
     }
     const progress = this.#progress.update(raw);

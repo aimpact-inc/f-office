@@ -7,7 +7,7 @@ import type {
   Revision,
   WasmInitSource,
 } from "@f-office/docs";
-import type { Kept } from "./keep.js";
+import type { OpenFile } from "./use-docs-persistence.js";
 import {
   acceptAllRevisionsOp,
   acceptRevisionOp,
@@ -61,7 +61,7 @@ export type DocsReviewState = {
 export type UseDocsReviewParams = {
   readonly options: ReviewOptions | undefined;
   readonly elementRef: RefObject<FOfficeDocsElement | null>;
-  readonly file: Kept | null;
+  readonly file: OpenFile | null;
   readonly wasmSource?: WasmInitSource;
   readonly replaceBytes: (bytes: ArrayBuffer) => void;
   readonly onError: (problem: string) => void;
@@ -180,7 +180,8 @@ export function useDocsReview({
 
   const runEdit = useCallback(
     async (operations: readonly EditOperation[]) => {
-      if (!file) {
+      // A doc whose download still runs has no bytes to edit yet.
+      if (!file?.bytes) {
         return;
       }
       setBusy(true);

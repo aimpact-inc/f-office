@@ -1,6 +1,6 @@
 import { useCallback, useRef, type RefObject } from "react";
 import type { FOfficeDocsElement } from "@f-office/docs";
-import type { Kept } from "./keep.js";
+import type { OpenFile } from "./use-docs-persistence.js";
 
 /** The media type of a Word document. */
 export const DOCX_TYPE =
@@ -23,7 +23,7 @@ function exportFilename(sourceName: string, extension: string): string {
 
 export type UseDocsExportsOptions = {
   elementRef: RefObject<FOfficeDocsElement | null>;
-  file: Kept | null;
+  file: OpenFile | null;
   onError: (why: string) => void;
 };
 
@@ -41,7 +41,10 @@ export function useDocsExports({
         return;
       }
       if (format === "docx") {
-        downloadBlob(new Blob([file.bytes], { type: DOCX_TYPE }), file.name);
+        // A doc whose download still runs has no bytes to save yet.
+        if (file.bytes) {
+          downloadBlob(new Blob([file.bytes], { type: DOCX_TYPE }), file.name);
+        }
         return;
       }
       const element = elementRef.current;

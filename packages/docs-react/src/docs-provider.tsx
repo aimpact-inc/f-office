@@ -20,6 +20,7 @@ import {
   installedFonts,
   installedSource,
   urlFontMode,
+  type DocsDownload,
   type DocsEvents,
   type FOfficeDocsElement,
   type FidelityReport,
@@ -43,7 +44,8 @@ import {
 } from "@f-office/docs/chrome";
 import type { ChromeCalls, ChromeState, ShownDialog } from "./chrome.js";
 import type { RenameProp } from "./doc-name.js";
-import { browserSlots, Keeper, type Kept } from "./keep.js";
+import { readableCopy, reasonOf } from "./download.js";
+import { browserSlots, Keeper } from "./keep.js";
 import {
   resolveReportFidelity,
   type ReportFidelityProp,
@@ -59,7 +61,7 @@ import { cn } from "./ui/utils.js";
 import { PortalThemeContext } from "./ui/portal-theme.js";
 import { useDocsCommands } from "./use-docs-commands.js";
 import { DOCX_TYPE, useDocsExports } from "./use-docs-exports.js";
-import { useDocsPersistence } from "./use-docs-persistence.js";
+import { useDocsPersistence, type OpenFile } from "./use-docs-persistence.js";
 import {
   useDocsReview,
   type DocsReviewState,
@@ -105,10 +107,6 @@ const NOTHING_SHOWN: Shown = {
 
 function zoomValue(view: View): string {
   return view.zoom === "fixed" ? fixedValue(view.factor) : view.zoom;
-}
-
-function reasonOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function fontsNote(error: unknown): string {
@@ -194,6 +192,12 @@ export type DocsContextValue = {
   readonly state: ChromeState;
   readonly calls: ChromeCalls;
   readonly openFile: (file: File | undefined) => void;
+  /**
+   * Opens the doc that `download` brings, under the name `name`, at once, such as a file of the
+   * host's store: the viewer shows the name and counts the bytes in its progress as they come,
+   * while the engine starts. A download that fails closes the doc and tells why.
+   */
+  readonly openDownload: (name: string, download: DocsDownload) => void;
   readonly elementRef: RefObject<FOfficeDocsElement | null>;
   readonly target: string;
   readonly setTarget: (id: string) => void;
@@ -215,7 +219,7 @@ export type DocsContextValue = {
 
 /** Internal wiring shared between {@link DocsProvider} and {@link DocsCanvas}. */
 export type DocsInternalValue = {
-  readonly file: Kept | null;
+  readonly file: OpenFile | null;
   readonly dragging: boolean;
   /** The key of the open doc, on which the state of one doc, such as its page and zoom hints,
    * keys; null while no doc is open. */
@@ -326,6 +330,7 @@ export function DocsProvider({
     note,
     setNote,
     openFile,
+    openDownload,
     openNew,
     replaceBytes,
     rename,
@@ -544,11 +549,18 @@ export function DocsProvider({
     fidelityOpenState.open;
   const fidelityBannerDismissed = dismissedBannerScope === fidelityScope;
 
-  // The viewer opens the doc when its bytes change, with the name that it has then: a new name
-  // alone opens nothing again.
-  const bytes = file?.bytes ?? null;
+  // The viewer opens the doc when its content changes, with the name that it has then: a new
+  // name alone opens nothing again, and nor does the end of its download, which the viewer
+  // reads itself. It opens the doc's bytes, or a copy of its download while that runs.
+  const version = file?.version ?? null;
   const view = file?.view ?? null;
   const nameToOpen = useEffectEvent(() => file?.name ?? "");
+  const contentToOpen = useEffectEvent(
+    (): ArrayBuffer | DocsDownload | null => {
+      if (file?.bytes) return file.bytes;
+      return file?.download ? readableCopy(file.download) : null;
+    },
+  );
   useEffect(() => {
     const el = elementRef.current;
     if (!el || (fonts === "installed" && !installed)) {
@@ -557,13 +569,14 @@ export function DocsProvider({
     el.target = target;
     el.fontSource = resolvedFontSource;
     // A close keeps the viewer and its worker, with the engine in it, for the next doc.
-    if (!bytes) {
+    const content = version === null ? null : contentToOpen();
+    if (!content) {
       void el.close().catch(() => undefined);
       return;
     }
     let cancelled = false;
     const openDocument = () => {
-      void el.open(bytes, nameToOpen()).then(
+      void el.open(content, nameToOpen()).then(
         () => {
           if (cancelled) {
             return;
@@ -586,7 +599,7 @@ export function DocsProvider({
     return () => {
       cancelled = true;
     };
-  }, [mountId, target, bytes, view, fonts, installed, resolvedFontSource]);
+  }, [mountId, target, version, view, fonts, installed, resolvedFontSource]);
 
   useEffect(() => {
     if (!syncDocumentTitle) return;
@@ -744,6 +757,7 @@ export function DocsProvider({
         state,
         calls,
         openFile,
+        openDownload,
         elementRef,
         target,
         setTarget,
@@ -774,6 +788,7 @@ export function DocsProvider({
       state,
       calls,
       openFile,
+      openDownload,
       target,
       setTarget,
       dialog,

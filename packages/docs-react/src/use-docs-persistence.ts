@@ -1,4 +1,6 @@
+import type { DocsDownload } from "@f-office/docs";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { answerBytes, readableCopy, reasonOf, stopped } from "./download.js";
 import { KEEP_NOTES, type Keeper, type Kept } from "./keep.js";
 import * as urlFile from "./url-file.js";
 
@@ -11,17 +13,45 @@ export type UseDocsPersistenceOptions = {
 };
 
 /**
- * The open doc: the kept file, and its doc key, which tells it apart from other docs. A file that
- * opens under the open doc's name, such as a new version that a host loads, keeps the key, and so
- * does a new name; the state that belongs to one doc, such as a dismissed banner, keys on it.
+ * The open doc: its name, its bytes or its download, its last view, and its doc key, which tells
+ * it apart from other docs. A file that opens under the open doc's name, such as a new version
+ * that a host loads, keeps the key, and so does a new name; the state that belongs to one doc,
+ * such as a dismissed banner, keys on it.
  */
-export type OpenFile = Kept & { readonly docKey: number };
+export type OpenFile = {
+  readonly name: string;
+  /** The doc's bytes, or null while its download runs. */
+  readonly bytes: ArrayBuffer | null;
+  /**
+   * The doc's download while it runs, or null. Nobody reads it itself: the viewer and the
+   * provider each read a copy of it ({@link readableCopy}).
+   */
+  readonly download: DocsDownload | null;
+  readonly view: Kept["view"];
+  readonly docKey: number;
+  /**
+   * The version of the doc's content, which a new file or a new version that a host loads
+   * changes, and the end of its download does not: the viewer opens the doc again when it
+   * changes.
+   */
+  readonly version: number;
+};
+
+/** The bytes of a file that comes now, or the download of one whose bytes come later. */
+type Content =
+  { readonly bytes: ArrayBuffer } | { readonly download: DocsDownload };
 
 export type UseDocsPersistenceResult = {
   file: OpenFile | null;
   note: string | null;
   setNote: (note: string | null) => void;
   openFile: (picked: File | undefined) => void;
+  /**
+   * Opens the doc that `download` brings, under the name `name`, at once: the viewer counts its
+   * bytes in its progress as they come, and the keeper keeps the doc when its download ends. A
+   * download that fails closes the doc and tells why.
+   */
+  openDownload: (name: string, download: DocsDownload) => void;
   /** Opens `file` as a new document of its own, such as a new blank document, also when it has
    * the open doc's name. */
   openNew: (file: File) => void;
@@ -72,48 +102,94 @@ export function useDocsPersistence({
   const [file, setFile] = useState<OpenFile | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const docKeys = useRef(0);
+  const versions = useRef(0);
   const latest = useRef<OpenFile | null>(null);
   useEffect(() => {
     latest.current = file;
   }, [file]);
 
-  // A file that opens under the name of the tab's doc is a new version of it, such as one that a
-  // host loads after an edit or the same address after a reload, unless it opens as a new
-  // document: the keeper keeps it in place of the doc's earlier version, and the viewer keeps the
-  // doc's key. Any other file is a document of its own, which the keeper keeps beside the others.
-  const take = useCallback(
-    ({ name, bytes }: urlFile.FetchedFile, asNew = false) => {
-      const current = latest.current;
-      const version = !asNew && current?.name === name;
-      const opened: OpenFile = {
-        name,
-        bytes,
-        view: null,
-        docKey: version ? current.docKey : ++docKeys.current,
-      };
-      latest.current = opened;
-      setFile(opened);
-      setNote(null);
-      if (keeper) {
-        const kept = asNew
-          ? keeper.keep(name, bytes)
-          : keeper.keepVersion(name, bytes);
-        void kept.then((result) => {
-          setNote(KEEP_NOTES[result]);
-        });
-      }
+  /** Makes `opened` the open doc, now and for the calls of this render. */
+  const show = useCallback((opened: OpenFile | null) => {
+    latest.current = opened;
+    setFile(opened);
+  }, []);
+
+  /** Keeps the doc's `bytes`, as a version of the tab's doc unless `asNew` says otherwise. */
+  const keepBytes = useCallback(
+    (name: string, bytes: ArrayBuffer, asNew: boolean) => {
+      if (!keeper) return;
+      const kept = asNew
+        ? keeper.keep(name, bytes)
+        : keeper.keepVersion(name, bytes);
+      void kept.then((result) => {
+        setNote(KEEP_NOTES[result]);
+      });
     },
     [keeper],
   );
 
-  urlFile.useAskedFile(readAsked, take, onProblem);
+  // A file that opens under the name of the tab's doc is a new version of it, such as one that a
+  // host loads after an edit or the same address after a reload, unless it opens as a new
+  // document: the keeper keeps it in place of the doc's earlier version, and the viewer keeps the
+  // doc's key. Any other file is a document of its own, which the keeper keeps beside the others.
+  // A download's bytes come to the doc, and to the keeper, when it ends, and the viewer, which
+  // reads its own copy, does not open the doc again then.
+  const take = useCallback(
+    (name: string, content: Content, asNew = false) => {
+      const current = latest.current;
+      const version = !asNew && current?.name === name;
+      const opened: OpenFile = {
+        name,
+        bytes: "bytes" in content ? content.bytes : null,
+        download: "download" in content ? content.download : null,
+        view: null,
+        docKey: version ? current.docKey : ++docKeys.current,
+        version: ++versions.current,
+      };
+      show(opened);
+      setNote(null);
+      if (opened.bytes) {
+        keepBytes(name, opened.bytes, asNew);
+        return;
+      }
+      if (!opened.download) return;
+      const came = (now: OpenFile | null): now is OpenFile =>
+        now?.version === opened.version;
+      void readableCopy(opened.download)
+        .response.then((answer) => answerBytes(answer, name))
+        .then(
+          (bytes) => {
+            const now = latest.current;
+            if (!came(now)) return;
+            show({ ...now, bytes, download: null });
+            keepBytes(now.name, bytes, asNew);
+          },
+          (error: unknown) => {
+            if (!came(latest.current) || stopped(error)) return;
+            show(null);
+            onProblem(reasonOf(error));
+          },
+        );
+    },
+    [keepBytes, onProblem, show],
+  );
+
+  const openDownload = useCallback(
+    (name: string, download: DocsDownload) => {
+      ++openFileSeqRef.current;
+      take(name, { download });
+    },
+    [take],
+  );
+
+  urlFile.useAskedFile(readAsked, openDownload, onProblem);
 
   useEffect(() => {
     if (!initialFile) return;
     let active = true;
     void initialFile.arrayBuffer().then((bytes) => {
       if (active) {
-        take({ name: initialFile.name, bytes });
+        take(initialFile.name, { bytes });
       }
     });
     return () => {
@@ -125,12 +201,13 @@ export function useDocsPersistence({
     if (!keeper) return;
     void keeper.load().then((kept) => {
       if (kept && readAsked()?.kind !== "address" && !initialFile) {
-        const docKey = ++docKeys.current;
-        const restored = {
+        const restored: OpenFile = {
           name: kept.name,
           bytes: kept.bytes,
+          download: null,
           view: kept.view,
-          docKey,
+          docKey: ++docKeys.current,
+          version: ++versions.current,
         };
         setFile((opened) => opened ?? restored);
         setNote((before) => before ?? KEEP_NOTES.kept);
@@ -156,7 +233,7 @@ export function useDocsPersistence({
         if (readUrlParams) {
           urlFile.dropFileParameter();
         }
-        take({ name: picked.name, bytes });
+        take(picked.name, { bytes });
       });
     },
     [readUrlParams, take],
@@ -169,7 +246,7 @@ export function useDocsPersistence({
         if (readUrlParams) {
           urlFile.dropFileParameter();
         }
-        take({ name: made.name, bytes }, true);
+        take(made.name, { bytes }, true);
       });
     },
     [readUrlParams, take],
@@ -181,16 +258,15 @@ export function useDocsPersistence({
       if (!current) {
         return;
       }
-      const replaced = { ...current, bytes };
-      latest.current = replaced;
-      setFile(replaced);
-      if (keeper) {
-        void keeper.keepVersion(current.name, bytes).then((result) => {
-          setNote(KEEP_NOTES[result]);
-        });
-      }
+      show({
+        ...current,
+        bytes,
+        download: null,
+        version: ++versions.current,
+      });
+      keepBytes(current.name, bytes, false);
     },
-    [keeper],
+    [keepBytes, show],
   );
 
   const rename = useCallback(
@@ -233,6 +309,7 @@ export function useDocsPersistence({
     note,
     setNote,
     openFile,
+    openDownload,
     openNew,
     replaceBytes,
     rename,

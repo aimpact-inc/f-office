@@ -115,7 +115,9 @@ function ReportFidelity({
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ReportFidelityResult | null>(null);
 
-  if (file === null) {
+  // A doc whose download still runs has no bytes to report yet.
+  const bytes = file?.bytes ?? null;
+  if (file === null || bytes === null) {
     return null;
   }
 
@@ -128,7 +130,7 @@ function ReportFidelity({
     setError(null);
     const context: ReportFidelityContext = {
       name: file.name,
-      bytes: new Uint8Array(file.bytes),
+      bytes: new Uint8Array(bytes),
       pageCount: state.pageCount,
       currentPage: state.page + 1,
       affectedPages,

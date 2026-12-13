@@ -132,10 +132,9 @@ export {
 } from "./theme.js";
 export {
   askedFile,
+  askedAnswer,
   dropFileParameter,
-  fetchAskedFile,
   FILE_PARAMETER,
   fileName,
   type AskedFile,
-  type FetchedFile,
 } from "./url-file.js";
