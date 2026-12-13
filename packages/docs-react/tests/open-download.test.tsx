@@ -114,6 +114,24 @@ describe("a doc that comes as a download", () => {
     expect(open).toHaveBeenCalledTimes(1);
   });
 
+  it("shows the open's progress in the frame that first shows the doc's name", () => {
+    FOfficeDocsElement.createWorker = () => new SilentWorker();
+    const file = answer();
+    render(
+      <DocsProvider keeper={null} readUrlParams={false}>
+        <Host download={{ response: Promise.resolve(file.response) }} />
+        <DocsCanvas />
+      </DocsProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(screen.getByRole("status", { name: "Name" }).textContent).toBe(
+      "cloud.docx",
+    );
+    expect(
+      screen.getByRole("progressbar", { name: "Document loading progress" }),
+    ).toBeDefined();
+  });
+
   it("gives each open of the viewer its own copy of a download that still runs", async () => {
     const file = answer();
     const open = hosted({ response: Promise.resolve(file.response) });

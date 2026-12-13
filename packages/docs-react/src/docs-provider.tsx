@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -385,18 +386,18 @@ export function DocsProvider({
     onError: showProblem,
   });
 
-  const syncReviewOnOpen = useEffectEvent((el: FOfficeDocsElement) => {
-    if (!review.enabled) {
-      return Promise.resolve();
-    }
-    if (review.markupMode === "no-markup") {
-      return Promise.resolve();
-    }
-    return el.setMarkupMode(review.markupMode).then(
-      () => undefined,
-      () => undefined,
-    );
-  });
+  /** Sets the review's markup mode on `el` before an open, or gives null when it has none. */
+  const syncReviewOnOpen = useEffectEvent(
+    (el: FOfficeDocsElement): Promise<void> | null => {
+      if (!review.enabled || review.markupMode === "no-markup") {
+        return null;
+      }
+      return el.setMarkupMode(review.markupMode).then(
+        () => undefined,
+        () => undefined,
+      );
+    },
+  );
 
   const refreshReviewAfterOpen = useEffectEvent(() => {
     if (review.enabled) {
@@ -431,7 +432,8 @@ export function DocsProvider({
     });
   }, [fonts, installed, setNote]);
 
-  // Event listeners attached via useEffect + React 19 useEffectEvent.
+  // Event listeners attached via useLayoutEffect + React 19 useEffectEvent, before the open's
+  // effect below in the same commit, so that no event of an open is lost.
   const onViewChange = useEffectEvent((event: Event) => {
     const view = (event as CustomEvent<DocsEvents["viewchange"]>).detail;
     keeper?.keepView(view);
@@ -515,7 +517,7 @@ export function DocsProvider({
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = elementRef.current;
     if (!el) return;
     el.addEventListener("viewchange", onViewChange);
@@ -551,7 +553,9 @@ export function DocsProvider({
 
   // The viewer opens the doc when its content changes, with the name that it has then: a new
   // name alone opens nothing again, and nor does the end of its download, which the viewer
-  // reads itself. It opens the doc's bytes, or a copy of its download while that runs.
+  // reads itself. It opens the doc's bytes, or a copy of its download while that runs. The open
+  // starts before the browser paints, so that the frame that first shows the doc's name shows
+  // the open's progress too.
   const version = file?.version ?? null;
   const view = file?.view ?? null;
   const nameToOpen = useEffectEvent(() => file?.name ?? "");
@@ -561,7 +565,7 @@ export function DocsProvider({
       return file?.download ? readableCopy(file.download) : null;
     },
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = elementRef.current;
     if (!el || (fonts === "installed" && !installed)) {
       return;
@@ -591,11 +595,16 @@ export function DocsProvider({
         () => undefined,
       );
     };
-    void syncReviewOnOpen(el).then(() => {
-      if (!cancelled) {
-        openDocument();
-      }
-    });
+    const synced = syncReviewOnOpen(el);
+    if (synced === null) {
+      openDocument();
+    } else {
+      void synced.then(() => {
+        if (!cancelled) {
+          openDocument();
+        }
+      });
+    }
     return () => {
       cancelled = true;
     };

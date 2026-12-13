@@ -1,5 +1,5 @@
 import type { DocsDownload } from "@f-office/docs";
-import { useEffect, useEffectEvent } from "react";
+import { useEffectEvent, useLayoutEffect } from "react";
 
 /** Query parameter naming a same-origin DOCX file to open (`?file=URL`). */
 export const FILE_PARAMETER = "file";
@@ -76,8 +76,9 @@ export function dropFileParameter(): void {
 }
 
 /**
- * Opens the file that `readAsked` gives as a download, once, after the first render (using React
- * 19 `useEffectEvent` so callbacks need not be memoized).
+ * Opens the file that `readAsked` gives as a download, once, before the browser paints the first
+ * render, so that the page shows the doc's name from its first frame and never the start page
+ * (using React 19 `useEffectEvent` so callbacks need not be memoized).
  */
 export function useAskedFile(
   readAsked: () => AskedFile | null,
@@ -86,7 +87,7 @@ export function useAskedFile(
 ): void {
   const onOpen = useEffectEvent(open);
   const onRefuse = useEffectEvent(refuse);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const asked = readAsked();
     if (asked?.kind === "refused") {
       onRefuse(asked.why);

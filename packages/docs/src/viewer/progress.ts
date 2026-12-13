@@ -83,12 +83,13 @@ export class OpenProgressTracker {
 
   /**
    * Begins the progress of an open, which downloads its document when `download` says so: its
-   * download then counts in the start, beside the engine's start while that still runs. The
-   * engine's progress so far stays, and the open's fraction starts again from it.
+   * download then counts in the start, beside the engine's start while that still runs, and
+   * begins with none of its bytes. The engine's progress so far stays, and the open's fraction
+   * starts again from it.
    */
   begin(download: boolean): void {
     this.#download = download;
-    this.#downloadDone = null;
+    this.#downloadDone = download ? 0 : null;
     this.#highWater = null;
   }
 

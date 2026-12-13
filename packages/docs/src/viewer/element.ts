@@ -265,6 +265,15 @@ export class FOfficeViewer extends BaseElement {
       .then((answer) => {
         this.#engineReady = true;
         this.#pendingEngineProgress = null;
+        if (this.#opening) {
+          // The engine's own progress may have had no size; it is done now.
+          this.#recordProgress({
+            stage: "engine",
+            fraction: 1,
+            pagesReady: 0,
+            complete: false,
+          });
+        }
         this.#scheduleWarm();
         return answer;
       });

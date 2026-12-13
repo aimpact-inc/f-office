@@ -36,7 +36,10 @@ function declaredLength(response: Response): number | undefined {
   return Number.isSafeInteger(length) && length > 0 ? length : undefined;
 }
 
-/** A snapshot of a download that has `loaded` of `total` bytes, or of an unknown total. */
+/**
+ * A snapshot of a download that has `loaded` of `total` bytes, or of an unknown total: no bytes
+ * are none done, and an empty document is done, whatever the other number is.
+ */
 function downloadProgress(
   loaded: number,
   total: number | undefined,
@@ -46,11 +49,13 @@ function downloadProgress(
     loaded,
     ...(total === undefined ? {} : { total }),
     fraction:
-      total === undefined
-        ? null
-        : total === 0
-          ? 1
-          : Math.min(1, loaded / total),
+      total === 0
+        ? 1
+        : loaded === 0
+          ? 0
+          : total === undefined
+            ? null
+            : Math.min(1, loaded / total),
     pagesReady: 0,
     complete: false,
   };
@@ -58,14 +63,17 @@ function downloadProgress(
 
 /**
  * Reads the document of `download` into a `Blob`, and reports the bytes read with `progress`:
- * at the start, each hundredth of a known size (or each 256 KiB of an unknown one), and at the
- * end. A stop of `signal` cancels the read. Rejects when the server answered with an error.
+ * at the start, before the server answers, so that the open shows its progress at once; again
+ * when the answer gives the size; each hundredth of a known size (or each 256 KiB of an unknown
+ * one); and at the end. A stop of `signal` cancels the read. Rejects when the server answered
+ * with an error.
  */
 export async function readDownload(
   download: DocsDownload,
   progress: (snapshot: OpenProgress) => void,
   signal: AbortSignal,
 ): Promise<Blob> {
+  progress(downloadProgress(0, download.size));
   const response = await download.response;
   signal.throwIfAborted();
   if (!response.ok) {
@@ -74,7 +82,7 @@ export async function readDownload(
     );
   }
   const total = download.size ?? declaredLength(response);
-  progress(downloadProgress(0, total));
+  if (total !== download.size) progress(downloadProgress(0, total));
   const body = response.body;
   if (!body) {
     const whole = await response.blob();
