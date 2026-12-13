@@ -721,8 +721,8 @@ value = "Nearest"
 [quirks.EquationSpaceStarts]
 value = "Stepped"
 
-# A mathematical alphanumeric symbol or a digit of an equation's math text right after such a
-# glyph steps from it as a glyph of other text does.
+# A glyph of an equation's math text that the steps place from another glyph of the equation's
+# run steps from it as a glyph of other text does.
 [quirks.EquationRunSteps]
 value = "Checked"
 

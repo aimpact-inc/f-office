@@ -756,10 +756,10 @@ pub enum EquationSpaceStarts {
 }
 quirk!(EquationSpaceStarts: Stepped, Restarted);
 
-/// How the device steps a glyph of an equation's math text that is a mathematical alphanumeric
-/// symbol or a digit and that follows such a glyph of the equation with nothing between them,
-/// such as the second letter of an italic `ab` or the second digit of `12`
-/// (`grid::EdgeSteps`).
+/// How the device steps a glyph of an equation's math text that the steps place from another
+/// glyph of the equation's run, such as the second letter of an italic `ab` or the second digit
+/// of `12`; a run starts at a glyph of the equation after other text, after a space of the
+/// equation or at the line's first glyph (`grid::EdgeSteps`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EquationRunSteps {
     /// The glyph steps from the glyph before as a glyph of other text does: its distance with
@@ -770,14 +770,17 @@ pub enum EquationRunSteps {
     /// - status: derived
     Checked,
     /// The glyph steps from the glyph before by their exact distance at the drawn size rounded
-    /// to the nearest dot, without the bias, the device width of the glyph before, the edge
-    /// check's move and the segment rule's start of the steps.
+    /// to the nearest dot, without the bias, the device width of the glyph before and the
+    /// segment rule's start of the steps. Then the run's own edge check moves it one dot left
+    /// when it lies more than the edge limit right of its exact place moved by the whole dots,
+    /// a half up, by which the run's first glyph lies from its exact place, or one dot right
+    /// when it lies the limit or more left of it.
     ///
     /// - class: undocumented
-    /// - status: unknown
-    Rounded,
+    /// - status: derived
+    RunChecked,
 }
-quirk!(EquationRunSteps: Checked, Rounded);
+quirk!(EquationRunSteps: Checked, RunChecked);
 
 /// Where a centered or a right-aligned line of a paragraph that holds display equations alone
 /// (`m:oMathPara`) starts (`layout::line`).

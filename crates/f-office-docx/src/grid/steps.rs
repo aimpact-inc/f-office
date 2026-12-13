@@ -283,9 +283,10 @@ enum NextPlace {
     /// device width without edge-check moves or segment restarts.
     DropDownGlyph,
     /// Stepped from the glyph before by their exact distance at the drawn size rounded to the
-    /// nearest dot, without the bias, the device width of the glyph before, the edge check's
-    /// move and the segment rule's start of the steps ([`EdgeSteps::at_rounded_step`]).
-    RoundedStep,
+    /// nearest dot, without the bias, the device width of the glyph before and the segment
+    /// rule's start of the steps, then moved one dot toward its exact place moved by the given
+    /// whole dots when it lies the edge limit or more from it ([`EdgeSteps::at_rounded_step`]).
+    RoundedStep(Length),
 }
 
 /// What the edge check of the right-edge steps found at a glyph that the steps placed from the
@@ -527,14 +528,16 @@ impl EdgeSteps {
 
     /// Says that the next glyph, when the steps place it from the glyph before without another
     /// special placement, steps from it by their exact distance at the drawn size rounded to the
-    /// nearest dot, without the bias, the device width of the glyph before and the edge check's
-    /// move, as a glyph of an equation's run of letters or digits does
-    /// (`Device::in_equation_run`). The segment rule does not start the steps again at it, and
+    /// nearest dot, without the bias and the device width of the glyph before, as a glyph of an
+    /// equation's run does (`Device::in_equation_run`). Then it moves one dot left when it lies
+    /// more than the edge limit right of its exact place moved by `shift`, the whole dots by
+    /// which the run's first glyph lies from its own exact place, or one dot right when it lies
+    /// the limit or more left of it. The segment rule does not start the steps again at it, and
     /// the exact places that the edge check counts after it go on from the glyph that started
     /// the steps.
-    pub const fn at_rounded_step(&mut self) {
+    pub const fn at_rounded_step(&mut self, shift: Length) {
         if matches!(self.next_place, NextPlace::Stepped) {
-            self.next_place = NextPlace::RoundedStep;
+            self.next_place = NextPlace::RoundedStep(shift);
         }
     }
 
@@ -893,7 +896,7 @@ impl EdgeSteps {
     ) -> (Option<Restart>, Length, Exact, Exact) {
         if matches!(
             self.next_place,
-            NextPlace::NoteRefStart | NextPlace::NoteMarkStep | NextPlace::RoundedStep
+            NextPlace::NoteRefStart | NextPlace::NoteMarkStep | NextPlace::RoundedStep(_)
         ) {
             let first = self.segment.map_or(x, |s| s.first);
             let _ = std::mem::take(&mut self.spacing);
@@ -988,13 +991,13 @@ impl EdgeSteps {
                 );
                 let at = drawn + out + justified + widened + overhang + lead_dots;
                 match next_place {
-                    NextPlace::RoundedStep => {
-                        self.checked = None;
-                        self.start_place = None;
-                        drawn
-                            + device.snap(drawn_distance(out_scale, x_box - exact - extra.length()))
+                    NextPlace::RoundedStep(shift) => {
+                        let at = drawn
+                            + device
+                                .snap(drawn_distance(out_scale, x_box - exact - extra.length()))
                             + justified
-                            + lead_dots
+                            + lead_dots;
+                        self.run_checked_place(device, at, x_box + shift, limit)
                     }
                     NextPlace::Restepped => self.restepped(device, first, (x, at), counted),
                     NextPlace::NoteRefStart | NextPlace::NoteMarkStep => {
@@ -1204,6 +1207,28 @@ impl EdgeSteps {
             edge,
             edge_thousandths,
             rounding_thousandths: rounding.thousandths(),
+            moves,
+        });
+        at + device.dots(moves)
+    }
+
+    /// The place of a glyph of an equation's run that the steps placed at `at`, moved one dot
+    /// left when it lies more than `limit` right of `exact`, its exact place moved by the run's
+    /// whole dots, or one dot right when it lies `limit` or more left of it.
+    fn run_checked_place(
+        &mut self,
+        device: &Device,
+        at: Length,
+        exact: Length,
+        limit: Length,
+    ) -> Length {
+        let edge = at - exact;
+        let moves = moves(edge > limit, edge <= Length::ZERO - limit);
+        self.start_place = None;
+        self.checked = Some(EdgeCheck {
+            edge,
+            edge_thousandths: edge.units().saturating_mul(THOUSANDTHS),
+            rounding_thousandths: 0,
             moves,
         });
         at + device.dots(moves)
@@ -1992,20 +2017,21 @@ pub(in crate::grid) mod tests {
     }
 
     #[test]
-    fn steps_a_glyph_of_an_equation_run_by_its_rounded_distance_without_the_edge_check() {
+    fn steps_a_glyph_of_an_equation_run_by_its_rounded_distance_and_the_run_check() {
         // A glyph whose exact advance is 23.461 dots of a quarter point: stepped as other text,
         // with the bias, it steps 24 dots and the edge check moves it a dot left at every other
-        // glyph. Stepped by its rounded distance, it steps 23 dots each time, and the edge
-        // check does not move it, however far its steps drift from its exact places; nor does
-        // a segment of 50 dots start the steps again at the glyph that passes its end.
+        // glyph. Stepped by its rounded distance, it steps 23 dots each time, until it lies 1.5
+        // dots or more left of its exact place moved by the run's whole dots: then it moves a
+        // dot right. With no whole dots, the fifth glyph lies 1.844 dots left of 93.844 and
+        // moves to 93; with one, the third lies 1.922 dots left of 47.922 and moves to 47.
         let device = Device::per_inch(288).unwrap();
         let advance = Length::from_units(148_977);
-        let dots = |rounded: bool, segment: i64| -> Vec<i64> {
+        let dots = |run: Option<i64>, segment: i64| -> Vec<i64> {
             let mut edge = EdgeSteps::default();
             (0..6)
                 .map(|k| {
-                    if rounded && k > 0 {
-                        edge.at_rounded_step();
+                    if let Some(shift) = run.filter(|_| k > 0) {
+                        edge.at_rounded_step(device.dots(shift));
                     }
                     edge.place(&device, quarter_numbers(segment), advance * k, advance)
                         .units()
@@ -2013,13 +2039,14 @@ pub(in crate::grid) mod tests {
                 })
                 .collect()
         };
-        assert_eq!(dots(false, SEGMENT), [0, 24, 47, 71, 94, 118]);
-        assert_eq!(dots(true, SEGMENT), [0, 23, 46, 69, 92, 115]);
-        // A start of the steps would put a glyph at the dot nearest to its exact place, one of
-        // 47, 70, 94 and 117.
+        assert_eq!(dots(None, SEGMENT), [0, 24, 47, 71, 94, 118]);
+        assert_eq!(dots(Some(0), SEGMENT), [0, 23, 46, 69, 93, 116]);
+        assert_eq!(dots(Some(1), SEGMENT), [0, 23, 47, 70, 94, 117]);
+        // A segment of 50 dots does not start the steps again at the glyph that passes its end,
+        // which would go to the dot nearest to its exact place, one of 47, 70, 94 and 117.
         assert_eq!(
-            dots(true, 50 * device.dots(1).units()),
-            [0, 23, 46, 69, 92, 115]
+            dots(Some(0), 50 * device.dots(1).units()),
+            [0, 23, 46, 69, 93, 116]
         );
     }
 

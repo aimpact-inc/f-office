@@ -361,16 +361,16 @@ impl Device {
         }
     }
 
-    /// Tells `edge` how its next glyph steps when that glyph is a mathematical alphanumeric
-    /// symbol or a digit of an equation's math text right after such a glyph of the equation,
-    /// with nothing between them: as a glyph of other text, or by their exact distance at the
-    /// drawn size rounded to the nearest dot, without the bias and the edge check's move
-    /// ([`EdgeSteps::at_rounded_step`]).
-    pub(crate) const fn in_equation_run(self, edge: &mut EdgeSteps) {
+    /// Tells `edge` how its next glyph steps when that glyph is a glyph of an equation's math
+    /// text after another glyph of the equation's run, whose first glyph lies `shift`, whole
+    /// dots, from its exact place: as a glyph of other text, or by their exact distance at the
+    /// drawn size rounded to the nearest dot, without the bias, then checked against its exact
+    /// place moved by `shift` ([`EdgeSteps::at_rounded_step`]).
+    pub(crate) const fn in_equation_run(self, edge: &mut EdgeSteps, shift: Length) {
         // quirk: EquationRunSteps (src/quirks.rs)
         match self.quirks.equation_run_steps {
             crate::quirks::EquationRunSteps::Checked => {}
-            crate::quirks::EquationRunSteps::Rounded => edge.at_rounded_step(),
+            crate::quirks::EquationRunSteps::RunChecked => edge.at_rounded_step(shift),
         }
     }
 
