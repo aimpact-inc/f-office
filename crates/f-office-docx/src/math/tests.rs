@@ -2085,6 +2085,56 @@ fn puts_the_thin_space_after_a_unary_sign_and_before_a_delimiter_that_does_not_g
 }
 
 #[test]
+fn a_space_of_normal_text_stops_the_thin_space_beside_a_grown_delimiter() {
+    // A literal space of normal text beside a grown delimiter stands there as a math space
+    // does, so the delimiter has no thin space on that side. A literal space of a math run is
+    // read past, and normal text of letters takes the thin space as an operand does.
+    let fraction =
+        r"<m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>";
+    let marks = |xml: &str| -> Vec<GrownMark> {
+        runs(xml)
+            .iter()
+            .flat_map(|run| run.content.iter())
+            .filter_map(|content| match content {
+                Content::Grown(GrownMark::Character(_)) | Content::Text(_) => None,
+                Content::Grown(mark) => Some(*mark),
+                _ => None,
+            })
+            .collect()
+    };
+    let run = |text: &str| format!(r#"<m:r><m:t xml:space="preserve">{text}</m:t></m:r>"#);
+    let normal = |text: &str| {
+        format!(r#"<m:r><m:rPr><m:nor/></m:rPr><m:t xml:space="preserve">{text}</m:t></m:r>"#)
+    };
+    let grown = format!("<m:d><m:e>{fraction}</m:e></m:d>");
+    let (before, start, end, after) = (
+        GrownMark::SpaceBefore,
+        GrownMark::Start,
+        GrownMark::End,
+        GrownMark::SpaceAfter,
+    );
+    assert_eq!(marks(&(run("u") + &normal(" ") + &grown)), [start, end]);
+    assert_eq!(marks(&(normal("and ") + &grown)), [start, end]);
+    assert_eq!(
+        marks(&(grown.clone() + &normal(" ") + &run("v"))),
+        [start, end]
+    );
+    assert_eq!(marks(&(grown.clone() + &normal(" if"))), [start, end]);
+    assert_eq!(
+        marks(&(grown.clone() + &normal(" ") + &grown)),
+        [start, end, start, end]
+    );
+    assert_eq!(
+        marks(&(run("u ") + &grown + &run(" v"))),
+        [before, start, end, after]
+    );
+    assert_eq!(
+        marks(&(normal("if") + &grown + &normal("then"))),
+        [before, start, end, after]
+    );
+}
+
+#[test]
 fn reads_past_literal_spaces_for_the_thin_spaces_beside_a_grown_delimiter() {
     // The character beyond the literal spaces beside the delimiter decides each thin space,
     // across runs of spaces only.

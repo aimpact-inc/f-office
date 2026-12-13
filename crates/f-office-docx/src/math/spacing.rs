@@ -113,6 +113,9 @@ enum TrailingSpace {
     Math,
     /// Ended directly in `THIN_SPACE`.
     Thin,
+    /// Ended in a literal space of normal text (`m:nor`), which stops the thin space before a
+    /// grown delimiter after it.
+    Normal,
 }
 
 /// Whether the immediately preceding emitted item was `GrownMark::End`, storing its fence size.
@@ -160,7 +163,14 @@ impl PrevState {
     }
 
     const fn ends_with_math_space(&self) -> bool {
-        !matches!(self.trailing_space, TrailingSpace::None)
+        matches!(
+            self.trailing_space,
+            TrailingSpace::Math | TrailingSpace::Thin
+        )
+    }
+
+    const fn ends_with_normal_space(&self) -> bool {
+        matches!(self.trailing_space, TrailingSpace::Normal)
     }
 
     const fn ends_with_thin_space(&self) -> bool {
@@ -536,27 +546,15 @@ fn emit_normal_run(
     runs: &mut Vec<Run>,
 ) {
     let mut out = run.clone();
+    let text = run_text(run).unwrap_or("");
     if let GrownEnd::After(size) = state.after_grown_end {
-        let mut all = run_first_text(run)
-            .into_iter()
-            .chain(leading_run_texts(rest))
-            .flatten()
-            .filter(|&c| c != ' ');
-        if let Some(ch) = all.next() {
-            let more_after = all.next().is_some() || has_structure_after_runs(rest);
-            emit_grown_space_after((ch, more_after), size, part_script, state, runs);
-        }
+        emit_grown_space_before_runs((text, true), rest, (size, part_script), state, runs);
     }
-    let text = run
-        .content
-        .iter()
-        .find_map(|c| match c {
-            Content::Text(t) => Some(t.as_str()),
-            _ => None,
-        })
-        .unwrap_or("");
     let prev_char = state.last_char;
     state.on_text(text, true);
+    if text.ends_with(' ') && state.trailing_space == TrailingSpace::None {
+        state.trailing_space = TrailingSpace::Normal;
+    }
     if let Some(Content::Text(s)) = out.content.last_mut()
         && trailing_punct_needs_thin(s, prev_char, part_script, next_item)
     {
@@ -575,15 +573,7 @@ fn emit_math_run(
     runs: &mut Vec<Run>,
 ) {
     if let GrownEnd::After(size) = state.after_grown_end {
-        let mut chars = run
-            .text
-            .chars()
-            .chain(leading_run_texts(rest).flatten())
-            .filter(|&c| c != ' ');
-        if let Some(ch) = chars.next() {
-            let more_after = chars.next().is_some() || has_structure_after_runs(rest);
-            emit_grown_space_after((ch, more_after), size, run.script, state, runs);
-        }
+        emit_grown_space_before_runs((&run.text, false), rest, (size, run.script), state, runs);
     }
     let after = classify_after_items(rest);
     let next_after = next_after_in_items(rest, outer_next);
@@ -621,19 +611,49 @@ fn emit_math_run(
     }
 }
 
-fn run_first_text(run: &Run) -> Option<std::str::Chars<'_>> {
+fn run_text(run: &Run) -> Option<&str> {
     run.content.iter().find_map(|c| match c {
-        Content::Text(t) => Some(t.chars()),
+        Content::Text(t) => Some(t.as_str()),
         _ => None,
     })
 }
 
-fn leading_run_texts(rest: &[MathItem]) -> impl Iterator<Item = std::str::Chars<'_>> {
-    rest.iter().map_while(|item| match item {
-        MathItem::MathRun(r) => Some(r.text.chars()),
-        MathItem::NormalRun(r) => run_first_text(r),
+fn run_first_text(run: &Run) -> Option<std::str::Chars<'_>> {
+    run_text(run).map(str::chars)
+}
+
+/// The characters that decide the thin space after a grown delimiter whose end comes right
+/// before the run `first` (its text and whether it is normal text) and the runs of `rest` after
+/// it: their characters without the literal spaces of math runs. A literal space of normal
+/// text stays, and so stops the thin space.
+fn deciding_chars<'a>(
+    first: (&'a str, bool),
+    rest: &'a [MathItem],
+) -> impl Iterator<Item = char> + 'a {
+    let later = rest.iter().map_while(|item| match item {
+        MathItem::MathRun(r) => Some((r.text.as_str(), false)),
+        MathItem::NormalRun(r) => run_text(r).map(|text| (text, true)),
         _ => None,
-    })
+    });
+    std::iter::once(first)
+        .chain(later)
+        .flat_map(|(text, normal)| text.chars().filter(move |&c| normal || c != ' '))
+}
+
+/// Pushes the thin space after a grown delimiter at its `size` before the run `first` and the
+/// runs of `rest`, when the character that decides it is an operand.
+fn emit_grown_space_before_runs(
+    first: (&str, bool),
+    rest: &[MathItem],
+    (size, script): (Option<i64>, MathScript),
+    state: &mut PrevState,
+    runs: &mut Vec<Run>,
+) {
+    let mut chars = deciding_chars(first, rest);
+    if let Some(ch) = chars.next() {
+        let more_after = chars.any(|c| c != ' ') || has_structure_after_runs(rest);
+        emit_grown_space_after((ch, more_after), size, script, state, runs);
+    }
 }
 
 fn has_structure_after_runs(rest: &[MathItem]) -> bool {
@@ -1309,8 +1329,9 @@ fn emit_delimiter(
 }
 
 /// What comes before the opening character of the delimiter `d`. A delimiter that grows has
-/// the thin space before it after an operand or a unary sign, then the mark of its start; one
-/// that stays at its glyph's height keeps the thin space after a grown delimiter before it.
+/// the thin space before it after an operand or a unary sign, unless a math space or a space of
+/// normal text ends what comes before, then the mark of its start; one that stays at its
+/// glyph's height keeps the thin space after a grown delimiter before it.
 fn emit_delimiter_start(
     control: &ControlStyle,
     d: &DelimiterAtom,
@@ -1328,6 +1349,7 @@ fn emit_delimiter_start(
     if control.script.style() < MathStyle::Script
         && (state.after_operand() || state.after_unary_sign())
         && !state.ends_with_math_space()
+        && !state.ends_with_normal_space()
     {
         let mut space = control.symbol(&THIN_SPACE.to_string());
         space.props.size = control.script.outermost_size();
