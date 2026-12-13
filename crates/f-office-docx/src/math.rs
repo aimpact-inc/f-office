@@ -391,19 +391,43 @@ fn parse_part(
     part
 }
 
-/// Makes the spaces of a run with an active border before the first other content of `part`
-/// the items of their kind again: such spaces stand as an edge only after other content of
-/// their part, between it or at the end of the part.
+/// Makes the spaces of a run with an active border the items of their kind again where they
+/// stand as no edge: before the first other content of `part`, and where every item beside them
+/// carries an active border too, so that the border goes on across them. Such spaces stand as an
+/// edge only after other content, where the border stops beside them.
 fn settle_edges(part: &mut MathPart) {
     let first = part.items.iter().position(MathItem::has_non_space);
+    let within_border: Vec<bool> = (0..part.items.len())
+        .map(|at| {
+            let before = at.checked_sub(1).and_then(|b| part.items.get(b));
+            [before, part.items.get(at + 1)]
+                .into_iter()
+                .flatten()
+                .all(has_active_border)
+        })
+        .collect();
     part.items = std::mem::take(&mut part.items)
         .into_iter()
+        .zip(within_border)
         .enumerate()
-        .map(|(at, item)| match item {
-            MathItem::Edge(plain) if first.is_none_or(|first| at < first) => *plain,
+        .map(|(at, (item, within))| match item {
+            MathItem::Edge(plain) if first.is_none_or(|first| at < first) || within => *plain,
             item => item,
         })
         .collect();
+}
+
+/// Whether `item` carries an active run border: a run's own, a structure's control properties'
+/// (`m:ctrlPr`), or the spaces of such a run.
+fn has_active_border(item: &MathItem) -> bool {
+    let props = match item {
+        MathItem::MathRun(run) => &run.props,
+        MathItem::NormalRun(run) => &run.props,
+        MathItem::Structure(structure) => &structure.control.props,
+        MathItem::Edge(_) => return true,
+        _ => return false,
+    };
+    props.is_bordered() == Some(true)
 }
 
 /// Applies negative `<m:argPr><m:argSz m:val="..."/>` script-level reductions on an OMML argument.

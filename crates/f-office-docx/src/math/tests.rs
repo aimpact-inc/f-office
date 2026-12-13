@@ -2307,6 +2307,43 @@ fn a_bordered_space_at_the_end_of_its_part_stands_as_an_edge() {
 }
 
 #[test]
+fn a_bordered_space_between_bordered_items_is_a_space_of_its_kind() {
+    // Where every item beside a space of a run whose border frames it carries an active border
+    // too, the border goes on across the space, which is then a space of its kind: normal text
+    // takes the thin space on each side of it, and a math run's space is read past.
+    let framed = |text: &str| normal_run_with(FRAMED, text);
+    let framed_math = |text: &str| math_run_with(FRAMED, text);
+    let framed_grown = GROWN.replace(
+        "<m:d>",
+        &format!("<m:d><m:dPr><m:ctrlPr><w:rPr>{FRAMED}</w:rPr></m:ctrlPr></m:dPr>"),
+    );
+    let (before, start, end, after) = (
+        GrownMark::SpaceBefore,
+        GrownMark::Start,
+        GrownMark::End,
+        GrownMark::SpaceAfter,
+    );
+    let cases = [
+        (
+            framed_grown.clone() + &framed(" ") + &framed_grown,
+            vec![start, end, after, before, start, end],
+        ),
+        (
+            framed_grown.clone() + &framed_math(" ") + &framed_grown,
+            vec![start, end, before, start, end],
+        ),
+        (
+            GROWN.to_owned() + &framed(" ") + &framed_grown,
+            vec![start, end, start, end],
+        ),
+        (framed_grown.clone() + &framed(" "), vec![start, end, after]),
+    ];
+    for (xml, expected) in &cases {
+        assert_eq!(&grown_marks(xml), expected, "{xml}");
+    }
+}
+
+#[test]
 fn a_comma_takes_the_bordered_spaces_that_it_takes_before_other_math() {
     // A comma before one or two spaces of its run whose border frames it takes them, as it takes
     // them before other math, and the edge leaves neither a space after the comma nor a thin

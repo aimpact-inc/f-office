@@ -58,8 +58,9 @@ pub(super) enum MathItem {
     /// so an empty broken line keeps its math font height.
     Break(Box<Run>),
     /// The literal spaces of a run whose border shows or frames the run (`w:bdr`), after other
-    /// content of their part, as the item of a math run or of normal text that they would be
-    /// without the border: the spacing on each side of them is that of an edge of the equation.
+    /// content of their part and beside an item without such a border, as the item of a math run
+    /// or of normal text that they would be without the border: the spacing on each side of them
+    /// is that of an edge of the equation.
     Edge(Box<MathItem>),
     /// An isolated `m:oMath` inside an `m:oMathPara`.
     Equation(Box<MathPart>, MathScript),
