@@ -175,25 +175,56 @@ impl Layout<'_> {
     /// math text after spaces of the equation (`Device::after_equation_spaces`) or after other
     /// text (`Device::after_text`), and keeps in `edge_steps` what `glyph` is.
     fn step_equation_space(&self, edge_steps: &mut EdgeGlyphs, glyph: &crate::text::Glyph) {
-        let math = self
-            .shaper
-            .faces()
-            .get(glyph.face)
-            .is_some_and(|face| face.math.is_equation());
-        let drawn = match (math, glyph.ch.is_whitespace()) {
-            (true, true) => DrawnBefore::EquationSpace,
-            (true, false) => DrawnBefore::Equation,
-            (false, _) => DrawnBefore::Text,
-        };
+        let drawn = self.drawn_kind(glyph);
         let edge = &mut edge_steps.edge;
         match (std::mem::replace(&mut edge_steps.before, drawn), drawn) {
             (DrawnBefore::EquationSpace, DrawnBefore::Equation) => {
                 self.device.after_equation_spaces(edge);
             }
-            (DrawnBefore::Text, DrawnBefore::Equation | DrawnBefore::EquationSpace) => {
-                self.device.after_text(edge);
+            (
+                DrawnBefore::Text | DrawnBefore::Nothing,
+                DrawnBefore::Equation | DrawnBefore::EquationSpace,
+            ) => {
+                edge_steps.equation = self.device.after_text(edge).map(|before| EquationSteps {
+                    before,
+                    first: None,
+                });
             }
             _ => {}
+        }
+    }
+
+    /// What `glyph` is for the steps around an equation: a glyph of an equation's math text, a
+    /// space of it, or a glyph of other text.
+    fn drawn_kind(&self, glyph: &crate::text::Glyph) -> DrawnBefore {
+        let math = self
+            .shaper
+            .faces()
+            .get(glyph.face)
+            .is_some_and(|face| face.math.is_equation());
+        match (math, glyph.ch.is_whitespace()) {
+            (true, true) => DrawnBefore::EquationSpace,
+            (true, false) => DrawnBefore::Equation,
+            (false, _) => DrawnBefore::Text,
+        }
+    }
+
+    /// Ends the equation that the steps go across as one piece of whole dots
+    /// (`Device::after_text`) where `glyph`, whose exact place is `x`, is the first
+    /// glyph of other text after it, before anything else tells the steps about `glyph`.
+    fn step_equation_end(
+        &self,
+        edge_steps: &mut EdgeGlyphs,
+        glyph: &crate::text::Glyph,
+        x: Length,
+    ) {
+        edge_steps.note_equation_start();
+        if matches!(
+            edge_steps.before,
+            DrawnBefore::Equation | DrawnBefore::EquationSpace
+        ) && self.drawn_kind(glyph) == DrawnBefore::Text
+        {
+            edge_steps.end_equation(&self.device, x);
         }
     }
 
@@ -259,6 +290,7 @@ impl Layout<'_> {
             let starts = run.is_none() || visual_start(text_start, right_to_left, before);
             before = Some((right_to_left, text_start));
             marks.tell(index, &mut objects, &mut edge_steps.objects);
+            self.step_equation_end(&mut edge_steps, &glyph, x);
             // The writer starts each text object at its first glyph's exact place.
             if self.starts_object(&mut objects, &mut steps, &glyph, (starts, run.is_none())) {
                 drawn = None;
@@ -329,6 +361,10 @@ impl Layout<'_> {
             &mut rules::LineMarks,
         ),
     ) -> Option<crate::text::Glyph> {
+        if placed.advance != Length::ZERO && !matches!(placed.piece, Piece::Glyph(_)) {
+            edge_steps.note_equation_start();
+            edge_steps.end_equation(&self.device, x);
+        }
         let handled_tab = self.tab(
             (index, placed, x),
             origin,
@@ -3382,6 +3418,9 @@ struct EdgeGlyphs {
     /// The line's spaces at its end that the writer writes at its left
     /// ([`Layout::left_end_spaces`]).
     left_ends: LeftEndSpaces,
+    /// The equation that the line's steps go across as one piece of whole dots, while its
+    /// glyphs are drawn (`Device::after_text`).
+    equation: Option<EquationSteps>,
 }
 
 /// The spaces at the end of a line of a right-to-left paragraph that the PDF writer writes at
@@ -3557,6 +3596,15 @@ impl LeftEndSpaces {
     }
 }
 
+/// An equation that the steps of its line go across as one piece of whole dots.
+#[derive(Clone, Copy, Debug)]
+struct EquationSteps {
+    /// The steps as they were before the equation's first glyph.
+    before: crate::grid::EdgeSteps,
+    /// The exact place and the dot of the equation's first glyph, once placed.
+    first: Option<(Length, Length)>,
+}
+
 /// What the glyph drawn last on a line is, for the first glyph of an equation's math text after
 /// spaces of the equation or after other text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -3687,6 +3735,32 @@ impl EdgeGlyphs {
         Self {
             shift: shift.unwrap_or(Length::ZERO),
             ..self
+        }
+    }
+
+    /// Keeps the place of the first glyph of the equation that the steps go across, once the
+    /// steps placed it: it is the glyph placed last when no later glyph has come.
+    fn note_equation_start(&mut self) {
+        if let Some(EquationSteps {
+            first: first @ None,
+            ..
+        }) = &mut self.equation
+        {
+            *first = self.edge.last_placed();
+        }
+    }
+
+    /// Ends the equation that the steps go across, whose exact end is `end`: the steps go on
+    /// from where they were before it, across it as one piece of whole dots
+    /// ([`crate::grid::EdgeSteps::over_equation`]).
+    fn end_equation(&mut self, device: &Device, end: Length) {
+        if let Some(EquationSteps {
+            before,
+            first: Some(first),
+        }) = self.equation.take()
+        {
+            self.edge = before;
+            self.edge.over_equation(device, first, end);
         }
     }
 

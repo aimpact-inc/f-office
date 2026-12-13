@@ -391,12 +391,12 @@ value = "Exact"
 [quirks.EquationEndItalic]
 value = "Always"
 
-# The first glyph of an equation's math text after other text goes to the dot nearest to its exact
-# place counted from the dot of the glyph that started the steps last, and the steps go on from it
-# without starting again, so that a later equation on the line counts from that same glyph. The
-# text after the equation steps from the glyph before.
+# An equation after text is one piece of whole dots on the steps of its line: its first glyph goes
+# to the dot nearest to its exact place counted from the glyph that started the steps last, the
+# glyph after it steps from that dot by the equation's width to the nearest dot, and the edge check
+# and the segment rule count the equation by that whole-dot width.
 [quirks.EquationTextStarts]
-value = "NearestCounted"
+value = "WholeDots"
 
 # The PDF writer counts the glyphs of a text object of right-to-left text in reading order, from
 # the right end of the text and from each run or text piece, and starts the next object, left

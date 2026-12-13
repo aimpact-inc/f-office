@@ -486,6 +486,41 @@ impl EdgeSteps {
         self.next_place = NextPlace::NearestExact;
     }
 
+    /// The exact place and the dot of the glyph placed last, or `None` where the steps start
+    /// again at the next glyph.
+    #[must_use]
+    pub const fn last_placed(&self) -> Option<(Length, Length)> {
+        self.previous
+    }
+
+    /// Goes on across an equation whose first glyph lies at the exact place `x` on the dot `at`
+    /// and whose exact end is `end`, where `self` holds the steps as they were before the
+    /// equation, as across one piece of whole dots: the next glyph steps from `at` by the
+    /// equation's exact width to the nearest dot, and the place that the edge check and the
+    /// segment rule count from moves by the exact width and by that whole-dot width, so that the
+    /// equation's width neither scales at the device's rounded dots per point nor counts toward
+    /// the segment. Where no glyph lay before the equation since the steps last started, the
+    /// edge check counts from the equation's end.
+    pub fn over_equation(&mut self, device: &Device, (x, at): (Length, Length), end: Length) {
+        let width = end - x;
+        let step = device.snap(width);
+        if let Some(segment) = &mut self.segment {
+            segment.first += width;
+            segment.counted += step;
+            self.anchor.0 += width;
+            self.anchor.1 += step;
+        } else {
+            self.anchor = (end, at + step);
+            self.drift = Exact::ZERO;
+        }
+        self.previous = Some((end, at + step));
+        self.widened = Length::ZERO;
+        self.before_short_ease = Length::ZERO;
+        self.before_without_bias = true;
+        self.checked = None;
+        self.start_place = None;
+    }
+
     /// Says that the next glyph, when the steps place it from the glyph before without another
     /// special placement, moves forward to the dot nearest to its exact place as the edge check
     /// counts it ([`Self::end`]) when that dot lies ahead of its step, and never moves backward.
@@ -1655,6 +1690,45 @@ pub(in crate::grid) mod tests {
         };
         assert_eq!(places(false), (vec![0, 48, 97, 145, 193], false));
         assert_eq!(places(true).0, [0, 48, 97, 145, 194]);
+    }
+
+    #[test]
+    fn goes_across_an_equation_as_one_piece_of_whole_dots() {
+        // Glyphs of 48.3 dots on a device of 600 dots per inch under the exact edge check, with
+        // an equation of 51.4 dots after the second: its glyph goes to dot 97, the dot nearest to
+        // 96.6 dots. Across the equation as one piece of 51 whole dots, the glyph after it steps
+        // to dot 148, and a later told glyph, 244.6 dots from the first, counts from the
+        // equation's end: 51 dots and 193.2 exact dots, at 244.2, so it goes to dot 244. Counted
+        // with the equation's exact width, it lies at 244.6 and goes to dot 245.
+        let device = Device::per_inch_with(600, |p| p.with_variant(GlyphEdgeCheck::Exact));
+        let dot = device.dots(1).units();
+        let advance = dot * 483 / 10;
+        let equation = dot * 514 / 10;
+        let u = Length::from_units;
+        let places = |across: bool| {
+            let mut edge = EdgeSteps::default();
+            let at = |edge: &mut EdgeSteps, x: i64, width: i64| {
+                edge.place(&device, NUMBERS_AT_600_DPI, u(x), u(width))
+                    .units()
+                    / dot
+            };
+            let mut places = vec![at(&mut edge, 0, advance), at(&mut edge, advance, advance)];
+            let before = edge;
+            edge.at_nearest_exact();
+            places.push(at(&mut edge, 2 * advance, equation));
+            let end = 2 * advance + equation;
+            if across {
+                edge = before;
+                edge.over_equation(&device, (u(2 * advance), u(places[2] * dot)), u(end));
+            }
+            places.push(at(&mut edge, end, advance));
+            places.push(at(&mut edge, end + advance, advance));
+            edge.at_nearest_exact();
+            places.push(at(&mut edge, end + 2 * advance, advance));
+            places
+        };
+        assert_eq!(places(true), [0, 48, 97, 148, 196, 244]);
+        assert_eq!(places(false)[5], 245);
     }
 
     #[test]

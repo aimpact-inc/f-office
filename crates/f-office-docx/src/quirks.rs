@@ -798,26 +798,31 @@ pub enum EquationEndItalic {
 quirk!(EquationEndItalic: Followed, Always);
 
 /// Where the device puts the first glyph of an equation's math text after a glyph of other text
-/// on its line (`grid::EdgeSteps`).
+/// on its line, and how its steps go on after the equation (`grid::EdgeSteps`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EquationTextStarts {
-    /// It steps from the glyph before, as a glyph of other text. This keeps F-Office's existing
-    /// places rather than asserting a behavior of the targets that choose it.
+    /// It steps from the glyph before, as a glyph of other text, and the text after the equation
+    /// steps from the equation's last glyph. This keeps F-Office's existing places rather than
+    /// asserting a behavior of the targets that choose it.
     ///
     /// - class: undocumented
     /// - status: derived
     Stepped,
-    /// It goes to the dot nearest to its exact place as the edge check counts it, from the dot
-    /// of the glyph that started the steps last (the line's first glyph or a later one where
-    /// they started again), and the steps go on from it without starting again: the glyphs
-    /// after it step from it, and the edge check and a later equation on the line count their
-    /// exact places from that same glyph. The text after an equation steps from its last glyph.
+    /// The equation is one piece of whole dots on the steps of its line. Its first glyph goes
+    /// to the dot nearest to its exact place as the edge check counts it, from the dot of the
+    /// glyph that started the steps last (the line's first glyph or a later one where they
+    /// started again). The glyph after the equation steps from that dot by the equation's exact
+    /// width to the nearest dot, and the place that the edge check and the segment rule count
+    /// from moves by the exact width and by that whole-dot width, so that the equation's width
+    /// neither scales nor counts toward the segment: the text after it and a later equation on
+    /// the line count their exact places so. The glyphs inside the equation take their places as
+    /// before.
     ///
     /// - class: undocumented
     /// - status: derived
-    NearestCounted,
+    WholeDots,
 }
-quirk!(EquationTextStarts: Stepped, NearestCounted);
+quirk!(EquationTextStarts: Stepped, WholeDots);
 
 /// The order in which the PDF writer counts the glyphs and leading spaces of right-to-left
 /// text when starting text objects (`grid::TextObjects`).

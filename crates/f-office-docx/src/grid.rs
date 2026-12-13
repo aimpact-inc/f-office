@@ -356,15 +356,23 @@ impl Device {
         }
     }
 
-    /// Tells `edge` where the first glyph of an equation's math text after a glyph of other text
-    /// goes: one step after the glyph before, or at the dot nearest to its exact place counted
-    /// from the glyph that started the steps last, without starting them again
-    /// ([`EdgeSteps::at_nearest_exact`]).
-    pub(crate) fn after_text(self, edge: &mut EdgeSteps) {
+    /// Tells `edge` where the first glyph of an equation's math text after a glyph of other text,
+    /// or at the line's start, goes: one step after the glyph before, or at the dot nearest to
+    /// its exact place counted from the glyph that started the steps last, without starting them
+    /// again ([`EdgeSteps::at_nearest_exact`]). Returns the steps as they were before that glyph
+    /// where they go on across the equation as across one piece of whole dots
+    /// ([`EdgeSteps::over_equation`]), and `None` where the text after the equation steps from
+    /// its last glyph.
+    #[must_use]
+    pub(crate) fn after_text(self, edge: &mut EdgeSteps) -> Option<EdgeSteps> {
         // quirk: EquationTextStarts (src/quirks.rs)
         match self.quirks.equation_text_starts {
-            crate::quirks::EquationTextStarts::Stepped => {}
-            crate::quirks::EquationTextStarts::NearestCounted => edge.at_nearest_exact(),
+            crate::quirks::EquationTextStarts::Stepped => None,
+            crate::quirks::EquationTextStarts::WholeDots => {
+                let before = *edge;
+                edge.at_nearest_exact();
+                Some(before)
+            }
         }
     }
 
