@@ -2010,6 +2010,13 @@ value = "HeldSpaces"
 [quirks.CharsetClassFaces]
 value = "RomanSerif"
 
+# The alternate name of a missing font whose font table entry names an East Asian character set
+# draws its text only where it is a font made for East Asian text, as its code pages say; an
+# alternate of another kind gives way to a face of the set by the entry's font class, such as
+# BIZ UDMincho Medium for a roman Shift JIS entry, and a missing alternate counts as none.
+[quirks.LatinAlternate]
+value = "ClassFace"
+
 # A missing font takes an East Asian set from its font table entry's character set, or else from
 # the first code page of its signature of Shift JIS, Wansung, Big5 and GB 2312, or else from its
 # Unicode range of Bopomofo (Big5), or else, without an entry, from what Word knows of its name:

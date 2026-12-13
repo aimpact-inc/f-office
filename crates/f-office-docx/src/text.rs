@@ -321,6 +321,37 @@ const fn charset_serif(set: EntrySet) -> Option<FamilyName> {
     }
 }
 
+/// The face that Word draws a missing font with whose font table entry names the East Asian set
+/// `set` and whose alternate name is a font that is not made for East Asian text, by the entry's
+/// font class: the set's serif, sans serif and monospaced faces for `roman`, `swiss` and
+/// `modern`; for `script` and `decorative`, a face of each class for Shift JIS and the serif face
+/// for the other sets; and for `auto` and no class a face of the set without a PANOSE class for
+/// Shift JIS and Hangul and the serif face for GB 2312 and Big5.
+pub(crate) const fn latin_alternate_face(set: EastAsianCharset, entry: FontEntry) -> FamilyName {
+    let class = match entry {
+        FontEntry::Class(FontClass::Auto) | FontEntry::NoClass | FontEntry::Absent => None,
+        FontEntry::Class(class) => Some(class),
+    };
+    FamilyName::from_static(match (set, class) {
+        (EastAsianCharset::ShiftJis, Some(FontClass::Roman)) => "BIZ UDMincho Medium",
+        (EastAsianCharset::ShiftJis, Some(FontClass::Swiss)) => "Yu Gothic",
+        (EastAsianCharset::ShiftJis, Some(FontClass::Modern)) => "MS Mincho",
+        (EastAsianCharset::ShiftJis, Some(FontClass::Script)) => "HGGyoshotai",
+        (EastAsianCharset::ShiftJis, Some(FontClass::Decorative)) => "HGSoeiKakupoptai",
+        (EastAsianCharset::ShiftJis, _) => "Klee One",
+        (EastAsianCharset::Hangul, Some(FontClass::Swiss)) => "Dotum",
+        (EastAsianCharset::Hangul, Some(FontClass::Modern)) => "BatangChe",
+        (EastAsianCharset::Hangul, None) => "Nanum Brush Script",
+        (EastAsianCharset::Hangul, _) => "Batang",
+        (EastAsianCharset::Gb2312, Some(FontClass::Swiss)) => "Microsoft YaHei",
+        (EastAsianCharset::Gb2312, Some(FontClass::Modern)) => "SimHei",
+        (EastAsianCharset::Gb2312, _) => "SimSun",
+        (EastAsianCharset::Big5, Some(FontClass::Swiss)) => "Microsoft JhengHei",
+        (EastAsianCharset::Big5, Some(FontClass::Modern)) => "MingLiU",
+        (EastAsianCharset::Big5, _) => "PMingLiU",
+    })
+}
+
 /// What a missing font's font table entry, or its name, gives its text, by the target's choice of
 /// the parts of the entry that name an East Asian set and of whether it reads the name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -5460,13 +5491,29 @@ impl<'a> Shaper<'a> {
                 },
             )
         });
+        // An alternate that the caller has and that is not made for East Asian text draws no
+        // text of a missing font whose entry names an East Asian set, where the target passes
+        // over it; the font then gives way to the face of the set by the entry's class.
+        let passed = matches!(set, Some(MissingFontSet::Set(_)))
+            && alternate.is_some_and(|alternate| {
+                self.settings.passes_alternate(|| {
+                    self.fonts
+                        .substitute(alternate, false, false)
+                        .is_some_and(|face| !face.metrics.east_asian)
+                })
+            });
+        let alternate = alternate.filter(|_| !passed);
         let charset = family.zip(set.as_ref()).and_then(|(family, set)| {
             let MissingFontSet::Set(set) = *set else {
                 return None;
             };
             Some(charset_stand_in(family, set.set, |set_font| {
-                self.settings
-                    .charset_face(set_font, set, || self.table.entry(family))
+                if passed {
+                    latin_alternate_face(set.set, self.table.entry(family))
+                } else {
+                    self.settings
+                        .charset_face(set_font, set, || self.table.entry(family))
+                }
             }))
         });
         let stands_for = match &set {

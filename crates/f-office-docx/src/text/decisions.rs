@@ -28,8 +28,8 @@ use crate::props::{
 use crate::quirks::{
     CharsetClassFaces, ComplexItalicFace, DeviceAdvance, DisplayFractionRoom, FixedSpaceWidths,
     GlyphEdgeCheck, GridAdvances, HelveticaLine, HighlightColors, HintedFontSide, HintedSlot,
-    InvisibleCharacters, KernedDeviceWidths, LigatureSteps, LineFitUnit, LineHeight,
-    MirroredBracketText, MissingComplexFont, MissingComplexOthers, MissingFontFallback,
+    InvisibleCharacters, KernedDeviceWidths, LatinAlternate, LigatureSteps, LineFitUnit,
+    LineHeight, MirroredBracketText, MissingComplexFont, MissingComplexOthers, MissingFontFallback,
     MissingFontSets, MissingWhiteSpaceGlyph, NonBreakingHyphen, ScriptPlacement, ScriptRoom,
     ScriptSize, ShapedGlyphText, SubstituteFaces, SuffixedFontNames, SymbolText,
     SyntheticBoldWidth, TextOutlineColor, TextShadows, ThemeEastAsian, WrittenWidths,
@@ -790,6 +790,20 @@ impl ShaperSettings {
                     _ => set_font,
                 }
             }
+        }
+    }
+
+    /// Whether a missing font whose font table entry names an East Asian set passes over the
+    /// entry's alternate name: never, or under `LatinAlternate::ClassFace` where the caller has
+    /// the alternate and its face is not made for East Asian text, which `latin` reads. The font
+    /// then gives way to the face of [`latin_alternate_face`].
+    ///
+    /// [`latin_alternate_face`]: crate::text::latin_alternate_face
+    pub(crate) fn passes_alternate(self, latin: impl FnOnce() -> bool) -> bool {
+        match self.quirks.latin_alternate {
+            LatinAlternate::Drawn => false,
+            // quirk: LatinAlternate::ClassFace (src/quirks.rs)
+            LatinAlternate::ClassFace => latin(),
         }
     }
 

@@ -8764,6 +8764,33 @@ pub enum CharsetClassFaces {
 }
 quirk!(CharsetClassFaces: OneFace, RomanSerif);
 
+/// Whether the font table's alternate name (`w:altName`) of a missing font whose entry names an
+/// East Asian character set draws the font's text when the alternate is a font that is not made
+/// for East Asian text, and what draws the text otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LatinAlternate {
+    /// The alternate draws the text where the caller has it, whatever it is made for. This is
+    /// F-Office's choice before the rule of the other variant.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Drawn,
+    /// An alternate whose face states no East Asian code page draws no text, and the missing
+    /// font gives way, for its Latin and its East Asian text, to a face of the set by the entry's
+    /// font class: for Shift JIS, BIZ UDMincho Medium, Yu Gothic, MS Mincho, HGGyoshotai and
+    /// HGSoeiKakupoptai for `roman`, `swiss`, `modern`, `script` and `decorative`, and Klee One
+    /// for `auto` and no class; for Hangul, Batang, Dotum and BatangChe for `roman`, `swiss` and
+    /// `modern`, Batang for `script` and `decorative`, and Nanum Brush Script for `auto` and no
+    /// class; for GB 2312 and Big5, Microsoft YaHei and Microsoft JhengHei for `swiss`, SimHei and
+    /// MingLiU for `modern`, and SimSun and PMingLiU for every other class. An alternate that the
+    /// caller lacks counts as none, and one made for East Asian text draws the text.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    ClassFace,
+}
+quirk!(LatinAlternate: Drawn, ClassFace);
+
 /// Which parts of a missing font's font table entry, and whether its name, give it an East Asian
 /// set, whose font then draws its Latin and its East Asian text, and what the East Asian text of
 /// a missing font without a set takes.
@@ -9816,6 +9843,8 @@ pub struct Quirks {
     pub(crate) tall_object_ascent: TallObjectAscent,
     /// See [`CharsetClassFaces`].
     pub(crate) charset_class_faces: CharsetClassFaces,
+    /// See [`LatinAlternate`].
+    pub(crate) latin_alternate: LatinAlternate,
     /// See [`MissingFontSets`].
     pub(crate) missing_font_sets: MissingFontSets,
     /// See [`ElementsInText`].
@@ -10246,6 +10275,7 @@ pub const NAMES: &[&str] = &[
     TallObjectBaseline::NAME,
     TallObjectAscent::NAME,
     CharsetClassFaces::NAME,
+    LatinAlternate::NAME,
     MissingFontSets::NAME,
     ElementsInText::NAME,
     ParagraphsInText::NAME,
@@ -10677,6 +10707,7 @@ impl Quirks {
             tall_object_baseline: one(variant)?,
             tall_object_ascent: one(variant)?,
             charset_class_faces: one(variant)?,
+            latin_alternate: one(variant)?,
             missing_font_sets: one(variant)?,
             elements_in_text: one(variant)?,
             paragraphs_in_text: one(variant)?,
@@ -11076,6 +11107,7 @@ impl Quirks {
             chosen(self.tall_object_baseline),
             chosen(self.tall_object_ascent),
             chosen(self.charset_class_faces),
+            chosen(self.latin_alternate),
             chosen(self.missing_font_sets),
             chosen(self.elements_in_text),
             chosen(self.paragraphs_in_text),

@@ -1704,6 +1704,11 @@ value = "Rounded"
 [quirks.CharsetClassFaces]
 value = "OneFace"
 
+# The alternate name of a missing font whose font table entry names an East Asian character set
+# draws its text whatever it is made for.
+[quirks.LatinAlternate]
+value = "Drawn"
+
 # A missing font takes an East Asian set from its font table entry's character set only, and the
 # East Asian text of a missing font without one takes Microsoft YaHei.
 [quirks.MissingFontSets]
