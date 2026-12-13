@@ -2862,8 +2862,8 @@ pub(in crate::layout) const fn aligned_effect_top(quirks: &Quirks, vml_shadow: b
     }
 }
 
-/// The extents around a floating VML drawing of `width` and `height` that an alignment aligns
-/// together with it, from its effect extents `effect`: those extents under
+/// The extents around a floating VML drawing of the written `width` and `height` that an
+/// alignment aligns together with it, from its effect extents `effect`: those extents under
 /// `VmlAlignedBox::Side`, or under `VmlAlignedBox::PixelBox` the right and the bottom extents
 /// grown, where they are smaller, to the room from the width and the height to the drawing's
 /// pixel box: each in the nearest whole pixel of `VML_ALIGNED_PIXELS_PER_INCH`, a half up, when

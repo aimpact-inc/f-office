@@ -2064,7 +2064,7 @@ impl Layout<'_> {
     fn aligned_effect(&self, drawing: &Floating, size: Size) -> Edges<Length> {
         // quirk: VmlTextPath::InkAligned (src/quirks.rs)
         let Some(path) = &drawing.text_path else {
-            return self.own_aligned_effect(drawing, size);
+            return self.own_aligned_effect(drawing);
         };
         let Ok((letters, em)) = self.text_path_letters(path) else {
             return drawing.effect;
@@ -2078,16 +2078,18 @@ impl Layout<'_> {
             .unwrap_or(drawing.effect)
     }
 
-    /// The extents around `drawing`, of `size`, that an alignment of a drawing without a line of
-    /// text that fills its box takes: its effect extent, grown to the pixel box of a VML drawing
-    /// where the target aligns that box ([`decisions::vml_aligned_extents`]).
-    fn own_aligned_effect(&self, drawing: &Floating, size: Size) -> Edges<Length> {
+    /// The extents around `drawing` that an alignment of a drawing without a line of text that
+    /// fills its box takes: its effect extent, grown to the pixel box of a VML drawing's written
+    /// size where the target aligns that box ([`decisions::vml_aligned_extents`]). A size that
+    /// the layout gives the drawing, such as a text box's fit to its text, keeps the room of
+    /// the written size.
+    fn own_aligned_effect(&self, drawing: &Floating) -> Edges<Length> {
         match drawing.written_in {
             DrawingMarkup::DrawingMl => drawing.effect,
             DrawingMarkup::Vml => decisions::vml_aligned_extents(
                 &self.context.quirks,
                 drawing.effect,
-                (size.width, size.height),
+                (drawing.width, drawing.height),
             ),
         }
     }
