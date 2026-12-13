@@ -637,17 +637,20 @@ fn grid_baselines(
     (margin, pitch): (u32, u32),
     variant: GridStepsTop,
 ) -> Vec<i64> {
-    let mut body: String = lines
-        .iter()
-        .map(|(text, before)| {
-            format!(
-                r#"<w:p><w:pPr><w:spacing w:before="{before}" w:line="240" w:lineRule="auto" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="{size}"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
-            )
-        })
-        .collect();
-    body += &format!(
+    use std::fmt::Write as _;
+    let mut body = String::new();
+    for (text, before) in lines {
+        write!(
+            body,
+            r#"<w:p><w:pPr><w:spacing w:before="{before}" w:line="240" w:lineRule="auto" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="{size}"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
+        )
+        .unwrap();
+    }
+    write!(
+        body,
         r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="{margin}" w:right="1440" w:bottom="1440" w:left="1440"/><w:docGrid w:type="lines" w:linePitch="{pitch}"/></w:sectPr>"#
-    );
+    )
+    .unwrap();
     let target = on_base_with(|profile| {
         profile
             .with_variant(TwipLengthUnit::Nearest4096ths)
