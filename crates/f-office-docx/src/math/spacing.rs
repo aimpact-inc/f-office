@@ -690,7 +690,7 @@ fn emit_grown_space_after(
 }
 
 /// The mark after a thin space beside a grown delimiter next to the normal text `normal`, in a
-/// run with that text's properties, so that the layout can read the text's font.
+/// run with that text's properties, so that the layout can read the text's run border.
 fn beside_normal_text(normal: &Run) -> Run {
     super::atoms::run_with_props(normal.props.clone(), Content::Grown(GrownMark::BesideText))
 }

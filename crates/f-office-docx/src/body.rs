@@ -273,7 +273,7 @@ pub enum GrownMark {
     SpaceAfter,
     /// After a thin space before the delimiter's start or after its end, next to normal text
     /// (`m:nor`), in a run with that text's properties: the space loses its width when the
-    /// text's font has no `MATH` table.
+    /// text's run has a border of a kind that shows or that frames the run (`w:frame`).
     BesideText,
     /// Before the first piece of a delimiter that is the first element of a grown delimiter's
     /// content and opens with its opening character, or the last one and closes with its closing

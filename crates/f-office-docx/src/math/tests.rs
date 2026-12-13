@@ -2088,7 +2088,7 @@ fn puts_the_thin_space_after_a_unary_sign_and_before_a_delimiter_that_does_not_g
 fn a_space_of_normal_text_takes_the_thin_space_beside_a_grown_delimiter() {
     // Normal text beside a grown delimiter, its spaces too, takes the thin space on that side
     // as an operand does, and a run with the text's properties marks the space, so that the
-    // layout can read the text's font. A literal space of a math run is read past.
+    // layout can read the text's run border. A literal space of a math run is read past.
     let fraction =
         r"<m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>";
     let marks = |xml: &str| -> Vec<GrownMark> {

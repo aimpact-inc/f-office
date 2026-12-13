@@ -4714,16 +4714,6 @@ impl<'a> Shaper<'a> {
             .map(|limits| (size * i64::from(limits.math_leading)).div_round(em))
     }
 
-    /// Whether the font of a run with `props` has a `MATH` table.
-    pub fn has_math_table(&mut self, props: &RunProps) -> bool {
-        let Some(face) = self.face(props, true) else {
-            return false;
-        };
-        self.faces()
-            .get(face)
-            .is_some_and(|f| self.fonts.math_limits(f.font).is_some())
-    }
-
     /// The `MathLeading` of the math font of a run with `props` at the size of its equation;
     /// none for a font without a `MATH` table.
     pub fn equation_leading(&mut self, props: &RunProps) -> Option<Length> {
