@@ -4340,15 +4340,19 @@ fn layout_with_picture(body: &str, options: &crate::Options) -> f_office_paint::
     .value
 }
 
+/// A run with a DrawingML picture in line, 1 in wide and `cy_emu` EMUs high, of the picture of
+/// the relationship `p1`.
+fn drawingml_picture_run(cy_emu: u32) -> String {
+    format!(
+        r#"<w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:inline><wp:extent cx="914400" cy="{cy_emu}"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="p1"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+    )
+}
+
 #[test]
 fn clips_inline_pictures_to_paragraph_band_with_borders_and_to_cell_box_in_tables() {
     use f_office_paint::{GroupPlaces, Item};
 
-    let pic = |cy_emu: u32| {
-        format!(
-            r#"<w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:inline><wp:extent cx="914400" cy="{cy_emu}"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="p1"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
-        )
-    };
+    let pic = drawingml_picture_run;
     let page_clip_ys = |body: &str| -> Vec<(Length, Length)> {
         let mut options = crate::Options::default();
         options.configuration.printer.dots_per_inch = std::num::NonZeroU32::new(600);
@@ -4427,7 +4431,7 @@ fn cuts_no_inline_vml_picture_at_its_line_its_frame_or_its_cell() {
     use f_office_paint::Item;
 
     // A picture 1 in square, in a line of exactly 20 pt that it reaches far above.
-    let drawingml = r#"<w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="p1"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#;
+    let drawingml = drawingml_picture_run(914_400);
     let shape = r#"<v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:72pt;height:72pt"><v:imagedata r:id="p1"/></v:shape>"#;
     let vml = format!("<w:r><w:pict>{shape}</w:pict></w:r>");
     let ole = format!("<w:r><w:object>{shape}</w:object></w:r>");
@@ -4472,7 +4476,7 @@ fn cuts_no_inline_vml_picture_at_its_line_its_frame_or_its_cell() {
         pictures_clipped(&format!("<w:p>{framed}{drawingml}</w:p>")),
         [true]
     );
-    assert_eq!(pictures_clipped(&cell(drawingml)), [true]);
+    assert_eq!(pictures_clipped(&cell(&drawingml)), [true]);
     // A VML picture and the picture of an OLE object show whole in each of these places.
     for run in [&vml, &ole] {
         assert_eq!(
@@ -4490,10 +4494,6 @@ fn cuts_no_inline_vml_picture_at_its_line_its_frame_or_its_cell() {
 #[test]
 fn truncates_wp_extent_to_whole_twips_for_inline_and_anchor_placement() {
     use f_office_paint::Item;
-    let mut png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
-    png.extend_from_slice(&20_u32.to_be_bytes());
-    png.extend_from_slice(&20_u32.to_be_bytes());
-    png.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
     let pic = |cx: u32, cy: u32| {
         format!(
             r#"<w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:inline><wp:extent cx="{cx}" cy="{cy}"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="p1"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
@@ -4508,24 +4508,12 @@ fn truncates_wp_extent_to_whole_twips_for_inline_and_anchor_placement() {
     // inline advance (second picture starts at 72 + 72 = 144 pt) and right-aligned floating
     // placement (540 - 72 = 468 pt), while preserving raw EMU aspect fitting in `Picture::read`.
     let body = format!(
-        r#"<w:p>{}{}{}</w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>"#,
+        "<w:p>{}{}{}</w:p>",
         pic(1440 * 635 + 500, 1440 * 635),
         pic(1440 * 635, 1440 * 635),
         anchor(1440 * 635 + 500, 1440 * 635 + 500),
     );
-    let bytes = crate::testing::docx(&body)
-        .relationship(crate::testing::DOCUMENT, "p1", "image", "media/p.png")
-        .part("word/media/p.png", png)
-        .zip()
-        .unwrap();
-    let package = f_office_opc::Package::open(&bytes, &f_office_opc::Limits::default()).unwrap();
-    let list = crate::layout(
-        &package,
-        (&super::testing::Fake, &crate::ArtPictures::new()),
-        &crate::Options::default(),
-    )
-    .unwrap()
-    .value;
+    let list = layout_with_picture(&body, &crate::Options::default());
     let xs: Vec<Length> = list.pages()[0]
         .items()
         .iter()
