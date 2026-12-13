@@ -18,6 +18,7 @@ mod comments;
 pub mod configuration;
 mod dates;
 pub mod editable;
+mod editable_layout;
 mod embedded_fonts;
 mod enumerations;
 pub mod fields_eval;
@@ -89,6 +90,7 @@ use f_office_opc::{Package, Relationship};
 use f_office_paint::{DisplayList, Image, ImageFormat, InkConversion};
 use f_office_xml::Document;
 
+pub use crate::editable_layout::{DirtyPage, EditableLayoutEngine, IncrementalEditUpdate};
 use crate::image_loader::PackageImageLoader;
 pub use crate::incremental::{IncrementalLayout, LayoutStep, PreparedDocx};
 pub use crate::text_map::TextMapDelta;

@@ -166,6 +166,9 @@ pub struct PixelRegion {
     pub height: u32,
 }
 
+/// Cached font-unit outline path and its bounding box for one `(FontId, glyph_id)`.
+type CachedOutline = (BezPath, kurbo::Rect);
+
 /// Reusable page and tile rasterizer that retains its internal `vello_cpu` scratch buffers,
 /// glyph outline map capacity, and a bounded LRU cache of decoded images across calls.
 ///
@@ -176,7 +179,7 @@ pub struct PixelRegion {
 pub struct Rasterizer {
     context: Option<RenderContext>,
     resources: Resources,
-    outlines: HashMap<(FontId, u32), BezPath>,
+    outlines: HashMap<(FontId, u32), CachedOutline>,
     images: ImageCache,
 }
 
@@ -439,8 +442,11 @@ struct Painter<'a> {
     dpi: f64,
     /// Top-left pixel offset of the target tile on the page (`(0.0, 0.0)` for full-page renders).
     origin: (f64, f64),
-    /// Glyph outlines in font units, by font and glyph ID (cleared between pages).
-    outlines: &'a mut HashMap<(FontId, u32), BezPath>,
+    /// Whether the painter is drawing a clipped sub-region (`render_region`) where off-strip
+    /// geometry and glyphs may be culled early.
+    clip_viewport: bool,
+    /// Glyph outlines and font-unit bounding boxes, by font and glyph ID (cleared between pages).
+    outlines: &'a mut HashMap<(FontId, u32), CachedOutline>,
     /// Bounded cross-page/cross-tile cache of decoded, scaled images.
     shared_images: &'a mut ImageCache,
     /// Per-page fallback cache for decode failures and images larger than the shared cache budget.
@@ -466,7 +472,7 @@ impl<'a> Painter<'a> {
         dpi: u32,
         origin: (u32, u32),
         clip_viewport: bool,
-        outlines: &'a mut HashMap<(FontId, u32), BezPath>,
+        outlines: &'a mut HashMap<(FontId, u32), CachedOutline>,
         shared_images: &'a mut ImageCache,
     ) -> Self {
         let clips = if clip_viewport {
@@ -484,6 +490,7 @@ impl<'a> Painter<'a> {
             fonts,
             dpi: f64::from(dpi),
             origin: (f64::from(origin.0), f64::from(origin.1)),
+            clip_viewport,
             outlines,
             shared_images,
             pixmaps: HashMap::new(),
@@ -684,15 +691,23 @@ impl<'a> Painter<'a> {
         }
         let path = page_path(&item.commands, self.origin, |length| self.pixels(length));
         let path = match self.rect_clip() {
-            Some(rect) if !holds(rect, path.bounding_box(), self.pixels(CLIP_ROOM)) => {
-                rect_clip::cut_to_rect(
-                    &path,
-                    rect,
-                    self.context.render_settings().level,
-                    fill_rule(item.fill_rule),
-                )
+            Some(rect) => {
+                let bounds = path.bounding_box();
+                if self.clip_viewport && rect.intersect(bounds).is_zero_area() {
+                    return;
+                }
+                if holds(rect, bounds, self.pixels(CLIP_ROOM)) {
+                    path
+                } else {
+                    rect_clip::cut_to_rect(
+                        &path,
+                        rect,
+                        self.context.render_settings().level,
+                        fill_rule(item.fill_rule),
+                    )
+                }
             }
-            _ => path,
+            None => path,
         };
         self.context.set_transform(Affine::IDENTITY);
         self.context.set_fill_rule(fill_rule(item.fill_rule));
@@ -711,15 +726,23 @@ impl<'a> Painter<'a> {
         }
         let path = page_path(&item.commands, self.origin, |length| self.pixels(length));
         let path = match self.rect_clip() {
-            Some(rect) if !holds(rect, path.bounding_box(), self.pixels(CLIP_ROOM)) => {
-                rect_clip::cut_to_rect(
-                    &path,
-                    rect,
-                    self.context.render_settings().level,
-                    fill_rule(item.fill_rule),
-                )
+            Some(rect) => {
+                let bounds = path.bounding_box();
+                if self.clip_viewport && rect.intersect(bounds).is_zero_area() {
+                    return;
+                }
+                if holds(rect, bounds, self.pixels(CLIP_ROOM)) {
+                    path
+                } else {
+                    rect_clip::cut_to_rect(
+                        &path,
+                        rect,
+                        self.context.render_settings().level,
+                        fill_rule(item.fill_rule),
+                    )
+                }
             }
-            _ => path,
+            None => path,
         };
         let page = kurbo::Rect::new(
             0.0,
@@ -785,15 +808,23 @@ impl<'a> Painter<'a> {
         }
         let path = page_path(&item.commands, self.origin, |length| self.pixels(length));
         let path = match self.rect_clip() {
-            Some(rect) if !holds(rect, path.bounding_box(), self.pixels(CLIP_ROOM)) => {
-                rect_clip::cut_to_rect(
-                    &path,
-                    rect,
-                    self.context.render_settings().level,
-                    fill_rule(item.fill_rule),
-                )
+            Some(rect) => {
+                let bounds = path.bounding_box();
+                if self.clip_viewport && rect.intersect(bounds).is_zero_area() {
+                    return;
+                }
+                if holds(rect, bounds, self.pixels(CLIP_ROOM)) {
+                    path
+                } else {
+                    rect_clip::cut_to_rect(
+                        &path,
+                        rect,
+                        self.context.render_settings().level,
+                        fill_rule(item.fill_rule),
+                    )
+                }
             }
-            _ => path,
+            None => path,
         };
         if path.bounding_box().is_zero_area() {
             return;
@@ -859,12 +890,14 @@ impl<'a> Painter<'a> {
         let level = self.context.render_settings().level;
         let room = self.pixels(CLIP_ROOM);
         let mut held = run.filled;
+        let cull_clip = self.clip_viewport.then_some(clip).flatten();
         if run.filled {
             self.context.set_fill_rule(Fill::NonZero);
             self.context.set_paint(color(run.color));
-            self.glyph_paths(
+            let culled = self.glyph_paths(
                 run,
                 (scale, GlyphPoints::OnHalfEmus),
+                cull_clip,
                 |context, outline, transform| {
                     let Some(rect) = clip else {
                         context.set_transform(transform);
@@ -894,6 +927,9 @@ impl<'a> Painter<'a> {
                     }
                 },
             )?;
+            if culled {
+                held = false;
+            }
         }
         let mask = clip.filter(|_| !held);
         // The line along the outlines goes over the fill of every glyph in the run. Its width
@@ -915,6 +951,7 @@ impl<'a> Painter<'a> {
             let stroked = self.glyph_paths(
                 run,
                 (scale, GlyphPoints::InFontUnits),
+                None,
                 |context, outline, transform| {
                     context.set_transform(transform);
                     context.stroke_path(outline);
@@ -941,42 +978,16 @@ impl<'a> Painter<'a> {
         &mut self,
         run: &GlyphRun,
         (scale, points): (f64, GlyphPoints),
+        cull_clip: Option<kurbo::Rect>,
         mut paint: impl FnMut(&mut RenderContext, &BezPath, Affine),
-    ) -> Result<(), RasterError> {
+    ) -> Result<bool, RasterError> {
         let per_unit = self.pixels(Length::from_units(1));
+        let tile_shift = Affine::translate((-self.origin.0, -self.origin.1));
+        let [xx, yx, xy, yy] = turn_of(run);
         let mut placed = BezPath::new();
+        let mut culled_any = false;
         for glyph in &run.glyphs {
             let origin = (self.pixels(glyph.x), self.pixels(glyph.y));
-            let fonts = self.fonts;
-            let outline = match self.outlines.entry((run.font, glyph.id)) {
-                Entry::Occupied(known) => known.into_mut(),
-                Entry::Vacant(new) => {
-                    let commands = match fonts.outline(run.font, glyph.id) {
-                        Ok(commands) => commands,
-                        Err(OutlineError::UnknownFont) => {
-                            return Err(RasterError::UnknownFont(run.font));
-                        }
-                        Err(OutlineError::UnknownGlyph) => {
-                            return Err(RasterError::UnknownGlyph {
-                                font: run.font,
-                                glyph: glyph.id,
-                            });
-                        }
-                        Err(cause) => {
-                            self.warnings.push(Warning::GlyphSkipped {
-                                font: run.font,
-                                glyph: glyph.id,
-                                cause,
-                            });
-                            Vec::new()
-                        }
-                    };
-                    new.insert(outline_path(&commands))
-                }
-            };
-            // Font units grow upwards and pixels grow downwards, so y flips. A turned run
-            // turns each glyph about its origin.
-            let [xx, yx, xy, yy] = turn_of(run);
             let transform = Affine::new([
                 xx * scale,
                 yx * scale,
@@ -985,10 +996,26 @@ impl<'a> Painter<'a> {
                 origin.0,
                 origin.1,
             ]);
-            let tile_shift = Affine::translate((-self.origin.0, -self.origin.1));
+            let tile_transform = tile_shift * transform;
+            let (outline, bbox) = glyph_outline_entry(
+                self.outlines,
+                self.fonts,
+                &mut self.warnings,
+                run.font,
+                glyph.id,
+            )?;
+            if let Some(rect) = cull_clip {
+                if outline.elements().is_empty() {
+                    continue;
+                }
+                if is_glyph_outside_clip(*bbox, tile_transform, rect) {
+                    culled_any = true;
+                    continue;
+                }
+            }
             match points {
                 GlyphPoints::InFontUnits => {
-                    paint(self.context, outline, tile_shift * transform);
+                    paint(self.context, outline, tile_transform);
                 }
                 GlyphPoints::OnHalfEmus => {
                     // Each point of the outline on the page, at the nearest half-EMU.
@@ -1005,8 +1032,48 @@ impl<'a> Painter<'a> {
                 }
             }
         }
-        Ok(())
+        Ok(culled_any)
     }
+}
+
+fn glyph_outline_entry<'a>(
+    outlines: &'a mut HashMap<(FontId, u32), CachedOutline>,
+    fonts: &FontDb,
+    warnings: &mut Warnings,
+    font: FontId,
+    glyph_id: u32,
+) -> Result<&'a CachedOutline, RasterError> {
+    match outlines.entry((font, glyph_id)) {
+        Entry::Occupied(known) => Ok(known.into_mut()),
+        Entry::Vacant(new) => {
+            let commands = match fonts.outline(font, glyph_id) {
+                Ok(commands) => commands,
+                Err(OutlineError::UnknownFont) => return Err(RasterError::UnknownFont(font)),
+                Err(OutlineError::UnknownGlyph) => {
+                    return Err(RasterError::UnknownGlyph {
+                        font,
+                        glyph: glyph_id,
+                    });
+                }
+                Err(cause) => {
+                    warnings.push(Warning::GlyphSkipped {
+                        font,
+                        glyph: glyph_id,
+                        cause,
+                    });
+                    Vec::new()
+                }
+            };
+            let path = outline_path(&commands);
+            let bbox = path.bounding_box();
+            Ok(new.insert((path, bbox)))
+        }
+    }
+}
+
+fn is_glyph_outside_clip(bbox: kurbo::Rect, tile_transform: Affine, rect: kurbo::Rect) -> bool {
+    let approx = tile_transform.transform_rect_bbox(bbox).inflate(1.0, 1.0);
+    rect.intersect(approx).is_zero_area()
 }
 
 /// The painter draws a page's items as [`Page::replay`] gives them: a glyph run whose font the

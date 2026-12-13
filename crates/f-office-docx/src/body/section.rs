@@ -389,6 +389,14 @@ impl<T> Sections<T> {
         }
     }
 
+    /// Visits every section mutably in order.
+    pub(crate) fn for_each_mut(&mut self, mut visit: impl FnMut(&mut T)) {
+        visit(&mut self.first);
+        for item in &mut self.rest {
+            visit(item);
+        }
+    }
+
     /// The sections `before` in order, and `last` after them.
     #[must_use]
     pub fn ending_with(before: Vec<T>, last: T) -> Self {

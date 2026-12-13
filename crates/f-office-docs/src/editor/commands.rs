@@ -322,6 +322,15 @@ pub enum EditorCommand {
         /// Space after paragraph in twips.
         space_after_twips: Option<u32>,
     },
+    /// Set paragraph line spacing and space before/after in twips (dialog apply alias).
+    SetParagraphSpacing {
+        /// Line spacing rule.
+        line_spacing: Option<LineSpacing>,
+        /// Space before paragraph in twips.
+        space_before_twips: Option<u32>,
+        /// Space after paragraph in twips.
+        space_after_twips: Option<u32>,
+    },
     /// Toggle 12 pt space before paragraph (`Ctrl+0`).
     ToggleSpaceBefore,
     /// Toggle 8 pt space after paragraph.
@@ -358,8 +367,19 @@ pub enum EditorCommand {
         /// Optional hover tooltip.
         tooltip: Option<String>,
     },
+    /// Apply a hyperlink URL, display text, and tooltip from the link popover.
+    ApplyLink {
+        /// Destination URL or `#bookmark`.
+        url: String,
+        /// Optional display text override.
+        text: Option<String>,
+        /// Optional hover tooltip.
+        tooltip: Option<String>,
+    },
     /// Remove hyperlink markup at the selection while keeping its text.
     RemoveLink,
+    /// Copy the active hyperlink's URL to the clipboard without mutating the document.
+    CopyLink,
 
     // --- Page Setup ---
     /// Apply a complete [`PageSetup`] (validated before committing).

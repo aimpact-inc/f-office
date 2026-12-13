@@ -183,7 +183,7 @@ impl EditableDoc {
     /// Returns [`EditRefusal`] if `pos` is invalid or targets an opaque node.
     pub fn split_paragraph(&mut self, pos: DocPosition) -> Result<DocPosition, EditRefusal> {
         let block_idx = self.validate_editable_pos(pos)?;
-        let (is_empty_list, at_end, props_snapshot) = {
+        let (is_empty_list, at_end, props_snapshot, mut caret_props) = {
             let BlockNode::Paragraph(p) = self.block_at(pos.story, block_idx)? else {
                 return Err(EditRefusal::InvalidPosition);
             };
@@ -191,6 +191,7 @@ impl EditableDoc {
                 p.props.num_id.is_some() && p.text_len() == 0,
                 pos.offset == p.text_len(),
                 p.props.clone(),
+                props_at_offset(p, pos.offset),
             )
         };
         if is_empty_list {
@@ -202,7 +203,9 @@ impl EditableDoc {
             return Ok(pos);
         }
         let new_id = self.alloc_node_id();
-        let next_props = next_paragraph_props(&props_snapshot, at_end);
+        caret_props.rpr_change = None;
+        let mut next_props = next_paragraph_props(&props_snapshot, at_end);
+        next_props.mark_run_props = (!caret_props.is_empty()).then(|| Box::new(caret_props));
         let right_children = {
             let para = self.paragraph_mut_by_idx(pos.story, block_idx)?;
             let (left, right) = split_inlines_at(&para.children, pos.offset)?;
@@ -1130,10 +1133,16 @@ fn split_str_safe(s: &str, at: usize) -> Result<(String, String), EditRefusal> {
     Ok((a.to_owned(), b.to_owned()))
 }
 
-/// Returns the character properties active at `offset` in `para` (preferring preceding run).
+/// Returns the character properties active at `offset` in `para` (preferring preceding run,
+/// falling back to the paragraph-mark run properties when empty).
 pub(super) fn props_at_offset(para: &ParagraphNode, offset: usize) -> RunProps {
     let mut pos = 0usize;
-    let mut fallback = RunProps::default();
+    let mut fallback = para
+        .props
+        .mark_run_props
+        .as_deref()
+        .cloned()
+        .unwrap_or_default();
     for node in &para.children {
         let len = node.text_len();
         if let Some(p) = first_run_props(node) {

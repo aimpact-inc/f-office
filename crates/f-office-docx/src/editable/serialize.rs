@@ -32,8 +32,9 @@ struct ExportCtx {
 impl ExportCtx {
     fn for_story(story: &StoryTree) -> Self {
         let used_rel_ids = story.existing_rel_ids.iter().cloned().collect();
+        let next_rev_id = max_existing_revision_id(story).map_or(0, |m| m.saturating_add(1));
         Self {
-            next_rev_id: 0,
+            next_rev_id,
             used_rel_ids,
             new_rels: Vec::new(),
         }
@@ -58,6 +59,41 @@ impl ExportCtx {
             }
             n += 1;
         }
+    }
+}
+
+/// Scans preserved raw XML blocks in `story` for the largest existing `w:id="..."` integer so
+/// newly minted tracked-revision IDs never collide with untouched revisions.
+fn max_existing_revision_id(story: &StoryTree) -> Option<u64> {
+    let mut max_id: Option<u64> = None;
+    for block in &story.blocks {
+        let raw = match block {
+            BlockNode::Paragraph(p) if !p.dirty => p.raw_xml.as_deref(),
+            BlockNode::Opaque(o) => Some(o.raw_xml.as_str()),
+            BlockNode::Paragraph(_) => None,
+        };
+        if let Some(xml) = raw {
+            scan_xml_w_ids(xml, &mut max_id);
+        }
+    }
+    max_id
+}
+
+fn scan_xml_w_ids(mut xml: &str, max_id: &mut Option<u64>) {
+    const NEEDLE: &str = "w:id=\"";
+    while let Some(pos) = xml.find(NEEDLE) {
+        let Some(rest) = xml.get(pos + NEEDLE.len()..) else {
+            break;
+        };
+        let Some(end) = rest.find('"') else {
+            break;
+        };
+        if let Some(digits) = rest.get(..end)
+            && let Ok(val) = digits.parse::<u64>()
+        {
+            *max_id = Some(max_id.map_or(val, |prev| prev.max(val)));
+        }
+        xml = rest.get(end + 1..).unwrap_or("");
     }
 }
 
@@ -105,6 +141,19 @@ pub(super) fn serialize_docx(doc: &EditableDoc) -> Result<Vec<u8>, EditableError
         .collect();
 
     write_package(&doc.original_bytes, &changes, &Limits::default()).map_err(EditableError::Write)
+}
+
+/// Serializes a single paragraph node into `<w:p>...</w:p>` XML for incremental layout updates.
+pub(super) fn serialize_single_paragraph(story: &StoryTree, para: &ParagraphNode) -> String {
+    if !para.dirty
+        && let Some(raw) = &para.raw_xml
+    {
+        return raw.clone();
+    }
+    let mut ctx = ExportCtx::for_story(story);
+    let mut out = String::new();
+    write_paragraph(para, &mut ctx, &mut out);
+    out
 }
 
 /// Serializes paragraphs as a standalone OOXML fragment for internal clipboard export.
@@ -263,6 +312,9 @@ fn write_para_props(props: &ParagraphProps, ctx: &mut ExportCtx, out: &mut Strin
     write_para_indents(props, out);
     if let Some(align) = props.alignment {
         let _ = write!(out, r#"<w:jc w:val="{}"/>"#, align.xml_val());
+    }
+    if let Some(mark_rpr) = &props.mark_run_props {
+        write_run_props(mark_rpr, ctx, out);
     }
     if let Some(change) = &props.ppr_change {
         write_prop_change("w:pPrChange", change, ctx, out);
@@ -538,8 +590,10 @@ fn write_prop_change(tag: &str, change: &PropertyChange, ctx: &mut ExportCtx, ou
 
 /// Serializes `<w:sectPr>`, keeping untouched XML byte-identical or preserving child order.
 fn write_sect_pr(setup: &PageSetup, section_dirty: bool, out: &mut String) {
-    if !section_dirty && let Some(raw) = &setup.raw_xml {
-        out.push_str(raw);
+    if !section_dirty {
+        if let Some(raw) = &setup.raw_xml {
+            out.push_str(raw);
+        }
         return;
     }
     out.push_str("<w:sectPr>");

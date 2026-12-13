@@ -86,7 +86,7 @@ fn drawn_edge(border: Border, inner: Length, drawn: Option<DrawnLine>) -> Option
 type Narrowed = Vec<Option<floating::NarrowedPiece>>;
 
 /// What the next paragraph needs to know about the one before it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Previous {
     pub(super) style: Option<String>,
     contextual: bool,
@@ -101,7 +101,7 @@ pub(super) struct Previous {
     pub(super) kept: bool,
     /// What the next paragraph's own space before does at the top of a new page: it stays
     /// after a continuous section end.
-    next_space: NewPageSpace,
+    pub(super) next_space: NewPageSpace,
     /// The paragraph's fill, when it has one and no bottom line of its own below it, for the
     /// fill of a shaded paragraph right after it to meet
     /// ([`super::decisions::next_fill_reach`]).
@@ -111,7 +111,7 @@ pub(super) struct Previous {
 /// The fill of a shaded paragraph as it lies among the page items: its place there, the page,
 /// from 1, and the column that it lies in, its rectangle, and the border group of its paragraph
 /// ([`border_group`]).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FillAbove {
     place: super::page_items::FillPlace,
     at: (usize, usize),
@@ -852,7 +852,7 @@ pub(super) struct ParagraphChunkState {
     after_kept_row: bool,
     framed_until: usize,
     with_frame: bool,
-    index: usize,
+    pub(super) index: usize,
 }
 
 impl Layout<'_> {

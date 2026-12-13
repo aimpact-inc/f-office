@@ -25,3 +25,6 @@ pub use f_office::editable::{
 };
 pub use host::{DocHost, HostAction, HostActionKind, HostCapabilities, NullHost, SyncStatus};
 pub use session::EditorSession;
+
+/// Word and character count snapshot type alias for dialog consumers.
+pub type WordCounts = WordCount;

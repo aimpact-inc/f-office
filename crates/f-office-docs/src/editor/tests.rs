@@ -406,3 +406,306 @@ fn viewer_keyboard_word_and_story_moves() {
         }
     );
 }
+
+#[test]
+fn dialog_apply_commands_spacing_link_and_word_counts() {
+    use super::WordCounts;
+
+    let mut session = EditorSession::blank().unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("Visit F-Office".to_owned()))
+        .unwrap();
+    let counts: WordCounts = session.word_count();
+    assert_eq!(counts.words, 2);
+
+    session.dispatch(EditorCommand::SelectAll).unwrap();
+    session
+        .dispatch(EditorCommand::SetParagraphSpacing {
+            line_spacing: Some(LineSpacing::Auto { lines_240: 360 }),
+            space_before_twips: Some(240),
+            space_after_twips: Some(120),
+        })
+        .unwrap();
+    let fmt = session.selection_format();
+    assert_eq!(fmt.line_spacing, Some(LineSpacing::Auto { lines_240: 360 }));
+    assert!(fmt.has_space_before && fmt.has_space_after);
+    assert_eq!(
+        (fmt.space_before_twips, fmt.space_after_twips),
+        (Some(240), Some(120))
+    );
+    assert_link_dialog_flow(&mut session);
+}
+
+fn assert_link_dialog_flow(session: &mut EditorSession) {
+    assert_eq!(session.link_text(), "Visit F-Office");
+    let para_id = session.selection().focus.node_id;
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::collapsed(
+            DocPosition::new(StoryId::Body, para_id, 2),
+        )))
+        .unwrap();
+    assert_eq!(session.link_text(), "Visit");
+    session.dispatch(EditorCommand::SelectAll).unwrap();
+    assert_eq!(
+        session.dispatch(EditorCommand::CopyLink).unwrap(),
+        CommandOutcome::NoOp
+    );
+    session
+        .dispatch(EditorCommand::ApplyLink {
+            url: "https://foffice.dev".to_owned(),
+            text: Some("F-Office".to_owned()),
+            tooltip: Some("Home".to_owned()),
+        })
+        .unwrap();
+    assert_eq!(
+        session.selection_format().link_tooltip.as_deref(),
+        Some("Home")
+    );
+    let copied = session.dispatch(EditorCommand::CopyLink).unwrap();
+    assert_eq!(
+        copied,
+        CommandOutcome::Clipboard {
+            payload: ClipboardPayload {
+                ooxml_fragment: None,
+                html: None,
+                plain_text: "https://foffice.dev".to_owned(),
+            },
+            mutated: false,
+        }
+    );
+    session.dispatch(EditorCommand::RemoveLink).unwrap();
+    assert_eq!(
+        session.dispatch(EditorCommand::CopyLink).unwrap(),
+        CommandOutcome::NoOp
+    );
+}
+
+#[test]
+fn ime_display_docx_bytes_splices_preedit_without_undo_or_revision_bump() {
+    let mut session = EditorSession::blank().unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("Hello world".to_owned()))
+        .unwrap();
+    let base_rev = session.revision();
+    let base_bytes = session.to_docx_bytes().unwrap();
+
+    let para_id = session.selection().focus.node_id;
+    let sel = DocRange::new(
+        DocPosition::new(StoryId::Body, para_id, 6),
+        DocPosition::new(StoryId::Body, para_id, 11),
+    );
+    session.dispatch(EditorCommand::SetSelection(sel)).unwrap();
+    session
+        .dispatch(EditorCommand::ImePreedit {
+            text: "日本".to_owned(),
+            cursor_utf8: Some("日本".len()),
+        })
+        .unwrap();
+
+    assert_eq!(session.revision(), base_rev);
+    assert_eq!(session.to_docx_bytes().unwrap(), base_bytes);
+    assert_ime_display_snapshot(&session);
+
+    session.dispatch(EditorCommand::ImeCancel).unwrap();
+    assert_eq!(session.revision(), base_rev);
+    assert_eq!(session.ime_display_range(), None);
+    assert_eq!(session.display_docx_bytes().unwrap(), base_bytes);
+}
+
+fn assert_ime_display_snapshot(session: &EditorSession) {
+    let display_bytes = session.display_docx_bytes().unwrap();
+    let display_doc = EditableDoc::from_docx_bytes(&display_bytes).unwrap();
+    assert_eq!(display_doc.plain_text(StoryId::Body), "Hello 日本");
+
+    let ime_range = session.ime_display_range().unwrap();
+    let end_offset = 6 + "日本".len();
+    assert_eq!(
+        (ime_range.anchor.offset, ime_range.focus.offset),
+        (6, end_offset)
+    );
+    let text_range = session.ime_display_text_range().unwrap();
+    assert_eq!(
+        (text_range.start.offset, text_range.end.offset),
+        (6, u32::try_from(end_offset).unwrap())
+    );
+    assert_eq!(session.doc_range_to_text_range(ime_range), Some(text_range));
+}
+
+fn make_table_mapping_docx() -> Vec<u8> {
+    let blank = EditableDoc::blank().unwrap().to_docx_bytes().unwrap();
+    let body_xml = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#,
+        r#"<w:p><w:r><w:t>Before table</w:t></w:r></w:p>"#,
+        r#"<w:tbl>"#,
+        r#"<w:tr><w:tc><w:p><w:r><w:t>R1C1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>R1C2</w:t></w:r></w:p></w:tc></w:tr>"#,
+        r#"<w:tr><w:tc><w:p><w:r><w:t>R2C1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>R2C2</w:t></w:r></w:p></w:tc></w:tr>"#,
+        r#"</w:tbl>"#,
+        r#"<w:p><w:r><w:t>After table</w:t></w:r></w:p>"#,
+        r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>"#,
+        r#"</w:body></w:document>"#,
+    );
+    let mut op = f_office::edit::Operation::new(f_office::edit::Verb::Replace);
+    op.part = Some("word/document.xml".to_owned());
+    op.payload = Some(f_office::edit::Payload::Value(body_xml.to_owned()));
+    f_office::edit::apply(
+        &blank,
+        &[],
+        &[op],
+        f_office::Target::default(),
+        &f_office::edit::EditOptions::default(),
+    )
+    .unwrap()
+    .value
+    .docx
+}
+
+#[test]
+fn doc_position_text_place_mapping_counts_table_cell_paragraphs() {
+    use f_office::{Document, FontDatabase, Options, TextStory};
+
+    use crate::{StoryOffset, TextPlace};
+
+    let docx = make_table_mapping_docx();
+    let laid = Document::open(&docx, &FontDatabase::new(), &Options::default())
+        .unwrap()
+        .value;
+    let story = laid.story_text(TextStory::Body);
+    assert_eq!(story.len(), 6, "expected 1 + 4 table cells + 1 paragraphs");
+    assert_eq!(
+        (
+            story[0]
+                .address
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref(),
+            story[5]
+                .address
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref(),
+        ),
+        (Some("p1"), Some("p2"))
+    );
+
+    let session = EditorSession::from_docx_bytes(&docx).unwrap();
+    let blocks = &session.doc().story(StoryId::Body).unwrap().blocks;
+    assert_eq!(blocks.len(), 3);
+    assert_roundtrip_story_index(&session, blocks[0].id(), 6, 0);
+    assert_roundtrip_story_index(&session, blocks[2].id(), 5, 5);
+
+    // A table cell paragraph index (e.g. 2) maps to None (opaque block).
+    let cell_place = TextPlace {
+        story: TextStory::Body,
+        at: StoryOffset {
+            paragraph: 2,
+            offset: 0,
+        },
+        line_end: false,
+    };
+    assert_eq!(session.text_place_to_doc_position(cell_place), None);
+}
+
+fn assert_roundtrip_story_index(
+    session: &EditorSession,
+    node_id: f_office::editable::NodeId,
+    offset: usize,
+    expected_story_idx: usize,
+) {
+    let pos = DocPosition::new(StoryId::Body, node_id, offset);
+    let place = session.doc_position_to_text_place(pos).unwrap();
+    assert_eq!(place.at.paragraph, expected_story_idx);
+    assert_eq!(session.text_place_to_doc_position(place), Some(pos));
+}
+
+#[test]
+fn viewer_range_boxes_returns_scroll_area_rects() {
+    use f_office::TextStory;
+
+    use crate::{StoryOffset, TextRange};
+
+    let viewer = three_line_viewer();
+    let range = TextRange {
+        story: TextStory::Body,
+        start: StoryOffset {
+            paragraph: 0,
+            offset: 0,
+        },
+        end: StoryOffset {
+            paragraph: 0,
+            offset: 5,
+        },
+    };
+    let boxes = viewer.range_boxes(range);
+    assert_eq!(boxes.len(), 1);
+    assert!(boxes[0].width > 0.0);
+    assert!(boxes[0].height > 0.0);
+}
+
+fn bold_texts_in_body(session: &EditorSession) -> Vec<String> {
+    use f_office::editable::{BlockNode, InlineNode};
+
+    let mut out = Vec::new();
+    let body = session.doc().story(StoryId::Body).unwrap();
+    for block in &body.blocks {
+        let BlockNode::Paragraph(para) = block else {
+            continue;
+        };
+        for child in &para.children {
+            if let InlineNode::Run(run) = child
+                && run.props.bold == Some(true)
+            {
+                out.push(run.text.clone());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn split_paragraph_preserves_bold_caret_formatting_for_next_line() {
+    let mut session = EditorSession::blank().unwrap();
+    session.dispatch(EditorCommand::ToggleBold).unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("First".to_owned()))
+        .unwrap();
+    session.dispatch(EditorCommand::SplitParagraph).unwrap();
+    assert_eq!(session.selection_format().bold, TriState::On);
+    session
+        .dispatch(EditorCommand::InsertText("Second".to_owned()))
+        .unwrap();
+    assert_eq!(bold_texts_in_body(&session), ["First", "Second"]);
+}
+
+#[test]
+fn split_paragraph_preserves_pending_bold_before_typing() {
+    let mut session = EditorSession::blank().unwrap();
+    session.dispatch(EditorCommand::ToggleBold).unwrap();
+    session.dispatch(EditorCommand::SplitParagraph).unwrap();
+    assert_eq!(session.selection_format().bold, TriState::On);
+    session
+        .dispatch(EditorCommand::InsertText("AfterEnter".to_owned()))
+        .unwrap();
+    assert_eq!(bold_texts_in_body(&session), ["AfterEnter"]);
+}
+
+#[test]
+fn paste_multiline_plain_at_bold_caret_keeps_bold_on_all_lines() {
+    let mut session = EditorSession::blank().unwrap();
+    session.dispatch(EditorCommand::ToggleBold).unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("Head ".to_owned()))
+        .unwrap();
+    let payload = ClipboardPayload {
+        ooxml_fragment: None,
+        html: None,
+        plain_text: "line1\nline2\r\nline3".to_owned(),
+    };
+    session
+        .dispatch(EditorCommand::PasteTextOnly(payload))
+        .unwrap();
+    assert_eq!(
+        bold_texts_in_body(&session),
+        ["Head line1", "line2", "line3"]
+    );
+}

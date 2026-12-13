@@ -487,7 +487,7 @@ fn apply_simple_changed_flag(
 
 /// Reads a `w:p` element: the paragraph, and before it the paragraphs that paragraphs inside its
 /// runs' text elements end, as the target reads them ([`split_at_nested_paragraphs`]).
-pub(super) fn read_paragraph(reader: &mut PartReader, node: NodeId) -> ElementBlocks {
+pub(crate) fn read_paragraph(reader: &mut PartReader, node: NodeId) -> ElementBlocks {
     let doc = reader.doc;
     let id = reader.paragraph_id();
     let mut props = ParaProps::default();

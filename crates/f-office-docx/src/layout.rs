@@ -12,6 +12,7 @@ mod chart;
 mod columns;
 mod dashes;
 mod decisions;
+mod edit_cache;
 mod endnotes;
 mod floating;
 mod frames;
@@ -42,6 +43,7 @@ mod text_path;
 
 pub(crate) use chart::chart_text_looks;
 pub(crate) use decisions::{run_format, take_border_sides};
+pub(crate) use edit_cache::{ConvergenceTarget, PageCheckpoint, ParagraphSlot};
 pub use floating::{LaterAnchors, NoteHeights};
 pub(crate) use incremental_state::{BodyCursor, LayoutState};
 pub(crate) use line_text::RunSpan;

@@ -31,8 +31,8 @@ pub(crate) use fields::Updates;
 use fields::resolve_fields;
 pub use fields::{refers_to_pages, refers_to_pages_and_numbers, refers_to_styles};
 pub(crate) use formatting::{ChangeBy, RunChange};
-pub(crate) use runs::read_deleted_paragraphs;
-use runs::{bookmark_run, read_paragraph};
+use runs::bookmark_run;
+pub(crate) use runs::{read_deleted_paragraphs, read_paragraph};
 pub use section::{
     ArtSide, BorderPages, Columns, LineNumberRestart, PageAlign, PageBorders, PageSide, PieceSide,
     References, Section, SectionPart, SectionStart, Sections,

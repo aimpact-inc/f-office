@@ -134,6 +134,7 @@ impl EditableDoc {
         payload: &ClipboardPayload,
         plain_only: bool,
     ) -> Result<DocPosition, EditRefusal> {
+        let initial_props = self.run_props_at_range_start(range);
         let caret = self.delete_range(range)?;
         if !plain_only {
             if let Some(xml) = &payload.ooxml_fragment {
@@ -149,14 +150,28 @@ impl EditableDoc {
                 }
             }
         }
-        self.insert_multiline_plain(caret, &payload.plain_text)
+        self.insert_multiline_plain(caret, &payload.plain_text, initial_props.as_ref())
     }
 
-    /// Inserts plain text containing `\r\n` or `\n` paragraph breaks at `caret`.
+    /// Captures non-empty [`RunProps`] at the start of `range` before deletion so plain-text
+    /// paste over a selection preserves the destination character formatting across every line.
+    fn run_props_at_range_start(&self, range: DocRange) -> Option<RunProps> {
+        let span = self.validate_ordered_span(range).ok()?;
+        let BlockNode::Paragraph(para) = self.block_at(span.story, span.start_idx).ok()? else {
+            return None;
+        };
+        let mut props = props_at_offset(para, span.start_offset);
+        props.rpr_change = None;
+        (!props.is_empty()).then_some(props)
+    }
+
+    /// Inserts plain text containing `\r\n` or `\n` paragraph breaks at `caret`, keeping
+    /// `initial_props` on every pasted line (E48).
     fn insert_multiline_plain(
         &mut self,
         mut caret: DocPosition,
         text: &str,
+        initial_props: Option<&RunProps>,
     ) -> Result<DocPosition, EditRefusal> {
         let normalized = text.replace("\r\n", "\n");
         let mut first = true;
@@ -166,7 +181,7 @@ impl EditableDoc {
             }
             first = false;
             if !line.is_empty() {
-                caret = self.insert_text(caret, line, None)?;
+                caret = self.insert_text(caret, line, initial_props)?;
             }
         }
         Ok(caret)
@@ -231,13 +246,13 @@ impl EditableDoc {
     }
 }
 
-/// Collects run formatting samples and any active hyperlink URL over `[from, to]` in `para`.
+/// Collects run formatting samples and any active hyperlink `(url, tooltip)` over `[from, to]`.
 fn collect_run_samples(
     para: &ParagraphNode,
     from: usize,
     to: usize,
     samples: &mut Vec<RunProps>,
-    active_link: &mut Option<String>,
+    active_link: &mut Option<(String, Option<String>)>,
 ) {
     if from == to {
         samples.push(props_at_offset(para, from));
@@ -260,14 +275,14 @@ fn collect_run_samples(
 fn push_node_run_samples(
     node: &InlineNode,
     samples: &mut Vec<RunProps>,
-    active_link: &mut Option<String>,
+    active_link: &mut Option<(String, Option<String>)>,
 ) {
     match node {
         InlineNode::Run(r) => samples.push(r.props.clone()),
         InlineNode::Break { props, .. } => samples.push(props.clone()),
         InlineNode::Hyperlink(h) => {
             if active_link.is_none() {
-                *active_link = Some(h.url.clone());
+                *active_link = Some((h.url.clone(), h.tooltip.clone()));
             }
             for r in &h.runs {
                 samples.push(r.props.clone());
@@ -282,8 +297,8 @@ fn push_node_run_samples(
     }
 }
 
-/// Returns the URL of a hyperlink covering `offset`, if any.
-fn link_at_offset(para: &ParagraphNode, offset: usize) -> Option<String> {
+/// Returns the `(url, tooltip)` of a hyperlink covering `offset`, if any.
+fn link_at_offset(para: &ParagraphNode, offset: usize) -> Option<(String, Option<String>)> {
     let mut pos = 0usize;
     for node in &para.children {
         let len = node.text_len();
@@ -291,7 +306,7 @@ fn link_at_offset(para: &ParagraphNode, offset: usize) -> Option<String> {
             && offset >= pos
             && offset <= pos + len
         {
-            return Some(link.url.clone());
+            return Some((link.url.clone(), link.tooltip.clone()));
         }
         pos += len;
     }
@@ -302,8 +317,12 @@ fn link_at_offset(para: &ParagraphNode, offset: usize) -> Option<String> {
 fn build_selection_format(
     runs: &[RunProps],
     paras: &[&super::nodes::ParagraphProps],
-    active_link_url: Option<String>,
+    active_link: Option<(String, Option<String>)>,
 ) -> SelectionFormat {
+    let (active_link_url, link_tooltip) = match active_link {
+        Some((url, tooltip)) => (Some(url), tooltip),
+        None => (None, None),
+    };
     let first_para = paras.first().copied();
     let style = uniform_opt(paras, |p| {
         p.style_id
@@ -329,6 +348,8 @@ fn build_selection_format(
         line_spacing: uniform_opt(paras, |p| p.line_spacing),
         has_space_before: first_para.is_some_and(|p| p.space_before_twips.unwrap_or(0) > 0),
         has_space_after: first_para.is_some_and(|p| p.space_after_twips.unwrap_or(0) > 0),
+        space_before_twips: uniform_opt(paras, |p| Some(p.space_before_twips.unwrap_or(0))),
+        space_after_twips: uniform_opt(paras, |p| Some(p.space_after_twips.unwrap_or(0))),
         list_kind: uniform_opt(paras, |p| p.list_kind()),
         list_level: uniform_opt(paras, |p| p.num_level),
         indent_left_twips: uniform_opt(paras, |p| Some(p.indent_left_twips.unwrap_or(0))),
@@ -337,6 +358,7 @@ fn build_selection_format(
             Some(p.indent_first_line_twips.unwrap_or(0))
         }),
         active_link_url,
+        link_tooltip,
         keep_with_next: first_para.is_some_and(|p| p.keep_with_next),
         keep_lines_together: first_para.is_some_and(|p| p.keep_lines_together),
         widow_control: first_para.is_none_or(|p| p.widow_control.unwrap_or(true)),
@@ -687,6 +709,43 @@ impl HtmlImportState {
         }
         self.paragraphs
     }
+}
+
+/// Counts the story paragraphs emitted by an opaque block in `Document::story_text` reading order
+/// (e.g., table cell paragraphs inside `<w:tbl>`, skipping nested text-box stories).
+pub(super) fn count_opaque_story_paragraphs(opaque: &super::nodes::OpaqueBlockNode) -> usize {
+    let wrapped = format!(
+        "<w:body xmlns:w=\"{}\" xmlns:r=\"{}\" xmlns:m=\"{}\" xmlns:v=\"{}\">{}</w:body>",
+        crate::ns::W,
+        crate::ns::R,
+        crate::ns::M,
+        crate::ns::V,
+        opaque.raw_xml,
+    );
+    let Ok(doc) =
+        f_office_xml::Document::parse(wrapped.as_bytes(), &f_office_xml::Limits::default())
+    else {
+        return 0;
+    };
+    let Ok(root) = doc.root() else {
+        return 0;
+    };
+    count_story_p_descendants(&doc, root)
+}
+
+fn count_story_p_descendants(doc: &f_office_xml::Document, node: f_office_xml::NodeId) -> usize {
+    let mut total = 0usize;
+    for child in doc.child_elements(node) {
+        if doc.is(child, crate::ns::W, "txbxContent") || doc.is(child, crate::ns::V, "textbox") {
+            continue;
+        }
+        if doc.is(child, crate::ns::W, "p") {
+            total += 1;
+        } else {
+            total += count_story_p_descendants(doc, child);
+        }
+    }
+    total
 }
 
 /// Decodes common HTML entities without external dependencies.

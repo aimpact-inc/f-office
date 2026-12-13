@@ -26,6 +26,11 @@ pub(super) struct SectionIndex(usize);
 impl SectionIndex {
     /// The first section, which every layout has.
     pub(super) const FIRST: Self = Self(0);
+
+    /// Reconstructs a section index from a recorded checkpoint index.
+    pub(super) const fn from_raw(index: usize) -> Self {
+        Self(index)
+    }
 }
 
 /// Whether a page number is odd or even. With different odd and even headers, the even

@@ -281,4 +281,85 @@ impl EditableDoc {
     pub fn serialize_ooxml_fragment(paragraphs: &[ParagraphNode]) -> String {
         serialize::serialize_ooxml_fragment(paragraphs)
     }
+
+    /// Serializes a single paragraph (`<w:p>...</w:p>`) in `story` without rebuilding the ZIP.
+    #[must_use]
+    pub fn serialize_paragraph_xml(&self, story: StoryId, id: NodeId) -> Option<String> {
+        let tree = self.stories.get(&story)?;
+        let para = tree.blocks.iter().find_map(|b| match b {
+            BlockNode::Paragraph(p) if p.id == id => Some(p),
+            _ => None,
+        })?;
+        Some(serialize::serialize_single_paragraph(tree, para))
+    }
+
+    /// Returns the 0-based top-level block index of `id` in the main body story, if present.
+    #[must_use]
+    pub fn body_block_index(&self, id: NodeId) -> Option<usize> {
+        self.stories
+            .get(&StoryId::Body)?
+            .blocks
+            .iter()
+            .position(|b| b.id() == id)
+    }
+
+    /// Number of top-level blocks in the main body story.
+    #[must_use]
+    pub fn body_block_count(&self) -> usize {
+        self.stories
+            .get(&StoryId::Body)
+            .map_or(0, |tree| tree.blocks.len())
+    }
+
+    /// Maps an editable paragraph `(story, id)` to its 0-based paragraph index in
+    /// `Document::story_text` order (accounting for paragraphs inside opaque tables and SDTs).
+    #[must_use]
+    pub fn story_paragraph_index(&self, story: StoryId, id: NodeId) -> Option<usize> {
+        let tree = self.stories.get(&story)?;
+        let mut para_idx = 0usize;
+        for block in &tree.blocks {
+            match block {
+                BlockNode::Paragraph(p) => {
+                    if p.id == id {
+                        return Some(para_idx);
+                    }
+                    para_idx += 1;
+                }
+                BlockNode::Opaque(o) => {
+                    para_idx += query::count_opaque_story_paragraphs(o);
+                }
+            }
+        }
+        None
+    }
+
+    /// Resolves a 0-based `Document::story_text` paragraph index in `story` back to its editable
+    /// [`ParagraphNode`], returning `None` if `para_index` lies inside an opaque table/block.
+    #[must_use]
+    pub fn paragraph_at_story_index(
+        &self,
+        story: StoryId,
+        para_index: usize,
+    ) -> Option<&ParagraphNode> {
+        let tree = self.stories.get(&story)?;
+        let mut cursor = 0usize;
+        for block in &tree.blocks {
+            match block {
+                BlockNode::Paragraph(p) => {
+                    if cursor == para_index {
+                        return Some(p);
+                    }
+                    cursor += 1;
+                }
+                BlockNode::Opaque(o) => {
+                    let count = query::count_opaque_story_paragraphs(o);
+                    if para_index < cursor + count {
+                        return None;
+                    }
+                    cursor += count;
+                }
+            }
+        }
+        None
+    }
 }

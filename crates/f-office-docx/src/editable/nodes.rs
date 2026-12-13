@@ -739,6 +739,9 @@ pub struct ParagraphProps {
     pub widow_control: Option<bool>,
     /// Page break before paragraph (`w:pageBreakBefore`).
     pub page_break_before: bool,
+    /// Paragraph-mark run properties (`w:pPr/w:rPr`), preserving caret formatting across splits
+    /// and on empty paragraphs.
+    pub mark_run_props: Option<Box<RunProps>>,
     /// Optional tracked paragraph property change (`w:pPrChange`).
     pub ppr_change: Option<Box<PropertyChange>>,
     /// Unknown `<w:pPr>` child elements preserved verbatim.
@@ -764,6 +767,10 @@ impl ParagraphProps {
             && !self.keep_lines_together
             && self.widow_control.is_none()
             && !self.page_break_before
+            && self
+                .mark_run_props
+                .as_deref()
+                .is_none_or(RunProps::is_empty)
             && self.ppr_change.is_none()
             && self.raw_extras.is_empty()
     }
@@ -1045,6 +1052,10 @@ pub struct SelectionFormat {
     pub has_space_before: bool,
     /// Whether space after paragraph is non-zero.
     pub has_space_after: bool,
+    /// Space before paragraph in twips (`None` when mixed across selection).
+    pub space_before_twips: Option<u32>,
+    /// Space after paragraph in twips (`None` when mixed across selection).
+    pub space_after_twips: Option<u32>,
     /// Active list kind (`None` when not in a list or mixed).
     pub list_kind: Option<ListKind>,
     /// Current list level (`0..=8`) when inside a list.
@@ -1057,6 +1068,8 @@ pub struct SelectionFormat {
     pub indent_first_line_twips: Option<i32>,
     /// Active hyperlink URL if the caret or selection lies inside a hyperlink.
     pub active_link_url: Option<String>,
+    /// Active hyperlink hover tooltip if the caret or selection lies inside a hyperlink.
+    pub link_tooltip: Option<String>,
     /// Keep with next paragraph flag.
     pub keep_with_next: bool,
     /// Keep lines together flag.

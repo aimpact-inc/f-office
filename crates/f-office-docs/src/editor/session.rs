@@ -5,10 +5,9 @@
 
 use f_office::TextStory;
 use f_office::editable::{
-    BlockNode, BreakKind, BulletChoice, ClipboardPayload, DocPosition, DocRange, EditRefusal,
-    EditableDoc, EditableError, FindMatch, FindQuery, ListKind, NumberingChoice, PaginationFlag,
-    ParagraphProps, RunProps, SelectionFormat, StoryId, TabStop, TriState, VerticalAlign,
-    WordCount,
+    BreakKind, BulletChoice, ClipboardPayload, DocPosition, DocRange, EditRefusal, EditableDoc,
+    EditableError, FindMatch, FindQuery, ListKind, NumberingChoice, PaginationFlag, ParagraphProps,
+    RunProps, SelectionFormat, StoryId, TabStop, TriState, VerticalAlign, WordCount,
 };
 
 use crate::{StoryOffset, TextPlace, TextRange};
@@ -207,7 +206,40 @@ impl EditorSession {
         self.doc.word_count(None)
     }
 
+    /// Initial display text for the Insert/Edit Link popover: the selected plain text when the
+    /// selection is non-collapsed, otherwise the word surrounding the caret (or empty string).
+    #[must_use]
+    pub fn link_text(&self) -> String {
+        if !self.selection.is_collapsed() {
+            return self
+                .doc
+                .export_clipboard(self.selection)
+                .map_or_default(|c| c.plain_text.replace("\r\n", " "));
+        }
+        let pos = self.selection.focus;
+        let Some(para) = self.doc.paragraph(pos.story, pos.node_id) else {
+            return String::new();
+        };
+        let text = para.plain_text();
+        let left_word = text
+            .get(..pos.offset)
+            .and_then(|s| s.chars().next_back())
+            .is_some_and(char::is_alphanumeric);
+        let right_word = text
+            .get(pos.offset..)
+            .and_then(|s| s.chars().next())
+            .is_some_and(char::is_alphanumeric);
+        if !left_word && !right_word {
+            return String::new();
+        }
+        let start = word_start_at(&text, pos.offset);
+        let end = word_end_at(&text, pos.offset);
+        text.get(start..end).unwrap_or("").to_owned()
+    }
+
     /// Serializes the live document to DOCX bytes with lossless selective passthrough.
+    ///
+    /// Uncommitted IME pre-edit text is intentionally excluded from saved document bytes.
     ///
     /// # Errors
     ///
@@ -216,43 +248,139 @@ impl EditorSession {
         self.doc.to_docx_bytes()
     }
 
-    /// Maps an [`EditableDoc`] [`DocPosition`] to a viewer [`TextPlace`] for [`crate::Viewer`].
-    #[must_use]
-    pub fn doc_position_to_text_place(&self, pos: DocPosition) -> Option<TextPlace> {
-        let tree = self.doc.story(pos.story)?;
-        let mut para_idx = 0usize;
-        for block in &tree.blocks {
-            if let BlockNode::Paragraph(p) = block {
-                if p.id == pos.node_id {
-                    let offset = u32::try_from(pos.offset.min(p.text_len())).unwrap_or(u32::MAX);
-                    return Some(TextPlace {
-                        story: story_id_to_text_story(pos.story),
-                        at: StoryOffset {
-                            paragraph: para_idx,
-                            offset,
-                        },
-                        line_end: false,
-                    });
-                }
-                para_idx += 1;
-            }
-        }
-        None
+    /// Serializes a display-only DOCX snapshot that splices any active [`ImeComposition`] pre-edit
+    /// text inline at its `replace_range`, without recording an undo entry or bumping `revision`.
+    ///
+    /// When no IME composition is active, returns [`Self::to_docx_bytes`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditableError`] if package splicing fails.
+    pub fn display_docx_bytes(&self) -> Result<Vec<u8>, EditableError> {
+        let Some(display_doc) = self.build_display_doc() else {
+            return self.doc.to_docx_bytes();
+        };
+        display_doc.to_docx_bytes()
     }
 
-    /// Maps a viewer [`TextPlace`] back to a stable [`DocPosition`] inside [`EditableDoc`].
+    /// Serializes a single paragraph's `<w:p>...</w:p>` XML for live display, including any active
+    /// IME pre-edit text spliced at its `replace_range` without mutating document state or undo.
+    #[must_use]
+    pub fn display_paragraph_xml(
+        &self,
+        story: StoryId,
+        id: f_office::editable::NodeId,
+    ) -> Option<String> {
+        if let Some(display_doc) = self.build_display_doc() {
+            return display_doc.serialize_paragraph_xml(story, id);
+        }
+        self.doc.serialize_paragraph_xml(story, id)
+    }
+
+    /// Returns the [`DocRange`] covered by active IME pre-edit text inside the display document
+    /// produced by [`Self::display_docx_bytes`], for drawing composition underlines.
+    #[must_use]
+    pub fn ime_display_range(&self) -> Option<DocRange> {
+        let ime = self.ime.as_ref()?;
+        let start = self.ordered_range_start(ime.replace_range);
+        let end = DocPosition::new(start.story, start.node_id, start.offset + ime.text.len());
+        Some(DocRange::new(start, end))
+    }
+
+    /// Returns the viewer [`TextRange`] covered by active IME pre-edit text inside the display
+    /// document, ready to pass straight to [`crate::Viewer::range_boxes`].
+    #[must_use]
+    pub fn ime_display_text_range(&self) -> Option<TextRange> {
+        let range = self.ime_display_range()?;
+        let para_idx = self
+            .doc
+            .story_paragraph_index(range.anchor.story, range.anchor.node_id)?;
+        let story = story_id_to_text_story(range.anchor.story);
+        let start = StoryOffset {
+            paragraph: para_idx,
+            offset: u32::try_from(range.anchor.offset).unwrap_or(u32::MAX),
+        };
+        let end = StoryOffset {
+            paragraph: para_idx,
+            offset: u32::try_from(range.focus.offset).unwrap_or(u32::MAX),
+        };
+        Some(TextRange { story, start, end })
+    }
+
+    fn build_display_doc(&self) -> Option<EditableDoc> {
+        let ime = self.ime.as_ref()?;
+        let mut clone = self.doc.clone();
+        // Never mark transient uncommitted IME pre-edit as a tracked revision.
+        clone.set_track_changes(None);
+        let override_props = self.effective_insert_props();
+        let insert_at = if ime.replace_range.is_collapsed() {
+            ime.replace_range.focus
+        } else {
+            clone.delete_range(ime.replace_range).ok()?
+        };
+        if !ime.text.is_empty() {
+            clone
+                .insert_text(insert_at, &ime.text, override_props.as_ref())
+                .ok()?;
+        }
+        Some(clone)
+    }
+
+    fn ordered_range_start(&self, range: DocRange) -> DocPosition {
+        if range.anchor.node_id == range.focus.node_id {
+            return if range.anchor.offset <= range.focus.offset {
+                range.anchor
+            } else {
+                range.focus
+            };
+        }
+        let a_idx = self
+            .doc
+            .story_paragraph_index(range.anchor.story, range.anchor.node_id);
+        let f_idx = self
+            .doc
+            .story_paragraph_index(range.focus.story, range.focus.node_id);
+        match (a_idx, f_idx) {
+            (Some(a), Some(f)) if f < a => range.focus,
+            _ => range.anchor,
+        }
+    }
+
+    /// Maps an [`EditableDoc`] [`DocPosition`] to a viewer [`TextPlace`] for [`crate::Viewer`],
+    /// counting paragraphs in exact `Document::story_text` order (including table cell paragraphs).
+    #[must_use]
+    pub fn doc_position_to_text_place(&self, pos: DocPosition) -> Option<TextPlace> {
+        let para_idx = self.doc.story_paragraph_index(pos.story, pos.node_id)?;
+        let para = self.doc.paragraph(pos.story, pos.node_id)?;
+        let extra = self
+            .ime
+            .as_ref()
+            .filter(|ime| {
+                ime.replace_range.anchor.story == pos.story
+                    && (ime.replace_range.anchor.node_id == pos.node_id
+                        || ime.replace_range.focus.node_id == pos.node_id)
+            })
+            .map_or(0, |ime| ime.text.len());
+        let max_len = para.text_len().saturating_add(extra);
+        let offset = u32::try_from(pos.offset.min(max_len)).unwrap_or(u32::MAX);
+        Some(TextPlace {
+            story: story_id_to_text_story(pos.story),
+            at: StoryOffset {
+                paragraph: para_idx,
+                offset,
+            },
+            line_end: false,
+        })
+    }
+
+    /// Maps a viewer [`TextPlace`] back to a stable [`DocPosition`] inside [`EditableDoc`],
+    /// accounting for table cell paragraphs in `Document::story_text` order.
     #[must_use]
     pub fn text_place_to_doc_position(&self, place: TextPlace) -> Option<DocPosition> {
         let story_id = self.resolve_story_id(place.story)?;
-        let tree = self.doc.story(story_id)?;
-        let para = tree
-            .blocks
-            .iter()
-            .filter_map(|b| match b {
-                BlockNode::Paragraph(p) => Some(p),
-                BlockNode::Opaque(_) => None,
-            })
-            .nth(place.at.paragraph)?;
+        let para = self
+            .doc
+            .paragraph_at_story_index(story_id, place.at.paragraph)?;
         let text = para.plain_text();
         let mut offset = (place.at.offset as usize).min(text.len());
         while offset > 0 && !text.is_char_boundary(offset) {
@@ -355,6 +483,7 @@ impl EditorSession {
                 Ok(CommandOutcome::ViewUpdated)
             }
             EditorCommand::Copy
+            | EditorCommand::CopyLink
             | EditorCommand::Cut
             | EditorCommand::Paste(_)
             | EditorCommand::PasteTextOnly(_) => self.dispatch_clipboard(cmd),
@@ -399,6 +528,7 @@ impl EditorSession {
             | EditorCommand::SetIndents { .. }
             | EditorCommand::SetLineSpacing(_)
             | EditorCommand::SetCustomSpacing { .. }
+            | EditorCommand::SetParagraphSpacing { .. }
             | EditorCommand::ToggleSpaceBefore
             | EditorCommand::ToggleSpaceAfter
             | EditorCommand::TogglePagination(_)
@@ -410,6 +540,7 @@ impl EditorSession {
             | EditorCommand::MoveTabStop { .. }
             | EditorCommand::RemoveTabStop(_)
             | EditorCommand::InsertOrEditLink { .. }
+            | EditorCommand::ApplyLink { .. }
             | EditorCommand::RemoveLink
             | EditorCommand::SetPageSetup(_)
             | EditorCommand::SetMargins { .. } => self.dispatch_paragraph_and_page(cmd),
@@ -503,6 +634,7 @@ impl EditorSession {
                     mutated: true,
                 })
             }
+            EditorCommand::CopyLink => Ok(self.copy_active_link()),
             EditorCommand::Paste(payload) => self.handle_paste(&payload, false),
             EditorCommand::PasteTextOnly(payload) => self.handle_paste(&payload, true),
             _ => Ok(CommandOutcome::NoOp),
@@ -613,7 +745,8 @@ impl EditorSession {
                 self.apply_margins(top_twips, bottom_twips, left_twips, right_twips)?;
                 self.selection
             }
-            EditorCommand::InsertOrEditLink { url, text, tooltip } => {
+            EditorCommand::InsertOrEditLink { url, text, tooltip }
+            | EditorCommand::ApplyLink { url, text, tooltip } => {
                 self.apply_insert_or_edit_link(&url, text.as_deref(), tooltip.as_deref())?
             }
             EditorCommand::RemoveLink => {
@@ -675,6 +808,11 @@ impl EditorSession {
                 })
             }
             EditorCommand::SetCustomSpacing {
+                line_spacing,
+                space_before_twips,
+                space_after_twips,
+            }
+            | EditorCommand::SetParagraphSpacing {
                 line_spacing,
                 space_before_twips,
                 space_after_twips,
@@ -1024,13 +1162,14 @@ impl EditorSession {
 
     fn handle_split_paragraph(&mut self) -> Result<CommandOutcome, EditRefusal> {
         let snap = self.snapshot();
+        let carried_format = self.effective_insert_props();
         let caret = if self.selection.is_collapsed() {
             self.selection.focus
         } else {
             self.doc.delete_range(self.selection)?
         };
         let next = self.doc.split_paragraph(caret)?;
-        self.pending_format = None;
+        self.pending_format = carried_format;
         self.commit_mutation(snap, DocRange::collapsed(next), None);
         Ok(CommandOutcome::DocumentChanged {
             revision: self.revision,
@@ -1109,14 +1248,39 @@ impl EditorSession {
         plain_only: bool,
     ) -> Result<CommandOutcome, EditRefusal> {
         let snap = self.snapshot();
-        let caret = self
-            .doc
-            .import_clipboard(self.selection, payload, plain_only)?;
+        let is_plain_paste =
+            plain_only || (payload.ooxml_fragment.is_none() && payload.html.is_none());
+        let caret = if is_plain_paste && let Some(props) = self.pending_format.clone() {
+            self.paste_plain_with_props(&payload.plain_text, &props)?
+        } else {
+            self.doc
+                .import_clipboard(self.selection, payload, plain_only)?
+        };
         self.pending_format = None;
         self.commit_mutation(snap, DocRange::collapsed(caret), None);
         Ok(CommandOutcome::DocumentChanged {
             revision: self.revision,
         })
+    }
+
+    fn paste_plain_with_props(
+        &mut self,
+        text: &str,
+        props: &RunProps,
+    ) -> Result<DocPosition, EditRefusal> {
+        let mut caret = self.doc.delete_range(self.selection)?;
+        let normalized = text.replace("\r\n", "\n");
+        let mut first = true;
+        for line in normalized.split('\n') {
+            if !first {
+                caret = self.doc.split_paragraph(caret)?;
+            }
+            first = false;
+            if !line.is_empty() {
+                caret = self.doc.insert_text(caret, line, Some(props))?;
+            }
+        }
+        Ok(caret)
     }
 
     fn apply_char_toggle(
@@ -1219,6 +1383,20 @@ impl EditorSession {
         self.doc.apply_paragraph_format(self.selection, |p| {
             apply_pagination_flag(p, flag, &fmt);
         })
+    }
+
+    fn copy_active_link(&self) -> CommandOutcome {
+        let Some(url) = self.selection_format().active_link_url else {
+            return CommandOutcome::NoOp;
+        };
+        CommandOutcome::Clipboard {
+            payload: ClipboardPayload {
+                ooxml_fragment: None,
+                html: None,
+                plain_text: url,
+            },
+            mutated: false,
+        }
     }
 
     fn apply_insert_or_edit_link(

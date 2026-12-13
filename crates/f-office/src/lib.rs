@@ -59,10 +59,10 @@ pub use f_office_docx::{
     ART_PICTURES_BYTE_LIMIT, ART_PICTURES_CLIP_DEPTH_LIMIT, ART_PICTURES_COMMAND_LIMIT,
     ART_PICTURES_REACH_LIMIT, ART_PICTURES_SHAPE_LIMIT, ART_PICTURES_SIZE_LIMIT, Address,
     AddressError, AddressStep, ArtPictures, ArtPicturesError, ArtPicturesFault, CellPlace,
-    Configuration, DateTime, EndHyphen, HyphenationLanguage, HyphenationLoadError,
-    HyphenationPatterns, LineTextEnd, LineTurn, LinkTarget, NumberSeparators,
-    NumberSeparatorsError, StoryBookmark, StoryLink, StoryParagraph, Target, TextBlock,
-    TextBlockKind, TextCluster, TextLine, TextStory,
+    Configuration, DateTime, DirtyPage, EditableLayoutEngine, EndHyphen, HyphenationLanguage,
+    HyphenationLoadError, HyphenationPatterns, IncrementalEditUpdate, LineTextEnd, LineTurn,
+    LinkTarget, NumberSeparators, NumberSeparatorsError, StoryBookmark, StoryLink, StoryParagraph,
+    Target, TextBlock, TextBlockKind, TextCluster, TextLine, TextStory,
 };
 pub use f_office_docx::{
     Alignment, BlockFormat, BlockFormats, BorderLine, BorderSide, BorderStyle, CellFormat,

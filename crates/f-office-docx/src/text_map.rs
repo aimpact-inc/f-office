@@ -301,6 +301,44 @@ impl TextMap {
         self.lines.extend(delta.0);
     }
 
+    /// Replaces the compact lines in `range` with `new_lines` in place.
+    pub(crate) fn splice_lines(&mut self, range: Range<usize>, new_lines: Vec<PlacedLine>) {
+        let end = range.end.min(self.lines.len());
+        let start = range.start.min(end);
+        let replacement = new_lines.into_iter().map(CompactLine::from_owned);
+        self.lines.splice(start..end, replacement);
+    }
+
+    /// Shifts page indices of lines in `start_line..` by `page_delta` after a converged reflow.
+    pub(crate) fn shift_pages_from(&mut self, start_line: usize, page_delta: isize) {
+        if page_delta == 0 {
+            return;
+        }
+        if let Some(tail) = self.lines.get_mut(start_line..) {
+            for line in tail {
+                line.page = line.page.saturating_add_signed(page_delta);
+            }
+        }
+    }
+
+    /// Registers or updates the address and hyperlink/bookmark marks of a paragraph.
+    pub(crate) fn upsert_paragraph_meta(
+        &mut self,
+        id: ParagraphId,
+        address: Address,
+        marks: Option<RunMarks>,
+    ) {
+        self.addresses.insert(id, address);
+        match marks {
+            Some(m) => {
+                self.marks.insert(id, m);
+            }
+            None => {
+                self.marks.remove(&id);
+            }
+        }
+    }
+
     /// Builds a self-contained [`TextMap`] from `addresses`, `marks`, upright `lines`, and
     /// `turned` lines (as returned by [`turned_apart`]), merged in reading order.
     pub(crate) fn new(

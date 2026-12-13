@@ -1474,6 +1474,41 @@ fn render_region_matches_full_page_slice_bit_for_bit() {
     }
 }
 
+#[test]
+fn render_region_culls_off_strip_glyph_runs_bit_exact() {
+    let (fonts, font) = carlito().unwrap();
+    let mut items = Vec::new();
+    for line in 0..24_i32 {
+        let y = 20 + line * 20;
+        let glyphs: Vec<(u32, i32, i32)> = (0..12_i32)
+            .map(|col| (CARLITO_H, 12 + col * 10, y))
+            .collect();
+        items.push(run(font, 14, Rgb::BLACK, &glyphs));
+    }
+    let p = page(200, 520, items);
+    let full = render_page(&p, &fonts, 144).unwrap();
+    let region = crate::PixelRegion {
+        x: 0,
+        y: 200,
+        width: 400,
+        height: 48,
+    };
+    let mut rasterizer = crate::Rasterizer::new();
+    let tile = rasterizer
+        .render_region(&p, &fonts, region, 144)
+        .unwrap()
+        .value;
+    for row in 0..region.height {
+        for col in 0..region.width {
+            assert_eq!(
+                pixel(&tile, col, row),
+                pixel(&full, region.x + col, region.y + row),
+                "mismatch at tile ({col}, {row})"
+            );
+        }
+    }
+}
+
 /// The filled outline of the ink of a line `width` points wide with round corners along the
 /// rectangle from `left` and `top` to `right` and `bottom` points, drawn from its bottom left
 /// corner as a PDF's `re` draws it, in `color`.

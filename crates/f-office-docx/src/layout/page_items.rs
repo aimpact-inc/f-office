@@ -236,6 +236,36 @@ impl PageItems {
         self.count == 0
     }
 
+    /// Whether every entry is a plain [`Item`] with no page-level fills or dashed groups.
+    pub(in crate::layout) fn is_plain_only(&self) -> bool {
+        self.page_fills.is_empty()
+            && self
+                .entries
+                .iter()
+                .all(|entry| matches!(entry, Entry::Item(_)))
+    }
+
+    /// Whether `range` contains only plain [`Item`] entries and the page holds no page-level fills.
+    pub(in crate::layout) fn range_is_plain(&self, range: Range<usize>) -> bool {
+        self.page_fills.is_empty()
+            && self
+                .entries
+                .get(range)
+                .is_some_and(|slice| slice.iter().all(|entry| matches!(entry, Entry::Item(_))))
+    }
+
+    /// Consumes all plain [`Item`] entries in painting order.
+    pub(in crate::layout) fn take_plain_items(&mut self) -> Vec<Item> {
+        self.count = 0;
+        self.entries
+            .drain(..)
+            .filter_map(|entry| match entry {
+                Entry::Item(item) => Some(item),
+                Entry::Fills(..) | Entry::Empty => None,
+            })
+            .collect()
+    }
+
     /// The count of the items that the entries before the place `at` paint.
     pub(in crate::layout) fn count_before(&self, at: usize) -> usize {
         let after: usize = (self.entries.get(at..).into_iter().flatten())

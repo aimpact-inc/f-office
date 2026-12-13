@@ -112,6 +112,23 @@ impl ExpectedBlocks {
         Self { blocks: flat }
     }
 
+    /// Builds expected blocks for a set of paragraph text replacements `(address, find, with)`.
+    #[must_use]
+    pub fn from_text_replacements(
+        blocks: &[TextBlock],
+        replacements: &[(Address, String, String)],
+    ) -> Self {
+        let outcomes: Vec<Outcome> = replacements
+            .iter()
+            .map(|(at, find, with)| Outcome::Replace {
+                at: at.clone(),
+                find: find.clone(),
+                with: with.clone(),
+            })
+            .collect();
+        Self::new(blocks, &outcomes)
+    }
+
     /// Compares the text blocks of the new file with the expected ones.
     ///
     /// # Errors

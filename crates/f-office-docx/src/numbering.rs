@@ -419,6 +419,14 @@ pub struct Numbering {
     counters: ListCounters,
 }
 
+impl Numbering {
+    /// Whether two numbering states of the same document have identical list counters.
+    #[must_use]
+    pub(crate) fn counters_eq(&self, other: &Self) -> bool {
+        self.counters == other.counters
+    }
+}
+
 /// The list counters: the counters of the lists and the list IDs that have started their
 /// levels again, in the new and the original text. They are what the layout changes in the
 /// numbering, so two numberings of one document with equal list counters number every

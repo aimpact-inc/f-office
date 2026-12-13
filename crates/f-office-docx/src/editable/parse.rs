@@ -663,6 +663,12 @@ fn apply_ppr_child(doc: &Document, raw: &str, child: XmlNodeId, props: &mut Para
         "keepLines" => props.keep_lines_together = parse_on_off(doc, child),
         "widowControl" => props.widow_control = Some(parse_on_off(doc, child)),
         "pageBreakBefore" => props.page_break_before = parse_on_off(doc, child),
+        "rPr" => {
+            let run_props = parse_run_props(doc, raw, child);
+            if !run_props.is_empty() {
+                props.mark_run_props = Some(Box::new(run_props));
+            }
+        }
         "pPrChange" => props.ppr_change = parse_prop_change(doc, raw, child, "pPr"),
         _ => {}
     }

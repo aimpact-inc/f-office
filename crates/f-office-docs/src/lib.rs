@@ -1074,6 +1074,15 @@ impl Viewer {
         area_rect(places, zoom, found)
     }
 
+    /// The boxes of `range` on the pages near the viewport, in scroll-area CSS pixels.
+    #[must_use]
+    pub fn range_boxes(&self, range: TextRange) -> Vec<Rect> {
+        let zoom = self.zoom_factor();
+        let places = self.places();
+        let near = self.near_pages(&places);
+        self.area_boxes(&places, zoom, range, &near)
+    }
+
     /// The boxes of `range` on the pages of `pages` in the scroll area.
     fn area_boxes(
         &self,
