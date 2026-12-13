@@ -1219,7 +1219,9 @@ impl crate::Fonts for EastAsianOnly {
 /// The indexes of the fonts that a Latin letter and a Chinese character of a run in the missing
 /// font `name` take under `variant`, from fonts of which all but Times New Roman are made for East
 /// Asian text, and a font table whose entries name an East Asian set, a font class and an
-/// alternate: `Times New Roman`, `SimSun`, or a font that the fonts lack.
+/// alternate: `Times New Roman`, `SimSun`, or a font that the fonts lack; and an entry of the
+/// character set `00` whose signature names the Shift JIS code page, under
+/// `MissingFontSets::CharsetSignatureOrName`.
 fn latin_alternate_drawn(variant: crate::quirks::LatinAlternate, name: &str) -> Vec<u32> {
     use std::fmt::Write as _;
     const EAST_ASIAN: [&str; 7] = [
@@ -1261,9 +1263,13 @@ fn latin_alternate_drawn(variant: crate::quirks::LatinAlternate, name: &str) -> 
             r#"<w:font w:name="{name}"><w:altName w:val="{alternate}"/><w:charset w:val="{charset}"/>{class}</w:font>"#
         );
     }
+    entries.push_str(
+        r#"<w:font w:name="JisSignature"><w:altName w:val="Times New Roman"/><w:charset w:val="00"/><w:family w:val="swiss"/><w:sig w:usb0="00000000" w:usb1="00000000" w:usb2="00000000" w:usb3="00000000" w:csb0="00020001" w:csb1="00000000"/></w:font>"#,
+    );
     let settings = super::ShaperSettings::base_with(|p| {
         p.with_variant(variant)
             .with_variant(crate::quirks::CharsetClassFaces::RomanSerif)
+            .with_variant(crate::quirks::MissingFontSets::CharsetSignatureOrName)
     });
     entry_font_drawn(&fonts, &entries, name, &settings)
 }
@@ -1287,6 +1293,12 @@ fn draws_an_east_asian_alternate_and_counts_a_missing_one_as_none_where_latin_on
     // A missing alternate counts as none: the face of the set without an alternate.
     assert_eq!(drawn("JisMissing"), [2, 2]);
     assert_eq!(drawn("HangulMissing"), [7, 7]);
+}
+
+#[test]
+fn keeps_a_latin_alternate_of_an_entry_whose_set_only_its_signature_gives() {
+    let drawn = |name| latin_alternate_drawn(crate::quirks::LatinAlternate::ClassFace, name);
+    assert_eq!(drawn("JisSignature"), [0, 0]);
 }
 
 #[test]

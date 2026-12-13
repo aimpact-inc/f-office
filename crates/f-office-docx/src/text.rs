@@ -5491,7 +5491,7 @@ impl<'a> Shaper<'a> {
                 },
             )
         });
-        let passed = self.passes_alternate(set.as_ref(), alternate);
+        let passed = self.passes_alternate(family, alternate);
         let alternate = alternate.filter(|_| !passed);
         let charset = family.zip(set.as_ref()).and_then(|(family, set)| {
             let MissingFontSet::Set(set) = *set else {
@@ -5558,17 +5558,18 @@ impl<'a> Shaper<'a> {
             ])
     }
 
-    /// Whether a missing font that its font table entry or name gives `set` passes over its
-    /// alternate name `alternate`: where the set is an East Asian set, the caller has the
+    /// Whether the missing font `family` passes over its alternate name `alternate`: where its
+    /// font table entry's character set (`w:charset`) names an East Asian set, the caller has the
     /// alternate, its face is not made for East Asian text and the target passes over such an
     /// alternate (`LatinAlternate`). The font then gives way to the face of the set by the
-    /// entry's class ([`latin_alternate_face`]).
+    /// entry's class ([`latin_alternate_face`]). A set that only the entry's signature gives
+    /// keeps the alternate.
     fn passes_alternate(
         &self,
-        set: Option<&MissingFontSet>,
+        family: Option<&FamilyName>,
         alternate: Option<&FamilyName>,
     ) -> bool {
-        matches!(set, Some(MissingFontSet::Set(_)))
+        family.is_some_and(|family| self.table.east_asian_charset(family).is_some())
             && alternate.is_some_and(|alternate| {
                 self.settings.passes_alternate(|| {
                     self.fonts
