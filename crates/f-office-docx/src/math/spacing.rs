@@ -148,14 +148,10 @@ enum Preceding {
     Other,
     /// A unary `Sign` (`+`, `−`, `±`, `∓`).
     UnarySign,
-    /// Normal text (`m:nor`) that ends with a space, which a grown delimiter after it takes as
-    /// an operand.
-    NormalSpace,
     /// The literal spaces of a run whose border shows or frames it, after which the math starts
-    /// as at the start of the equation, but for an operator after them when they are normal text
-    /// or an operand comes before them (`beyond_operand`), which keeps the class of one between
-    /// operands.
-    Edge { beyond_operand: bool },
+    /// as at the start of the equation, but for an operator after them, which keeps the class of
+    /// one after an operand.
+    Edge,
 }
 
 /// Cross-run punctuation state carried from the end of one non-normal math run to the next.
@@ -233,12 +229,10 @@ impl PrevState {
 
     /// Updates state after the literal spaces of a run whose border shows or frames it, which
     /// stand as an edge of the equation: the math after them starts as at the equation's start,
-    /// and an operand before them, or the spaces themselves when they are normal text
-    /// (`normal`), count for the class of an operator after them.
-    fn on_edge(&mut self, normal: bool) {
-        let beyond_operand = normal || self.after_operand();
+    /// and they count as an operand for the class of an operator after them.
+    fn on_edge(&mut self) {
         *self = Self {
-            preceding: Preceding::Edge { beyond_operand },
+            preceding: Preceding::Edge,
             ..Self::default()
         };
     }
@@ -544,7 +538,7 @@ fn emit_item(
             runs.push((**run).clone());
             state.on_closed_mark(false);
         }
-        MathItem::Edge(run) => emit_edge(run, state, runs),
+        MathItem::Edge(plain) => emit_edge(plain, state, runs),
         MathItem::Equation(part, script) => {
             let mut own = PrevState::default();
             emit_part(
@@ -565,17 +559,25 @@ fn emit_item(
     }
 }
 
-/// Emits the literal spaces `run` of a run whose border shows or frames it, as an edge of the
-/// equation. A comma or a period of a math run right before them takes them all, and the edge
-/// leaves it no spacing.
-fn emit_edge(run: &Run, state: &mut PrevState, runs: &mut Vec<Run>) {
-    let after_mark = matches!(
-        state.trailing_punct,
-        TrailingPunct::Comma | TrailingPunct::Period
-    );
-    state.on_edge(is_normal_text(run));
-    if !after_mark {
-        runs.push(run.clone());
+/// Emits the literal spaces `plain`, the item of a math run or of normal text, of a run whose
+/// border shows or frames it, as an edge of the equation. A comma or a period of a math run right
+/// before the spaces of a math run takes those that it takes before other math, one or, for a
+/// comma, two, and the edge leaves it no spacing in their place.
+fn emit_edge(plain: &MathItem, state: &mut PrevState, runs: &mut Vec<Run>) {
+    let (props, text, math) = match plain {
+        MathItem::NormalRun(run) => (&run.props, run_text(run).unwrap_or(""), false),
+        MathItem::MathRun(run) => (&run.props, run.text.as_str(), true),
+        _ => return,
+    };
+    let taken = math
+        && matches!(
+            (state.trailing_punct, text.chars().count()),
+            (TrailingPunct::Comma | TrailingPunct::Period, 1) | (TrailingPunct::Comma, 2)
+        );
+    state.on_edge();
+    if !taken {
+        let text = Content::Text(text.to_owned());
+        runs.push(super::atoms::run_with_props(props.clone(), text));
     }
 }
 
@@ -594,8 +596,9 @@ fn emit_normal_run(
     }
     let prev_char = state.last_char;
     state.on_text(text, true);
-    if is_normal_text(run) && text.ends_with(' ') {
-        state.preceding = Preceding::NormalSpace;
+    if is_normal_text(run) && !text.is_empty() {
+        // Normal text, its spaces too, is an operand for what follows it.
+        state.operand = OperandState::Operand;
     }
     if let Some(Content::Text(s)) = out.content.last_mut()
         && trailing_punct_needs_thin(s, prev_char, part_script, next_item)
@@ -624,12 +627,7 @@ fn emit_math_run(
         after,
         prev_char: state.last_char,
         unary_leading_sign: run.unary_leading_sign,
-        beyond_edge_operand: matches!(
-            state.preceding,
-            Preceding::Edge {
-                beyond_operand: true
-            }
-        ),
+        after_edge: state.preceding == Preceding::Edge,
         next_after,
     };
     let next_takes_comma_space = next_run_swallows_comma_space(rest);
@@ -1410,11 +1408,7 @@ fn emit_delimiter_start(
         return;
     }
     if control.script.style() < MathStyle::Script
-        && (state.after_operand()
-            || matches!(
-                state.preceding,
-                Preceding::UnarySign | Preceding::NormalSpace
-            ))
+        && (state.after_operand() || state.after_unary_sign())
         && !state.ends_with_math_space()
     {
         let mut space = control.symbol(&THIN_SPACE.to_string());
@@ -2569,10 +2563,9 @@ struct RunContext {
     after: AfterRun,
     prev_char: Option<char>,
     unary_leading_sign: bool,
-    /// Whether the run comes right after an edge of the equation with an operand beyond it, so
-    /// that an operator that starts it keeps the class of one between operands and only the
-    /// space after it.
-    beyond_edge_operand: bool,
+    /// Whether the run comes right after an edge of the equation, so that an operator that
+    /// starts it keeps the class of one after an operand and only the space after it.
+    after_edge: bool,
     next_after: NextAfter,
 }
 
@@ -2596,7 +2589,7 @@ fn styled(
         chars.len()
     };
     let mut index = start;
-    let mut beyond_edge = ctx.beyond_edge_operand;
+    let mut beyond_edge = ctx.after_edge;
     while index < limit {
         let Some(&ch) = chars.get(index) else {
             break;

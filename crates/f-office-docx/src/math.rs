@@ -387,7 +387,25 @@ fn parse_part(
     let outer = apply_arg_size(reader.doc, node, outer);
     let mut part = MathPart::default();
     parse_part_into(reader, node, (outer, enclosing, script_base), &mut part);
+    settle_edges(&mut part);
     part
+}
+
+/// Makes the spaces of a run with an active border at the start or the end of `part`, with no
+/// other content before or after them in it, the items of their kind again: they stand as an
+/// edge only between other content.
+fn settle_edges(part: &mut MathPart) {
+    let first = part.items.iter().position(MathItem::has_non_space);
+    let last = part.items.iter().rposition(MathItem::has_non_space);
+    let between = |at: usize| first.is_some_and(|f| f < at) && last.is_some_and(|l| at < l);
+    part.items = std::mem::take(&mut part.items)
+        .into_iter()
+        .enumerate()
+        .map(|(at, item)| match item {
+            MathItem::Edge(plain) if !between(at) => *plain,
+            item => item,
+        })
+        .collect();
 }
 
 /// Applies negative `<m:argPr><m:argSz m:val="..."/>` script-level reductions on an OMML argument.
@@ -654,9 +672,7 @@ fn push_text_items(
     part: &mut MathPart,
 ) {
     for (n, (spaces, text)) in edge_chunks(text, framed).into_iter().enumerate() {
-        let item = if spaces {
-            MathItem::Edge(Box::new(run_with_props(props.clone(), Content::Text(text))))
-        } else if normal {
+        let item = if normal {
             MathItem::NormalRun(Box::new(run_with_props(props.clone(), Content::Text(text))))
         } else {
             MathItem::MathRun(Box::new(MathRunAtom {
@@ -667,7 +683,11 @@ fn push_text_items(
                 unary_leading_sign: unary_leading_sign && n == 0,
             }))
         };
-        part.items.push(item);
+        part.items.push(if spaces {
+            MathItem::Edge(Box::new(item))
+        } else {
+            item
+        });
     }
 }
 

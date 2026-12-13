@@ -2234,12 +2234,10 @@ fn a_space_in_a_run_with_an_active_border_stands_as_the_edge_of_the_equation() {
 }
 
 #[test]
-fn an_operator_after_a_bordered_space_keeps_the_class_that_the_operand_beyond_it_gives() {
-    // After an operand and a space whose run border frames it, a minus sign stays binary: it has
-    // no space before it, as at the edge, the space after it, and no thin space before a grown
-    // delimiter after it. Such a space of normal text counts as an operand for it, and one of a
-    // math run is read past, so that after a relation or at the start of the equation the sign
-    // is unary and takes that thin space.
+fn an_operator_after_a_bordered_space_takes_the_class_of_one_after_an_operand() {
+    // A space whose run border frames it, between other content, counts as an operand for the
+    // class of the operator after it: a minus sign there is binary, with no space before it, as
+    // at the edge, the space after it, and no thin space before a grown delimiter after it.
     let framed = |text: &str| normal_run_with(FRAMED, text);
     let framed_math = |text: &str| math_run_with(FRAMED, text);
     let run = |text: &str| math_run_with("", text);
@@ -2249,18 +2247,25 @@ fn an_operator_after_a_bordered_space_keeps_the_class_that_the_operand_beyond_it
             run("u") + &framed_math(" ") + &run("\u{2212}") + GROWN,
             vec![start, end],
         ),
-        (framed(" ") + &run("\u{2212}") + GROWN, vec![start, end]),
         (
             run("u=") + &framed(" ") + &run("\u{2212}") + GROWN,
             vec![start, end],
         ),
         (
+            run("u=") + &framed_math(" ") + &run("\u{2212}") + GROWN,
+            vec![start, end],
+        ),
+        // At the start of the equation the space is one of its kind: normal text is an operand
+        // and a space of a math run is read past.
+        (framed(" ") + &run("\u{2212}") + GROWN, vec![start, end]),
+        (
             framed_math(" ") + &run("\u{2212}") + GROWN,
             vec![before, start, end],
         ),
+        // A space of normal text without a border is an operand too.
         (
-            run("u=") + &framed_math(" ") + &run("\u{2212}") + GROWN,
-            vec![before, start, end],
+            run("u=") + &normal_run_with("", " ") + &run("\u{2212}") + GROWN,
+            vec![start, end],
         ),
     ];
     for (xml, expected) in &cases {
@@ -2273,19 +2278,37 @@ fn an_operator_after_a_bordered_space_keeps_the_class_that_the_operand_beyond_it
 }
 
 #[test]
-fn a_comma_takes_the_bordered_space_after_it() {
-    // A comma before the spaces of its run whose border frames it takes them all, and the edge
-    // leaves neither a space after the comma nor a thin space beside the grown delimiters.
+fn a_bordered_space_at_the_end_of_the_equation_is_one_of_its_kind() {
+    // With no content after it, a framed space of normal text is normal text, which takes the
+    // thin space after a grown delimiter as an operand.
+    let framed = |text: &str| normal_run_with(FRAMED, text);
+    let (start, end, after) = (GrownMark::Start, GrownMark::End, GrownMark::SpaceAfter);
+    assert_eq!(
+        grown_marks(&(GROWN.to_owned() + &framed(" "))),
+        [start, end, after]
+    );
+}
+
+#[test]
+fn a_comma_takes_the_bordered_spaces_that_it_takes_before_other_math() {
+    // A comma before one or two spaces of its run whose border frames it takes them, as it takes
+    // them before other math, and the edge leaves neither a space after the comma nor a thin
+    // space beside the grown delimiters. It keeps three spaces, and a period keeps two.
     let framed_math = |text: &str| math_run_with(FRAMED, text);
     let (start, end) = (GrownMark::Start, GrownMark::End);
     let xml = GROWN.to_owned() + &framed_math(", ") + GROWN;
     assert_eq!(grown_marks(&xml), [start, end, start, end]);
-    for spaces in [" ", "  "] {
+    let spaces_after = |mark: &str| {
         let shown = text(&runs(
-            &(framed_math(&format!("x,{spaces}")) + &math_run_with("", "y")),
+            &(framed_math(&format!("x{mark}")) + &math_run_with("", "y")),
         ));
-        assert!(!shown.contains(' '), "{shown}");
-    }
+        shown.chars().filter(|&c| c == ' ').count()
+    };
+    assert_eq!(spaces_after(", "), 0);
+    assert_eq!(spaces_after(",  "), 0);
+    assert_eq!(spaces_after(",   "), 3);
+    assert_eq!(spaces_after(". "), 0);
+    assert_eq!(spaces_after(".  "), 2);
 }
 
 #[test]
