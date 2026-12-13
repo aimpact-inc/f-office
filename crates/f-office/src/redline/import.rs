@@ -19,9 +19,17 @@ use f_office_opc::{
 };
 use f_office_xml::{Document as XmlDoc, empty_element, qualified};
 
-use super::markup::{fragment_attributes, with_last_children, with_values};
-use super::package_error;
+use super::markup::{
+    PlacedAttribute, fragment_attributes, placed_attributes, with_last_children, with_values,
+};
+use super::{W_NS, W_STRICT_NS, package_error};
 use crate::edit::{EditError, EditFault, EditLimits, Operation, PatchFault, Payload};
+
+/// `WordprocessingDrawing` namespaces (transitional and strict) for `wp:docPr/@id`.
+const WP_NAMESPACES: [&str; 2] = [
+    "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
+    "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing",
+];
 
 /// The namespaces of the attributes that name a relationship of their part, transitional and
 /// strict (ECMA-376 Part 1, 22.8).
@@ -104,6 +112,127 @@ pub(super) fn relationships(
             edit: None,
             fault: EditFault::Write(error),
         })
+}
+
+/// Reassigns colliding document-wide unique IDs (`w:bookmarkStart`/`w:bookmarkEnd` `w:id`, and
+/// `wp:docPr` `id`) inside XML payloads copied from the revised document so redlining never
+/// introduces duplicate bookmark or drawing IDs alongside retained deleted content.
+///
+/// # Errors
+///
+/// Returns [`EditError`] when a rewritten attribute span cannot be spliced back into its XML.
+pub(super) fn rekey_ids(
+    original_doc: &XmlDoc,
+    ops: &mut [Operation],
+    namespaces: &[(String, String)],
+    limits: &EditLimits,
+) -> Result<(), EditError> {
+    let mut bookmarks = IdPool::default();
+    let mut drawings = IdPool::default();
+    if let Ok(root) = original_doc.root() {
+        for attr in placed_attributes(original_doc, root) {
+            if is_bookmark_id(&attr) {
+                bookmarks.record(&attr.value);
+            } else if is_drawing_id(&attr) {
+                drawings.record(&attr.value);
+            }
+        }
+    }
+    for op in ops.iter_mut() {
+        let Some(xml) = xml_payload(op) else {
+            continue;
+        };
+        let attrs = fragment_attributes(xml, namespaces, &limits.package.xml);
+        let replacements = collect_id_replacements(&attrs, &mut bookmarks, &mut drawings);
+        if !replacements.is_empty()
+            && let Some(Payload::Value(slot)) = &mut op.payload
+        {
+            *slot = with_values(slot, &replacements).ok_or_else(unplaced)?;
+        }
+    }
+    Ok(())
+}
+
+/// Tracks document-wide numeric IDs already present in the original document or previously
+/// assigned to inserted payloads.
+#[derive(Default)]
+struct IdPool {
+    used: HashSet<String>,
+    next: u64,
+}
+
+impl IdPool {
+    fn record(&mut self, value: &str) {
+        self.used.insert(value.to_owned());
+        if let Ok(num) = value.parse::<u64>() {
+            self.next = self.next.max(num.saturating_add(1));
+        }
+    }
+
+    fn alloc(&mut self) -> String {
+        let mut candidate = self.next.max(1);
+        while self.used.contains(&candidate.to_string()) {
+            candidate = candidate.saturating_add(1);
+        }
+        self.next = candidate.saturating_add(1);
+        let id = candidate.to_string();
+        self.used.insert(id.clone());
+        id
+    }
+}
+
+fn is_w_namespace(ns: Option<&str>) -> bool {
+    matches!(ns, Some(W_NS | W_STRICT_NS))
+}
+
+fn is_bookmark_id(attr: &PlacedAttribute) -> bool {
+    is_w_namespace(attr.element_namespace.as_deref())
+        && matches!(attr.element_local.as_str(), "bookmarkStart" | "bookmarkEnd")
+        && is_w_namespace(attr.namespace.as_deref())
+        && attr.local == "id"
+}
+
+fn is_drawing_id(attr: &PlacedAttribute) -> bool {
+    attr.element_namespace
+        .as_deref()
+        .is_some_and(|ns| WP_NAMESPACES.contains(&ns))
+        && attr.element_local == "docPr"
+        && attr.namespace.is_none()
+        && attr.local == "id"
+}
+
+fn collect_id_replacements(
+    attrs: &[PlacedAttribute],
+    bookmarks: &mut IdPool,
+    drawings: &mut IdPool,
+) -> Vec<(Range<usize>, String)> {
+    let mut bookmark_map: HashMap<String, String> = HashMap::new();
+    let mut replacements = Vec::new();
+    for attr in attrs {
+        if is_bookmark_id(attr) {
+            let mapped = bookmark_map
+                .entry(attr.value.clone())
+                .or_insert_with(|| {
+                    if bookmarks.used.contains(&attr.value) {
+                        bookmarks.alloc()
+                    } else {
+                        bookmarks.record(&attr.value);
+                        attr.value.clone()
+                    }
+                })
+                .clone();
+            if mapped != attr.value {
+                replacements.push((attr.place.clone(), mapped));
+            }
+        } else if is_drawing_id(attr) {
+            if drawings.used.contains(&attr.value) {
+                replacements.push((attr.place.clone(), drawings.alloc()));
+            } else {
+                drawings.record(&attr.value);
+            }
+        }
+    }
+    replacements
 }
 
 /// The fault of markup of which its parse gives no place that the redline writes at.

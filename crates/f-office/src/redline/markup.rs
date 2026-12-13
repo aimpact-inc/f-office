@@ -113,9 +113,11 @@ impl Names {
     }
 }
 
-/// One attribute of an element: its namespace, its local name, its value, and the place of its
-/// value between its quotes in the parsed bytes.
+/// One attribute of an element: the element's namespace and local name, the attribute's
+/// namespace, local name, value, and the place of its value between its quotes in the parsed bytes.
 pub(super) struct PlacedAttribute {
+    pub(super) element_namespace: Option<String>,
+    pub(super) element_local: String,
     pub(super) namespace: Option<String>,
     pub(super) local: String,
     pub(super) value: String,
@@ -129,9 +131,16 @@ pub(super) fn placed_attributes(doc: &XmlDoc, node: NodeId) -> Vec<PlacedAttribu
     let mut stack = vec![node];
     while let Some(next) = stack.pop() {
         if let Some(element) = doc.element(next) {
+            let el_ns = element
+                .name
+                .namespace
+                .map(|ns| doc.namespace_uri(ns).to_owned());
+            let el_local = element.name.local;
             for (index, attribute) in element.attributes.into_iter().enumerate() {
                 if let Ok(span) = doc.attribute_span(next, index) {
                     found.push(PlacedAttribute {
+                        element_namespace: el_ns.clone(),
+                        element_local: el_local.to_owned(),
                         namespace: (attribute.name.namespace)
                             .map(|ns| doc.namespace_uri(ns).to_owned()),
                         local: attribute.name.local.to_owned(),

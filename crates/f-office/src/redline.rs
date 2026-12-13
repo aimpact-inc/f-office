@@ -206,6 +206,7 @@ fn compare(
         revised_main: &v2_main_name,
     };
     let imported = import::relationships(&packages, &mut ops, &v1_xml.body_namespaces, limits)?;
+    import::rekey_ids(&v1_xml.doc, &mut ops, &v1_xml.body_namespaces, limits)?;
     if let Some(imported) = &imported {
         let added = crate::edit::added_errors(
             PackageCheck::of(Target::default()).map_err(|error| EditError {

@@ -924,3 +924,41 @@ fn trim_common_edges_keeps_whole_words() {
         ("car", "cart")
     );
 }
+
+/// When redlining falls back to paragraph-level deletion + insertion on a paragraph carrying a
+/// bookmark, the inserted paragraph's `w:bookmarkStart`/`w:bookmarkEnd` `w:id` values must be
+/// reassigned so the redlined document never contains duplicate bookmark IDs.
+#[test]
+fn rekeys_colliding_bookmark_ids_on_paragraph_replacement() {
+    let original = make_docx(concat!(
+        r#"<w:p>"#,
+        r#"<w:bookmarkStart w:id="1" w:name="bm_1"/>"#,
+        r#"<w:r><w:t>anchor</w:t><w:br w:type="column"/></w:r>"#,
+        r#"<w:bookmarkEnd w:id="1"/>"#,
+        r#"</w:p>"#,
+    ));
+    let revised = make_docx(concat!(
+        r#"<w:p>"#,
+        r#"<w:bookmarkStart w:id="1" w:name="bm_1"/>"#,
+        r#"<w:r><w:t>column</w:t><w:br w:type="column"/></w:r>"#,
+        r#"<w:bookmarkEnd w:id="1"/>"#,
+        r#"</w:p>"#,
+    ));
+    let track = TrackChanges::new("Reviewer".to_owned());
+    let out = redline(&original, &revised, &track, EditLimits::default())
+        .expect("redline must succeed")
+        .value
+        .docx;
+    let findings = PackageCheck::of(Target::default())
+        .unwrap()
+        .check(&out, &Limits::default())
+        .unwrap();
+    let dup_bookmarks: Vec<_> = findings
+        .iter()
+        .filter(|f| f.kind.name() == "duplicate-bookmark-id")
+        .collect();
+    assert!(
+        dup_bookmarks.is_empty(),
+        "redline emitted duplicate bookmark IDs: {dup_bookmarks:#?}"
+    );
+}
