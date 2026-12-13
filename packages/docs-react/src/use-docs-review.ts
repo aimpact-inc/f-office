@@ -88,6 +88,7 @@ export function useDocsReview({
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const refreshSeqRef = useRef(0);
+  const markupSeqRef = useRef(0);
 
   const refresh = useCallback(async () => {
     if (!enabled) {
@@ -120,11 +121,29 @@ export function useDocsReview({
       if (!el || !enabled) {
         return;
       }
+      const seq = ++markupSeqRef.current;
       void el
         .setMarkupMode(mode)
-        .then(() => refresh())
+        .then(() => {
+          if (seq === markupSeqRef.current) {
+            return refresh();
+          }
+          return undefined;
+        })
         .catch((error: unknown) => {
-          onError(error instanceof Error ? error.message : String(error));
+          if (seq !== markupSeqRef.current) {
+            return;
+          }
+          const message =
+            error instanceof Error ? error.message : String(error);
+          if (
+            message === "a newer file was opened" ||
+            message === "the document was closed" ||
+            message === "the viewer was removed"
+          ) {
+            return;
+          }
+          onError(message);
         });
     },
     [elementRef, enabled, refresh, onError],

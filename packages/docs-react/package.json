@@ -65,7 +65,7 @@
     "format": "prettier --check .",
     "test": "vitest run",
     "coverage": "vitest run --coverage",
-    "test:tear": "tear test tests/keep.tear.ts --runs 100 --seed 1",
+    "test:tear": "tear test tests/keep.tear.ts --runs 100 --seed 1 && tear test tests/viewer-element.tear.ts --runs 100 --seed 1 && tear test tests/provider-lifecycle.tear.ts --runs 100 --seed 1",
     "check": "pnpm format && pnpm lint && pnpm typecheck && pnpm build && pnpm test && pnpm test:tear && pnpm coverage"
   },
   "devDependencies": {

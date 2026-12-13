@@ -229,6 +229,7 @@ export type DocsInternalValue = {
   readonly moduleUrls: Partial<ViewerFiles> | undefined;
   readonly reportFidelity: ResolvedReportFidelity | null;
   readonly attachElement: (element: FOfficeDocsElement | null) => () => void;
+  readonly replaceBytes: (bytes: ArrayBuffer) => void;
 };
 
 type DocsStore = {
@@ -333,6 +334,7 @@ export function DocsProvider({
     openFile,
     openDownload,
     openNew,
+    reserveOpen,
     replaceBytes,
     rename,
     closeFile,
@@ -559,6 +561,9 @@ export function DocsProvider({
   const version = file?.version ?? null;
   const view = file?.view ?? null;
   const nameToOpen = useEffectEvent(() => file?.name ?? "");
+  const hasContent = useEffectEvent((): boolean =>
+    Boolean(file?.bytes || file?.download),
+  );
   const contentToOpen = useEffectEvent(
     (): ArrayBuffer | DocsDownload | null => {
       if (file?.bytes) return file.bytes;
@@ -573,13 +578,16 @@ export function DocsProvider({
     el.target = target;
     el.fontSource = resolvedFontSource;
     // A close keeps the viewer and its worker, with the engine in it, for the next doc.
-    const content = version === null ? null : contentToOpen();
-    if (!content) {
+    if (version === null || !hasContent()) {
       void el.close().catch(() => undefined);
       return;
     }
     let cancelled = false;
     const openDocument = () => {
+      const content = contentToOpen();
+      if (!content) {
+        return;
+      }
       void el.open(content, nameToOpen()).then(
         () => {
           if (cancelled) {
@@ -630,15 +638,22 @@ export function DocsProvider({
     }
     madeCount.current += 1;
     const name = `Document${String(madeCount.current)}.docx`;
+    const isLatest = reserveOpen();
     element.newDocument(name).then(
       (bytes) => {
+        if (!isLatest()) {
+          return;
+        }
         openNew(new File([bytes], name, { type: DOCX_TYPE }));
       },
       (error: unknown) => {
+        if (!isLatest()) {
+          return;
+        }
         setDialog({ title: NEW_PROBLEM, problem: reasonOf(error) });
       },
     );
-  }, [openNew]);
+  }, [openNew, reserveOpen]);
   const documentOpen = file !== null;
   const newDocument = useCallback(() => {
     if (newDocumentProp) {
@@ -791,6 +806,7 @@ export function DocsProvider({
         moduleUrls,
         reportFidelity: resolvedReportFidelity,
         attachElement,
+        replaceBytes,
       },
     }),
     [
@@ -818,6 +834,7 @@ export function DocsProvider({
       menu,
       moduleUrls,
       attachElement,
+      replaceBytes,
     ],
   );
 

@@ -75,7 +75,10 @@ export async function readDownload(
 ): Promise<Blob> {
   progress(downloadProgress(0, download.size));
   const response = await download.response;
-  signal.throwIfAborted();
+  if (signal.aborted) {
+    response.body?.cancel().catch(() => undefined);
+    signal.throwIfAborted();
+  }
   if (!response.ok) {
     throw new Error(
       `the file cannot be read: the server answered HTTP ${String(response.status)}`,
@@ -86,6 +89,7 @@ export async function readDownload(
   const body = response.body;
   if (!body) {
     const whole = await response.blob();
+    signal.throwIfAborted();
     progress(downloadProgress(whole.size, whole.size));
     return whole;
   }

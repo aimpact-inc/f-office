@@ -55,6 +55,9 @@ export type UseDocsPersistenceResult = {
   /** Opens `file` as a new document of its own, such as a new blank document, also when it has
    * the open doc's name. */
   openNew: (file: File) => void;
+  /** Reserves the current open sequence before async document creation; returns whether this
+   * request is still the latest open/close/replace action. */
+  reserveOpen: () => () => boolean;
   replaceBytes: (bytes: ArrayBuffer) => void;
   /**
    * Gives the open doc the file name `name`, and keeps its bytes, its view and its doc key.
@@ -104,6 +107,13 @@ export function useDocsPersistence({
   const docKeys = useRef(0);
   const versions = useRef(0);
   const latest = useRef<OpenFile | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   useEffect(() => {
     latest.current = file;
   }, [file]);
@@ -165,13 +175,16 @@ export function useDocsPersistence({
             keepBytes(now.name, bytes, asNew);
           },
           (error: unknown) => {
-            if (!came(latest.current) || stopped(error)) return;
+            if (!mounted.current || !came(latest.current)) return;
+            void keeper?.close();
             show(null);
-            onProblem(reasonOf(error));
+            if (!stopped(error)) {
+              onProblem(reasonOf(error));
+            }
           },
         );
     },
-    [keepBytes, onProblem, show],
+    [keepBytes, keeper, onProblem, show],
   );
 
   const openDownload = useCallback(
@@ -199,26 +212,37 @@ export function useDocsPersistence({
 
   useEffect(() => {
     if (!keeper) return;
+    let active = true;
+    const loadSeq = openFileSeqRef.current;
     void keeper.load().then((kept) => {
-      if (kept && readAsked()?.kind !== "address" && !initialFile) {
-        const restored: OpenFile = {
-          name: kept.name,
-          bytes: kept.bytes,
-          download: null,
-          view: kept.view,
-          docKey: ++docKeys.current,
-          version: ++versions.current,
-        };
-        setFile((opened) => opened ?? restored);
-        setNote((before) => before ?? KEEP_NOTES.kept);
+      if (
+        !active ||
+        !kept ||
+        openFileSeqRef.current !== loadSeq ||
+        latest.current !== null ||
+        readAsked()?.kind === "address" ||
+        initialFile
+      ) {
+        return;
       }
+      const restored: OpenFile = {
+        name: kept.name,
+        bytes: kept.bytes,
+        download: null,
+        view: kept.view,
+        docKey: ++docKeys.current,
+        version: ++versions.current,
+      };
+      show(restored);
+      setNote((before) => before ?? KEEP_NOTES.kept);
     });
     const flush = () => void keeper.flush();
     window.addEventListener("pagehide", flush);
     return () => {
+      active = false;
       window.removeEventListener("pagehide", flush);
     };
-  }, [keeper, readAsked, initialFile]);
+  }, [keeper, readAsked, initialFile, show]);
 
   const openFile = useCallback(
     (picked: File | undefined) => {
@@ -241,8 +265,11 @@ export function useDocsPersistence({
 
   const openNew = useCallback(
     (made: File) => {
-      ++openFileSeqRef.current;
+      const seq = ++openFileSeqRef.current;
       void made.arrayBuffer().then((bytes) => {
+        if (seq !== openFileSeqRef.current) {
+          return;
+        }
         if (readUrlParams) {
           urlFile.dropFileParameter();
         }
@@ -252,12 +279,18 @@ export function useDocsPersistence({
     [readUrlParams, take],
   );
 
+  const reserveOpen = useCallback(() => {
+    const seq = ++openFileSeqRef.current;
+    return () => seq === openFileSeqRef.current;
+  }, []);
+
   const replaceBytes = useCallback(
     (bytes: ArrayBuffer) => {
       const current = latest.current;
       if (!current) {
         return;
       }
+      ++openFileSeqRef.current;
       show({
         ...current,
         bytes,
@@ -276,12 +309,20 @@ export function useDocsPersistence({
         return null;
       }
       const named = (from: string, to: string) => {
+        const cur = latest.current;
+        if (cur?.docKey === before.docKey && cur.name === from) {
+          latest.current = { ...cur, name: to };
+        }
         setFile((current) =>
           current?.docKey === before.docKey && current.name === from
             ? { ...current, name: to }
             : current,
         );
-        void keeper?.rename(to);
+        // Only rename in Keeper once this doc's bytes have been kept; mid-download renames are
+        // persisted under the new name when the download finishes.
+        if (cur?.docKey === before.docKey && cur.bytes !== null) {
+          void keeper?.rename(to);
+        }
       };
       named(before.name, name);
       return () => {
@@ -295,6 +336,7 @@ export function useDocsPersistence({
   );
 
   const closeFile = useCallback(() => {
+    ++openFileSeqRef.current;
     if (readUrlParams) {
       urlFile.dropFileParameter();
     }
@@ -311,6 +353,7 @@ export function useDocsPersistence({
     openFile,
     openDownload,
     openNew,
+    reserveOpen,
     replaceBytes,
     rename,
     closeFile,

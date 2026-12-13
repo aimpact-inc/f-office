@@ -230,6 +230,10 @@ export class Keeper {
   #queue: Promise<unknown> = Promise.resolve();
   /** The ID of the kept document that this page shows: one that it loaded, opened or kept. */
   #shown: string | null = null;
+  /** The active document ID in FIFO queue order inside `#run` (tracks async `keepVersion` IDs). */
+  #queuedShown: string | null = null;
+  /** Monotonic counter incremented synchronously on each open/keep/close to guard stale `#tab` writes. */
+  #epoch = 0;
   #moved = false;
   #tidied = false;
   #lastTime = 0;
@@ -258,20 +262,23 @@ export class Keeper {
    * with `null` when there is none or storage cannot be read.
    */
   load(): Promise<KeptDocument | null> {
+    const epoch = this.#epoch;
     return this.#run(null, async (slots) => {
       const shown = this.#tab.read();
       if (shown === CLOSED) {
         return null;
       }
       if (shown !== null) {
-        return this.#show(await this.#read(slots, shown));
+        return this.#show(await this.#read(slots, shown), epoch);
       }
       const newest = (await this.#records(slots))[0];
       if (!newest || this.#tab.read() !== null) {
         return null;
       }
-      this.#tab.write(newest.id);
-      return this.#show(await this.#read(slots, newest.id));
+      if (epoch === this.#epoch) {
+        this.#tab.write(newest.id);
+      }
+      return this.#show(await this.#read(slots, newest.id), epoch);
     });
   }
 
@@ -280,9 +287,13 @@ export class Keeper {
     if (this.#pending) {
       void this.flush();
     }
+    this.#epoch += 1;
     this.#shown = id;
     this.#tab.write(id);
-    return this.#run(null, (slots) => this.#read(slots, id));
+    return this.#run(null, (slots) => {
+      this.#queuedShown = id;
+      return this.#read(slots, id);
+    });
   }
 
   /** The kept documents, the one that changed last first. */
@@ -301,8 +312,12 @@ export class Keeper {
   /** Keeps a document that the tab opens as a new document of its own, such as a new blank
    * document, and makes it the tab's document. The documents kept before stay kept. */
   keep(name: string, bytes: ArrayBuffer): Promise<KeepResult> {
+    this.#epoch += 1;
     const id = this.#newDocument();
-    return this.#write(name, bytes, () => Promise.resolve(id));
+    return this.#write(name, bytes, () => {
+      this.#queuedShown = id;
+      return Promise.resolve(id);
+    });
   }
 
   /**
@@ -313,21 +328,29 @@ export class Keeper {
    * is.
    */
   keepVersion(name: string, bytes: ArrayBuffer): Promise<KeepResult> {
+    const epoch = ++this.#epoch;
     return this.#write(name, bytes, async (slots) => {
-      const shown = this.#shown;
+      const shown = this.#queuedShown;
       const record = shown
         ? decodeRecord(await slots.read(recordName(shown)))
         : null;
-      return shown && record?.display_name === name
-        ? shown
-        : this.#newDocument();
+      if (shown && record?.display_name === name) {
+        if (epoch === this.#epoch) {
+          this.#shown = shown;
+          this.#tab.write(shown);
+        }
+        return shown;
+      }
+      const id = this.#newDocument(epoch === this.#epoch);
+      this.#queuedShown = id;
+      return id;
     });
   }
 
   /** Gives the document that the page shows a new name, and keeps its bytes and its view. */
   rename(name: string): Promise<void> {
-    const shown = this.#shown;
     return this.#run(undefined, async (slots) => {
+      const shown = this.#queuedShown;
       if (shown) {
         await this.#change(slots, shown, (record) => ({
           ...record,
@@ -367,29 +390,42 @@ export class Keeper {
 
   /** Closes the tab's document: a reload of the tab shows none, and the document stays kept. */
   close(): Promise<void> {
-    const flushed = this.flush();
+    const epoch = ++this.#epoch;
+    void this.flush();
     this.#shown = null;
     this.#tab.write(CLOSED);
-    return flushed;
+    return this.#run(undefined, () => {
+      this.#queuedShown = null;
+      if (epoch === this.#epoch) {
+        this.#shown = null;
+        this.#tab.write(CLOSED);
+      }
+      return Promise.resolve();
+    });
   }
 
   /** Makes `kept` the document that the page shows. */
-  #show(kept: KeptDocument | null): KeptDocument | null {
+  #show(kept: KeptDocument | null, epoch: number): KeptDocument | null {
     if (kept) {
-      this.#shown = kept.id;
+      this.#queuedShown = kept.id;
+      if (epoch === this.#epoch) {
+        this.#shown = kept.id;
+      }
     }
     return kept;
   }
 
   /** Makes a new document the tab's document, and gives its ID. The pending view of the
    * document that the tab leaves is kept. */
-  #newDocument(): string {
+  #newDocument(activate = true): string {
     if (this.#pending) {
       void this.flush();
     }
     const id = uuidV7(this.#now());
-    this.#shown = id;
-    this.#tab.write(id);
+    if (activate) {
+      this.#shown = id;
+      this.#tab.write(id);
+    }
     return id;
   }
 

@@ -254,10 +254,16 @@ globalThis.fetch = async (input) => {
 try {
   const cdnSource = compatifontCdnSource("https://cdn.example.test/v0.2.0", false);
   // Works both via standsInFor ("Symbol" alone) and via tried ("Noto Symbols CF").
-  const byAlias = await cdnSource([{ family: "Symbol", tried: ["Symbol"] }]);
+  const byAlias = await cdnSource([
+    { family: "Symbol", tried: ["Symbol"], faces: ["regular"] },
+  ]);
   assert.equal(byAlias.length, 1);
   const byFamilyName = await cdnSource([
-    { family: "Wingdings", tried: ["Wingdings", "Noto Symbols CF"] },
+    {
+      family: "Wingdings",
+      tried: ["Wingdings", "Noto Symbols CF"],
+      faces: ["regular"],
+    },
   ]);
   assert.equal(byFamilyName.length, 1);
   assert.equal(

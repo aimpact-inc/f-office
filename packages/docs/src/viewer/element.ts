@@ -159,9 +159,15 @@ export class FOfficeViewer extends BaseElement {
   /** The open sequence number that the last close left, so that an open that ends after the
    * close knows whether any open came after it. */
   #closedSeq = 0;
+  /** The open sequence number whose `needs` scan the viewer waits for. */
+  #needsAsked = -1;
   /** The open sequence number whose `opened` answer the viewer waits for, which is the only
    * answer that it shows. */
   #openAsked = -1;
+  /** Whether the worker may currently hold an open or in-flight document session. */
+  #workerHasDoc = false;
+  /** Cancels a scheduled font warm timer before it starts. */
+  #warmTimer: (() => void) | null = null;
   /** Stops the font source's fetch ahead, which an open or a disconnect ends; null while none
    * runs. */
   #warmStop: AbortController | null = null;
@@ -223,6 +229,9 @@ export class FOfficeViewer extends BaseElement {
     this.#stopWarm();
     this.#stopDownload();
     this.#openSeq += 1;
+    this.#needsAsked = -1;
+    this.#openAsked = -1;
+    this.#workerHasDoc = false;
     this.#opening = false;
     this.#pendingEngineProgress = null;
     window.removeEventListener("beforeprint", this.#onBeforePrint);
@@ -244,6 +253,11 @@ export class FOfficeViewer extends BaseElement {
     this.#gesture = null;
     this.#pages.clear(0);
     this.#text.reset();
+    this.#controls.name.textContent = "";
+    this.#controls.status.textContent = "";
+    this.#controls.count.textContent = "";
+    this.#controls.page.value = "";
+    this.#controls.page.max = "";
     if (hadFidelity) {
       this.#emit("fidelitychange", null);
     }
@@ -282,6 +296,7 @@ export class FOfficeViewer extends BaseElement {
 
   #recycleWorker(): void {
     this.#clearDocumentState();
+    this.#workerHasDoc = false;
     this.#channel.disconnect();
     this.#lastMemoryBytes = 0;
     this.#connectWorker();
@@ -340,7 +355,6 @@ export class FOfficeViewer extends BaseElement {
     name: string,
   ): Promise<number> {
     const seq = ++this.#openSeq;
-    let openRequested = false;
     this.#stopWarm();
     this.#stopDownload();
     try {
@@ -366,6 +380,7 @@ export class FOfficeViewer extends BaseElement {
             : bytes.slice(0);
       const transfer: Transferable[] =
         docx instanceof ArrayBuffer ? [docx] : [];
+      this.#needsAsked = seq;
       const needs = await this.#channel.ask(
         "needs",
         { kind: "needs", docx, target: this.target },
@@ -385,8 +400,8 @@ export class FOfficeViewer extends BaseElement {
       if (seq !== this.#openSeq) {
         throw new Error("a newer file was opened");
       }
-      openRequested = true;
       this.#openAsked = seq;
+      this.#workerHasDoc = true;
       const opened = await this.#channel.ask(
         "opened",
         { kind: "open", fonts: [] },
@@ -409,8 +424,10 @@ export class FOfficeViewer extends BaseElement {
       return 0;
     } catch (error) {
       if (seq === this.#openSeq) {
-        if (openRequested) {
-          this.#clearDocumentState();
+        const shouldCloseWorker = this.#opened !== null || this.#workerHasDoc;
+        this.#clearDocumentState();
+        if (shouldCloseWorker) {
+          this.#closeInWorker().catch(() => undefined);
         }
         this.#fail(reason(error));
       }
@@ -424,10 +441,13 @@ export class FOfficeViewer extends BaseElement {
     this.#stopDownload();
     this.#openSeq += 1;
     this.#closedSeq = this.#openSeq;
+    this.#needsAsked = -1;
+    this.#openAsked = -1;
     this.#opening = false;
     this.#pendingEngineProgress = null;
-    if (!this.#opened) return;
+    const shouldCloseWorker = this.#opened !== null || this.#workerHasDoc;
     this.#clearDocumentState();
+    if (!shouldCloseWorker) return;
     await this.#closeInWorker();
   }
 
@@ -435,9 +455,11 @@ export class FOfficeViewer extends BaseElement {
    * engine is ready or an open ended, while no open runs and the browser does not ask to save
    * data. */
   #scheduleWarm(): void {
+    this.#warmTimer?.();
     const clock =
       (this.constructor as typeof FOfficeViewer).clock ?? BROWSER_CLOCK;
-    clock.after(WARM_AFTER_MS, () => {
+    this.#warmTimer = clock.after(WARM_AFTER_MS, () => {
+      this.#warmTimer = null;
       const source = this.fontSource;
       if (!source?.warm || this.#warmStop || this.#opening) return;
       if (!this.isConnected || savesData()) return;
@@ -453,6 +475,8 @@ export class FOfficeViewer extends BaseElement {
   }
 
   #stopWarm(): void {
+    this.#warmTimer?.();
+    this.#warmTimer = null;
     this.#warmStop?.abort();
     this.#warmStop = null;
   }
@@ -503,9 +527,16 @@ export class FOfficeViewer extends BaseElement {
   /** Closes the doc in the worker, which keeps its engine for the next doc, and makes a new
    * worker only when the engine's memory went over the limit. */
   async #closeInWorker(): Promise<void> {
+    const seq = this.#openSeq;
+    this.#workerHasDoc = false;
     const closed = await this.#channel.ask("closed", { kind: "close" });
     if (closed.kind === "closed" && closed.memoryBytes > RECYCLE_MEMORY_BYTES) {
-      this.#recycleWorker();
+      if (seq === this.#openSeq) {
+        this.#recycleWorker();
+      } else {
+        // A newer open started while `close` was in flight; defer recycle until next open/close.
+        this.#lastMemoryBytes = closed.memoryBytes;
+      }
     }
   }
 
@@ -671,7 +702,6 @@ export class FOfficeViewer extends BaseElement {
   }
 
   #fonts(needs: readonly FontNeed[], seq: number): Promise<ArrayBuffer[]> {
-    const source = this.#source();
     this.#recordProgress({
       stage: "fonts",
       loaded: 0,
@@ -680,6 +710,10 @@ export class FOfficeViewer extends BaseElement {
       pagesReady: 0,
       complete: false,
     });
+    if (needs.length === 0) {
+      return Promise.resolve([]);
+    }
+    const source = this.#source();
     return source(needs, (loaded, total) => {
       if (seq !== this.#openSeq) return;
       this.#recordProgress({
@@ -754,7 +788,12 @@ export class FOfficeViewer extends BaseElement {
       this.#channel.answer(message);
       return;
     }
-    if (!this.#opened && DOCUMENT_MESSAGES.has(message.kind)) return;
+    if (
+      DOCUMENT_MESSAGES.has(message.kind) &&
+      (!this.#opened || this.#openAsked !== this.#openSeq)
+    ) {
+      return;
+    }
     switch (message.kind) {
       case "frame":
         this.#show(message.frame);
@@ -823,6 +862,7 @@ export class FOfficeViewer extends BaseElement {
       ? String(opened.pageCount)
       : `${String(opened.pageCount)}…`;
     this.#controls.page.max = String(opened.pageCount);
+    this.#controls.page.value = opened.pageCount > 0 ? "1" : "";
     const outlined = this.#outline.open;
     this.#outline.fill(opened.outline, this.clientWidth, (index) => {
       this.#send({ kind: "heading", index });
@@ -896,6 +936,9 @@ export class FOfficeViewer extends BaseElement {
 
   #show(frame: Frame): void {
     const page = frame.currentPage;
+    if (!this.#opened || page < 0 || page >= this.#opened.pageCount) {
+      return;
+    }
     const prev = this.#frame;
     const moved = prev?.currentPage !== page;
     if (prev?.currentHeading !== frame.currentHeading) {
@@ -936,10 +979,22 @@ export class FOfficeViewer extends BaseElement {
   }
 
   #recordProgress(raw: OpenProgress): void {
-    if (!this.#opening && raw.stage === "engine") {
-      // The engine's progress before an open shows when an open begins.
-      this.#pendingEngineProgress = raw;
-      return;
+    if (raw.stage === "engine") {
+      if (this.#engineReady) return;
+      if (!this.#opening) {
+        // The engine's progress before an open shows when an open begins.
+        this.#pendingEngineProgress = raw;
+        return;
+      }
+    } else {
+      if (!this.#opening) return;
+      if (raw.stage === "scan" && this.#needsAsked !== this.#openSeq) return;
+      if (
+        (raw.stage === "layout" || raw.stage === "render") &&
+        this.#openAsked !== this.#openSeq
+      ) {
+        return;
+      }
     }
     const progress = this.#progress.update(raw);
     if (progress.complete) {
