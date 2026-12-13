@@ -1150,7 +1150,7 @@ fn charset_class_drawn(variant: crate::quirks::CharsetClassFaces, name: &str) ->
 /// The fonts of a Latin letter and an ideograph in a run whose Latin and East Asian font is the
 /// named font, with the font table entries `entries` and the settings `settings`.
 fn entry_font_drawn(
-    fonts: &Only,
+    fonts: &impl crate::Fonts,
     entries: &str,
     name: &str,
     settings: &super::ShaperSettings,
