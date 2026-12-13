@@ -807,17 +807,17 @@ pub enum EquationTextStarts {
     /// - class: undocumented
     /// - status: derived
     Stepped,
-    /// The steps start again there: it goes to the dot nearest to its exact place counted from
-    /// the dot of the glyph that started the steps last, the line's first glyph or a later one
-    /// where they started again, and the glyphs after it step from it, with the edge check
-    /// counting their exact places from its dot. The text after an equation steps from its last
-    /// glyph.
+    /// It goes to the dot nearest to its exact place as the edge check counts it, from the dot
+    /// of the glyph that started the steps last (the line's first glyph or a later one where
+    /// they started again), and the steps go on from it without starting again: the glyphs
+    /// after it step from it, and the edge check and a later equation on the line count their
+    /// exact places from that same glyph. The text after an equation steps from its last glyph.
     ///
     /// - class: undocumented
     /// - status: derived
-    FromLastStart,
+    NearestCounted,
 }
-quirk!(EquationTextStarts: Stepped, FromLastStart);
+quirk!(EquationTextStarts: Stepped, NearestCounted);
 
 /// The order in which the PDF writer counts the glyphs and leading spaces of right-to-left
 /// text when starting text objects (`grid::TextObjects`).
