@@ -311,11 +311,33 @@ fn make_manifest_json(
     serde_json::to_vec(&value).expect("serialize manifest")
 }
 
+/// Copies `src` to `dst` without keeping `dst` open for writing in this multi-threaded test
+/// process on Unix, so a sibling test thread's `fork()` cannot inherit the writable descriptor
+/// and trigger `ETXTBSY` ("Text file busy") when `dst` is executed immediately afterward.
+#[cfg(unix)]
+fn copy_executable(src: &Path, dst: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let status = Command::new("cp")
+        .arg(src)
+        .arg(dst)
+        .status()
+        .expect("spawn cp to install foffice binary");
+    assert!(status.success(), "cp failed installing foffice binary");
+    fs::set_permissions(dst, fs::Permissions::from_mode(0o755))
+        .expect("mark installed foffice executable");
+}
+
+#[cfg(not(unix))]
+fn copy_executable(src: &Path, dst: &Path) {
+    fs::copy(src, dst).expect("copy foffice binary");
+}
+
 /// Copies the real `foffice` executable into `install_dir` and returns its path and original bytes.
 fn install_real_foffice(install_dir: &Path) -> (PathBuf, Vec<u8>) {
     fs::create_dir_all(install_dir).expect("create install dir");
     let exe = install_dir.join(exe_filename());
-    fs::copy(FOFFICE_BIN, &exe).expect("copy foffice binary");
+    copy_executable(Path::new(FOFFICE_BIN), &exe);
     let original = fs::read(&exe).expect("read original binary");
     (exe, original)
 }
