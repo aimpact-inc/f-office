@@ -201,11 +201,15 @@ impl Layout<'_> {
                 self.section_top = super::columns::SectionTop::Placed;
                 return;
             }
-            // The margins, columns, and line numbering change at once; the page size and the
-            // headers change on the next page.
+            // The margins, columns, document grid, and line numbering change at once; the page
+            // size and the headers change on the next page.
             if let Some(next) = self.sections.get(index).map(|s| s.section) {
                 self.take_side_margins(&next);
                 self.section.columns = next.columns;
+                self.section.line_pitch = next.line_pitch;
+                self.section.spacing_line_pitch = next.spacing_line_pitch;
+                self.section.char_pitch = next.char_pitch;
+                self.section.indent_char_space = next.indent_char_space;
                 self.adopt_continuous_line_numbers(&next);
                 self.set_columns();
                 self.section_top = if self.columns.len() > 1 {
@@ -650,5 +654,128 @@ mod tests {
         assert_eq!(run(27, 1, false), 2);
         // Matching parity (start=2 on even page 2) inserts no blank page.
         assert_eq!(run(27, 2, true), 2);
+    }
+
+    fn grid_section_block(tag: &str, break_sect: Option<&str>) -> String {
+        let run_para = |text: &str, ppr: &str| {
+            format!(
+                r#"<w:p><w:pPr>{ppr}</w:pPr><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
+            )
+        };
+        let p1 = run_para(&format!("{tag}_A"), "");
+        let p2 = run_para(
+            &format!("{tag}_BL"),
+            r#"<w:spacing w:beforeLines="100" w:after="0" w:line="240" w:lineRule="auto"/>"#,
+        );
+        let p3_ppr = match break_sect {
+            Some(sect) => format!(r#"<w:ind w:firstLineChars="200"/>{sect}"#),
+            None => r#"<w:ind w:firstLineChars="200"/>"#.to_string(),
+        };
+        let p3 = run_para(&format!("{tag}_FC"), &p3_ppr);
+        format!("{p1}{p2}{p3}")
+    }
+
+    fn glyph_positions(
+        layout: &Layout<'_>,
+    ) -> std::collections::BTreeMap<String, (f_office_units::Length, f_office_units::Length)> {
+        let mut positions = std::collections::BTreeMap::new();
+        for idx in 0..layout.items.count() {
+            if let Some(f_office_paint::Item::Glyphs(run)) = layout.items.item(idx)
+                && let Some(first) = run.glyphs.first()
+            {
+                positions.insert(run.text.clone(), (first.x, first.y));
+            }
+        }
+        positions
+    }
+
+    #[test]
+    fn continuous_section_adopts_document_grid_mid_page() {
+        let page = r#"<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="720" w:right="1440" w:bottom="720" w:left="1440"/>"#;
+        let s1 = format!("<w:sectPr>{page}</w:sectPr>");
+        let s2 = format!(
+            r#"<w:sectPr><w:type w:val="continuous"/>{page}<w:docGrid w:type="lines" w:linePitch="480" w:charSpace="4096"/></w:sectPr>"#
+        );
+        let s3 = format!(
+            r#"<w:sectPr><w:type w:val="continuous"/>{page}<w:docGrid w:type="linesAndChars" w:linePitch="360" w:charSpace="8192"/></w:sectPr>"#
+        );
+        let s4 = format!(r#"<w:sectPr><w:type w:val="continuous"/>{page}</w:sectPr>"#);
+        let xml = format!(
+            r#"<w:body xmlns:w="{W}">{b1}{b2}{b3}{b4}{s4}</w:body>"#,
+            b1 = grid_section_block("S1", Some(&s1)),
+            b2 = grid_section_block("S2", Some(&s2)),
+            b3 = grid_section_block("S3", Some(&s3)),
+            b4 = grid_section_block("S4", None),
+        );
+        let (pages, final_section, pos_map) = flow_body(&xml, |layout| {
+            (
+                layout.output.pages.len() + 1,
+                layout.section,
+                glyph_positions(layout),
+            )
+        });
+        assert_eq!(pages, 1);
+        assert_eq!(
+            (
+                final_section.line_pitch,
+                final_section.spacing_line_pitch,
+                final_section.char_pitch,
+                final_section.indent_char_space,
+            ),
+            (None, None, None, None),
+        );
+
+        let pt = |n: i64| f_office_units::Length::from_points(n).unwrap();
+        let dy = |a: &str, b: &str| pos_map[b].1 - pos_map[a].1;
+        let dx = |a: &str, b: &str| pos_map[b].0 - pos_map[a].0;
+        assert_eq!(
+            (
+                dy("S2_A", "S2_BL"),
+                dy("S2_BL", "S2_FC"),
+                dx("S2_A", "S2_FC")
+            ),
+            (pt(48), pt(24), pt(24)),
+        );
+        assert_eq!(
+            (
+                dy("S3_A", "S3_BL"),
+                dy("S3_BL", "S3_FC"),
+                dx("S3_A", "S3_FC")
+            ),
+            (pt(36), pt(18), pt(28)),
+        );
+        assert_eq!(
+            (
+                dy("S4_A", "S4_BL"),
+                dy("S4_BL", "S4_FC"),
+                dx("S4_A", "S4_FC")
+            ),
+            (dy("S1_A", "S1_BL"), dy("S1_BL", "S1_FC"), pt(24)),
+        );
+    }
+
+    #[test]
+    fn continuous_section_lines_and_chars_sets_all_grid_fields() {
+        let page = r#"<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="720" w:right="1440" w:bottom="720" w:left="1440"/>"#;
+        let s1 = format!("<w:sectPr>{page}</w:sectPr>");
+        let s3 = format!(
+            r#"<w:sectPr><w:type w:val="continuous"/>{page}<w:docGrid w:type="linesAndChars" w:linePitch="360" w:charSpace="8192"/></w:sectPr>"#
+        );
+        let xml = format!(
+            r#"<w:body xmlns:w="{W}">{b1}{b3}{s3}</w:body>"#,
+            b1 = grid_section_block("S1", Some(&s1)),
+            b3 = grid_section_block("S3", None),
+        );
+        let section = flow_body(&xml, |layout| layout.section);
+        let pt = |n: i64| f_office_units::Length::from_points(n).unwrap();
+        assert_eq!(
+            (
+                section.line_pitch,
+                section.spacing_line_pitch,
+                section.char_pitch,
+                section.indent_char_space,
+            ),
+            (Some(pt(18)), Some(pt(18)), Some(pt(2)), Some(pt(2))),
+        );
     }
 }
