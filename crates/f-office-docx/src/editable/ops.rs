@@ -235,9 +235,7 @@ impl EditableDoc {
             dirty: true,
         };
         if let Some(story) = self.stories.get_mut(&pos.story) {
-            story
-                .blocks
-                .insert(block_idx + 1, BlockNode::Paragraph(new_para));
+            story.insert_block(block_idx + 1, BlockNode::Paragraph(new_para));
         }
         self.mark_story_dirty(pos.story);
         Ok(DocPosition::new(pos.story, new_id, 0))
@@ -612,9 +610,7 @@ impl EditableDoc {
             .get(&pos.story)
             .ok_or(EditRefusal::InvalidPosition)?;
         let idx = story
-            .blocks
-            .iter()
-            .position(|b| b.id() == pos.node_id)
+            .block_index(pos.node_id)
             .ok_or(EditRefusal::InvalidPosition)?;
         match story.blocks.get(idx) {
             Some(BlockNode::Paragraph(p)) => {
@@ -669,9 +665,7 @@ impl EditableDoc {
             .get(&pos.story)
             .ok_or(EditRefusal::InvalidPosition)?;
         let idx = story
-            .blocks
-            .iter()
-            .position(|b| b.id() == pos.node_id)
+            .block_index(pos.node_id)
             .ok_or(EditRefusal::InvalidPosition)?;
         if let Some(BlockNode::Paragraph(p)) = story.blocks.get(idx)
             && interior_opaque_kind(&p.children, pos.offset).is_none()
@@ -783,7 +777,7 @@ impl EditableDoc {
             start_para.dirty = true;
         }
         if let Some(story) = self.stories.get_mut(&span.story) {
-            story.blocks.drain((span.start_idx + 1)..=span.end_idx);
+            story.drain_blocks((span.start_idx + 1)..=span.end_idx);
         }
         Ok(())
     }

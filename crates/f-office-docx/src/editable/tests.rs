@@ -599,3 +599,56 @@ fn refused_style_or_list_edit_on_locked_sdt_leaves_doc_clean() {
     assert!(!doc.is_dirty());
     assert_eq!(doc.to_docx_bytes().unwrap(), minimal);
 }
+
+#[test]
+fn structural_undo_patches_restore_exact_state_and_id_index() {
+    let minimal = make_minimal_docx("<w:p><w:r><w:t>Hello world</w:t></w:r></w:p>");
+    let mut doc = EditableDoc::from_docx_bytes(&minimal).unwrap();
+    let initial = doc.clone();
+
+    // 1. Split paragraph (1 -> 2 blocks).
+    let start = doc.start_position(StoryId::Body).unwrap();
+    let split_at = DocPosition::new(StoryId::Body, start.node_id, 5);
+    let d1 = doc.begin_story_undo(DocRange::collapsed(split_at), false, false);
+    let second = doc.split_paragraph(split_at).unwrap();
+    let p1 = doc.finish_undo(d1);
+    let after_split = doc.clone();
+
+    // 2. Synthesize Heading1 on the second paragraph.
+    let d2 = doc.begin_story_undo(DocRange::collapsed(second), false, false);
+    doc.apply_style(DocRange::collapsed(second), BuiltInStyle::Heading1)
+        .unwrap();
+    let p2 = doc.finish_undo(d2);
+    let after_style = doc.clone();
+
+    // 3. Merge second paragraph back into first via delete_backward (2 -> 1 blocks).
+    let d3 = doc.begin_story_undo(DocRange::collapsed(second), true, false);
+    let _ = doc.delete_backward(second).unwrap();
+    let p3 = doc.finish_undo(d3);
+
+    // 4. Page setup edit via O(1) PageSetup patch.
+    let d4 = doc.begin_page_setup_undo();
+    let mut setup = doc.page_setup().clone();
+    setup.margin_left_twips = 1800;
+    doc.set_page_setup(setup).unwrap();
+    let p4 = doc.finish_undo(d4);
+    let final_doc = doc.clone();
+
+    // Unwind all 4 patches and verify exact equality + byte-identical original DOCX.
+    let r4 = doc.apply_undo_patch(p4);
+    let r3 = doc.apply_undo_patch(p3);
+    assert_eq!(doc, after_style);
+    let r2 = doc.apply_undo_patch(p2);
+    assert_eq!(doc, after_split);
+    let r1 = doc.apply_undo_patch(p1);
+    assert_eq!(doc, initial);
+    assert_eq!(doc.to_docx_bytes().unwrap(), minimal);
+
+    // Replay forward via inverse patches and verify id_index consistency.
+    let _ = doc.apply_undo_patch(r1);
+    assert_eq!(doc.body_block_index(second.node_id), Some(1));
+    let _ = doc.apply_undo_patch(r2);
+    let _ = doc.apply_undo_patch(r3);
+    let _ = doc.apply_undo_patch(r4);
+    assert_eq!(doc, final_doc);
+}

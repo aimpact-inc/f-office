@@ -17,8 +17,9 @@ mod query;
 mod serialize;
 #[cfg(test)]
 mod tests;
+mod undo;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -35,6 +36,7 @@ pub use nodes::{
     RunNode, RunProps, SelectionFormat, StoryId, TabKind, TabStop, TrackedRunNode, TriState,
     VerticalAlign, WordCount,
 };
+pub use undo::{DocUndoDraft, DocUndoPatch};
 
 /// Errors produced when opening, creating, or saving an [`EditableDoc`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,7 +80,7 @@ pub struct TrackingAuthor {
 }
 
 /// One parsed WordprocessingML story (`Body`, `Header(i)`, `Footer(i)`, `Footnotes`, etc.).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct StoryTree {
     /// Story identifier.
     pub story: StoryId,
@@ -96,9 +98,88 @@ pub struct StoryTree {
     pub(crate) rels_part_name: Option<String>,
     pub(crate) raw_rels_xml: Option<String>,
     pub(crate) existing_rel_ids: Vec<String>,
+    pub(crate) id_index: HashMap<NodeId, usize>,
 }
 
+impl PartialEq for StoryTree {
+    fn eq(&self, other: &Self) -> bool {
+        self.story == other.story
+            && self.part_name == other.part_name
+            && self.prefix_xml == other.prefix_xml
+            && self.suffix_xml == other.suffix_xml
+            && self.blocks == other.blocks
+            && self.dirty == other.dirty
+            && self.is_main_body == other.is_main_body
+            && self.rels_part_name == other.rels_part_name
+            && self.raw_rels_xml == other.raw_rels_xml
+            && self.existing_rel_ids == other.existing_rel_ids
+    }
+}
+
+impl Eq for StoryTree {}
+
 impl StoryTree {
+    pub(crate) fn build_id_index(blocks: &[BlockNode]) -> HashMap<NodeId, usize> {
+        blocks
+            .iter()
+            .enumerate()
+            .map(|(idx, block)| (block.id(), idx))
+            .collect()
+    }
+
+    pub(crate) fn block_index(&self, id: NodeId) -> Option<usize> {
+        if let Some(&idx) = self.id_index.get(&id)
+            && self.blocks.get(idx).is_some_and(|b| b.id() == id)
+        {
+            return Some(idx);
+        }
+        self.blocks.iter().position(|b| b.id() == id)
+    }
+
+    fn reindex_from(&mut self, start_idx: usize) {
+        if let Some(slice) = self.blocks.get(start_idx..) {
+            for (offset, block) in slice.iter().enumerate() {
+                self.id_index.insert(block.id(), start_idx + offset);
+            }
+        }
+    }
+
+    pub(crate) fn insert_block(&mut self, idx: usize, block: BlockNode) {
+        self.blocks.insert(idx, block);
+        self.reindex_from(idx);
+    }
+
+    pub(crate) fn drain_blocks(&mut self, range: std::ops::RangeInclusive<usize>) {
+        let start = *range.start();
+        for removed in self.blocks.drain(range) {
+            self.id_index.remove(&removed.id());
+        }
+        self.reindex_from(start);
+    }
+
+    pub(crate) fn splice_blocks(
+        &mut self,
+        range: std::ops::Range<usize>,
+        replacement: Vec<BlockNode>,
+    ) -> Vec<BlockNode> {
+        let start = range.start;
+        let same_len = range.len() == replacement.len();
+        let displaced: Vec<BlockNode> = self.blocks.splice(range, replacement).collect();
+        for removed in &displaced {
+            self.id_index.remove(&removed.id());
+        }
+        if same_len {
+            let end = start + displaced.len();
+            if let Some(slice) = self.blocks.get(start..end) {
+                for (offset, block) in slice.iter().enumerate() {
+                    self.id_index.insert(block.id(), start + offset);
+                }
+            }
+        } else {
+            self.reindex_from(start);
+        }
+        displaced
+    }
     /// Whether this story or any paragraph inside it has been modified.
     #[must_use]
     pub fn is_dirty(&self) -> bool {
@@ -635,11 +716,9 @@ impl EditableDoc {
     /// Looks up a block node by `(story, id)`.
     #[must_use]
     pub fn block(&self, story: StoryId, id: NodeId) -> Option<&BlockNode> {
-        self.stories
-            .get(&story)?
-            .blocks
-            .iter()
-            .find(|b| b.id() == id)
+        let tree = self.stories.get(&story)?;
+        let idx = tree.block_index(id)?;
+        tree.blocks.get(idx)
     }
 
     /// Looks up an editable paragraph by `(story, id)`.
@@ -684,21 +763,17 @@ impl EditableDoc {
     #[must_use]
     pub fn serialize_paragraph_xml(&self, story: StoryId, id: NodeId) -> Option<String> {
         let tree = self.stories.get(&story)?;
-        let para = tree.blocks.iter().find_map(|b| match b {
-            BlockNode::Paragraph(p) if p.id == id => Some(p),
-            _ => None,
-        })?;
+        let idx = tree.block_index(id)?;
+        let BlockNode::Paragraph(para) = tree.blocks.get(idx)? else {
+            return None;
+        };
         Some(serialize::serialize_single_paragraph(tree, para))
     }
 
     /// Returns the 0-based top-level block index of `id` in the main body story, if present.
     #[must_use]
     pub fn body_block_index(&self, id: NodeId) -> Option<usize> {
-        self.stories
-            .get(&StoryId::Body)?
-            .blocks
-            .iter()
-            .position(|b| b.id() == id)
+        self.stories.get(&StoryId::Body)?.block_index(id)
     }
 
     /// Number of top-level blocks in the main body story.

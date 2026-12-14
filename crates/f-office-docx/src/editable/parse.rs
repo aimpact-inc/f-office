@@ -174,6 +174,7 @@ fn parse_main_body(
         .and_then(|data| std::str::from_utf8(data).ok())
         .map(str::to_owned);
 
+    let id_index = StoryTree::build_id_index(&blocks);
     Ok((
         StoryTree {
             story: StoryId::Body,
@@ -186,6 +187,7 @@ fn parse_main_body(
             rels_part_name,
             raw_rels_xml,
             existing_rel_ids: rels.relationships.iter().map(|r| r.id.clone()).collect(),
+            id_index,
         },
         page_setup,
     ))
@@ -279,6 +281,7 @@ fn try_parse_simple_story(
         .and_then(|data| std::str::from_utf8(data).ok())
         .map(str::to_owned);
 
+    let id_index = StoryTree::build_id_index(&blocks);
     Ok(Some(StoryTree {
         story,
         part_name: part_name.to_owned(),
@@ -290,6 +293,7 @@ fn try_parse_simple_story(
         rels_part_name,
         raw_rels_xml,
         existing_rel_ids: rels.relationships.iter().map(|r| r.id.clone()).collect(),
+        id_index,
     }))
 }
 

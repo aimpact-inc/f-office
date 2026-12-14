@@ -4,12 +4,14 @@
 //! Uses zero blocking locks (`Mutex`/`RwLock`/`Atomics.wait`) so it is safe on `wasm32`.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 
 use f_office::TextStory;
 use f_office::editable::{
-    BreakKind, BulletChoice, ClipboardPayload, DocPosition, DocRange, EditRefusal, EditableDoc,
-    EditableError, FindMatch, FindQuery, ListKind, NumberingChoice, PaginationFlag, ParagraphProps,
-    RunProps, SelectionFormat, StoryId, TabStop, TriState, VerticalAlign, WordCount,
+    BreakKind, BulletChoice, ClipboardPayload, DocPosition, DocRange, DocUndoDraft, DocUndoPatch,
+    EditRefusal, EditableDoc, EditableError, FindMatch, FindQuery, ListKind, NumberingChoice,
+    PaginationFlag, ParagraphProps, RunProps, SelectionFormat, StoryId, TabStop, TriState,
+    VerticalAlign, WordCount,
 };
 
 use crate::{StoryOffset, TextPlace, TextRange};
@@ -36,12 +38,19 @@ struct TypingCoalesce {
     end_offset: usize,
 }
 
-/// One undo/redo snapshot entry across any story.
+/// One reversible undo/redo entry across any story.
 #[derive(Clone, Debug)]
 struct HistoryEntry {
-    doc: EditableDoc,
+    patch: DocUndoPatch,
     selection: DocRange,
     coalesce: Option<TypingCoalesce>,
+}
+
+/// Pre-mutation undo draft pairing an [`EditableDoc`] capture with the prior selection.
+#[derive(Clone, Debug)]
+struct UndoDraft {
+    doc_draft: DocUndoDraft,
+    selection: DocRange,
 }
 
 /// Single-threaded document editing session mediating all typed commands and queries.
@@ -51,7 +60,7 @@ pub struct EditorSession {
     selection: DocRange,
     pending_format: Option<RunProps>,
     ime: Option<ImeComposition>,
-    undo_stack: Vec<HistoryEntry>,
+    undo_stack: VecDeque<HistoryEntry>,
     redo_stack: Vec<HistoryEntry>,
     find_query: Option<FindQuery>,
     find_matches: Vec<FindMatch>,
@@ -78,7 +87,7 @@ impl EditorSession {
             selection: DocRange::collapsed(start),
             pending_format: None,
             ime: None,
-            undo_stack: Vec::new(),
+            undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
             find_query: None,
             find_matches: Vec::new(),
@@ -177,7 +186,7 @@ impl EditorSession {
 
     /// Breaks typing undo coalescing so the next keystroke starts a fresh undo step.
     pub fn break_undo_coalescing(&mut self) {
-        if let Some(last) = self.undo_stack.last_mut() {
+        if let Some(last) = self.undo_stack.back_mut() {
             last.coalesce = None;
         }
     }
@@ -656,7 +665,7 @@ impl EditorSession {
                     return Ok(CommandOutcome::NoOp);
                 }
                 let payload = self.doc.export_clipboard(self.selection)?;
-                let snap = self.snapshot();
+                let snap = self.begin_story_undo(self.selection, false, false);
                 let caret = self.doc.delete_range(self.selection)?;
                 self.commit_mutation(snap, DocRange::collapsed(caret), None);
                 Ok(CommandOutcome::Clipboard {
@@ -725,7 +734,7 @@ impl EditorSession {
             EditorCommand::SetHighlight(hl) => self.apply_char_toggle(|p| p.set_highlight(hl)),
             EditorCommand::ResetCharacterFormatting => {
                 let target = self.char_format_target();
-                let snap = self.snapshot();
+                let snap = self.begin_story_undo(target, false, false);
                 self.doc.reset_char_formatting(target)?;
                 self.pending_format = None;
                 self.commit_mutation(snap, self.selection, None);
@@ -734,7 +743,7 @@ impl EditorSession {
                 })
             }
             EditorCommand::ResetParagraphFormatting => {
-                let snap = self.snapshot();
+                let snap = self.begin_story_undo(self.selection, false, false);
                 self.doc.reset_para_formatting(self.selection)?;
                 self.commit_mutation(snap, self.selection, None);
                 Ok(CommandOutcome::DocumentChanged {
@@ -743,7 +752,7 @@ impl EditorSession {
             }
             EditorCommand::ClearFormatting => {
                 let target = self.char_format_target();
-                let snap = self.snapshot();
+                let snap = self.begin_story_undo(self.selection, false, false);
                 self.doc.reset_char_formatting(target)?;
                 self.doc.reset_para_formatting(self.selection)?;
                 self.pending_format = None;
@@ -760,7 +769,15 @@ impl EditorSession {
         &mut self,
         cmd: EditorCommand,
     ) -> Result<CommandOutcome, EditRefusal> {
-        let snap = self.snapshot();
+        let is_page = matches!(
+            cmd,
+            EditorCommand::SetPageSetup(_) | EditorCommand::SetMargins { .. }
+        );
+        let snap = if is_page {
+            self.begin_page_setup_undo()
+        } else {
+            self.begin_story_undo(self.selection, false, false)
+        };
         let next_sel = match cmd {
             EditorCommand::SetPageSetup(setup) => {
                 self.doc.set_page_setup(setup)?;
@@ -777,7 +794,13 @@ impl EditorSession {
             }
             EditorCommand::InsertOrEditLink { url, text, tooltip }
             | EditorCommand::ApplyLink { url, text, tooltip } => {
-                self.apply_insert_or_edit_link(&url, text.as_deref(), tooltip.as_deref())?
+                match self.apply_insert_or_edit_link(&url, text.as_deref(), tooltip.as_deref()) {
+                    Ok(sel) => sel,
+                    Err(err) => {
+                        self.rollback_draft(snap);
+                        return Err(err);
+                    }
+                }
             }
             EditorCommand::RemoveLink => {
                 self.doc.remove_hyperlink(self.selection)?;
@@ -1015,7 +1038,19 @@ impl EditorSession {
             return Ok(CommandOutcome::NoOp);
         }
         let was_collapsed = self.selection.is_collapsed();
-        let snap = self.snapshot();
+        let can_merge = allow_coalesce
+            && was_collapsed
+            && !text.contains('\n')
+            && self
+                .undo_stack
+                .back()
+                .and_then(|e| e.coalesce)
+                .is_some_and(|prev| {
+                    prev.story == self.selection.focus.story
+                        && prev.node_id == self.selection.focus.node_id
+                        && prev.end_offset == self.selection.focus.offset
+                });
+        let snap = (!can_merge).then(|| self.begin_story_undo(self.selection, false, false));
         let override_props = self.effective_insert_props();
         let caret = if was_collapsed {
             self.selection.focus
@@ -1031,24 +1066,14 @@ impl EditorSession {
                 node_id: end_pos.node_id,
                 end_offset: end_pos.offset,
             });
-        let can_merge = coalesce.is_some()
-            && self
-                .undo_stack
-                .last()
-                .and_then(|e| e.coalesce)
-                .is_some_and(|prev| {
-                    prev.story == caret.story
-                        && prev.node_id == caret.node_id
-                        && prev.end_offset == caret.offset
-                });
         if can_merge {
-            if let Some(last) = self.undo_stack.last_mut() {
+            if let Some(last) = self.undo_stack.back_mut() {
                 last.coalesce = coalesce;
             }
             self.selection = DocRange::collapsed(end_pos);
             self.redo_stack.clear();
             self.revision += 1;
-        } else {
+        } else if let Some(snap) = snap {
             self.commit_mutation(snap, DocRange::collapsed(end_pos), coalesce);
         }
         Ok(CommandOutcome::DocumentChanged {
@@ -1057,8 +1082,8 @@ impl EditorSession {
     }
 
     fn handle_delete_backward(&mut self) -> Result<CommandOutcome, EditRefusal> {
-        let snap = self.snapshot();
         if !self.selection.is_collapsed() {
+            let snap = self.begin_story_undo(self.selection, false, false);
             let caret = self.doc.delete_range(self.selection)?;
             self.commit_mutation(snap, DocRange::collapsed(caret), None);
             return Ok(CommandOutcome::DocumentChanged {
@@ -1067,10 +1092,11 @@ impl EditorSession {
         }
         let pos = self.selection.focus;
         if pos.offset == 0
-            && let Some(outcome) = self.handle_backspace_at_para_start(pos, snap.clone())?
+            && let Some(outcome) = self.handle_backspace_at_para_start(pos)?
         {
             return Ok(outcome);
         }
+        let snap = self.begin_story_undo(self.selection, pos.offset == 0, false);
         match self.doc.delete_backward(pos) {
             Ok(caret) => {
                 self.commit_mutation(snap, DocRange::collapsed(caret), None);
@@ -1086,7 +1112,6 @@ impl EditorSession {
     fn handle_backspace_at_para_start(
         &mut self,
         pos: DocPosition,
-        snap: HistoryEntry,
     ) -> Result<Option<CommandOutcome>, EditRefusal> {
         let Some(para) = self.doc.paragraph(pos.story, pos.node_id) else {
             return Ok(None);
@@ -1094,6 +1119,7 @@ impl EditorSession {
         if para.props.num_id.is_some() {
             // Word rules E05/E06: first Backspace removes only the bullet/number marker while
             // keeping the list text's left indent; a second Backspace clears the indent.
+            let snap = self.begin_story_undo(DocRange::collapsed(pos), false, false);
             let level = i32::from(para.props.num_level.unwrap_or(0));
             let kept_indent = para
                 .props
@@ -1111,6 +1137,7 @@ impl EditorSession {
             }));
         }
         if para.props.indent_first_line_twips.unwrap_or(0) > 0 {
+            let snap = self.begin_story_undo(DocRange::collapsed(pos), false, false);
             self.doc
                 .apply_paragraph_format(DocRange::collapsed(pos), |p| {
                     p.indent_first_line_twips = None;
@@ -1121,6 +1148,7 @@ impl EditorSession {
             }));
         }
         if para.props.indent_left_twips.unwrap_or(0) > 0 {
+            let snap = self.begin_story_undo(DocRange::collapsed(pos), false, false);
             self.doc
                 .apply_paragraph_format(DocRange::collapsed(pos), |p| {
                     p.indent_left_twips = None;
@@ -1134,14 +1162,15 @@ impl EditorSession {
     }
 
     fn handle_delete_forward(&mut self) -> Result<CommandOutcome, EditRefusal> {
-        let snap = self.snapshot();
         if !self.selection.is_collapsed() {
+            let snap = self.begin_story_undo(self.selection, false, false);
             let caret = self.doc.delete_range(self.selection)?;
             self.commit_mutation(snap, DocRange::collapsed(caret), None);
             return Ok(CommandOutcome::DocumentChanged {
                 revision: self.revision,
             });
         }
+        let snap = self.begin_story_undo(self.selection, false, true);
         match self.doc.delete_forward(self.selection.focus) {
             Ok(caret) => {
                 self.commit_mutation(snap, DocRange::collapsed(caret), None);
@@ -1191,7 +1220,7 @@ impl EditorSession {
         } else {
             DocRange::new(pos, DocPosition::new(pos.story, pos.node_id, target_offset))
         };
-        let snap = self.snapshot();
+        let snap = self.begin_story_undo(range, false, false);
         let caret = self.doc.delete_range(range)?;
         self.commit_mutation(snap, DocRange::collapsed(caret), None);
         Ok(CommandOutcome::DocumentChanged {
@@ -1203,7 +1232,7 @@ impl EditorSession {
         if self.selection.is_collapsed() {
             return Ok(CommandOutcome::NoOp);
         }
-        let snap = self.snapshot();
+        let snap = self.begin_story_undo(self.selection, false, false);
         let caret = self.doc.delete_range(self.selection)?;
         self.commit_mutation(snap, DocRange::collapsed(caret), None);
         Ok(CommandOutcome::DocumentChanged {
@@ -1212,7 +1241,7 @@ impl EditorSession {
     }
 
     fn handle_split_paragraph(&mut self) -> Result<CommandOutcome, EditRefusal> {
-        let snap = self.snapshot();
+        let snap = self.begin_story_undo(self.selection, false, false);
         let carried_format = self.effective_insert_props();
         let caret = if self.selection.is_collapsed() {
             self.selection.focus
@@ -1228,7 +1257,7 @@ impl EditorSession {
     }
 
     fn handle_insert_break(&mut self, kind: BreakKind) -> Result<CommandOutcome, EditRefusal> {
-        let snap = self.snapshot();
+        let snap = self.begin_story_undo(self.selection, false, false);
         let caret = if self.selection.is_collapsed() {
             self.selection.focus
         } else {
@@ -1251,7 +1280,7 @@ impl EditorSession {
                 .is_some_and(|p| p.props.num_id.is_some());
         if at_start_list {
             let delta = if shift { -720 } else { 720 };
-            let snap = self.snapshot();
+            let snap = self.begin_story_undo(self.selection, false, false);
             self.doc.indent_delta(self.selection, delta)?;
             self.commit_mutation(snap, self.selection, None);
             return Ok(CommandOutcome::DocumentChanged {
@@ -1268,7 +1297,7 @@ impl EditorSession {
                 .paragraph(pos.story, pos.node_id)
                 .is_some_and(|p| p.text_len() > 0);
         if at_start_nonempty {
-            let snap = self.snapshot();
+            let snap = self.begin_story_undo(self.selection, false, false);
             self.doc.apply_paragraph_format(self.selection, |p| {
                 let cur = p.indent_first_line_twips.unwrap_or(0);
                 p.indent_first_line_twips = Some(cur + 720);
@@ -1298,7 +1327,7 @@ impl EditorSession {
         payload: &ClipboardPayload,
         plain_only: bool,
     ) -> Result<CommandOutcome, EditRefusal> {
-        let snap = self.snapshot();
+        let snap = self.begin_story_undo(self.selection, false, false);
         let is_plain_paste =
             plain_only || (payload.ooxml_fragment.is_none() && payload.html.is_none());
         let caret = if is_plain_paste && let Some(props) = self.pending_format.clone() {
@@ -1345,7 +1374,7 @@ impl EditorSession {
             self.pending_format = Some(props);
             return Ok(CommandOutcome::ViewUpdated);
         }
-        let snap = self.snapshot();
+        let snap = self.begin_story_undo(target, false, false);
         self.doc.apply_run_format(target, mutate)?;
         self.commit_mutation(snap, self.selection, None);
         Ok(CommandOutcome::DocumentChanged {
@@ -1555,7 +1584,7 @@ impl EditorSession {
         let Some(target) = self.find_matches.get(idx).map(|m| m.range) else {
             return Ok(CommandOutcome::NoOp);
         };
-        let snap = self.snapshot();
+        let snap = self.begin_story_undo(target, false, false);
         let start = self.doc.delete_range(target)?;
         let end = self.doc.insert_text(start, replacement, None)?;
         self.commit_mutation(snap, DocRange::collapsed(end), None);
@@ -1579,13 +1608,22 @@ impl EditorSession {
         if self.find_matches.is_empty() {
             return Ok(CommandOutcome::Replaced { count: 0 });
         }
-        let snap = self.snapshot();
+        let snap = self.begin_full_undo();
         let matches: Vec<FindMatch> = self.find_matches.clone();
         let mut count = 0usize;
         // Replace in reverse document order so earlier offsets remain valid.
         for m in matches.into_iter().rev() {
-            let start = self.doc.delete_range(m.range)?;
-            let _ = self.doc.insert_text(start, replacement, None)?;
+            let start = match self.doc.delete_range(m.range) {
+                Ok(pos) => pos,
+                Err(err) => {
+                    self.rollback_draft(snap);
+                    return Err(err);
+                }
+            };
+            if let Err(err) = self.doc.insert_text(start, replacement, None) {
+                self.rollback_draft(snap);
+                return Err(err);
+            }
             count += 1;
         }
         let caret = self
@@ -1599,10 +1637,16 @@ impl EditorSession {
     }
 
     fn undo(&mut self) -> Result<CommandOutcome, EditRefusal> {
-        let entry = self.undo_stack.pop().ok_or(EditRefusal::NothingToUndo)?;
-        let redo_entry = self.snapshot();
-        self.redo_stack.push(redo_entry);
-        self.doc = entry.doc;
+        let entry = self
+            .undo_stack
+            .pop_back()
+            .ok_or(EditRefusal::NothingToUndo)?;
+        let redo_patch = self.doc.apply_undo_patch(entry.patch);
+        self.redo_stack.push(HistoryEntry {
+            patch: redo_patch,
+            selection: self.selection,
+            coalesce: None,
+        });
         self.selection = entry.selection;
         self.pending_format = None;
         self.ime = None;
@@ -1614,9 +1658,12 @@ impl EditorSession {
 
     fn redo(&mut self) -> Result<CommandOutcome, EditRefusal> {
         let entry = self.redo_stack.pop().ok_or(EditRefusal::NothingToRedo)?;
-        let undo_entry = self.snapshot();
-        self.undo_stack.push(undo_entry);
-        self.doc = entry.doc;
+        let undo_patch = self.doc.apply_undo_patch(entry.patch);
+        self.undo_stack.push_back(HistoryEntry {
+            patch: undo_patch,
+            selection: self.selection,
+            coalesce: None,
+        });
         self.selection = entry.selection;
         self.pending_format = None;
         self.ime = None;
@@ -1626,25 +1673,47 @@ impl EditorSession {
         })
     }
 
-    fn snapshot(&self) -> HistoryEntry {
-        HistoryEntry {
-            doc: self.doc.clone(),
+    fn begin_story_undo(&self, range: DocRange, expand_prev: bool, expand_next: bool) -> UndoDraft {
+        UndoDraft {
+            doc_draft: self.doc.begin_story_undo(range, expand_prev, expand_next),
             selection: self.selection,
-            coalesce: None,
         }
+    }
+
+    fn begin_page_setup_undo(&self) -> UndoDraft {
+        UndoDraft {
+            doc_draft: self.doc.begin_page_setup_undo(),
+            selection: self.selection,
+        }
+    }
+
+    fn begin_full_undo(&self) -> UndoDraft {
+        UndoDraft {
+            doc_draft: self.doc.begin_full_undo(),
+            selection: self.selection,
+        }
+    }
+
+    fn rollback_draft(&mut self, draft: UndoDraft) {
+        let patch = self.doc.finish_undo(draft.doc_draft);
+        let _ = self.doc.apply_undo_patch(patch);
     }
 
     fn commit_mutation(
         &mut self,
-        mut before: HistoryEntry,
+        before: UndoDraft,
         next_selection: DocRange,
         coalesce: Option<TypingCoalesce>,
     ) {
-        before.coalesce = coalesce;
+        let patch = self.doc.finish_undo(before.doc_draft);
         if self.undo_stack.len() >= MAX_UNDO_STEPS {
-            self.undo_stack.remove(0);
+            self.undo_stack.pop_front();
         }
-        self.undo_stack.push(before);
+        self.undo_stack.push_back(HistoryEntry {
+            patch,
+            selection: before.selection,
+            coalesce,
+        });
         self.redo_stack.clear();
         self.selection = next_selection;
         self.revision += 1;

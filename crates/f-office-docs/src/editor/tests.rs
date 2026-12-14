@@ -1719,3 +1719,66 @@ fn editor_session_bullets_preserve_existing_num_id_1_numbered_list() {
     let out = session.to_docx_bytes().unwrap();
     assert_reopened_preserved_num_id_1(&out);
 }
+
+#[test]
+fn coalesced_typing_and_link_refusal_rollback() {
+    let mut session = EditorSession::blank().unwrap();
+    let initial_bytes = session.to_docx_bytes().unwrap();
+
+    for ch in ["H", "e", "l", "l", "o"] {
+        session
+            .dispatch(EditorCommand::InsertText(ch.to_owned()))
+            .unwrap();
+    }
+    session.dispatch(EditorCommand::Undo).unwrap();
+    let undone_bytes = session.to_docx_bytes().unwrap();
+    session.dispatch(EditorCommand::Redo).unwrap();
+
+    let err = session
+        .dispatch(EditorCommand::InsertOrEditLink {
+            url: String::new(),
+            text: Some("ShouldNotPersist".to_owned()),
+            tooltip: None,
+        })
+        .unwrap_err();
+    assert_eq!(
+        (
+            undone_bytes == initial_bytes,
+            matches!(err, EditRefusal::InvalidArgument(_)),
+            session.doc().plain_text(StoryId::Body),
+        ),
+        (true, true, "Hello".to_owned()),
+    );
+}
+
+#[test]
+fn repeated_split_bounded_undo_redo() {
+    let mut session = EditorSession::blank().unwrap();
+    for _ in 0..300 {
+        session.dispatch(EditorCommand::SplitParagraph).unwrap();
+    }
+    let after_splits = session.doc().body_block_count();
+
+    let mut undone = 0usize;
+    while session.can_undo() {
+        session.dispatch(EditorCommand::Undo).unwrap();
+        undone += 1;
+    }
+    let after_undo = session.doc().body_block_count();
+
+    let mut redone = 0usize;
+    while session.can_redo() {
+        session.dispatch(EditorCommand::Redo).unwrap();
+        redone += 1;
+    }
+    assert_eq!(
+        (
+            after_splits,
+            undone,
+            after_undo,
+            redone,
+            session.doc().body_block_count(),
+        ),
+        (301, 256, 45, 256, 301),
+    );
+}
