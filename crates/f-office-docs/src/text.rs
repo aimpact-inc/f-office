@@ -75,6 +75,23 @@ impl TextRange {
     pub fn is_empty(&self) -> bool {
         self.start == self.end
     }
+
+    /// The places where it starts and where it ends, each at the start of a line at a wrap.
+    #[must_use]
+    pub(crate) const fn places(self) -> (TextPlace, TextPlace) {
+        (
+            TextPlace {
+                story: self.story,
+                at: self.start,
+                line_end: false,
+            },
+            TextPlace {
+                story: self.story,
+                at: self.end,
+                line_end: false,
+            },
+        )
+    }
 }
 
 /// A box on a page, in points from the page's top left corner.

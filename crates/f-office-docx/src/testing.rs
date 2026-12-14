@@ -1,6 +1,9 @@
 //! Small DOCX packages for the tests of the crates that lay out DOCX files, behind the feature
 //! `testing`, on the package builder of `f-office-opc`: the namespace of WordprocessingML, the
-//! root of a part, the main document and the parts that it names, written once.
+//! root of a part, the main document and the parts that it names, and the main document, a
+//! paragraph and a table as Word 2013 and later write them, written once.
+
+use std::fmt::Write as _;
 
 pub use f_office_opc::CONTENT_TYPES_PART;
 pub use f_office_opc::testing::{Builder, CONTENT_TYPES, RELATIONSHIPS, zip};
@@ -38,6 +41,85 @@ pub fn package(document: impl Into<Vec<u8>>) -> Builder {
 #[must_use]
 pub fn docx(body: &str) -> Builder {
     package(word("document", &format!("<w:body>{body}</w:body>")))
+}
+
+/// The prefixes that Word 2013 and later declare on the root of the main document, each with its
+/// namespace, in Word's order.
+const WORD_2013_PREFIXES: [(&str, &str); 15] = [
+    ("wpc", crate::ns::WPC),
+    ("mc", crate::ns::MC),
+    ("o", crate::ns::O),
+    ("r", crate::ns::R),
+    ("m", crate::ns::M),
+    ("v", crate::ns::V),
+    ("wp14", crate::ns::WP14),
+    ("wp", crate::ns::WP),
+    ("w10", crate::ns::W10),
+    ("w", crate::ns::W),
+    ("w14", crate::ns::W14),
+    ("w15", crate::ns::W15),
+    ("wps", crate::ns::WPS),
+    ("a", crate::ns::A),
+    ("pic", crate::ns::PIC),
+];
+
+/// The main document as Word 2013 and later write it: its root declares Word's prefixes and lets
+/// a reader ignore `w14`, `w15` and `wp14`, and its body holds `body` before the section of a
+/// Letter page with margins of one inch.
+#[must_use]
+pub fn word_2013_document(body: &str) -> String {
+    let prefixes =
+        WORD_2013_PREFIXES
+            .iter()
+            .fold(String::new(), |mut prefixes, (prefix, namespace)| {
+                let _ = write!(prefixes, r#" xmlns:{prefix}="{namespace}""#);
+                prefixes
+            });
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<w:document{prefixes} mc:Ignorable="w14 w15 wp14"><w:body>{body}"#,
+            r#"<w:sectPr w:rsidR="00A1B2C3"><w:pgSz w:w="12240" w:h="15840"/>"#,
+            r#"<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#,
+            r#"</w:sectPr></w:body></w:document>"#
+        ),
+        prefixes = prefixes,
+        body = body
+    )
+}
+
+/// A paragraph of one run of `text` as Word 2013 and later write it, whose paragraph and text
+/// identifiers are `id`.
+#[must_use]
+pub fn word_2013_paragraph(id: u32, text: &str) -> String {
+    format!(
+        r#"<w:p w14:paraId="{id:08X}" w14:textId="{id:08X}" w:rsidR="00A1B2C3" w:rsidRDefault="00A1B2C3"><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#
+    )
+}
+
+/// A table of one row as Word 2013 and later write it, whose row identifiers are `row_id` and
+/// whose cells, each 4,675 twips wide, hold `cells`.
+#[must_use]
+pub fn word_2013_table(row_id: u32, cells: &[String]) -> String {
+    let grid: String = cells.iter().map(|_| r#"<w:gridCol w:w="4675"/>"#).collect();
+    let cells = cells.iter().fold(String::new(), |mut cells, cell| {
+        let _ = write!(
+            cells,
+            r#"<w:tc><w:tcPr><w:tcW w:w="4675" w:type="dxa"/></w:tcPr>{cell}</w:tc>"#
+        );
+        cells
+    });
+    format!(
+        concat!(
+            r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/>"#,
+            r#"<w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/>"#,
+            r#"</w:tblPr><w:tblGrid>{grid}</w:tblGrid>"#,
+            r#"<w:tr w:rsidR="00A1B2C3" w14:paraId="{row_id:08X}" w14:textId="{row_id:08X}">{cells}</w:tr></w:tbl>"#
+        ),
+        grid = grid,
+        row_id = row_id,
+        cells = cells
+    )
 }
 
 /// The parts of a DOCX package that its main document names.

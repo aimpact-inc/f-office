@@ -109,6 +109,92 @@ pub struct StoryParagraph {
     pub links: Vec<StoryLink>,
     /// The bookmarks that start in it, in order.
     pub bookmarks: Vec<StoryBookmark>,
+    /// The bytes at the start of its text that its list label shows: the label's characters
+    /// and the tab, space or gap after them; zero when it shows no label.
+    pub label_len: u32,
+    /// How its text shows its page and column breaks.
+    pub(crate) breaks: BreakText,
+}
+
+impl StoryParagraph {
+    /// Its [`ParagraphHead`].
+    #[must_use]
+    pub fn head(&self) -> ParagraphHead {
+        ParagraphHead {
+            address: self.address.clone(),
+            label_len: self.label_len,
+            breaks: self.breaks,
+        }
+    }
+}
+
+/// What a paragraph of a story's text shows of the paragraph of the document that it lays out,
+/// before its own text (**Paragraph head**): the address of that paragraph, the bytes at the
+/// start of its text that its list label shows, and how its text shows its page and column
+/// breaks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ParagraphHead {
+    /// Its address, which every paragraph of a story has but a note separator's.
+    pub address: Option<Address>,
+    /// The bytes at the start of its text that its list label shows: the label's characters
+    /// and the tab, space or gap after them; zero when it shows no label.
+    pub label_len: u32,
+    /// How its text shows its page and column breaks.
+    pub(crate) breaks: BreakText,
+}
+
+/// How a paragraph of a story's text shows the page and column breaks of the paragraph of the
+/// document that it lays out, as the target treats such a break where the paragraph lies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BreakText {
+    /// The break starts a page or a column and shows as the line end that ends its line; but a
+    /// page break that ends the paragraph where the document keeps no line for the paragraph
+    /// mark after such a break, and, before compatibility mode 15 outside a table cell, a column
+    /// break that starts a line take no line and show no text.
+    #[default]
+    Flow,
+    /// The break ends its line as a text-wrapping break does and shows as a line end: in a
+    /// header or a footer where the target starts no page or column there.
+    LineEnd,
+    /// The break does nothing and shows no text: in a table cell where the target gives it no
+    /// effect.
+    Nothing,
+}
+
+/// How the text of a story shows page and column breaks where the target treats them otherwise
+/// than in the body's flow (see [`BreakText`]): in a table cell, and in a header or a footer
+/// outside table cells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BreakTexts {
+    /// In a table cell.
+    pub(crate) cell: BreakText,
+    /// In a header or a footer outside table cells.
+    pub(crate) header_footer: BreakText,
+}
+
+impl BreakTexts {
+    /// How the text of a paragraph of `story` in the table cell `cell`, or in none, shows its
+    /// page and column breaks.
+    const fn of(self, story: TextStory, cell: Option<CellPlace>) -> BreakText {
+        if cell.is_some() {
+            self.cell
+        } else if matches!(story, TextStory::Header { .. } | TextStory::Footer { .. }) {
+            self.header_footer
+        } else {
+            BreakText::Flow
+        }
+    }
+}
+
+/// Adds the label bytes `label` of a line whose text has `len` bytes to the label bytes
+/// `label_len` of its paragraph, of whose text the lines before it give `before` bytes: a label
+/// starts the paragraph's text, so a line adds its label only where the lines before it show
+/// nothing but the label.
+fn add_label(label_len: &mut u32, before: u32, (label, len): (u32, u32)) {
+    if *label_len == before {
+        *label_len = label_len.saturating_add(label.min(len));
+    }
 }
 
 /// A hyperlink in a paragraph's story text (**Story link**): the bytes of the text that show
@@ -282,22 +368,27 @@ pub struct TextMap {
     marks: HashMap<ParagraphId, RunMarks>,
     lines: Vec<CompactLine>,
     body_index: OnceLock<BodyPageIndex>,
+    /// How the text shows page and column breaks in table cells, headers and footers.
+    breaks: BreakTexts,
 }
 
 impl TextMap {
     /// Initializes an empty [`TextMap`] from precomputed paragraph addresses and marks, ready to
-    /// receive [`TextMapDelta`] batches during incremental layout.
+    /// receive [`TextMapDelta`] batches during incremental layout, whose text shows page and
+    /// column breaks as `breaks` says.
     pub(crate) fn from_paragraphs(
         (addresses, marks): (
             HashMap<ParagraphId, Address>,
             HashMap<ParagraphId, RunMarks>,
         ),
+        breaks: BreakTexts,
     ) -> Self {
         Self {
             addresses,
             marks,
             lines: Vec::new(),
             body_index: OnceLock::new(),
+            breaks,
         }
     }
 
@@ -510,12 +601,14 @@ impl TextMap {
     }
 
     /// Builds a self-contained [`TextMap`] from `addresses`, `marks`, upright `lines`, and
-    /// `turned` lines (as returned by [`turned_apart`]), merged in reading order.
+    /// `turned` lines (as returned by [`turned_apart`]), merged in reading order, whose text
+    /// shows page and column breaks as `breaks` says.
     pub(crate) fn new(
         (addresses, marks): (
             HashMap<ParagraphId, Address>,
             HashMap<ParagraphId, RunMarks>,
         ),
+        breaks: BreakTexts,
         upright: &[PlacedLine],
         turned: Vec<(usize, PlacedLine)>,
     ) -> Self {
@@ -533,6 +626,7 @@ impl TextMap {
             marks,
             lines,
             body_index: OnceLock::new(),
+            breaks,
         }
     }
 
@@ -769,7 +863,12 @@ impl TextMap {
             {
                 para_to_slot.insert(paragraph, slot);
                 if let Some(entry) = matched.get_mut(slot) {
-                    *entry = Some(MatchedParagraph::new(paragraph, line, addr));
+                    *entry = Some(MatchedParagraph::new(
+                        paragraph,
+                        line,
+                        addr,
+                        self.breaks.of(story, line.cell),
+                    ));
                 }
             }
             if let Some(&slot) = para_to_slot.get(&paragraph)
@@ -902,7 +1001,12 @@ impl TextMap {
             && entry.is_none()
         {
             *found += 1;
-            *entry = Some(MatchedParagraph::new(para_idx, line, addr));
+            *entry = Some(MatchedParagraph::new(
+                para_idx,
+                line,
+                addr,
+                self.breaks.of(TextStory::Body, line.cell),
+            ));
         }
         IndexedLineMatch::Slot(slot)
     }
@@ -952,6 +1056,48 @@ impl TextMap {
         self.read(story).paragraphs
     }
 
+    /// The [`ParagraphHead`] of each paragraph of the text of each story, in the order of the
+    /// paragraphs of [`Self::story`], from one read of the lines that copies none of their text;
+    /// the stories in the order of their first lines.
+    #[must_use]
+    pub fn story_heads(&self) -> Vec<(TextStory, Vec<ParagraphHead>)> {
+        let mut stories: Vec<(TextStory, Vec<ParagraphHead>)> = Vec::new();
+        let mut places: HashMap<TextStory, usize> = HashMap::new();
+        // The story place, the index among its heads and the text bytes so far of each
+        // paragraph.
+        let mut seen: HashMap<(TextStory, ParagraphId), (usize, usize, u32)> = HashMap::new();
+        for line in &self.lines {
+            let story = TextStory::of_compact(line);
+            let len = text_offset(line.text.text.len());
+            let (place, index, before) = match seen.entry((story, line.paragraph)) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let place = *places.entry(story).or_insert_with(|| {
+                        stories.push((story, Vec::new()));
+                        stories.len() - 1
+                    });
+                    let Some((_, heads)) = stories.get_mut(place) else {
+                        continue;
+                    };
+                    heads.push(ParagraphHead {
+                        address: self.addresses.get(&line.paragraph).cloned(),
+                        label_len: 0,
+                        breaks: self.breaks.of(story, line.cell),
+                    });
+                    entry.insert((place, heads.len() - 1, 0))
+                }
+            };
+            if let Some(head) = stories
+                .get_mut(*place)
+                .and_then(|(_, heads)| heads.get_mut(*index))
+            {
+                add_label(&mut head.label_len, *before, (line.text.label, len));
+            }
+            *before = before.saturating_add(len);
+        }
+        stories
+    }
+
     /// Reads the lines of `story` into its paragraphs and text lines. The paragraphs come in the
     /// order of their first lines, so the lines of a paragraph that another paragraph's lines
     /// interrupt still join.
@@ -972,6 +1118,7 @@ impl TextMap {
                     read.paragraphs.push(StoryParagraph {
                         address: self.addresses.get(&line.paragraph).cloned(),
                         cell: line.cell,
+                        breaks: self.breaks.of(story, line.cell),
                         ..StoryParagraph::default()
                     });
                     spans.push((line.paragraph, Vec::new()));
@@ -982,6 +1129,11 @@ impl TextMap {
                 continue;
             };
             let start = text_offset(own.text.len());
+            add_label(
+                &mut own.label_len,
+                start,
+                (text.label, text_offset(text.text.len())),
+            );
             own.text.push_str(&text.text);
             if let Some((_, own_spans)) = spans.get_mut(paragraph) {
                 own_spans.extend(text.runs.iter().map(|span| RunSpan {
@@ -1394,13 +1546,16 @@ struct MatchedParagraph {
 }
 
 impl MatchedParagraph {
-    fn new(story_idx: usize, line: &CompactLine, addr: &Address) -> Self {
+    /// The paragraph at `story_idx` of its story, whose first line is `line`, at `addr`, whose
+    /// text shows its page and column breaks as `breaks` says.
+    fn new(story_idx: usize, line: &CompactLine, addr: &Address, breaks: BreakText) -> Self {
         Self {
             story_idx,
             id: line.paragraph,
             paragraph: StoryParagraph {
                 address: Some(addr.clone()),
                 cell: line.cell,
+                breaks,
                 ..StoryParagraph::default()
             },
             spans: Vec::new(),
@@ -1409,6 +1564,11 @@ impl MatchedParagraph {
 
     fn push_line(&mut self, text: &LineText) {
         let start = text_offset(self.paragraph.text.len());
+        add_label(
+            &mut self.paragraph.label_len,
+            start,
+            (text.label, text_offset(text.text.len())),
+        );
         self.paragraph.text.push_str(&text.text);
         self.spans.extend(text.runs.iter().map(|span| RunSpan {
             start: span.start.saturating_add(start),

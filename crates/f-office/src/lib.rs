@@ -61,8 +61,8 @@ pub use f_office_docx::{
     AddressError, AddressStep, ArtPictures, ArtPicturesError, ArtPicturesFault, CellPlace,
     Configuration, DateTime, DirtyPage, EditableLayoutEngine, EndHyphen, HyphenationLanguage,
     HyphenationLoadError, HyphenationPatterns, IncrementalEditUpdate, LineTextEnd, LineTurn,
-    LinkTarget, NumberSeparators, NumberSeparatorsError, StoryBookmark, StoryLink, StoryParagraph,
-    Target, TextBlock, TextBlockKind, TextCluster, TextLine, TextStory,
+    LinkTarget, NumberSeparators, NumberSeparatorsError, ParagraphHead, StoryBookmark, StoryLink,
+    StoryParagraph, Target, TextBlock, TextBlockKind, TextCluster, TextLine, TextStory,
 };
 pub use f_office_docx::{
     Alignment, BlockFormat, BlockFormats, BorderLine, BorderSide, BorderStyle, CellFormat,

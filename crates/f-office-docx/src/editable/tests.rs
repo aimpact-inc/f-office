@@ -6,6 +6,7 @@ use f_office_opc::{Limits, Package, write_new_package};
 
 use super::*;
 use crate::blank::BlankDocument;
+use crate::testing::{word_2013_document, word_2013_paragraph, word_2013_table};
 
 fn document_xml_with_body(body_inner: &str) -> String {
     format!(
@@ -424,8 +425,15 @@ fn assert_reopened_minimal_styles_and_lists(out: &[u8], styles: &[BuiltInStyle])
     }
     assert_eq!(list_kind_at(&reopened, rids[9]), Some(ListKind::Bulleted));
     assert_eq!(list_kind_at(&reopened, rids[10]), Some(ListKind::Numbered));
-    assert!(reopened.list_label_prefix_bytes(StoryId::Body, rids[9]) > 0);
-    assert!(reopened.list_label_prefix_bytes(StoryId::Body, rids[10]) > 0);
+    let laid_out = laid_out_paragraphs(out, crate::TextStory::Body);
+    assert!(
+        laid_out[9].label_len > 0,
+        "the bulleted paragraph shows a label"
+    );
+    assert!(
+        laid_out[10].label_len > 0,
+        "the numbered paragraph shows a label"
+    );
 }
 
 #[test]
@@ -988,6 +996,684 @@ fn the_selection_format_names_the_theme_font_that_a_run_draws() {
     );
 }
 
+const CARLITO: &[u8] = include_bytes!(concat!(
+    env!(
+        "F_OFFICE_UNIT_TEST_FONTS",
+        "set F_OFFICE_UNIT_TEST_FONTS to the folder of the test fonts, which holds Carlito-Regular.ttf"
+    ),
+    "/Carlito-Regular.ttf"
+));
+
+/// A package whose main part declares the namespaces that Word 2013 and later write, with the
+/// prefixes that they ignore, and holds `body`.
+fn make_word_2013_docx(body: &str) -> Vec<u8> {
+    word_2013_package(body, None)
+}
+
+/// The package of [`make_word_2013_docx`] with the footnotes part `footnotes`, when it is given,
+/// which the main document names.
+fn word_2013_package(body: &str, footnotes: Option<&str>) -> Vec<u8> {
+    package_of(&word_2013_parts(body, footnotes))
+}
+
+/// The package of the parts `parts`, each a name and its XML.
+fn package_of(parts: &[(&'static str, String)]) -> Vec<u8> {
+    let slices: Vec<(&str, &[u8])> = parts
+        .iter()
+        .map(|(name, xml)| (*name, xml.as_bytes()))
+        .collect();
+    write_new_package(&slices, &Limits::default()).unwrap()
+}
+
+/// The parts of [`word_2013_package`].
+fn word_2013_parts(body: &str, footnotes: Option<&str>) -> Vec<(&'static str, String)> {
+    let xml = word_2013_document(body);
+    let mut parts = BlankDocument::default().parts().unwrap();
+    for (name, part) in &mut parts {
+        match *name {
+            "word/document.xml" => part.clone_from(&xml),
+            // Word's own default font, for which the test font stands in.
+            "word/styles.xml" => *part = part.replace("\"Arial\"", "\"Calibri\""),
+            "[Content_Types].xml" if footnotes.is_some() => {
+                *part = part.replace(
+                    "</Types>",
+                    concat!(
+                        r#"<Override PartName="/word/footnotes.xml" ContentType="application/"#,
+                        r#"vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/></Types>"#
+                    ),
+                );
+            }
+            "word/_rels/document.xml.rels" if footnotes.is_some() => {
+                *part = part.replace(
+                    "</Relationships>",
+                    concat!(
+                        r#"<Relationship Id="rId900" Type="http://schemas.openxmlformats.org/"#,
+                        r#"officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/></Relationships>"#
+                    ),
+                );
+            }
+            _ => {}
+        }
+    }
+    if let Some(footnotes) = footnotes {
+        parts.push(("word/footnotes.xml", footnotes.to_owned()));
+    }
+    parts
+}
+
+/// The text of each paragraph of `laid_out`, the layout's text of a story.
+fn laid_out_texts(laid_out: &[crate::StoryParagraph]) -> Vec<&str> {
+    laid_out
+        .iter()
+        .map(|paragraph| paragraph.text.as_str())
+        .collect()
+}
+
+/// The IDs of the top-level paragraphs of `story` of `doc`, in their order.
+fn paragraph_ids(doc: &EditableDoc, story: StoryId) -> Vec<NodeId> {
+    doc.story(story)
+        .unwrap()
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            BlockNode::Paragraph(own) => Some(own.id),
+            BlockNode::Table(_) | BlockNode::Opaque(_) => None,
+        })
+        .collect()
+}
+
+/// Adds to `parts`, the parts of [`word_2013_parts`], the section's default header
+/// `header1.xml`, whose root holds `content`.
+fn add_default_header(parts: &mut Vec<(&'static str, String)>, content: &str) {
+    for (name, part) in parts.iter_mut() {
+        match *name {
+            "word/document.xml" => {
+                *part = part.replace(
+                    r#"<w:sectPr w:rsidR="00A1B2C3">"#,
+                    r#"<w:sectPr w:rsidR="00A1B2C3"><w:headerReference w:type="default" r:id="rId901"/>"#,
+                );
+            }
+            "[Content_Types].xml" => {
+                *part = part.replace(
+                    "</Types>",
+                    concat!(
+                        r#"<Override PartName="/word/header1.xml" ContentType="application/"#,
+                        r#"vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#
+                    ),
+                );
+            }
+            "word/_rels/document.xml.rels" => {
+                *part = part.replace(
+                    "</Relationships>",
+                    concat!(
+                        r#"<Relationship Id="rId901" Type="http://schemas.openxmlformats.org/"#,
+                        r#"officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>"#
+                    ),
+                );
+            }
+            _ => {}
+        }
+    }
+    parts.push((
+        "word/header1.xml",
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr xmlns:w="{}" xmlns:w14="{}" xmlns:mc="{}" mc:Ignorable="w14">{content}</w:hdr>"#,
+            crate::ns::W,
+            crate::ns::W14,
+            crate::ns::MC,
+        ),
+    ));
+}
+
+/// Asserts that the paragraphs of `story` of `doc` and the paragraphs that the layout gives to
+/// the story's text, `laid_out`, map one to one by their addresses: each laid-out paragraph has
+/// the block that holds it, an editable paragraph has the same text as its laid-out paragraph,
+/// and each editable paragraph is one laid-out paragraph, in the same order.
+fn assert_paragraph_bijection(
+    doc: &EditableDoc,
+    story: StoryId,
+    laid_out: &[crate::StoryParagraph],
+) {
+    let mut shown = Vec::new();
+    for (index, paragraph) in laid_out.iter().enumerate() {
+        let address = paragraph
+            .address
+            .as_ref()
+            .unwrap_or_else(|| panic!("laid-out paragraph {index} has no address"));
+        let block = doc
+            .block_at_address(story, address)
+            .unwrap_or_else(|| panic!("no block holds laid-out paragraph {index} at {address}"));
+        if let BlockNode::Paragraph(own) = block {
+            assert_eq!(
+                own.plain_text(),
+                paragraph.text,
+                "text of paragraph {index}"
+            );
+            shown.push(own.id);
+        }
+    }
+    let paragraphs = paragraph_ids(doc, story);
+    assert_eq!(
+        shown, paragraphs,
+        "each editable paragraph is one laid-out paragraph, in order"
+    );
+}
+
+/// A paragraph as Word 2013 and later write it whose mark is a tracked deletion, with `text` in
+/// one run, or with no run when `text` is empty.
+fn word_paragraph_deleted_mark(id: u32, text: &str) -> String {
+    let run = if text.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#)
+    };
+    format!(
+        concat!(
+            r#"<w:p w14:paraId="{id:08X}" w14:textId="{id:08X}" w:rsidR="00A1B2C3" w:rsidDel="00A1B2C3">"#,
+            r#"<w:pPr><w:rPr><w:del w:id="{id}" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>"#,
+            r#"{run}</w:p>"#
+        ),
+        id = id,
+        run = run
+    )
+}
+
+/// Asserts, for each paragraph of `laid_out`, the layout's text of `story`, whose block is a
+/// paragraph, that the text that `doc` gives it is its text after its list label, and that each
+/// offset of its text past the label, on a character's boundary, maps to a position of `doc`
+/// that maps back to the offset, or, for a position inside an inline node that `doc` keeps
+/// whole, back to an offset that maps to the same position.
+fn assert_laid_out_offsets(doc: &EditableDoc, story: StoryId, laid_out: &[crate::StoryParagraph]) {
+    for (index, paragraph) in laid_out.iter().enumerate() {
+        let head = paragraph.head();
+        let Some(address) = &head.address else {
+            continue;
+        };
+        let Some(BlockNode::Paragraph(_)) = doc.block_at_address(story, address) else {
+            continue;
+        };
+        let label = paragraph.label_len as usize;
+        assert_eq!(
+            doc.laid_out_text(story, &head).as_deref(),
+            paragraph.text.get(label..),
+            "the text of laid-out paragraph {index}"
+        );
+        for offset in
+            (label..=paragraph.text.len()).filter(|&at| paragraph.text.is_char_boundary(at))
+        {
+            let position = doc
+                .position_at_laid_out(story, &head, offset)
+                .unwrap_or_else(|| {
+                    panic!("byte {offset} of laid-out paragraph {index} maps to no position")
+                });
+            let back = doc.laid_out_offset(story, &head, (position.node_id, position.offset));
+            if inside_opaque(
+                doc.paragraph(story, position.node_id).unwrap(),
+                position.offset,
+            ) {
+                // A place inside an inline node that the editable document keeps whole, where an
+                // edit is refused, maps back into that node's text, to a place that maps to it.
+                let back = back.unwrap();
+                assert_eq!(
+                    doc.position_at_laid_out(story, &head, back),
+                    Some(position),
+                    "byte {offset} of laid-out paragraph {index}, inside a kept node, maps back to {back}"
+                );
+            } else {
+                assert_eq!(
+                    back,
+                    Some(offset),
+                    "byte {offset} of laid-out paragraph {index} maps back"
+                );
+            }
+        }
+    }
+}
+
+/// Whether the place `offset` of `paragraph` lies strictly inside an opaque inline node.
+fn inside_opaque(paragraph: &ParagraphNode, offset: usize) -> bool {
+    let mut start = 0;
+    paragraph.children.iter().any(|child| {
+        let len = child.text_len();
+        let inside =
+            matches!(child, InlineNode::Opaque(_)) && start < offset && offset < start + len;
+        start += len;
+        inside
+    })
+}
+
+/// Asserts the places of the first two laid-out paragraphs of the body of
+/// [`joined_paragraphs_show_in_the_laid_out_paragraph_of_the_next`], `heads`, in `doc`, whose
+/// top-level paragraphs are `ids`.
+fn assert_joined_places(doc: &EditableDoc, heads: &[crate::ParagraphHead], ids: &[NodeId]) {
+    let first = &heads[0];
+    assert_eq!(
+        doc.block_at_address(StoryId::Body, first.address.as_ref().unwrap())
+            .map(BlockNode::id),
+        Some(ids[1]),
+        "the block of the joined text is the paragraph whose mark stays"
+    );
+    assert_eq!(
+        doc.laid_out_offset(StoryId::Body, first, (ids[0], 2)),
+        Some(2)
+    );
+    assert_eq!(
+        doc.laid_out_offset(StoryId::Body, first, (ids[1], 0)),
+        Some(6)
+    );
+    assert_eq!(
+        doc.position_at_laid_out(StoryId::Body, first, 5),
+        Some(DocPosition::new(StoryId::Body, ids[0], 5))
+    );
+    assert_eq!(
+        doc.position_at_laid_out(StoryId::Body, first, 6),
+        Some(DocPosition::new(StoryId::Body, ids[1], 0)),
+        "the place between two joined texts is the start of the later paragraph"
+    );
+    let second = &heads[1];
+    assert_eq!(
+        doc.laid_out_offset(StoryId::Body, second, (ids[3], 1)),
+        Some(7)
+    );
+    assert_eq!(
+        doc.position_at_laid_out(StoryId::Body, second, 11),
+        Some(DocPosition::new(StoryId::Body, ids[4], 1))
+    );
+}
+
+/// A paragraph whose mark is a tracked deletion joins the next paragraph in the layout's text,
+/// once the reader takes the changes: the laid-out paragraph shows the text of each paragraph of
+/// a chain of such paragraphs and then that of the paragraph whose mark stays, at the step of
+/// that paragraph. Before a table, such a paragraph stays with what it holds, or goes with
+/// nothing left in it.
+#[test]
+fn joined_paragraphs_show_in_the_laid_out_paragraph_of_the_next() {
+    let body = [
+        word_paragraph_deleted_mark(0x7101, "Alpha "),
+        word_2013_paragraph(0x7102, "Beta"),
+        word_paragraph_deleted_mark(0x7103, "Gamma "),
+        word_paragraph_deleted_mark(0x7104, "Eps "),
+        word_2013_paragraph(0x7105, "Delta"),
+        word_paragraph_deleted_mark(0x7106, ""),
+        word_2013_table(0x7107, &[word_2013_paragraph(0x7108, "Cell one")]),
+        word_paragraph_deleted_mark(0x7109, "Zeta"),
+        word_2013_table(0x710A, &[word_2013_paragraph(0x710B, "Cell two")]),
+        word_2013_paragraph(0x710C, "End"),
+    ]
+    .concat();
+    let docx = make_word_2013_docx(&body);
+    let doc = EditableDoc::from_docx_bytes(&docx).unwrap();
+    let laid_out = laid_out_paragraphs(&docx, crate::TextStory::Body);
+    let texts = laid_out_texts(&laid_out);
+    assert_eq!(
+        texts,
+        [
+            "Alpha Beta",
+            "Gamma Eps Delta",
+            "Cell one",
+            "Zeta",
+            "Cell two",
+            "End"
+        ]
+    );
+    let heads: Vec<_> = laid_out.iter().map(crate::StoryParagraph::head).collect();
+    let ids = paragraph_ids(&doc, StoryId::Body);
+    let at: Vec<Option<usize>> = ids
+        .iter()
+        .map(|&id| doc.story_paragraph_index(StoryId::Body, id, &heads))
+        .collect();
+    // The empty paragraph before the first table goes; the others show where their text is.
+    assert_eq!(
+        at,
+        [
+            Some(0),
+            Some(0),
+            Some(1),
+            Some(1),
+            Some(1),
+            None,
+            Some(3),
+            Some(5)
+        ]
+    );
+    assert_joined_places(&doc, &heads, &ids);
+    assert_laid_out_offsets(&doc, StoryId::Body, &laid_out);
+}
+
+/// A page break shows in the layout's text as the line end that ends its line, and a page break
+/// that ends its paragraph shows nothing, as the paragraph keeps no line for its mark after it;
+/// where the document keeps that line (`w:splitPgBreakAndParaMark` before compatibility mode
+/// 15), the break ends its line there too.
+#[test]
+fn page_breaks_show_as_the_layout_shows_them() {
+    let page_break = |id: u32, before: &str, after: &str| {
+        let run = |text: &str| {
+            if text.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#)
+            }
+        };
+        format!(
+            r#"<w:p w14:paraId="{id:08X}" w14:textId="{id:08X}">{}<w:r><w:br w:type="page"/></w:r>{}</w:p>"#,
+            run(before),
+            run(after)
+        )
+    };
+    let body = [
+        page_break(0x7201, "One", ""),
+        page_break(0x7202, "Two", "Three"),
+        page_break(0x7203, "", ""),
+        word_2013_paragraph(0x7204, "Four"),
+    ]
+    .concat();
+    let dropped = make_word_2013_docx(&body);
+    let mut parts = word_2013_parts(&body, None);
+    for (name, part) in &mut parts {
+        if *name == "word/settings.xml" {
+            *part = part
+                .replace("<w:compat>", "<w:compat><w:splitPgBreakAndParaMark/>")
+                .replace(r#"w:val="15""#, r#"w:val="14""#);
+        }
+    }
+    let kept = package_of(&parts);
+    for (docx, texts) in [
+        (dropped, ["One", "Two\nThree", "", "Four"]),
+        (kept, ["One\n", "Two\nThree", "\n", "Four"]),
+    ] {
+        let doc = EditableDoc::from_docx_bytes(&docx).unwrap();
+        let laid_out = laid_out_paragraphs(&docx, crate::TextStory::Body);
+        let laid = laid_out_texts(&laid_out);
+        assert_eq!(laid, texts);
+        assert_laid_out_offsets(&doc, StoryId::Body, &laid_out);
+    }
+}
+
+/// A column break shows in the layout's text as the line end that ends its line; before
+/// compatibility mode 15 a column break that starts a line of the body, at the start of its
+/// paragraph or after another break, shows nothing, as the layout gives a line that holds only
+/// the break no room. Where the target gives a page or column break in a table cell no effect,
+/// the break shows nothing there; where a page or column break in a header ends its line as a
+/// text-wrapping break does, it shows a line end there in every mode, also at the start of a
+/// line and at the end of its paragraph.
+#[test]
+fn column_breaks_show_as_the_layout_shows_them() {
+    let paragraph = |id: u32, inner: &str| {
+        format!(r#"<w:p w14:paraId="{id:08X}" w14:textId="{id:08X}">{inner}</w:p>"#)
+    };
+    let text = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+    let column = r#"<w:r><w:br w:type="column"/></w:r>"#;
+    let page = r#"<w:r><w:br w:type="page"/></w:r>"#;
+    let line = "<w:r><w:br/></w:r>";
+    let body = [
+        paragraph(0x7301, &[column, &text("One")].concat()),
+        paragraph(
+            0x7302,
+            &[text("Two"), column.to_owned(), text("Three")].concat(),
+        ),
+        paragraph(
+            0x7303,
+            &[
+                text("Four"),
+                line.to_owned(),
+                column.to_owned(),
+                text("Five"),
+            ]
+            .concat(),
+        ),
+        paragraph(0x7304, column),
+        word_2013_table(
+            0x7305,
+            &[paragraph(
+                0x7306,
+                &[
+                    text("Six"),
+                    page.to_owned(),
+                    column.to_owned(),
+                    text("Seven"),
+                ]
+                .concat(),
+            )],
+        ),
+        word_2013_paragraph(0x7307, "Eight"),
+    ]
+    .concat();
+    let header = [
+        paragraph(0x7311, &[column, &text("Nine")].concat()),
+        paragraph(0x7312, &[text("Ten"), page.to_owned()].concat()),
+    ]
+    .concat();
+    let package = |mode: &str| {
+        let mut parts = word_2013_parts(&body, None);
+        for (name, part) in &mut parts {
+            if *name == "word/settings.xml" {
+                *part = part.replace(r#"w:val="15""#, mode);
+            }
+        }
+        add_default_header(&mut parts, &header);
+        package_of(&parts)
+    };
+    for (docx, texts) in [
+        (
+            package(r#"w:val="15""#),
+            [
+                "\nOne",
+                "Two\nThree",
+                "Four\n\nFive",
+                "\n",
+                "SixSeven",
+                "Eight",
+            ],
+        ),
+        (
+            package(r#"w:val="14""#),
+            ["One", "Two\nThree", "Four\nFive", "", "SixSeven", "Eight"],
+        ),
+    ] {
+        let doc = EditableDoc::from_docx_bytes(&docx).unwrap();
+        let map = laid_out_text_map(&docx);
+        for (story, laid_out, texts) in [
+            (StoryId::Body, map.story(crate::TextStory::Body), &texts[..]),
+            (
+                StoryId::Header(0),
+                map.story(crate::TextStory::Header { page: 0 }),
+                &["\nNine", "Ten\n"][..],
+            ),
+        ] {
+            let laid = laid_out_texts(&laid_out);
+            assert_eq!(laid, texts);
+            assert_laid_out_offsets(&doc, story, &laid_out);
+        }
+    }
+}
+
+/// The list label at the start of a laid-out paragraph is the label that the layout draws, which
+/// counts the items of the list in a table too: after a table whose cell holds the ninth item,
+/// the next item shows the number 10, whose label is a byte longer than that of the item before.
+#[test]
+fn list_labels_are_those_that_the_layout_draws() {
+    let numbering = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+        r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="8"/><w:numFmt w:val="decimal"/>"#,
+        r#"<w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>"#,
+        r#"<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
+    );
+    let item = |text: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+        )
+    };
+    let body = [
+        item("one"),
+        format!(
+            r#"<w:tbl><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr></w:tbl>"#,
+            item("two")
+        ),
+        item("three"),
+    ]
+    .concat();
+    let docx = make_docx_with_custom_parts(&body, None, Some(numbering));
+    let doc = EditableDoc::from_docx_bytes(&docx).unwrap();
+    let laid_out = laid_out_paragraphs(&docx, crate::TextStory::Body);
+    let shown: Vec<(&str, u32)> = laid_out
+        .iter()
+        .map(|paragraph| (paragraph.text.as_str(), paragraph.label_len))
+        .collect();
+    assert_eq!(shown, [("8.\tone", 3), ("9.\ttwo", 3), ("10.\tthree", 4)]);
+    assert_laid_out_offsets(&doc, StoryId::Body, &laid_out);
+}
+
+/// Inline markup shows in the editable document the text that the layout shows of it: a column
+/// break is a break of its own with the line end that ends its line, in a paragraph of its own
+/// too; and a hyperlink that holds proofing marks and a break, a tracked insertion that holds a
+/// comment's marks and a smart tag, which the editable document keeps whole, show their text.
+#[test]
+fn inline_markup_shows_its_laid_out_text() {
+    let body = [
+        r#"<w:p><w:r><w:t>One</w:t></w:r><w:r><w:br w:type="column"/></w:r><w:r><w:t>Two</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:br w:type="column"/></w:r></w:p>"#,
+        concat!(
+            r#"<w:p><w:r><w:t xml:space="preserve">See </w:t></w:r><w:hyperlink w:anchor="here">"#,
+            r#"<w:proofErr w:type="spellStart"/><w:r><w:t>Link</w:t></w:r><w:proofErr w:type="spellEnd"/>"#,
+            r#"<w:r><w:br/><w:t>Next</w:t></w:r></w:hyperlink></w:p>"#
+        ),
+        concat!(
+            r#"<w:p><w:commentRangeStart w:id="0"/><w:ins w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z">"#,
+            r#"<w:r><w:t>Added</w:t></w:r><w:commentRangeEnd w:id="0"/>"#,
+            r#"<w:r><w:commentReference w:id="0"/></w:r></w:ins></w:p>"#
+        ),
+        concat!(
+            r#"<w:p><w:r><w:t xml:space="preserve">In </w:t></w:r>"#,
+            r#"<w:smartTag w:uri="urn:schemas-microsoft-com:office:smarttags" w:element="place"><w:r><w:t>Town</w:t></w:r></w:smartTag></w:p>"#
+        ),
+    ]
+    .concat();
+    let docx = make_word_2013_docx(&body);
+    let doc = EditableDoc::from_docx_bytes(&docx).unwrap();
+    let first = &doc.story(StoryId::Body).unwrap().blocks[0];
+    let BlockNode::Paragraph(first) = first else {
+        panic!("the first block is a paragraph");
+    };
+    assert!(
+        first.children.iter().any(|child| matches!(
+            child,
+            InlineNode::Break {
+                kind: BreakKind::Column,
+                ..
+            }
+        )),
+        "a column break is a break of its own"
+    );
+    let laid_out = laid_out_paragraphs(&docx, crate::TextStory::Body);
+    let texts = laid_out_texts(&laid_out);
+    assert_eq!(
+        texts,
+        ["One\nTwo", "\n", "See Link\nNext", "Added", "In Town"]
+    );
+    assert_laid_out_offsets(&doc, StoryId::Body, &laid_out);
+    let saved = doc.to_docx_bytes().unwrap();
+    assert_eq!(saved, docx, "the untouched document saves to its own bytes");
+}
+
+/// The paragraphs that the layout of `docx` gives to the text of `story`.
+fn laid_out_paragraphs(docx: &[u8], story: crate::TextStory) -> Vec<crate::StoryParagraph> {
+    laid_out_text_map(docx).story(story)
+}
+
+/// The text map of the layout of `docx`.
+fn laid_out_text_map(docx: &[u8]) -> crate::TextMap {
+    let mut fonts = f_office_fonts::FontDb::new();
+    fonts.add_font(CARLITO).unwrap();
+    let package = Package::open(docx, &Limits::default()).unwrap();
+    crate::layout_lines(
+        &package,
+        (&fonts, &crate::ArtPictures::default()),
+        &crate::Options::default(),
+    )
+    .unwrap()
+    .value
+    .text_map
+}
+
+/// The blocks of an editable document hold the paragraphs of the layout's story text at their
+/// addresses through the blocks that Word 2013 and later write: tables whose paragraphs carry
+/// `w14` identifiers, tables in tables, content controls with `w15` properties, the shown branch
+/// of markup compatibility, custom markup, deleted runs and pictures.
+#[test]
+fn blocks_hold_the_laid_out_paragraphs_through_word_2013_blocks() {
+    let picture = concat!(
+        r#"<w:p w14:paraId="0000A001" w14:textId="0000A001"><w:r><w:drawing>"#,
+        r#"<wp:inline distT="0" distB="0" distL="0" distR="0" wp14:anchorId="0000A002" wp14:editId="0000A002">"#,
+        r#"<wp:extent cx="457200" cy="457200"/><wp:effectExtent l="0" t="0" r="0" b="0"/>"#,
+        r#"<wp:docPr id="1" name="Picture 1"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>"#,
+        r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">"#,
+        r#"<pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="Picture 1"/><pic:cNvPicPr/></pic:nvPicPr>"#,
+        r#"<pic:blipFill><a:blip r:embed="rId900"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>"#,
+        r#"<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="457200" cy="457200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>"#,
+        r#"</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+    );
+    let deleted = concat!(
+        r#"<w:p w14:paraId="0000A003" w14:textId="0000A003"><w:r><w:t xml:space="preserve">Kept </w:t></w:r>"#,
+        r#"<w:del w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>gone</w:delText></w:r></w:del></w:p>"#
+    );
+    let nested = word_2013_table(
+        0xB001,
+        &[
+            word_2013_paragraph(0xB002, "Inner one"),
+            format!(
+                "{}{}",
+                word_2013_paragraph(0xB003, "Inner two"),
+                word_2013_paragraph(0xB004, "Inner three")
+            ),
+        ],
+    );
+    let outer = word_2013_table(
+        0xC001,
+        &[
+            format!("{}{deleted}", word_2013_paragraph(0xC002, "Cell one")),
+            format!("{nested}{}", word_2013_paragraph(0xC003, "After inner")),
+            picture.to_owned(),
+        ],
+    );
+    let control = format!(
+        concat!(
+            r#"<w:sdt><w:sdtPr><w:id w:val="-1234567890"/><w15:appearance w15:val="hidden"/>"#,
+            r#"<w:docPartObj><w:docPartGallery w:val="Cover Pages"/><w:docPartUnique/></w:docPartObj></w:sdtPr>"#,
+            r#"<w:sdtEndPr/><w:sdtContent>{}{}{}</w:sdtContent></w:sdt>"#
+        ),
+        word_2013_paragraph(0xD001, "Control one"),
+        word_2013_table(0xD002, &[word_2013_paragraph(0xD003, "Control cell")]),
+        word_2013_paragraph(0xD004, "Control two"),
+    );
+    let alternate = format!(
+        r#"<mc:AlternateContent><mc:Choice Requires="w14">{}</mc:Choice><mc:Fallback>{}{}</mc:Fallback></mc:AlternateContent>"#,
+        word_2013_paragraph(0xE001, "Shown branch"),
+        word_2013_paragraph(0xE002, "Fallback one"),
+        word_2013_paragraph(0xE003, "Fallback two"),
+    );
+    let custom = format!(
+        r#"<w:customXml w:element="item">{}</w:customXml>"#,
+        word_2013_paragraph(0xE004, "Custom markup")
+    );
+    let body = [
+        word_2013_paragraph(0xF001, "Before"),
+        outer,
+        word_2013_paragraph(0xF002, "Between"),
+        control,
+        word_2013_paragraph(0xF003, "Middle"),
+        alternate,
+        custom,
+        word_2013_paragraph(0xF004, "After"),
+    ]
+    .concat();
+    let docx = make_word_2013_docx(&body);
+    let doc = EditableDoc::from_docx_bytes(&docx).unwrap();
+    let laid_out = laid_out_paragraphs(&docx, crate::TextStory::Body);
+    // Each paragraph above, the shown branch once and no fallback paragraph.
+    assert_eq!(laid_out.len(), 16);
+    assert_paragraph_bijection(&doc, StoryId::Body, &laid_out);
+}
+
 fn load_test_fonts() -> f_office_fonts::FontDb {
     let mut fonts = f_office_fonts::FontDb::new();
     for path in [
@@ -1145,4 +1831,112 @@ fn insert_table_refuses_invalid_bounds_non_body_and_nested_tables() {
         ),
         (true, true, true, true),
     );
+}
+
+/// The block of each note of the footnotes of `doc` whose text the layout shows in `laid_out`, in
+/// its order, where each shown note's text ends with one of `texts` and its block holds that text.
+fn shown_note_blocks(
+    doc: &EditableDoc,
+    laid_out: &[crate::StoryParagraph],
+    texts: &[&str],
+) -> Vec<NodeId> {
+    let mut notes_shown = Vec::new();
+    for paragraph in laid_out {
+        let Some(address) = &paragraph.address else {
+            continue;
+        };
+        let BlockNode::Opaque(block) = doc.block_at_address(StoryId::Footnotes, address).unwrap()
+        else {
+            panic!("the note at {address} is a paragraph block");
+        };
+        let shown: Vec<&str> = texts
+            .iter()
+            .copied()
+            .filter(|text| paragraph.text.ends_with(text))
+            .collect();
+        assert_eq!(
+            shown.len(),
+            1,
+            "the note at {address} shows one note's text"
+        );
+        assert!(
+            block.raw_xml.contains(shown[0]),
+            "the block of the note at {address} is the note that the layout shows"
+        );
+        notes_shown.push(block.id);
+    }
+    notes_shown
+}
+
+/// The notes of a notes story hold the paragraphs of the layout's text of the footnotes at their
+/// addresses: a separator and a continuation separator hold none, each normal note holds its
+/// own paragraph, and of two notes of one ID, the second right after the first, the one whose
+/// text the layout shows holds it, and the note after them is the second note.
+#[test]
+fn note_blocks_hold_the_laid_out_notes_through_separators_and_a_repeated_id() {
+    let note = |id: i32, paragraph: u32, text: &str| {
+        format!(
+            concat!(
+                r#"<w:footnote w:id="{id}"><w:p w14:paraId="{paragraph:08X}" w14:textId="{paragraph:08X}">"#,
+                r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteRef/></w:r>"#,
+                r#"<w:r><w:t xml:space="preserve"> {text}</w:t></w:r></w:p></w:footnote>"#
+            ),
+            id = id,
+            paragraph = paragraph,
+            text = text
+        )
+    };
+    let texts = ["First note", "Second note", "Repeated note"];
+    let notes = format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<w:footnotes xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006""#,
+            r#" xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#,
+            r#" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14">"#,
+            r#"<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>"#,
+            r#"<w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>"#,
+            "{}{}{}</w:footnotes>"
+        ),
+        note(1, 0x7001, texts[0]),
+        note(1, 0x7003, texts[2]),
+        note(2, 0x7002, texts[1]),
+    );
+    let reference = |id: i32| {
+        format!(
+            r#"<w:p><w:r><w:t>See</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="{id}"/></w:r></w:p>"#
+        )
+    };
+    let body = [reference(1), reference(2)].concat();
+    let docx = word_2013_package(&body, Some(&notes));
+    let doc = EditableDoc::from_docx_bytes(&docx).unwrap();
+    let laid_out = laid_out_paragraphs(&docx, crate::TextStory::Footnotes);
+    let notes_shown = shown_note_blocks(&doc, &laid_out, &texts);
+    assert_eq!(notes_shown.len(), 2, "the layout shows two notes");
+    assert_ne!(
+        notes_shown[0], notes_shown[1],
+        "each note has its own block"
+    );
+    let heads: Vec<_> = laid_out.iter().map(crate::StoryParagraph::head).collect();
+    for (index, id) in notes_shown.iter().enumerate() {
+        let at = doc.story_paragraph_index(StoryId::Footnotes, *id, &heads);
+        assert_eq!(
+            at.and_then(|at| laid_out.get(at)?.address.clone()),
+            laid_out
+                .iter()
+                .filter_map(|paragraph| paragraph.address.clone())
+                .nth(index),
+            "note {index} starts at its laid-out paragraph"
+        );
+    }
+    let text_map = laid_out_text_map(&docx);
+    let stories = text_map.story_heads();
+    assert!(stories.len() >= 2, "the body and the footnotes have heads");
+    for (story, heads) in stories {
+        let read: Vec<_> = text_map
+            .story(story)
+            .iter()
+            .map(crate::StoryParagraph::head)
+            .collect();
+        assert_eq!(heads, read, "the heads of {story:?} are those of its text");
+    }
 }

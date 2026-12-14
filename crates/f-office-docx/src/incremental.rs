@@ -570,7 +570,10 @@ impl IncrementalLayout {
             &parsed.sections,
             (&parsed.notes, &parsed.endnotes),
         );
-        let initial_text_map = TextMap::from_paragraphs(story_paragraphs.clone());
+        let initial_text_map = TextMap::from_paragraphs(
+            story_paragraphs.clone(),
+            crate::layout::break_texts(&parsed.quirks),
+        );
         let toc = parsed.body.table_of_contents.as_ref();
         let (initial_text_blocks, text_block_tracker) =
             IncrementalTextBlocks::new(&parsed.body.blocks, (&parsed.styles, toc));
@@ -834,7 +837,11 @@ impl IncrementalLayout {
             let font_choice = FontChoice::of(&effective, &self.prepared.profile);
             let laid_out = LaidOut::of(
                 taken,
-                (&parsed.body, &parsed.styles, paragraphs),
+                (
+                    &parsed.body,
+                    &parsed.styles,
+                    (paragraphs, crate::layout::break_texts(&parsed.quirks)),
+                ),
                 (html_divs, &font_choice, self.prepared.profile.writer()),
                 (raw_revisions, raw_comments, markup_mode),
                 warnings,

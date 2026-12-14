@@ -172,6 +172,9 @@ pub enum Piece {
         /// pictures, OLE objects, VML groups, horizontal rules, DrawingML (`wp:inline`) shapes,
         /// and list label spacers.
         joins_before: bool,
+        /// Whether it is a part of the paragraph's list label: a picture bullet, or the space or
+        /// legacy gap after a label.
+        label: bool,
     },
 }
 
@@ -6224,6 +6227,7 @@ mod tests {
             underlined: false,
             run_face: None,
             joins_before: false,
+            label: false,
         };
         let mut pieces = glyphs("ab ");
         pieces.push(object);
@@ -6247,6 +6251,7 @@ mod tests {
             underlined: false,
             run_face: None,
             joins_before,
+            label: false,
         };
         let mut pieces = glyphs("ab cd");
         pieces.push(obj(60, true));
@@ -6296,6 +6301,7 @@ mod tests {
             underlined: false,
             run_face: None,
             joins_before: false,
+            label: false,
         };
         let mut after = vec![object];
         after.extend(glyphs("ab  "));
@@ -6535,6 +6541,7 @@ mod tests {
             underlined: false,
             run_face: None,
             joins_before: false,
+            label: false,
         };
         let carried_obj = vec![obj, Piece::Tab(None), obj];
         let lines = break_lines(&carried_obj, &f);
@@ -6824,6 +6831,7 @@ mod tests {
             underlined: false,
             run_face: None,
             joins_before: false,
+            label: false,
         };
         assert_eq!(texts(&break_lines(&[wide], &frame(100))), ["|"]);
         // Text after it goes to the next line, and an overlong word still breaks inside.

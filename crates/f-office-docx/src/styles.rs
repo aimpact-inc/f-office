@@ -1747,10 +1747,16 @@ impl AltKinsoku {
 
 impl Settings {
     /// Whether a paragraph ending with a page break keeps an empty trailing line for its mark
-    /// at the top of the next page (`w:splitPgBreakAndParaMark` below `SPLIT_MARK_IGNORED_MODE`).
+    /// at the top of the next page (`w:splitPgBreakAndParaMark` below `SPLIT_MARK_IGNORED_MODE`),
+    /// or drops it.
     #[must_use]
-    pub(crate) fn keeps_split_page_break_mark(&self) -> bool {
-        self.split_page_break_mark == CompatFlag::On && self.mode_rules.splits_page_break_mark()
+    pub(crate) fn page_break_mark(&self) -> crate::lines::PageBreakMark {
+        if self.split_page_break_mark == CompatFlag::On && self.mode_rules.splits_page_break_mark()
+        {
+            crate::lines::PageBreakMark::Kept
+        } else {
+            crate::lines::PageBreakMark::Dropped
+        }
     }
 }
 

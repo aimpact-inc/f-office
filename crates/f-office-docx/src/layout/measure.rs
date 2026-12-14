@@ -2389,11 +2389,7 @@ impl Layout<'_> {
                 self.settings.mode_rules.joins_space_runs() || kinsoku.is_some(),
             ),
             breaking: crate::lines::LineBreaking {
-                page_break_mark: if self.settings.keeps_split_page_break_mark() {
-                    crate::lines::PageBreakMark::Kept
-                } else {
-                    crate::lines::PageBreakMark::Dropped
-                },
+                page_break_mark: self.settings.page_break_mark(),
                 dash_break: if !self.uses_width_share_mode()
                     && self.settings.punctuation == crate::styles::Punctuation::Compressed
                     && self
@@ -2692,6 +2688,7 @@ impl Layout<'_> {
                     underlined: false,
                     run_face: None,
                     joins_before: false,
+                    label: true,
                 });
                 width
             } else {
@@ -2737,6 +2734,7 @@ impl Layout<'_> {
                 underlined: false,
                 run_face: None,
                 joins_before: false,
+                label: true,
             }),
         }
         if props.snap_to_grid.unwrap_or(true) {
@@ -2763,6 +2761,7 @@ impl Layout<'_> {
             underlined: false,
             run_face: None,
             joins_before: false,
+            label: true,
         }
     }
 
@@ -3729,6 +3728,7 @@ impl Layout<'_> {
             underlined,
             run_face,
             joins_before: false,
+            label: false,
         });
     }
 
@@ -3773,6 +3773,7 @@ impl Layout<'_> {
             underlined,
             run_face,
             joins_before: drawing.drops && drawing.shape.parts.is_empty(),
+            label: false,
         });
     }
 

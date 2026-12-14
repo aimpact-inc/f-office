@@ -326,9 +326,7 @@ impl EditableLayoutEngine {
         let new_marks = (!marks.is_empty()).then_some(marks);
         self.text_map.upsert_paragraph_meta(
             keep_id,
-            Address::top(AddressStep::Paragraph(
-                NonZeroUsize::new(block_idx + 1).unwrap_or(NonZeroUsize::MIN),
-            )),
+            paragraph_top_address(body_paragraphs_before(&self.parsed.body.blocks, block_idx)),
             new_marks,
         );
         if let Some(slot_block) = self.parsed.body.blocks.get_mut(block_idx) {
@@ -479,31 +477,47 @@ impl EditableLayoutEngine {
     ) {
         let splice_end = start_block + added;
         let mut open_links = Vec::new();
-        for idx in start_block..splice_end {
-            if let Some(Block::Paragraph(para)) = self.parsed.body.blocks.get(idx) {
+        // The paragraphs of the blocks before each paragraph, whose tables take table steps.
+        let mut before = body_paragraphs_before(&self.parsed.body.blocks, start_block);
+        let spliced = self
+            .parsed
+            .body
+            .blocks
+            .get(start_block..splice_end)
+            .unwrap_or_default();
+        for block in spliced {
+            if let Block::Paragraph(para) = block {
                 let marks = crate::text_links::RunMarks::of(para, &mut open_links);
                 let opt_marks = (!marks.is_empty()).then_some(marks);
-                self.text_map
-                    .upsert_paragraph_meta(para.id, paragraph_top_address(idx), opt_marks);
+                self.text_map.upsert_paragraph_meta(
+                    para.id,
+                    paragraph_top_address(before),
+                    opt_marks,
+                );
+                before += 1;
             }
         }
         let links_crossed = had_open_links || !open_links.is_empty();
         if !links_crossed && block_delta == 0 {
             return;
         }
-        for (idx, block) in self.parsed.body.blocks.iter().enumerate().skip(splice_end) {
+        for block in self.parsed.body.blocks.iter().skip(splice_end) {
             let Block::Paragraph(para) = block else {
                 continue;
             };
             if links_crossed {
                 let marks = crate::text_links::RunMarks::of(para, &mut open_links);
                 let opt_marks = (!marks.is_empty()).then_some(marks);
-                self.text_map
-                    .upsert_paragraph_meta(para.id, paragraph_top_address(idx), opt_marks);
+                self.text_map.upsert_paragraph_meta(
+                    para.id,
+                    paragraph_top_address(before),
+                    opt_marks,
+                );
             } else {
                 self.text_map
-                    .set_paragraph_address(para.id, paragraph_top_address(idx));
+                    .set_paragraph_address(para.id, paragraph_top_address(before));
             }
+            before += 1;
         }
     }
 
@@ -1198,7 +1212,12 @@ impl EditableLayoutEngine {
             &self.parsed.sections,
             (&self.parsed.notes, &self.parsed.endnotes),
         );
-        let text_map = TextMap::new(story_paragraphs, &upright, turned);
+        let text_map = TextMap::new(
+            story_paragraphs,
+            crate::layout::break_texts(&self.parsed.quirks),
+            &upright,
+            turned,
+        );
         let drawn_pages = font_choice
             .draw_symbol_stand_ins(final_pass.list)
             .into_pages();
@@ -1317,10 +1336,22 @@ impl EditableLayoutEngine {
     }
 }
 
-fn paragraph_top_address(idx: usize) -> Address {
+/// The address of the body's paragraph after `before` paragraphs of the body, as the text map
+/// gives it: its paragraph step, which counts the paragraphs before it and not the tables.
+fn paragraph_top_address(before: usize) -> Address {
     Address::top(AddressStep::Paragraph(
-        NonZeroUsize::new(idx + 1).unwrap_or(NonZeroUsize::MIN),
+        NonZeroUsize::new(before + 1).unwrap_or(NonZeroUsize::MIN),
     ))
+}
+
+/// The paragraphs among the body's `blocks` before the block at `idx`.
+fn body_paragraphs_before(blocks: &[Block], idx: usize) -> usize {
+    blocks
+        .get(..idx)
+        .unwrap_or(blocks)
+        .iter()
+        .filter(|block| matches!(block, Block::Paragraph(_)))
+        .count()
 }
 
 fn blocks_leave_open_links(blocks: &[Block]) -> bool {

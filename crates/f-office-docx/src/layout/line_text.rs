@@ -40,6 +40,9 @@ pub struct LineText {
     /// The parts of its text that show the glyphs of one run each, in the order of the text,
     /// which the text map reads to find where a hyperlink's text and a bookmark lie.
     pub(crate) runs: Vec<RunSpan>,
+    /// The bytes at the start of its text that its paragraph's list label shows: the label's
+    /// characters and the tab, space or gap after them; zero on a line that no label starts.
+    pub(crate) label: u32,
 }
 
 impl LineText {
@@ -127,6 +130,7 @@ pub(super) fn line_text(
             .rposition(|placed| matches!(placed.piece, Piece::Glyph(_)))
     });
     let mut read = Reading::default();
+    let mut in_label = true;
     for (own, placed) in line.placed.iter().enumerate() {
         if let Some(ch) = piece_char(&placed.piece).filter(|_| Some(own) != hyphen) {
             let visual = visual_of.get(own).copied().unwrap_or(own);
@@ -135,6 +139,10 @@ pub(super) fn line_text(
             let edge = edges.get(visual).copied().unwrap_or_default();
             let start = read.text.len();
             read.add(ch, joins, (visual, edge));
+            in_label &= is_label(&placed.piece);
+            if in_label {
+                read.label = text_offset(read.text.len());
+            }
             if let Piece::Glyph(glyph) = placed.piece {
                 let run = (!glyph.label).then_some(glyph.place.run).flatten();
                 read.span(run, start);
@@ -146,6 +154,17 @@ pub(super) fn line_text(
     LineText {
         hyphen: line.hyphen,
         ..read.close(end, right.unwrap_or(start))
+    }
+}
+
+/// Whether `piece` is a part of its paragraph's list label: a glyph of the label, the tab after
+/// it, a picture bullet, or the space or legacy gap after a label.
+const fn is_label(piece: &Piece) -> bool {
+    match piece {
+        Piece::Glyph(glyph) => glyph.label,
+        Piece::LabelTab(_) => true,
+        Piece::Object { label, .. } => *label,
+        _ => false,
     }
 }
 
@@ -183,6 +202,8 @@ struct Reading {
     text: String,
     clusters: Vec<(usize, TextCluster)>,
     runs: Vec<RunSpan>,
+    /// The bytes of `text` that the list label shows.
+    label: u32,
 }
 
 impl Reading {
@@ -249,6 +270,7 @@ impl Reading {
             hyphen: None,
             turn: None,
             runs: self.runs,
+            label: self.label,
         }
     }
 }

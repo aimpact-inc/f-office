@@ -4,11 +4,12 @@
 //! comments) into typed editable nodes while capturing exact raw XML slices for lossless
 //! round-tripping of untouched paragraphs and preserved opaque constructs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use f_office_opc::{Limits, Package, Relationship};
 use f_office_xml::{Document, NodeId as XmlNodeId};
 
+use super::laid_out::{BlockReading, BlockReadings};
 use super::nodes::{
     Alignment, BlockNode, BreakKind, HighlightColor, HyperlinkNode, IndentSnapshot, InlineNode,
     LineSpacing, NodeId, NumPrSnapshot, OpaqueBlockNode, OpaqueInlineNode, OpaqueKind,
@@ -17,20 +18,34 @@ use super::nodes::{
     VerticalAlign,
 };
 use super::{EditableDoc, EditableError, StoryTree, StyleContext};
+use crate::body::BlockSteps;
 use crate::ns::{C, DGM, M, R, STRICT_ALIASES, W};
+use crate::reader::settings::ReaderSettings;
 
 /// Parses a DOCX package byte slice into an [`EditableDoc`].
 pub(super) fn parse_docx(bytes: &[u8]) -> Result<EditableDoc, EditableError> {
     let package = Package::open(bytes, &Limits::default()).map_err(EditableError::Package)?;
     let main_part = package.main_document().map_err(EditableError::Package)?;
+    let reader_settings = crate::Options::default()
+        .profile()
+        .map_err(EditableError::Configuration)?
+        .reader_settings();
     let mut next_id = 1_u64;
     let mut stories = BTreeMap::new();
 
-    let (body_story, page_setup) = parse_main_body(&package, &main_part, &mut next_id)?;
+    let (body_story, page_setup) =
+        parse_main_body(&package, &main_part, reader_settings, &mut next_id)?;
     stories.insert(StoryId::Body, body_story);
 
-    parse_linked_stories(&package, &main_part, &mut stories, &mut next_id)?;
-    let style_context = std::rc::Rc::new(parse_style_context(&package, &main_part));
+    parse_linked_stories(
+        &package,
+        &main_part,
+        reader_settings,
+        &mut stories,
+        &mut next_id,
+    )?;
+    let style_context =
+        std::rc::Rc::new(parse_style_context(&package, &main_part, reader_settings));
     let styles_part = super::defs::AuxXmlPart::load(&package, &main_part, "/styles", "styles.xml");
     let numbering_part =
         super::defs::AuxXmlPart::load(&package, &main_part, "/numbering", "numbering.xml");
@@ -51,11 +66,11 @@ pub(super) fn parse_docx(bytes: &[u8]) -> Result<EditableDoc, EditableError> {
 
 /// Parses styles, theme, settings, and numbering through the main reader so [`EditableDoc`]
 /// resolves every formatting property identically to layout.
-fn parse_style_context(package: &Package, main_part: &str) -> StyleContext {
-    let Ok(profile) = crate::Options::default().profile() else {
-        return StyleContext::default();
-    };
-    let reader_settings = profile.reader_settings();
+fn parse_style_context(
+    package: &Package,
+    main_part: &str,
+    reader_settings: ReaderSettings,
+) -> StyleContext {
     let mut warnings = crate::Warnings::new();
     let ids = crate::body::ParagraphIds::default();
     let mut reading = crate::parts::Reading::new(&mut warnings, &ids, reader_settings);
@@ -97,6 +112,8 @@ fn parse_style_context(package: &Package, main_part: &str) -> StyleContext {
         theme,
         numbering,
         latin_theme_script: settings.latin_theme_script,
+        page_break_mark: settings.page_break_mark(),
+        mode_rules: settings.mode_rules,
         template_styles: settings.template_styles,
     }
 }
@@ -131,6 +148,7 @@ pub(super) fn parse_ooxml_fragment(xml: &str) -> Vec<ParagraphNode> {
 fn parse_main_body(
     package: &Package,
     part_name: &str,
+    reader_settings: ReaderSettings,
     next_id: &mut u64,
 ) -> Result<(StoryTree, PageSetup), EditableError> {
     let bytes = package
@@ -146,14 +164,18 @@ fn parse_main_body(
         .relationships(part_name)
         .map_err(EditableError::Package)?;
     let (prefix_xml, suffix_xml) = split_container_xml(&doc, raw, body, "w:body")?;
+    let read = block_readings(&doc, (part_name, body), reader_settings);
 
     let mut blocks = Vec::new();
+    let mut readings = BlockReadings::new();
     let mut page_setup = PageSetup::default();
-    for child in doc.child_elements(body) {
+    for (child, reading) in doc.child_elements(body).zip(read) {
         if doc.is(child, W, "sectPr") {
             page_setup = parse_sect_pr(&doc, raw, child);
         } else {
-            blocks.push(parse_block(&doc, raw, child, &rels.relationships, next_id));
+            let block = parse_block(&doc, raw, child, &rels.relationships, next_id);
+            keep_reading(&mut readings, &block, reading);
+            blocks.push(block);
         }
     }
     if blocks.is_empty() {
@@ -188,6 +210,7 @@ fn parse_main_body(
             raw_rels_xml,
             existing_rel_ids: rels.relationships.iter().map(|r| r.id.clone()).collect(),
             id_index,
+            readings,
         },
         page_setup,
     ))
@@ -197,6 +220,7 @@ fn parse_main_body(
 fn parse_linked_stories(
     package: &Package,
     main_part: &str,
+    reader_settings: ReaderSettings,
     stories: &mut BTreeMap<StoryId, StoryTree>,
     next_id: &mut u64,
 ) -> Result<(), EditableError> {
@@ -214,9 +238,8 @@ fn parse_linked_stories(
         else {
             continue;
         };
-        if let Some(tree) =
-            try_parse_simple_story(package, story_id, &rel.target, fallback_tag, next_id)?
-        {
+        let story = (story_id, rel.target.as_str(), fallback_tag);
+        if let Some(tree) = try_parse_simple_story(package, story, reader_settings, next_id)? {
             stories.insert(story_id, tree);
         }
     }
@@ -251,9 +274,8 @@ fn classify_linked_story(
 /// Parses a secondary story part (`hdr`, `ftr`, `footnotes`, `endnotes`, `comments`).
 fn try_parse_simple_story(
     package: &Package,
-    story: StoryId,
-    part_name: &str,
-    fallback_tag: &str,
+    (story, part_name, fallback_tag): (StoryId, &str, &str),
+    reader_settings: ReaderSettings,
     next_id: &mut u64,
 ) -> Result<Option<StoryTree>, EditableError> {
     let Some(bytes) = package.part(part_name) else {
@@ -269,10 +291,14 @@ fn try_parse_simple_story(
         .relationships(part_name)
         .map_err(EditableError::Package)?;
     let (prefix_xml, suffix_xml) = split_container_xml(&doc, raw, root, fallback_tag)?;
+    let read = block_readings(&doc, (part_name, root), reader_settings);
 
     let mut blocks = Vec::new();
-    for child in doc.child_elements(root) {
-        blocks.push(parse_block(&doc, raw, child, &rels.relationships, next_id));
+    let mut readings = BlockReadings::new();
+    for (child, reading) in doc.child_elements(root).zip(read) {
+        let block = parse_block(&doc, raw, child, &rels.relationships, next_id);
+        keep_reading(&mut readings, &block, reading);
+        blocks.push(block);
     }
     let rels_part_name = (!rels.name.is_empty()).then(|| rels.name.clone());
     let raw_rels_xml = rels_part_name
@@ -294,6 +320,7 @@ fn try_parse_simple_story(
         raw_rels_xml,
         existing_rel_ids: rels.relationships.iter().map(|r| r.id.clone()).collect(),
         id_index,
+        readings,
     }))
 }
 
@@ -321,7 +348,145 @@ fn split_container_xml(
     Ok((prefix, suffix))
 }
 
-/// Parses one direct child element of a story container into a [`BlockNode`].
+/// One paragraph step: the reading of a paragraph that the layout's reader reads as itself.
+const ONE_PARAGRAPH: BlockReading = BlockReading::Steps(BlockSteps {
+    paragraphs: 1,
+    tables: 0,
+    note: None,
+});
+
+/// Keeps in `readings` the reading `reading` of `block` when it is not the reading of its kind:
+/// one paragraph step for a paragraph.
+fn keep_reading(readings: &mut BlockReadings, block: &BlockNode, reading: BlockReading) {
+    if !(matches!(block, BlockNode::Paragraph(_)) && reading == ONE_PARAGRAPH) {
+        readings.insert(block.id(), reading);
+    }
+}
+
+/// What the layout's reader makes of each child of the story container `container` of the part
+/// `doc`, named `part_name`, in the order of the children. The reader, with the settings
+/// `reader_settings`, takes the part's tracked changes as those settings say and reads what is
+/// left (`ReaderSettings::accept_revisions`):
+///
+/// - a paragraph (`w:p`) that is left takes one paragraph step, without a read;
+/// - another child that is left takes the steps that the reader gives the blocks in it, as do
+///   the children that take the place of a wrapper that the changes take away;
+/// - a paragraph that is not left joins the next paragraph (**Joined paragraph**) when the next
+///   block that is left is a paragraph, and else takes no step;
+/// - a normal note gets the number of its ID among the IDs of the part's normal notes, in the
+///   order in which the part first gives each; of two normal notes of one ID, the one whose
+///   story the reader keeps.
+fn block_readings(
+    doc: &Document,
+    (part_name, container): (&str, XmlNodeId),
+    reader_settings: ReaderSettings,
+) -> Vec<BlockReading> {
+    let children: Vec<XmlNodeId> = doc.child_elements(container).collect();
+    let mut accepted = doc.clone();
+    reader_settings.accept_revisions(&mut accepted);
+    let owners = owners(doc, &children, &accepted, container);
+    let left: Vec<(usize, XmlNodeId)> = accepted
+        .child_elements(container)
+        .filter_map(|child| Some((*owners.get(&child)?, child)))
+        .collect();
+    let mut steps = vec![None::<BlockSteps>; children.len()];
+    let mut warnings = crate::Warnings::new();
+    let ids = crate::body::ParagraphIds::default();
+    let mut reading = crate::parts::Reading::new(&mut warnings, &ids, reader_settings);
+    crate::parts::read_with(
+        &accepted,
+        (part_name, container),
+        &mut reading,
+        |reader, _| {
+            let mut numbers = HashMap::new();
+            let mut kept = HashMap::new();
+            for &(index, child) in &left {
+                let own = if reader.doc.is(child, W, "p") {
+                    BlockSteps {
+                        paragraphs: 1,
+                        ..BlockSteps::default()
+                    }
+                } else {
+                    crate::body::element_steps(reader, child)
+                };
+                if let Some(slot) = steps.get_mut(index) {
+                    let sum = slot.get_or_insert_with(BlockSteps::default);
+                    sum.paragraphs += own.paragraphs;
+                    sum.tables += own.tables;
+                }
+                if let Some(id) = crate::body::normal_note_id(reader, child) {
+                    let next = crate::text_blocks::number(numbers.len() + 1);
+                    numbers.entry(id).or_insert(next);
+                    reader_settings.file_note(&mut kept, id, index);
+                }
+            }
+            for (id, index) in kept {
+                if let Some(Some(child)) = steps.get_mut(index) {
+                    child.note = numbers.get(&id).copied();
+                }
+            }
+        },
+    );
+    children
+        .iter()
+        .enumerate()
+        .map(
+            |(index, &child)| match steps.get(index).copied().flatten() {
+                Some(own) => BlockReading::Steps(own),
+                None if doc.is(child, W, "p") && joins_next(&accepted, &left, index) => {
+                    BlockReading::Joins
+                }
+                None => BlockReading::Steps(BlockSteps::default()),
+            },
+        )
+        .collect()
+}
+
+/// The index among `children`, the children of the story container `container` of a part, of
+/// the child that holds each child of the container in `accepted`, the part with its tracked
+/// changes taken as the reader takes them: the child itself, or the wrapper that the changes
+/// took away and whose children took its place. The descendants of the children are read
+/// only when such a wrapper is there.
+fn owners(
+    doc: &Document,
+    children: &[XmlNodeId],
+    accepted: &Document,
+    container: XmlNodeId,
+) -> HashMap<XmlNodeId, usize> {
+    let mut owners: HashMap<XmlNodeId, usize> = children
+        .iter()
+        .enumerate()
+        .map(|(index, &child)| (child, index))
+        .collect();
+    if accepted
+        .child_elements(container)
+        .all(|child| owners.contains_key(&child))
+    {
+        return owners;
+    }
+    for (index, &child) in children.iter().enumerate() {
+        let mut stack: Vec<XmlNodeId> = doc.child_elements(child).collect();
+        while let Some(node) = stack.pop() {
+            owners.insert(node, index);
+            stack.extend(doc.child_elements(node));
+        }
+    }
+    owners
+}
+
+/// Whether the paragraph that is the child `index` of its story container, which `accepted`
+/// leaves out, joins the next paragraph: whether the first block among `left`, the children of
+/// the container in `accepted` with the index of the child that holds each, after the
+/// paragraph is a paragraph.
+fn joins_next(accepted: &Document, left: &[(usize, XmlNodeId)], index: usize) -> bool {
+    left.iter()
+        .filter(|&&(owner, _)| owner > index)
+        .map(|&(_, child)| child)
+        .find(|&child| crate::revisions::is_block(accepted, child))
+        .is_some_and(|child| accepted.is(child, W, "p"))
+}
+
+/// Parses one direct child element of a story container, `node`, into a [`BlockNode`].
 fn parse_block(
     doc: &Document,
     raw: &str,
@@ -476,7 +641,8 @@ fn is_modeled_run_child(doc: &Document, child: XmlNodeId) -> bool {
     if doc.is(child, W, "br") {
         let br_type = doc.attribute(child, Some(W), "type");
         let clear = doc.attribute(child, Some(W), "clear");
-        return clear.is_none() && matches!(br_type, None | Some("textWrapping" | "page"));
+        return clear.is_none()
+            && matches!(br_type, None | Some("textWrapping" | "page" | "column"));
     }
     false
 }
@@ -546,10 +712,10 @@ fn parse_run_child(
                 props: props.clone(),
             });
         }
-        let kind = if doc.attribute(child, Some(W), "type") == Some("page") {
-            BreakKind::Page
-        } else {
-            BreakKind::Line
+        let kind = match doc.attribute(child, Some(W), "type") {
+            Some("page") => BreakKind::Page,
+            Some("column") => BreakKind::Column,
+            _ => BreakKind::Line,
         };
         return Some(InlineNode::Break {
             kind,

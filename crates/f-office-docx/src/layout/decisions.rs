@@ -35,6 +35,7 @@ use crate::quirks::PropertyDateZone;
 use crate::quirks::SmallGapBorders;
 use crate::quirks::StoryMarginArea;
 use crate::quirks::{BalloonShape, CommentBracket, CommentLabel, FormatBalloons};
+use crate::text_map::{BreakText, BreakTexts};
 
 use super::line::height::WholeDots;
 use super::output::BodyArea;
@@ -763,6 +764,28 @@ pub(in crate::layout) fn tall_object_ascent(
         i128::from(params::HEIGHT_PARTS_PER_POINT),
     )?);
     Some(WholeDots::Held(dots))
+}
+
+/// How the text of a story shows page and column breaks in a table cell and in a header or a
+/// footer outside table cells: in a cell, no text where such a break does nothing
+/// (`CellBreak::Ignored`, as [`cell_breaks`] takes it out); in a header or a footer, a line end
+/// where it ends its line as a text-wrapping break does (`HeaderFooterBreak::EndsLine`, as
+/// [`header_footer_break`] makes it); else as in the body's flow.
+pub(crate) const fn break_texts(quirks: &Quirks) -> BreakTexts {
+    let cell = match quirks.cell_break {
+        CellBreak::EndsLine => BreakText::Flow,
+        // quirk: CellBreak::Ignored (src/quirks.rs)
+        CellBreak::Ignored => BreakText::Nothing,
+    };
+    let header_footer = match quirks.header_footer_break {
+        HeaderFooterBreak::Paginates => BreakText::Flow,
+        // quirk: HeaderFooterBreak::EndsLine (src/quirks.rs)
+        HeaderFooterBreak::EndsLine => BreakText::LineEnd,
+    };
+    BreakTexts {
+        cell,
+        header_footer,
+    }
 }
 
 /// Takes the page and column breaks out of the pieces of a paragraph in a table cell, on a

@@ -711,7 +711,7 @@ const RECORDS: [&str; 12] = [
 const BLOCKS: [&str; 6] = ["p", "tbl", "sdt", "customXml", "sectPr", "altChunk"];
 
 /// Whether a node is one of the [`BLOCKS`].
-fn is_block(doc: &Document, node: NodeId) -> bool {
+pub(crate) fn is_block(doc: &Document, node: NodeId) -> bool {
     BLOCKS.iter().any(|name| doc.is(node, W, name))
 }
 

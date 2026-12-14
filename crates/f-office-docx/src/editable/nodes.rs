@@ -921,6 +921,8 @@ pub enum BreakKind {
     Line,
     /// Explicit page break (`<w:br w:type="page"/>`), represented as `'\u{000C}'` in text.
     Page,
+    /// Column break (`<w:br w:type="column"/>`), represented as `'\u{000E}'` in text.
+    Column,
     /// Tab character (`<w:tab/>`), represented as `'\t'` in text.
     Tab,
 }
@@ -932,6 +934,7 @@ impl BreakKind {
         match self {
             Self::Line => "\n",
             Self::Page => "\u{000C}",
+            Self::Column => "\u{000E}",
             Self::Tab => "\t",
         }
     }
@@ -1002,9 +1005,11 @@ impl OpaqueInlineNode {
         }
         match self.kind {
             OpaqueKind::LockedSdt | OpaqueKind::Sdt => extract_opaque_w_text(&self.raw_xml, true),
-            OpaqueKind::ComplexField => extract_opaque_w_text(&self.raw_xml, false),
+            OpaqueKind::ComplexField | OpaqueKind::Other => {
+                extract_opaque_w_text(&self.raw_xml, false)
+            }
             OpaqueKind::Equation | OpaqueKind::Table => String::new(),
-            OpaqueKind::Drawing | OpaqueKind::SmartArt | OpaqueKind::Chart | OpaqueKind::Other => {
+            OpaqueKind::Drawing | OpaqueKind::SmartArt | OpaqueKind::Chart => {
                 if is_inline_object_xml(&self.raw_xml) {
                     "\u{FFFC}".to_owned()
                 } else {
@@ -1065,7 +1070,7 @@ fn collect_opaque_inline_text(
             && doc.is(child, crate::ns::W, el.name.local)
         {
             match el.name.local {
-                "sdtPr" | "del" | "instrText" | "fldChar" => {}
+                "sdtPr" | "del" | "moveFrom" | "instrText" | "fldChar" => {}
                 "t" => out.push_str(&doc.text_content(child)),
                 "tab" => out.push('\t'),
                 "br" | "cr" => out.push('\n'),
@@ -1149,6 +1154,15 @@ impl InlineNode {
             }
         }
     }
+
+    /// Whether the node shows text in the layout's text: an opaque node whose rendered text is
+    /// not empty, or another node with text.
+    pub(crate) fn shows_text(&self) -> bool {
+        match self {
+            Self::Opaque(opaque) => !opaque.rendered_text().is_empty(),
+            other => other.text_len() > 0,
+        }
+    }
 }
 
 /// Editable paragraph block (`w:p`).
@@ -1203,17 +1217,52 @@ impl ParagraphNode {
         self.children.iter().map(InlineNode::text_len).sum()
     }
 
+    /// The index of the last inline node that shows text in the layout's text (see
+    /// [`InlineNode::shows_text`]). None when no node shows any.
+    pub(crate) fn last_shown(&self) -> Option<usize> {
+        self.children.iter().rposition(InlineNode::shows_text)
+    }
+
+    /// The text that the layout's text shows of the inline node at `index` as one unit, or none
+    /// when it shows its own text byte for byte: an opaque node's rendered text; for a page or
+    /// a column break, the line end that ends its line, or no text when `hidden`, the indexes
+    /// of the breaks that the layout's text does not show, holds it.
+    fn unit_text(child: &InlineNode, index: usize, hidden: &[usize]) -> Option<String> {
+        match child {
+            InlineNode::Opaque(opaque) => Some(opaque.rendered_text()),
+            _ if hidden.contains(&index) => Some(String::new()),
+            InlineNode::Break {
+                kind: BreakKind::Page | BreakKind::Column,
+                ..
+            } => Some("\n".to_owned()),
+            _ => None,
+        }
+    }
+
+    /// The text that the layout's text shows of the paragraph, without its list label: each
+    /// inline node's own text, an opaque node's rendered text, a page or column break as a line
+    /// end, and nothing for the breaks `hidden` (see [`Self::unit_text`]).
+    pub(crate) fn shown_text(&self, hidden: &[usize]) -> String {
+        let mut shown = String::new();
+        for (index, child) in self.children.iter().enumerate() {
+            match Self::unit_text(child, index, hidden) {
+                Some(unit) => shown.push_str(&unit),
+                None => child.push_plain_text(&mut shown),
+            }
+        }
+        shown
+    }
+
     /// Maps a UTF-8 byte offset in this paragraph's [`EditableDoc`](super::EditableDoc) space
-    /// (excluding any list-label prefix) to the corresponding UTF-8 byte offset in
-    /// `Document::story_text` space, accounting for each opaque inline node's rendered span.
-    #[must_use]
-    pub fn doc_offset_to_viewer_offset(&self, doc_offset: usize) -> usize {
+    /// (excluding any list-label prefix) to the corresponding UTF-8 byte offset in the text that
+    /// the layout shows of it ([`Self::shown_text`] with the breaks `hidden`), accounting for the
+    /// span that each opaque inline node and each hidden break show.
+    pub(crate) fn doc_offset_to_viewer_offset(&self, doc_offset: usize, hidden: &[usize]) -> usize {
         let mut doc_cur = 0usize;
         let mut view_cur = 0usize;
-        for child in &self.children {
+        for (index, child) in self.children.iter().enumerate() {
             let doc_len = child.text_len();
-            if let InlineNode::Opaque(o) = child {
-                let rendered = o.rendered_text();
+            if let Some(rendered) = Self::unit_text(child, index, hidden) {
                 let view_len = rendered.len();
                 if doc_offset <= doc_cur {
                     return view_cur;
@@ -1234,19 +1283,22 @@ impl ParagraphNode {
         view_cur + doc_offset.saturating_sub(doc_cur)
     }
 
-    /// Maps a UTF-8 byte offset in `Document::story_text` space (after subtracting any list-label
-    /// prefix) back to this paragraph's [`EditableDoc`](super::EditableDoc) offset space.
+    /// Maps a UTF-8 byte offset in the text that the layout shows of the paragraph (after
+    /// subtracting any list-label prefix), with the breaks `hidden`, back to this paragraph's
+    /// [`EditableDoc`](super::EditableDoc) offset space.
     ///
     /// Offsets landing strictly inside an opaque inline node map to an interior offset inside that
     /// node's placeholder span so subsequent edits emit the node's typed [`EditRefusal`].
-    #[must_use]
-    pub fn viewer_offset_to_doc_offset(&self, viewer_offset: usize) -> usize {
+    pub(crate) fn viewer_offset_to_doc_offset(
+        &self,
+        viewer_offset: usize,
+        hidden: &[usize],
+    ) -> usize {
         let mut doc_cur = 0usize;
         let mut view_cur = 0usize;
-        for child in &self.children {
+        for (index, child) in self.children.iter().enumerate() {
             let doc_len = child.text_len();
-            if let InlineNode::Opaque(o) = child {
-                let rendered = o.rendered_text();
+            if let Some(rendered) = Self::unit_text(child, index, hidden) {
                 let view_len = rendered.len();
                 if view_len == 0 {
                     if viewer_offset <= view_cur {

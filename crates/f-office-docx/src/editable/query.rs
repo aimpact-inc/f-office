@@ -124,6 +124,61 @@ impl EditableDoc {
         counts
     }
 
+    /// The end of `range` that comes first in the reading order of its story, top-level blocks
+    /// and the paragraphs of table cells alike; its anchor when the ends lie in two stories or
+    /// when either names no block of the document.
+    #[must_use]
+    pub fn range_start(&self, range: DocRange) -> DocPosition {
+        let order = |position: DocPosition| {
+            let loc = self
+                .stories
+                .get(&position.story)?
+                .node_loc(position.node_id)?;
+            Some((loc.order_key(), position.offset))
+        };
+        match (order(range.anchor), order(range.focus)) {
+            (Some(anchor), Some(focus))
+                if range.anchor.story == range.focus.story && focus < anchor =>
+            {
+                range.focus
+            }
+            _ => range.anchor,
+        }
+    }
+
+    /// The first character that `range` selects, in the reading order of its story: in the
+    /// first editable paragraph that it covers that holds a selected character, past the
+    /// range's start in its first paragraph. None when the range is not valid or selects no
+    /// character of an editable paragraph.
+    #[must_use]
+    pub fn first_selected_character(&self, range: DocRange) -> Option<DocRange> {
+        let span = self.validate_ordered_span(range).ok()?;
+        for loc in self.span_paragraph_locs(span).ok()? {
+            let Ok(para) = self.paragraph_at_loc(span.story, loc) else {
+                continue;
+            };
+            let from = if loc == span.start_loc {
+                span.start_offset
+            } else {
+                0
+            };
+            let text = para.plain_text();
+            let to = if loc == span.end_loc {
+                span.end_offset
+            } else {
+                text.len()
+            };
+            if from < to
+                && let Some(ch) = text.get(from..to).and_then(|s| s.chars().next())
+            {
+                let start = DocPosition::new(span.story, para.id, from);
+                let end = DocPosition::new(span.story, para.id, from + ch.len_utf8());
+                return Some(DocRange::new(start, end));
+            }
+        }
+        None
+    }
+
     /// Exports `range` to a multi-format [`ClipboardPayload`] (OOXML fragment, HTML, plain text).
     ///
     /// # Errors
@@ -559,7 +614,7 @@ fn render_inline_html(node: &InlineNode, out: &mut String) {
     match node {
         InlineNode::Run(run) => render_run_html(run, out),
         InlineNode::Break { kind, .. } => match kind {
-            BreakKind::Line | BreakKind::Page => out.push_str("<br>"),
+            BreakKind::Line | BreakKind::Page | BreakKind::Column => out.push_str("<br>"),
             BreakKind::Tab => out.push('\t'),
         },
         InlineNode::Hyperlink(link) => {
@@ -749,43 +804,6 @@ impl HtmlImportState {
     }
 }
 
-/// Counts the story paragraphs emitted by an opaque block in `Document::story_text` reading order
-/// (e.g., table cell paragraphs inside `<w:tbl>`, skipping nested text-box stories).
-pub(super) fn count_opaque_story_paragraphs(opaque: &super::nodes::OpaqueBlockNode) -> usize {
-    let wrapped = format!(
-        "<w:body xmlns:w=\"{}\" xmlns:r=\"{}\" xmlns:m=\"{}\" xmlns:v=\"{}\">{}</w:body>",
-        crate::ns::W,
-        crate::ns::R,
-        crate::ns::M,
-        crate::ns::V,
-        opaque.raw_xml,
-    );
-    let Ok(doc) =
-        f_office_xml::Document::parse(wrapped.as_bytes(), &f_office_xml::Limits::default())
-    else {
-        return 0;
-    };
-    let Ok(root) = doc.root() else {
-        return 0;
-    };
-    count_story_p_descendants(&doc, root)
-}
-
-fn count_story_p_descendants(doc: &f_office_xml::Document, node: f_office_xml::NodeId) -> usize {
-    let mut total = 0usize;
-    for child in doc.child_elements(node) {
-        if doc.is(child, crate::ns::W, "txbxContent") || doc.is(child, crate::ns::V, "textbox") {
-            continue;
-        }
-        if doc.is(child, crate::ns::W, "p") {
-            total += 1;
-        } else {
-            total += count_story_p_descendants(doc, child);
-        }
-    }
-    total
-}
-
 /// Decodes common HTML entities without external dependencies.
 fn decode_basic_entities(s: &str) -> String {
     s.replace("&amp;", "&")
@@ -794,120 +812,4 @@ fn decode_basic_entities(s: &str) -> String {
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&nbsp;", "\u{00A0}")
-}
-
-impl EditableDoc {
-    /// Returns the UTF-8 byte length of the rendered list label prefix (e.g. `"•\t"` = 4 bytes,
-    /// `"1.\t"` = 3 bytes) that `TextMap` / `Viewer` prepends to the paragraph text of a list
-    /// item, or `0` for non-list paragraphs.
-    #[must_use]
-    pub fn list_label_prefix_bytes(&self, story: StoryId, node_id: super::NodeId) -> usize {
-        let Some(target) = self.paragraph(story, node_id) else {
-            return 0;
-        };
-        if target
-            .props
-            .num_id
-            .and_then(std::num::NonZeroU32::new)
-            .is_none()
-        {
-            return 0;
-        }
-        let Some(tree) = self.stories.get(&story) else {
-            return 0;
-        };
-        let mut numbering = self.load_numbering();
-        for block in &tree.blocks {
-            match block {
-                BlockNode::Paragraph(p) => {
-                    if let Some(bytes) = check_list_label(p, node_id, &mut numbering) {
-                        return bytes;
-                    }
-                }
-                BlockNode::Table(t) => {
-                    for p in t.paragraphs() {
-                        if let Some(bytes) = check_list_label(p, node_id, &mut numbering) {
-                            return bytes;
-                        }
-                    }
-                }
-                BlockNode::Opaque(_) => {}
-            }
-        }
-        0
-    }
-
-    fn load_numbering(&self) -> crate::numbering::Numbering {
-        let Ok(profile) = crate::Options::default().profile() else {
-            return crate::numbering::Numbering::default();
-        };
-        let settings = profile.reader_settings();
-        let Some(bytes) = self.numbering_part.xml.as_deref() else {
-            return crate::numbering::Numbering::without_part(settings);
-        };
-        let Ok(doc) = f_office_xml::Document::parse_with_aliases(
-            bytes,
-            &f_office_xml::Limits::default(),
-            crate::ns::STRICT_ALIASES,
-        ) else {
-            return crate::numbering::Numbering::without_part(settings);
-        };
-        let Ok(root) = doc.root() else {
-            return crate::numbering::Numbering::without_part(settings);
-        };
-        let ids = crate::body::ParagraphIds::default();
-        let mut warnings = f_office_warnings::Warnings::new();
-        let mut reading = crate::parts::Reading::new(&mut warnings, &ids, settings);
-        crate::parts::read_with(&doc, ("word/numbering.xml", root), &mut reading, |r, n| {
-            crate::numbering::Numbering::read(r, n, settings)
-        })
-    }
-}
-
-/// Advances `numbering` for `para` and returns its rendered list-label byte length if `para.id == target`.
-fn check_list_label(
-    para: &ParagraphNode,
-    target: super::NodeId,
-    numbering: &mut crate::numbering::Numbering,
-) -> Option<usize> {
-    let label = para
-        .props
-        .num_id
-        .and_then(std::num::NonZeroU32::new)
-        .and_then(|num_id| {
-            let level = usize::from(para.props.num_level.unwrap_or(0));
-            numbering.next_label(Some((num_id, level)), None)
-        });
-    if para.id == target {
-        let has_first_indent = para.props.indent_first_line_twips.is_some_and(|v| v != 0);
-        return Some(
-            label
-                .as_ref()
-                .map_or(0, |lbl| label_prefix_byte_len(lbl, has_first_indent)),
-        );
-    }
-    None
-}
-
-/// Exact UTF-8 byte length that `layout/measure.rs` + `layout/line_text.rs` prepend for `label`.
-fn label_prefix_byte_len(label: &crate::numbering::Label, has_first_indent: bool) -> usize {
-    const OBJECT_LEN: usize = '\u{FFFC}'.len_utf8();
-    let label_bytes = if label.picture {
-        OBJECT_LEN
-    } else {
-        label
-            .text
-            .chars()
-            .filter_map(crate::text::public_text_char)
-            .map(char::len_utf8)
-            .sum()
-    };
-    let suffix_bytes = match label.suffix {
-        crate::numbering::Suffix::Tab => {
-            usize::from(label.picture || !label.text.is_empty() || has_first_indent)
-        }
-        crate::numbering::Suffix::Space | crate::numbering::Suffix::Legacy { .. } => OBJECT_LEN,
-        crate::numbering::Suffix::Nothing => 0,
-    };
-    label_bytes + suffix_bytes
 }

@@ -185,20 +185,30 @@ impl Texts {
             *goal_x = Some(measured);
             measured
         };
-        let target_idx = if down {
-            idx + 1
-        } else {
-            let Some(prev) = idx.checked_sub(1) else {
-                return self.story_edge(place.story, false);
+        // The next line in the layout's order can lie beside the caret's line, such as a line of
+        // the next cell of a table row, where the goal column hits the caret's own place again:
+        // the move goes on to the first line whose hit gives another place.
+        let mut target_idx = idx;
+        loop {
+            target_idx = if down {
+                target_idx + 1
+            } else {
+                let Some(prev) = target_idx.checked_sub(1) else {
+                    return self.story_edge(place.story, false);
+                };
+                prev
             };
-            prev
-        };
-        let Some(target) = lines.get(target_idx) else {
-            return self.story_edge(place.story, true);
-        };
-        let mid_y = f64::midpoint(target.line.top, target.line.bottom);
-        self.hit(target.page, (x, mid_y), Some(place.story))
-            .unwrap_or_else(|| target.line.place(target.line.start))
+            let Some(target) = lines.get(target_idx) else {
+                return self.story_edge(place.story, down);
+            };
+            let mid_y = f64::midpoint(target.line.top, target.line.bottom);
+            let next = self
+                .hit(target.page, (x, mid_y), Some(place.story))
+                .unwrap_or_else(|| target.line.place(target.line.start));
+            if next != place {
+                return next;
+            }
+        }
     }
 
     fn story_visual_lines(&self, story: TextStory) -> Vec<VisualLine<'_>> {

@@ -737,13 +737,15 @@ fn write_run(run: &RunNode, is_delete: bool, ctx: &mut ExportCtx, out: &mut Stri
     out.push_str("</w:r>");
 }
 
-/// Serializes a break or tab run (`<w:br/>`, `<w:br w:type="page"/>`, `<w:tab/>`).
+/// Serializes a break or tab run (`<w:br/>`, `<w:br w:type="page"/>`, `<w:br w:type="column"/>`,
+/// `<w:tab/>`).
 fn write_break(kind: BreakKind, props: &RunProps, ctx: &mut ExportCtx, out: &mut String) {
     out.push_str("<w:r>");
     write_run_props(props, ctx, out);
     match kind {
         BreakKind::Line => out.push_str("<w:br/>"),
         BreakKind::Page => out.push_str(r#"<w:br w:type="page"/>"#),
+        BreakKind::Column => out.push_str(r#"<w:br w:type="column"/>"#),
         BreakKind::Tab => out.push_str("<w:tab/>"),
     }
     out.push_str("</w:r>");

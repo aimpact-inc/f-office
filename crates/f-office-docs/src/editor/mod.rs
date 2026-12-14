@@ -25,7 +25,7 @@ pub use f_office::editable::{
     TriState, VerticalAlign, WordCount,
 };
 pub use host::{DocHost, HostAction, HostActionKind, HostCapabilities, NullHost, SyncStatus};
-pub use session::EditorSession;
+pub use session::{EditorSession, StoryHeads};
 
 /// Word and character count snapshot type alias for dialog consumers.
 pub type WordCounts = WordCount;

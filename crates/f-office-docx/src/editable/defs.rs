@@ -582,7 +582,7 @@ fn refresh_styles_context(doc: &mut EditableDoc) {
 }
 
 /// Rebuilds `doc.style_context.numbering` from `doc.numbering_part.xml` so `selection_format()`
-/// and `list_label_prefix_bytes()` immediately reflect newly allocated lists.
+/// immediately reflects newly allocated lists.
 fn refresh_numbering_context(doc: &mut EditableDoc) {
     let Some(bytes) = doc.numbering_part.xml.as_deref() else {
         return;

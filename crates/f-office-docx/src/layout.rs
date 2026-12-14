@@ -42,7 +42,7 @@ mod tests;
 mod text_path;
 
 pub(crate) use chart::chart_text_looks;
-pub(crate) use decisions::{run_format, take_border_sides};
+pub(crate) use decisions::{break_texts, run_format, take_border_sides};
 pub(crate) use edit_cache::{ConvergenceTarget, PageCheckpoint, ParagraphSlot, RecordedNotes};
 pub use floating::{LaterAnchors, NoteHeights};
 pub(crate) use incremental_state::{BodyCursor, LayoutState};

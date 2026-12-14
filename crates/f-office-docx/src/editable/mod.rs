@@ -10,6 +10,7 @@
 //! time.
 
 mod defs;
+mod laid_out;
 pub mod nodes;
 mod ops;
 mod parse;
@@ -53,6 +54,9 @@ pub enum EditableError {
     NoBody,
     /// Blank document template construction failed.
     Blank(BlankError),
+    /// The profile of the default target, whose reader settings read the document, does not
+    /// read.
+    Configuration(crate::configuration::Error),
 }
 
 impl fmt::Display for EditableError {
@@ -64,6 +68,7 @@ impl fmt::Display for EditableError {
             Self::MissingPart(part) => write!(f, "missing package part: {part}"),
             Self::NoBody => f.write_str("document part has no <w:body>"),
             Self::Blank(err) => write!(f, "blank document error: {err}"),
+            Self::Configuration(err) => write!(f, "target profile error: {err}"),
         }
     }
 }
@@ -135,6 +140,9 @@ pub struct StoryTree {
     pub(crate) raw_rels_xml: Option<String>,
     pub(crate) existing_rel_ids: Vec<String>,
     pub(crate) id_index: HashMap<NodeId, NodeLoc>,
+    /// What the layout's reader made of the top-level blocks whose reading is not one paragraph
+    /// step, when the story was opened.
+    pub(crate) readings: laid_out::BlockReadings,
 }
 
 impl PartialEq for StoryTree {
@@ -352,6 +360,14 @@ pub(crate) struct StyleContext {
     pub(crate) numbering: crate::numbering::Numbering,
     pub(crate) latin_theme_script: Option<&'static str>,
     pub(crate) template_styles: crate::styles::TemplateStyles,
+    /// Whether a paragraph that ends with a page break keeps a line for its mark after the
+    /// break, as the document's settings say, which decides whether the layout's text shows
+    /// that break.
+    pub(crate) page_break_mark: crate::lines::PageBreakMark,
+    /// The rules of the document's compatibility mode, such as whether a line of the body that
+    /// holds only a column break takes room, which decides whether the layout's text shows that
+    /// break.
+    pub(crate) mode_rules: crate::mode::ModeRules,
 }
 
 impl Default for StyleContext {
@@ -362,6 +378,8 @@ impl Default for StyleContext {
             numbering: crate::numbering::Numbering::default(),
             latin_theme_script: None,
             template_styles: crate::styles::TemplateStyles::default(),
+            page_break_mark: crate::lines::PageBreakMark::default(),
+            mode_rules: crate::mode::ModeRules::default(),
         }
     }
 }
@@ -958,113 +976,5 @@ impl EditableDoc {
         self.stories
             .get(&StoryId::Body)
             .map_or(0, |tree| tree.blocks.len())
-    }
-
-    /// Maps a block or table cell paragraph `(story, id)` to its 0-based paragraph index in
-    /// `Document::story_text` order (accounting for paragraphs inside editable and opaque tables
-    /// and SDTs).
-    #[must_use]
-    pub fn story_paragraph_index(&self, story: StoryId, id: NodeId) -> Option<usize> {
-        let tree = self.stories.get(&story)?;
-        let mut para_idx = 0usize;
-        for block in &tree.blocks {
-            match block {
-                BlockNode::Paragraph(p) => {
-                    if p.id == id {
-                        return Some(para_idx);
-                    }
-                    para_idx += 1;
-                }
-                BlockNode::Table(t) => {
-                    if t.id == id {
-                        return Some(para_idx);
-                    }
-                    for p in t.paragraphs() {
-                        if p.id == id {
-                            return Some(para_idx);
-                        }
-                        para_idx += 1;
-                    }
-                }
-                BlockNode::Opaque(o) => {
-                    if o.id == id {
-                        return Some(para_idx);
-                    }
-                    para_idx += query::count_opaque_story_paragraphs(o);
-                }
-            }
-        }
-        None
-    }
-
-    /// Resolves a 0-based `Document::story_text` paragraph index in `story` back to its owning
-    /// top-level [`BlockNode`] (an editable paragraph, an editable table, or an opaque block).
-    #[must_use]
-    pub fn block_at_story_index(&self, story: StoryId, para_index: usize) -> Option<&BlockNode> {
-        let tree = self.stories.get(&story)?;
-        let mut cursor = 0usize;
-        for block in &tree.blocks {
-            match block {
-                BlockNode::Paragraph(_) => {
-                    if cursor == para_index {
-                        return Some(block);
-                    }
-                    cursor += 1;
-                }
-                BlockNode::Table(t) => {
-                    let count = t.paragraph_count();
-                    if para_index < cursor + count {
-                        return Some(block);
-                    }
-                    cursor += count;
-                }
-                BlockNode::Opaque(o) => {
-                    let count = query::count_opaque_story_paragraphs(o);
-                    if para_index < cursor + count {
-                        return Some(block);
-                    }
-                    cursor += count;
-                }
-            }
-        }
-        None
-    }
-
-    /// Resolves a 0-based `Document::story_text` paragraph index in `story` back to its editable
-    /// [`ParagraphNode`] (including paragraphs inside editable [`BlockNode::Table`] cells),
-    /// returning `None` if `para_index` lies inside an opaque table/block.
-    #[must_use]
-    pub fn paragraph_at_story_index(
-        &self,
-        story: StoryId,
-        para_index: usize,
-    ) -> Option<&ParagraphNode> {
-        let tree = self.stories.get(&story)?;
-        let mut cursor = 0usize;
-        for block in &tree.blocks {
-            match block {
-                BlockNode::Paragraph(p) => {
-                    if cursor == para_index {
-                        return Some(p);
-                    }
-                    cursor += 1;
-                }
-                BlockNode::Table(t) => {
-                    let count = t.paragraph_count();
-                    if para_index < cursor + count {
-                        return t.paragraphs().nth(para_index - cursor);
-                    }
-                    cursor += count;
-                }
-                BlockNode::Opaque(o) => {
-                    let count = query::count_opaque_story_paragraphs(o);
-                    if para_index < cursor + count {
-                        return None;
-                    }
-                    cursor += count;
-                }
-            }
-        }
-        None
     }
 }

@@ -20,6 +20,7 @@ pub(crate) use section::first_column_width;
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -2039,6 +2040,58 @@ pub(crate) fn read_blocks(reader: &mut PartReader, node: NodeId) -> Vec<Block> {
         }
         blocks
     })
+}
+
+/// The steps that begin the addresses (**Address**) of the paragraphs of a story's text that
+/// one child of the story's container holds: the number of paragraph (`p`) and table (`t`) steps
+/// of the story that it takes, and, for a note of a notes part, the number of its note step
+/// (`n`, `e`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BlockSteps {
+    /// The paragraph steps that it takes.
+    pub(crate) paragraphs: usize,
+    /// The table steps that it takes.
+    pub(crate) tables: usize,
+    /// The note step that it is, for the normal note of a notes part whose story the layout
+    /// keeps.
+    pub(crate) note: Option<NonZeroUsize>,
+}
+
+/// The paragraph and table steps that the block-level element `node`, a child of a story's
+/// container, takes as [`read_blocks`] reads that container: one for each of its blocks, after
+/// the content of a content control, a custom XML element or the shown branch of alternate
+/// content is put in its place; the paragraphs in its tables' cells take steps of the cells. An
+/// element that is no block, such as a bookmark's start or a note, takes none.
+pub(crate) fn element_steps(reader: &mut PartReader, node: NodeId) -> BlockSteps {
+    let mut steps = BlockSteps::default();
+    for element in unwrap_streamed_child(reader, node) {
+        let Some(read) = read_block(reader, element) else {
+            continue;
+        };
+        for block in read.before.iter().chain(std::iter::once(&read.own)) {
+            match block {
+                Block::Paragraph(_) => steps.paragraphs += 1,
+                Block::Table(_) => steps.tables += 1,
+            }
+        }
+    }
+    steps
+}
+
+/// The ID of `node`, a child of a notes part (`w:footnotes`, `w:endnotes`), when it is a normal
+/// note, which [`Notes::read`] numbers among the notes; none for a separator, a continuation
+/// notice, a note without an ID and any other element.
+pub(crate) fn normal_note_id(reader: &mut PartReader, node: NodeId) -> Option<NoteId> {
+    let doc = reader.doc;
+    if !(doc.is(node, W, "footnote") || doc.is(node, W, "endnote")) {
+        return None;
+    }
+    match reader.enumeration(node, "type", NOTE_TYPE) {
+        Some(NoteType::Normal) | None => NoteId::read(reader, node),
+        Some(
+            NoteType::Separator | NoteType::ContinuationSeparator | NoteType::ContinuationNotice,
+        ) => None,
+    }
 }
 
 /// Pending block-level content-control (`w:sdt`) boundary marks preceding the next block:

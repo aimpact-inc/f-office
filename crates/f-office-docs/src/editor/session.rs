@@ -4,15 +4,15 @@
 //! Uses zero blocking locks (`Mutex`/`RwLock`/`Atomics.wait`) so it is safe on `wasm32`.
 
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
-use f_office::TextStory;
 use f_office::editable::{
     BreakKind, BulletChoice, ClipboardPayload, DocPosition, DocRange, DocUndoDraft, DocUndoPatch,
     EditRefusal, EditableDoc, EditableError, FindMatch, FindQuery, ListKind, NumberingChoice,
     PaginationFlag, ParagraphProps, RunProps, SelectionFormat, StoryId, TabStop, TriState,
     VerticalAlign, WordCount,
 };
+use f_office::{ParagraphHead, TextStory};
 
 use crate::{StoryOffset, TextPlace, TextRange};
 
@@ -310,23 +310,18 @@ impl EditorSession {
     }
 
     /// Returns the viewer [`TextRange`] covered by active IME pre-edit text inside the display
-    /// document, ready to pass straight to [`crate::Viewer::range_boxes`].
+    /// document, by the heads of the paragraphs of the layout's story text `heads`, ready to
+    /// pass straight to [`crate::Viewer::range_boxes`].
     #[must_use]
-    pub fn ime_display_text_range(&self) -> Option<TextRange> {
+    pub fn ime_display_text_range(&self, heads: &StoryHeads) -> Option<TextRange> {
         let range = self.ime_display_range()?;
-        let para_idx = self
-            .doc
-            .story_paragraph_index(range.anchor.story, range.anchor.node_id)?;
-        let story = story_id_to_text_story(range.anchor.story);
-        let start = StoryOffset {
-            paragraph: para_idx,
-            offset: u32::try_from(range.anchor.offset).unwrap_or(u32::MAX),
-        };
-        let end = StoryOffset {
-            paragraph: para_idx,
-            offset: u32::try_from(range.focus.offset).unwrap_or(u32::MAX),
-        };
-        Some(TextRange { story, start, end })
+        let start = self.doc_position_to_text_place(range.anchor, heads)?;
+        let end = self.doc_position_to_text_place(range.focus, heads)?;
+        Some(TextRange {
+            story: start.story,
+            start: start.at,
+            end: end.at,
+        })
     }
 
     fn build_display_doc(&self) -> Option<EditableDoc> {
@@ -349,31 +344,25 @@ impl EditorSession {
     }
 
     fn ordered_range_start(&self, range: DocRange) -> DocPosition {
-        if range.anchor.node_id == range.focus.node_id {
-            return if range.anchor.offset <= range.focus.offset {
-                range.anchor
-            } else {
-                range.focus
-            };
-        }
-        let a_idx = self
-            .doc
-            .story_paragraph_index(range.anchor.story, range.anchor.node_id);
-        let f_idx = self
-            .doc
-            .story_paragraph_index(range.focus.story, range.focus.node_id);
-        match (a_idx, f_idx) {
-            (Some(a), Some(f)) if f < a => range.focus,
-            _ => range.anchor,
-        }
+        self.doc.range_start(range)
     }
 
-    /// Maps an [`EditableDoc`] [`DocPosition`] to a viewer [`TextPlace`] for [`crate::Viewer`],
-    /// counting paragraphs in exact `Document::story_text` order (including table cell paragraphs),
-    /// list-label prefixes, and per-opaque inline node rendered spans.
+    /// Maps an [`EditableDoc`] [`DocPosition`] to a viewer [`TextPlace`] for [`crate::Viewer`]:
+    /// the paragraph of the pages' text that shows the position's paragraph or block, found by
+    /// the heads of the paragraphs of the layout's story text `heads`, at the offset in its text
+    /// that the editable document gives the position ([`EditableDoc::laid_out_offset`]). An
+    /// opaque block maps to the start of its first paragraph.
     #[must_use]
-    pub fn doc_position_to_text_place(&self, pos: DocPosition) -> Option<TextPlace> {
-        let para_idx = self.doc.story_paragraph_index(pos.story, pos.node_id)?;
+    pub fn doc_position_to_text_place(
+        &self,
+        pos: DocPosition,
+        heads: &StoryHeads,
+    ) -> Option<TextPlace> {
+        let story = story_id_to_text_story(pos.story);
+        let heads = heads.of(story);
+        let para_idx = self
+            .doc
+            .story_paragraph_index(pos.story, pos.node_id, heads)?;
         let offset = if let Some(para) = self.doc.paragraph(pos.story, pos.node_id) {
             let extra = self
                 .ime
@@ -384,17 +373,18 @@ impl EditorSession {
                             || ime.replace_range.focus.node_id == pos.node_id)
                 })
                 .map_or(0, |ime| ime.text.len());
-            let max_len = para.text_len().saturating_add(extra);
-            let clamped = pos.offset.min(max_len);
-            let prefix = self.doc.list_label_prefix_bytes(pos.story, pos.node_id);
-            let viewer_off = para.doc_offset_to_viewer_offset(clamped);
-            u32::try_from(prefix.saturating_add(viewer_off)).unwrap_or(u32::MAX)
+            let clamped = pos.offset.min(para.text_len().saturating_add(extra));
+            let head = heads.get(para_idx)?;
+            let shown = self
+                .doc
+                .laid_out_offset(pos.story, head, (pos.node_id, clamped))?;
+            u32::try_from(shown).unwrap_or(u32::MAX)
         } else {
-            let _ = self.doc.block(pos.story, pos.node_id)?;
+            self.doc.block(pos.story, pos.node_id)?;
             0
         };
         Some(TextPlace {
-            story: story_id_to_text_story(pos.story),
+            story,
             at: StoryOffset {
                 paragraph: para_idx,
                 offset,
@@ -403,57 +393,48 @@ impl EditorSession {
         })
     }
 
-    /// Maps a viewer [`TextPlace`] back to a stable [`DocPosition`] inside [`EditableDoc`],
-    /// accounting for table cell paragraphs, list-label prefixes, opaque inline node spans, and
-    /// non-table opaque blocks (e.g. block-level locked SDTs).
+    /// Maps a viewer [`TextPlace`] back to a stable [`DocPosition`] inside [`EditableDoc`]: the
+    /// place that the editable document gives the place's offset in its paragraph, by that
+    /// paragraph's head among the heads of the paragraphs of the layout's story text `heads`
+    /// ([`EditableDoc::position_at_laid_out`]). A place in an opaque block that is no table,
+    /// such as a locked content control, maps to the block's start; a place in an opaque table
+    /// maps to none.
     #[must_use]
-    pub fn text_place_to_doc_position(&self, place: TextPlace) -> Option<DocPosition> {
+    pub fn text_place_to_doc_position(
+        &self,
+        place: TextPlace,
+        heads: &StoryHeads,
+    ) -> Option<DocPosition> {
         let story_id = self.resolve_story_id(place.story)?;
-        if let Some(para) = self
-            .doc
-            .paragraph_at_story_index(story_id, place.at.paragraph)
-        {
-            let prefix = self.doc.list_label_prefix_bytes(story_id, para.id);
-            let viewer_off = (place.at.offset as usize).saturating_sub(prefix);
-            let offset = para.viewer_offset_to_doc_offset(viewer_off);
-            return Some(DocPosition::new(story_id, para.id, offset));
-        }
-        match self
-            .doc
-            .block_at_story_index(story_id, place.at.paragraph)?
-        {
-            f_office::editable::BlockNode::Opaque(opaque) => {
-                if opaque.kind == f_office::editable::OpaqueKind::Table {
-                    return None;
-                }
-                Some(DocPosition::new(story_id, opaque.id, 0))
-            }
-            f_office::editable::BlockNode::Paragraph(_)
-            | f_office::editable::BlockNode::Table(_) => None,
-        }
+        let head = heads.of(place.story).get(place.at.paragraph)?;
+        self.doc
+            .position_at_laid_out(story_id, head, place.at.offset as usize)
     }
 
-    /// Maps an [`EditableDoc`] [`DocRange`] to a viewer [`TextRange`].
+    /// Maps an [`EditableDoc`] [`DocRange`] to a viewer [`TextRange`], by the heads of the
+    /// paragraphs of the layout's story text `heads`.
     #[must_use]
-    pub fn doc_range_to_text_range(&self, range: DocRange) -> Option<TextRange> {
-        let a = self.doc_position_to_text_place(range.anchor)?;
-        let b = self.doc_position_to_text_place(range.focus)?;
+    pub fn doc_range_to_text_range(
+        &self,
+        range: DocRange,
+        heads: &StoryHeads,
+    ) -> Option<TextRange> {
+        let a = self.doc_position_to_text_place(range.anchor, heads)?;
+        let b = self.doc_position_to_text_place(range.focus, heads)?;
         TextRange::between(a, b)
     }
 
-    /// Maps a viewer [`TextRange`] back to a [`DocRange`].
+    /// Maps a viewer [`TextRange`] back to a [`DocRange`], by the heads of the paragraphs of the
+    /// layout's story text `heads`.
     #[must_use]
-    pub fn text_range_to_doc_range(&self, range: TextRange) -> Option<DocRange> {
-        let start = self.text_place_to_doc_position(TextPlace {
-            story: range.story,
-            at: range.start,
-            line_end: false,
-        })?;
-        let end = self.text_place_to_doc_position(TextPlace {
-            story: range.story,
-            at: range.end,
-            line_end: false,
-        })?;
+    pub fn text_range_to_doc_range(
+        &self,
+        range: TextRange,
+        heads: &StoryHeads,
+    ) -> Option<DocRange> {
+        let (start, end) = range.places();
+        let start = self.text_place_to_doc_position(start, heads)?;
+        let end = self.text_place_to_doc_position(end, heads)?;
         Some(DocRange::new(start, end))
     }
 
@@ -1520,45 +1501,7 @@ impl EditorSession {
     /// `self.selection` (handling both forward and backward selections and selections starting at
     /// the end of a paragraph).
     fn first_selected_char_range(&self) -> Option<DocRange> {
-        let story = self.selection.anchor.story;
-        let a_idx = self
-            .doc
-            .story_paragraph_index(story, self.selection.anchor.node_id)?;
-        let f_idx = self
-            .doc
-            .story_paragraph_index(story, self.selection.focus.node_id)?;
-        let (start_idx, start_off, end_idx, end_off) =
-            if (a_idx, self.selection.anchor.offset) <= (f_idx, self.selection.focus.offset) {
-                (
-                    a_idx,
-                    self.selection.anchor.offset,
-                    f_idx,
-                    self.selection.focus.offset,
-                )
-            } else {
-                (
-                    f_idx,
-                    self.selection.focus.offset,
-                    a_idx,
-                    self.selection.anchor.offset,
-                )
-            };
-        for idx in start_idx..=end_idx {
-            let Some(para) = self.doc.paragraph_at_story_index(story, idx) else {
-                continue;
-            };
-            let from = if idx == start_idx { start_off } else { 0 };
-            let text = para.plain_text();
-            let to = if idx == end_idx { end_off } else { text.len() };
-            if from < to
-                && let Some(ch) = text.get(from..to).and_then(|s| s.chars().next())
-            {
-                let start_pos = DocPosition::new(story, para.id, from);
-                let end_pos = DocPosition::new(story, para.id, from + ch.len_utf8());
-                return Some(DocRange::new(start_pos, end_pos));
-            }
-        }
-        None
+        self.doc.first_selected_character(self.selection)
     }
 
     fn toggle_pagination(&mut self, flag: PaginationFlag) -> Result<(), EditRefusal> {
@@ -1884,6 +1827,44 @@ fn word_end_at(text: &str, offset: usize) -> usize {
         end = offset + byte + ch.len_utf8();
     }
     end
+}
+
+/// The head of each paragraph of the text of each story that a layout of an
+/// [`EditorSession`]'s display document gives (**Paragraph head**: its address and the bytes of
+/// its list label), in the order of the story's text (**Story heads**), by which the session maps
+/// the places of the pages' text to the blocks of its document and back. Its host takes them
+/// again after each layout.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct StoryHeads {
+    stories: HashMap<TextStory, Vec<ParagraphHead>>,
+}
+
+impl StoryHeads {
+    /// The heads of no story.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Takes `heads`, those of the paragraphs of the text of `story` in their order, in place of
+    /// the story's heads before.
+    pub fn set(&mut self, story: TextStory, heads: Vec<ParagraphHead>) {
+        self.stories.insert(story, heads);
+    }
+
+    /// The heads of the paragraphs of `story`'s text, none for a story that it has not taken.
+    fn of(&self, story: TextStory) -> &[ParagraphHead] {
+        self.stories.get(&story).map_or(&[], Vec::as_slice)
+    }
+}
+
+impl FromIterator<(TextStory, Vec<ParagraphHead>)> for StoryHeads {
+    fn from_iter<I: IntoIterator<Item = (TextStory, Vec<ParagraphHead>)>>(stories: I) -> Self {
+        Self {
+            stories: stories.into_iter().collect(),
+        }
+    }
 }
 
 const fn story_id_to_text_story(story: StoryId) -> TextStory {

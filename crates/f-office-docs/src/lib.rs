@@ -739,13 +739,7 @@ impl Viewer {
 
     /// Selects the whole story of the last press, which is the body before any press.
     pub fn select_all(&mut self) {
-        let range = self.texts.story_range(self.pressed_story);
-        let place = |at| TextPlace {
-            story: range.story,
-            at,
-            line_end: false,
-        };
-        self.selection = Some((place(range.start), place(range.end)));
+        self.selection = Some(self.texts.story_range(self.pressed_story).places());
     }
 
     /// Clears the selection.

@@ -73,10 +73,9 @@ pub(crate) fn line(
 }
 
 pub(crate) fn paragraph(text: &str) -> StoryParagraph {
-    StoryParagraph {
-        text: text.to_owned(),
-        ..StoryParagraph::default()
-    }
+    let mut paragraph = StoryParagraph::default();
+    paragraph.text = text.to_owned();
+    paragraph
 }
 
 /// One page in two columns: on the left, [`WRAPPED`] in two lines from 72 points and "Next"
@@ -288,13 +287,14 @@ fn gives_a_box_for_each_line_that_a_range_meets_on_the_kept_pages() {
 fn copies_paragraphs_with_line_breaks_and_the_cells_of_a_row_with_tabs() {
     let texts = columns();
     assert_eq!(texts.text(range(at(0, 6), at(1, 2))), "world again\nNe");
-    let in_cell = |text: &str, row, column| StoryParagraph {
-        cell: Some(CellPlace {
+    let in_cell = |text: &str, row, column| {
+        let mut own = paragraph(text);
+        own.cell = Some(CellPlace {
             table: 0,
             row,
             column,
-        }),
-        ..paragraph(text)
+        });
+        own
     };
     let mut table = Texts::new(0);
     let paragraphs = vec![
@@ -707,11 +707,9 @@ fn hits_embedded_ltr_run_boundaries_inside_rtl_paragraph_left_to_right() {
 }
 
 fn addressed_paragraph(text: &str, address: f_office::Address) -> StoryParagraph {
-    StoryParagraph {
-        address: Some(address),
-        text: text.to_owned(),
-        ..StoryParagraph::default()
-    }
+    let mut own = paragraph(text);
+    own.address = Some(address);
+    own
 }
 
 fn top_para_address(n: usize) -> f_office::Address {

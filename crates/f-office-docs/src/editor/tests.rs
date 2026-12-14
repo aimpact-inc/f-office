@@ -223,12 +223,9 @@ fn null_host_records_its_actions() {
     assert_eq!(host.actions.len(), 1);
 }
 
-#[test]
-fn list_toggles_and_doc_position_text_place_roundtrip() {
-    let mut session = EditorSession::blank().unwrap();
-    session
-        .dispatch(EditorCommand::InsertText("First item".to_owned()))
-        .unwrap();
+/// Toggles a bulleted list on and off, then a numbered list on, in the paragraph of the
+/// selection, and asserts the list kind after each toggle.
+fn toggle_lists(session: &mut EditorSession) {
     session.dispatch(EditorCommand::ToggleBulletedList).unwrap();
     assert_eq!(
         session.selection_format().list_kind,
@@ -241,14 +238,29 @@ fn list_toggles_and_doc_position_text_place_roundtrip() {
         session.selection_format().list_kind,
         Some(ListKind::Numbered)
     );
+}
+
+#[test]
+fn list_toggles_and_doc_position_text_place_roundtrip() {
+    let mut session = EditorSession::blank().unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("First item".to_owned()))
+        .unwrap();
+    toggle_lists(&mut session);
 
     let pos = session.selection().focus;
-    let place = session.doc_position_to_text_place(pos).unwrap();
+    let place = session
+        .doc_position_to_text_place(pos, &heads(&session))
+        .unwrap();
     assert_eq!(place.story, f_office::TextStory::Body);
     assert_eq!(place.at.paragraph, 0);
-    // Numbered list label "1.\t" (3 bytes) precedes "First item" (10 bytes) in Viewer text.
-    assert_eq!(place.at.offset, 13);
-    let back = session.text_place_to_doc_position(place).unwrap();
+    // The list label that the layout shows precedes "First item" (10 bytes) in Viewer text.
+    let label = label_of(&session, 0);
+    assert!(label > 0, "the numbered paragraph shows a label");
+    assert_eq!(place.at.offset, label + 10);
+    let back = session
+        .text_place_to_doc_position(place, &heads(&session))
+        .unwrap();
     assert_eq!(back, pos);
 }
 
@@ -296,12 +308,10 @@ fn three_line_viewer() -> crate::Viewer {
     ];
     let paras = rows
         .into_iter()
-        .map(|text| StoryParagraph {
-            text: text.to_owned(),
-            cell: None,
-            address: None,
-            links: Vec::new(),
-            bookmarks: Vec::new(),
+        .map(|text| {
+            let mut paragraph = StoryParagraph::default();
+            paragraph.text = text.to_owned();
+            paragraph
         })
         .collect();
     let mut viewer = crate::Viewer::new(vec![(612.0, 792.0)], Vec::new());
@@ -344,6 +354,87 @@ fn viewer_caret_mode_and_hit_test() {
     let frame = viewer.frame();
     assert!(frame.caret.is_some());
     assert_eq!(frame.selection.len(), 0);
+}
+
+/// A viewer of one page whose body lines are `rows`: each a paragraph, the top and left edge of
+/// its line in points, and its text, in the layout's order, with glyphs 10 points wide.
+fn viewer_of_rows(rows: &[(usize, i64, i64, &str)]) -> crate::Viewer {
+    use f_office::{Length, LineTextEnd, StoryParagraph, TextCluster, TextLine, TextStory};
+
+    let pt = |v: i64| Length::from_units(v * Length::UNITS_PER_POINT);
+    let lines: Vec<TextLine> = rows
+        .iter()
+        .map(|&(paragraph, top, left, text)| TextLine {
+            story: TextStory::Body,
+            paragraph,
+            start: 0,
+            end: u32::try_from(text.len()).unwrap(),
+            left: pt(left),
+            top: pt(top),
+            height: pt(14),
+            baseline: pt(top + 11),
+            clusters: text
+                .char_indices()
+                .map(|(i, ch)| TextCluster {
+                    start: u32::try_from(i).unwrap(),
+                    end: u32::try_from(i + ch.len_utf8()).unwrap(),
+                    left: pt(left + 10 * i64::try_from(i).unwrap()),
+                    right: pt(left + 10 * i64::try_from(i + 1).unwrap()),
+                })
+                .collect(),
+            ends: LineTextEnd::Paragraph,
+            hyphen: None,
+            turn: None,
+        })
+        .collect();
+    let paras = rows
+        .iter()
+        .map(|&(_, _, _, text)| {
+            let mut paragraph = StoryParagraph::default();
+            paragraph.text = text.to_owned();
+            paragraph
+        })
+        .collect();
+    let mut viewer = crate::Viewer::new(vec![(612.0, 792.0)], Vec::new());
+    viewer.resize(800.0, 900.0, 1.0);
+    viewer.set_page_text(0, &lines);
+    viewer.set_story_text(TextStory::Body, paras);
+    viewer.set_caret_mode(true);
+    viewer
+}
+
+/// Down from the line above a table row goes into the row's first cell, and Down again goes past
+/// the line of the next cell beside it, which the goal column does not reach, to the line below
+/// the row; Up comes back through the first cell.
+#[test]
+fn viewer_line_moves_cross_a_table_row() {
+    use f_office::TextStory;
+
+    use crate::{CaretMove, StoryOffset, TextRange};
+
+    let mut viewer = viewer_of_rows(&[
+        (0, 10, 10, "Above"),
+        (1, 30, 10, "Cell one"),
+        (2, 30, 200, "Cell two"),
+        (3, 50, 10, "Below"),
+    ]);
+    let at = |paragraph, offset| StoryOffset { paragraph, offset };
+    viewer.set_selection(Some(TextRange {
+        story: TextStory::Body,
+        start: at(0, 2),
+        end: at(0, 2),
+    }));
+    let mut stops = Vec::new();
+    for motion in [
+        CaretMove::LineDown,
+        CaretMove::LineDown,
+        CaretMove::LineUp,
+        CaretMove::LineUp,
+    ] {
+        assert!(viewer.move_caret(motion, false));
+        stops.push(viewer.selection().unwrap().1.at);
+    }
+    assert_eq!(stops, [at(1, 2), at(3, 2), at(1, 2), at(0, 2)]);
 }
 
 #[test]
@@ -537,12 +628,15 @@ fn assert_ime_display_snapshot(session: &EditorSession) {
         (ime_range.anchor.offset, ime_range.focus.offset),
         (6, end_offset)
     );
-    let text_range = session.ime_display_text_range().unwrap();
+    let text_range = session.ime_display_text_range(&heads(session)).unwrap();
     assert_eq!(
         (text_range.start.offset, text_range.end.offset),
         (6, u32::try_from(end_offset).unwrap())
     );
-    assert_eq!(session.doc_range_to_text_range(ime_range), Some(text_range));
+    assert_eq!(
+        session.doc_range_to_text_range(ime_range, &heads(session)),
+        Some(text_range)
+    );
 }
 
 fn make_table_mapping_docx() -> Vec<u8> {
@@ -617,7 +711,10 @@ fn doc_position_text_place_mapping_counts_table_cell_paragraphs() {
         },
         line_end: false,
     };
-    assert_eq!(session.text_place_to_doc_position(cell_place), None);
+    assert_eq!(
+        session.text_place_to_doc_position(cell_place, &heads(&session)),
+        None
+    );
 }
 
 fn assert_roundtrip_story_index(
@@ -627,9 +724,14 @@ fn assert_roundtrip_story_index(
     expected_story_idx: usize,
 ) {
     let pos = DocPosition::new(StoryId::Body, node_id, offset);
-    let place = session.doc_position_to_text_place(pos).unwrap();
+    let place = session
+        .doc_position_to_text_place(pos, &heads(session))
+        .unwrap();
     assert_eq!(place.at.paragraph, expected_story_idx);
-    assert_eq!(session.text_place_to_doc_position(place), Some(pos));
+    assert_eq!(
+        session.text_place_to_doc_position(place, &heads(session)),
+        Some(pos)
+    );
 }
 
 #[test]
@@ -910,27 +1012,34 @@ fn doc_position_text_place_mapping_accounts_for_list_label_prefix() {
         .unwrap();
     let bullet_id = session.selection().focus.node_id;
 
-    // Bullet label in BlankDocument is "•\t" (3 + 1 = 4 UTF-8 bytes): "Mi|lk" (doc 2) -> viewer 6.
+    // The bullet's label that the layout shows comes first: "Mi|lk" (doc 2) -> viewer label + 2.
+    let bullet_label = label_of(&session, 0);
+    assert!(bullet_label > 0, "the bulleted paragraph shows a label");
     let milk_mid = DocPosition::new(StoryId::Body, bullet_id, 2);
-    let place = session.doc_position_to_text_place(milk_mid).unwrap();
-    assert_eq!(place.at.offset, 6);
-    assert_eq!(session.text_place_to_doc_position(place), Some(milk_mid));
+    let place = session
+        .doc_position_to_text_place(milk_mid, &heads(&session))
+        .unwrap();
+    assert_eq!(place.at.offset, bullet_label + 2);
+    assert_eq!(
+        session.text_place_to_doc_position(place, &heads(&session)),
+        Some(milk_mid)
+    );
 
-    // Clicking inside the bullet label prefix (viewer offset 1) clamps to doc offset 0.
+    // Clicking inside the bullet label prefix clamps to doc offset 0.
     let inside_bullet = TextPlace {
         story: TextStory::Body,
         at: StoryOffset {
             paragraph: 0,
-            offset: 1,
+            offset: bullet_label - 1,
         },
         line_end: false,
     };
     assert_eq!(
-        session.text_place_to_doc_position(inside_bullet),
+        session.text_place_to_doc_position(inside_bullet, &heads(&session)),
         Some(DocPosition::new(StoryId::Body, bullet_id, 0))
     );
 
-    // First numbered list entry has "1.\t" (3 bytes): "Fi|rst" (doc 2) -> viewer 5.
+    // The first numbered list entry shows its label first: "Fi|rst" (doc 2) -> viewer label + 2.
     session.dispatch(EditorCommand::SplitParagraph).unwrap();
     session.dispatch(EditorCommand::ToggleNumberedList).unwrap();
     session
@@ -938,10 +1047,14 @@ fn doc_position_text_place_mapping_accounts_for_list_label_prefix() {
         .unwrap();
     let num_id = session.selection().focus.node_id;
     let numbered_pos = DocPosition::new(StoryId::Body, num_id, 2);
-    let num_place = session.doc_position_to_text_place(numbered_pos).unwrap();
-    assert_eq!(num_place.at.offset, 5);
+    let num_place = session
+        .doc_position_to_text_place(numbered_pos, &heads(&session))
+        .unwrap();
+    let num_label = label_of(&session, 1);
+    assert!(num_label > 0, "the numbered paragraph shows a label");
+    assert_eq!(num_place.at.offset, num_label + 2);
     assert_eq!(
-        session.text_place_to_doc_position(num_place),
+        session.text_place_to_doc_position(num_place, &heads(&session)),
         Some(numbered_pos)
     );
 }
@@ -987,10 +1100,12 @@ fn opaque_inline_locked_sdt_text_place_mapping_and_e52_refusal() {
         },
         line_end: false,
     };
-    let doc_after = session.text_place_to_doc_position(after_sdt).unwrap();
+    let doc_after = session
+        .text_place_to_doc_position(after_sdt, &heads(&session))
+        .unwrap();
     assert_eq!(doc_after, DocPosition::new(StoryId::Body, para_id, 6));
     assert_eq!(
-        session.doc_position_to_text_place(doc_after),
+        session.doc_position_to_text_place(doc_after, &heads(&session)),
         Some(after_sdt)
     );
 
@@ -1004,7 +1119,9 @@ fn opaque_inline_locked_sdt_text_place_mapping_and_e52_refusal() {
         },
         line_end: false,
     };
-    let inside_pos = session.text_place_to_doc_position(inside).unwrap();
+    let inside_pos = session
+        .text_place_to_doc_position(inside, &heads(&session))
+        .unwrap();
     session
         .dispatch(EditorCommand::SetSelection(DocRange::collapsed(inside_pos)))
         .unwrap();
@@ -1044,7 +1161,7 @@ fn opaque_inline_equation_and_drawing_mapping_e53_e54_e55() {
         line_end: false,
     };
     assert_eq!(
-        session.text_place_to_doc_position(eq_end),
+        session.text_place_to_doc_position(eq_end, &heads(&session)),
         Some(DocPosition::new(StoryId::Body, eq_para, 5))
     );
 
@@ -1064,7 +1181,10 @@ fn opaque_inline_equation_and_drawing_mapping_e53_e54_e55() {
 
     // E55: caret before drawing (viewer 1) vs after drawing (viewer 4 = one U+FFFC step).
     let after_draw_place = session
-        .doc_position_to_text_place(DocPosition::new(StoryId::Body, draw_para, 4))
+        .doc_position_to_text_place(
+            DocPosition::new(StoryId::Body, draw_para, 4),
+            &heads(&session),
+        )
         .unwrap();
     assert_eq!(after_draw_place.at.offset, 4);
 
@@ -1481,12 +1601,75 @@ fn edit_part_op(
     op
 }
 
+/// The ID of the block of the body that holds the paragraph `index` of the body's laid-out text.
 fn body_block_id(session: &EditorSession, index: usize) -> f_office::editable::NodeId {
+    let paragraphs = laid_out_text(session, f_office::TextStory::Body);
+    let address = paragraphs[index].address.as_ref().unwrap();
     session
         .doc()
-        .block_at_story_index(StoryId::Body, index)
+        .block_at_address(StoryId::Body, address)
         .unwrap()
         .id()
+}
+
+/// The Carlito font file of the test fonts.
+const CARLITO: &[u8] = include_bytes!(concat!(
+    env!(
+        "F_OFFICE_UNIT_TEST_FONTS",
+        "set F_OFFICE_UNIT_TEST_FONTS to the folder of the test fonts, which holds Carlito-Regular.ttf"
+    ),
+    "/Carlito-Regular.ttf"
+));
+
+/// A font database that holds Carlito only, so that a layout draws the glyphs of list labels.
+fn test_fonts() -> f_office::FontDatabase {
+    let mut fonts = f_office::FontDatabase::new();
+    fonts.add_font(CARLITO.to_vec()).unwrap();
+    fonts
+}
+
+/// The text of `story` of the layout of `session`'s display document, with Carlito.
+fn laid_out_text(
+    session: &EditorSession,
+    story: f_office::TextStory,
+) -> Vec<f_office::StoryParagraph> {
+    let docx = session.display_docx_bytes().unwrap();
+    f_office::Document::open(&docx, &test_fonts(), &f_office::Options::default())
+        .unwrap()
+        .value
+        .story_text(story)
+}
+
+/// The heads of the paragraphs of the text of the stories that run over the pages, of the
+/// layout of `session`'s display document, by which the session maps places of the pages' text.
+fn heads(session: &EditorSession) -> super::StoryHeads {
+    f_office::TextStory::RUNNING
+        .into_iter()
+        .map(|story| {
+            let paragraphs = laid_out_text(session, story);
+            let heads = paragraphs
+                .iter()
+                .map(f_office::StoryParagraph::head)
+                .collect();
+            (story, heads)
+        })
+        .collect()
+}
+
+/// The bytes of the list label that the layout of `session`'s display document shows at the
+/// start of the body paragraph `index`.
+fn label_of(session: &EditorSession, index: usize) -> u32 {
+    laid_out_text(session, f_office::TextStory::Body)
+        .get(index)
+        .map_or(0, |paragraph| paragraph.label_len)
+}
+
+/// The bytes of the list label that the layout `laid` shows at the start of the body
+/// paragraph `index`.
+fn label_len(laid: &f_office::Document, index: usize) -> usize {
+    laid.story_text(f_office::TextStory::Body)
+        .get(index)
+        .map_or(0, |paragraph| paragraph.label_len as usize)
 }
 
 fn select_body_para(session: &mut EditorSession, index: usize) {
@@ -1499,11 +1682,11 @@ fn select_body_para(session: &mut EditorSession, index: usize) {
 }
 
 fn assert_reopened_minimal_session(out: &[u8]) {
-    use f_office::{Document, FontDatabase, Limits, Options, Target};
+    use f_office::{Document, Limits, Options, Target};
 
     let findings =
         f_office::package_check::check(out, Target::default(), &Limits::default()).unwrap();
-    let laid = Document::open(out, &FontDatabase::new(), &Options::default())
+    let laid = Document::open(out, &test_fonts(), &Options::default())
         .unwrap()
         .value;
     let outline = laid.outline();
@@ -1524,14 +1707,10 @@ fn assert_reopened_minimal_session(out: &[u8]) {
     let title_sz = reopened.selection_format().font_size_half_pt;
     select_body_para(&mut reopened, 4);
     let bullet_kind = reopened.selection_format().list_kind;
-    let bullet_prefix = reopened
-        .doc()
-        .list_label_prefix_bytes(StoryId::Body, body_block_id(&reopened, 4));
+    let bullet_prefix = label_len(&laid, 4);
     select_body_para(&mut reopened, 5);
     let num_kind = reopened.selection_format().list_kind;
-    let num_prefix = reopened
-        .doc()
-        .list_label_prefix_bytes(StoryId::Body, body_block_id(&reopened, 5));
+    let num_prefix = label_len(&laid, 5);
 
     assert_eq!(
         (
@@ -1612,11 +1791,11 @@ fn editor_session_synthesizes_missing_styles_and_lists_and_lays_out_cleanly() {
 }
 
 fn assert_reopened_preserved_num_id_1(out: &[u8]) {
-    use f_office::{Document, FontDatabase, Limits, Options, Target};
+    use f_office::{Document, Limits, Options, Target};
 
     let findings =
         f_office::package_check::check(out, Target::default(), &Limits::default()).unwrap();
-    let laid = Document::open(out, &FontDatabase::new(), &Options::default())
+    let laid = Document::open(out, &test_fonts(), &Options::default())
         .unwrap()
         .value;
     let md = laid.to_markdown();
@@ -1640,12 +1819,8 @@ fn assert_reopened_preserved_num_id_1(out: &[u8]) {
     let first_kind = reopened.selection_format().list_kind;
     select_body_para(&mut reopened, 1);
     let second_kind = reopened.selection_format().list_kind;
-    let first_prefix = reopened
-        .doc()
-        .list_label_prefix_bytes(StoryId::Body, first_id);
-    let second_prefix = reopened
-        .doc()
-        .list_label_prefix_bytes(StoryId::Body, second_id);
+    let first_prefix = label_len(&laid, 0);
+    let second_prefix = label_len(&laid, 1);
 
     assert_eq!(
         (
@@ -1920,8 +2095,10 @@ fn editor_session_insert_table_type_in_cell_and_undo_redo() {
         .value;
     let story_len = laid.story_text(TextStory::Body).len();
     let has_text = laid.to_plain_text().contains("First cell");
-    let place = session.doc_position_to_text_place(after_type).unwrap();
-    let roundtrip = session.text_place_to_doc_position(place);
+    let place = session
+        .doc_position_to_text_place(after_type, &heads(&session))
+        .unwrap();
+    let roundtrip = session.text_place_to_doc_position(place, &heads(&session));
 
     session.dispatch(EditorCommand::Undo).unwrap();
     let after_undo_type = session

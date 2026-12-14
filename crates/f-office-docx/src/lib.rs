@@ -657,7 +657,9 @@ pub use props::{
 pub use revisions::{MarkupMode, PageBox, Revision, RevisionKind};
 pub use table::Merge;
 pub use text_blocks::{Address, AddressError, AddressStep, TextBlock, TextBlockKind};
-pub use text_map::{StoryBookmark, StoryLink, StoryParagraph, TextLine, TextMap, TextStory};
+pub use text_map::{
+    ParagraphHead, StoryBookmark, StoryLink, StoryParagraph, TextLine, TextMap, TextStory,
+};
 pub use warnings::{
     ChartReason, Drawing, DrawingMlFeature, DrawingMlWarning, Feature, FontOutcome, FontRecord,
     GroupTransform, Limit, MetafileRecordType, MetafileWarning, NoteKind, ReadAs, Reason,
@@ -1072,10 +1074,11 @@ fn lay_out_parsed(
         (&context.notes, &context.endnotes),
     );
     let markup_mode = reader.effective_markup_mode();
+    let breaks = layout::break_texts(&context.quirks);
     let pass = run_passes(context, (&sections, shaper), &body);
     LaidOut::of(
         pass,
-        (&body, &styles, paragraphs),
+        (&body, &styles, (paragraphs, breaks)),
         (html_divs, fonts, profile.writer()),
         (revisions, raw_comments, markup_mode),
         warnings,
@@ -1085,15 +1088,20 @@ fn lay_out_parsed(
 impl LaidOut {
     /// The pages and the placed lines of the last pass, with the text blocks of the blocks of
     /// `body` under `styles`, the text map with the addresses, hyperlinks and bookmarks of the
-    /// `paragraphs` of every story, the PDF writer `writer`, and the warnings of the reading before it with those of
-    /// the pass, of the web settings part (`html_divs`) and of the fonts.
+    /// `paragraphs` of every story and with page and column breaks shown as `breaks` says, the
+    /// PDF writer `writer`, and the warnings of the reading before it with those of the pass, of
+    /// the web settings part (`html_divs`) and of the fonts.
     ///
     /// # Errors
     ///
     /// When the web settings part did not read, as [`web_settings::HtmlDivs::finish`] says.
     fn of(
         mut pass: Pass,
-        (body, styles, paragraphs): (&body::Body, &Styles, text_addresses::StoryParagraphs),
+        (body, styles, (paragraphs, breaks)): (
+            &body::Body,
+            &Styles,
+            (text_addresses::StoryParagraphs, text_map::BreakTexts),
+        ),
         (html_divs, fonts, writer): (
             web_settings::HtmlDivs<'_>,
             &dyn Fonts,
@@ -1116,7 +1124,7 @@ impl LaidOut {
         let (lines, turned) = text_map::turned_apart(pass.lines);
         let toc = body.table_of_contents.as_ref();
         let text_blocks = text_blocks::text_blocks(&body.blocks, &lines, (styles, toc));
-        let text_map = TextMap::new(paragraphs, &lines, turned);
+        let text_map = TextMap::new(paragraphs, breaks, &lines, turned);
         let revisions = revisions::resolve(raw_revisions, &text_blocks, &text_map, markup_mode);
         let comments = comments::resolve(raw_comments, &text_blocks, &text_map);
         let list = pass.list;
