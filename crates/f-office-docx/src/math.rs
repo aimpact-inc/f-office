@@ -898,8 +898,12 @@ fn parse_delimiter(
     } else {
         script
     };
+    // Elements in a larger style than the delimiter's characters, such as elements in text
+    // style around characters in script style, are taller than a line at the characters' size,
+    // so the delimiter grows around them.
+    let larger = elem_script.style().script_level() != script.style().script_level();
     let base = !flag(doc, props, "grow").unwrap_or(true)
-        || (element_nodes.iter().all(|&e| line_high(doc, e)) && !nests(doc, node));
+        || (!larger && element_nodes.iter().all(|&e| line_high(doc, e)) && !nests(doc, node));
     let enclosing = (!base).then(|| fences(doc, node));
     let control = make_control(reader, props, script);
     let elements = element_nodes

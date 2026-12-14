@@ -3864,6 +3864,26 @@ impl<'a> Shaper<'a> {
         }
     }
 
+    /// Adds the italic correction of a slanted glyph before a character of a delimiter that the
+    /// face `face` draws in the glyph's font at another size, as the characters of a delimiter
+    /// in script style around elements in text style are. [`Self::correct_italic`] leaves such
+    /// a glyph to a script, while a delimiter's characters are upright and take the correction
+    /// at any size; the characters of other faces it gives the correction itself.
+    pub(crate) fn correct_italic_before_character(&self, left: &mut Glyph, face: FaceIndex) {
+        if left.trailing_italic == face::TrailingItalic::Applied || left.part {
+            return;
+        }
+        let (Some(l), Some(r)) = (self.faces().get(left.face), self.faces().get(face)) else {
+            return;
+        };
+        if l.font != r.font || l.size == r.size {
+            return;
+        }
+        if let Some(correction) = self.glyph_italic_correction(left) {
+            self.kern_glyph(left, correction);
+        }
+    }
+
     /// The italic correction of `glyph` at its size, from the `MATH` table of its font; none for
     /// a glyph that the table does not list.
     pub fn glyph_italic_correction(&self, glyph: &Glyph) -> Option<Length> {

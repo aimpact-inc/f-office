@@ -785,21 +785,23 @@ fn draws_the_characters_of_a_delimiter_at_the_size_of_the_outermost_structure() 
     );
     assert_eq!(text(&read), "\u{1D465}[\u{1D44E}|\u{1D44F}]");
     // The elements of a delimiter with more than one element take text style, also inside a
-    // superscript; the delimiter's characters keep the superscript's style.
+    // superscript; the delimiter's characters keep the superscript's style, and grow around
+    // the larger elements, so they take no axis mark.
     let superscript = MathScript::default().inside(MathStep::Superscript, Some(24));
     let elements = superscript.in_text_style();
     let drawn: Vec<_> = read
         .iter()
+        .filter(|run| run.content.iter().any(|c| matches!(c, Content::Text(_))))
         .map(|run| (run.props.size, run.props.math_script))
         .collect();
     assert_eq!(
         drawn[1..],
         [
-            (Some(24), Some(superscript.on_axis('['))),
+            (Some(24), Some(superscript)),
             (Some(20), Some(elements)),
-            (Some(24), Some(superscript.on_axis('|'))),
+            (Some(24), Some(superscript)),
             (Some(20), Some(elements)),
-            (Some(24), Some(superscript.on_axis(']'))),
+            (Some(24), Some(superscript)),
         ]
     );
     // A delimiter that is the outermost structure takes its own control size.
@@ -2661,6 +2663,70 @@ fn a_script_in_an_element_steps_down_from_text_style() {
     let list = runs(&over_x(&inner));
     assert_eq!(style_of(&list, '\u{1D44F}'), Some(MathStyle::Text));
     assert_eq!(style_of(&list, '\u{1D458}'), Some(MathStyle::Script));
+}
+
+/// The marks of the grown delimiters among `list`, with their characters.
+fn all_grown_marks(list: &[Run]) -> Vec<GrownMark> {
+    list.iter()
+        .flat_map(|run| run.content.iter())
+        .filter_map(|content| match content {
+            Content::Grown(mark) => Some(*mark),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn grows_a_delimiter_whose_elements_take_a_larger_style_than_its_characters() {
+    // In a numerator inside a line, the letters of two elements take text style around the
+    // characters in script style, so the delimiter grows around them, though each element is a
+    // plain run.
+    let two = format!(
+        "{}<m:d><m:e>{}</m:e><m:e>{}</m:e></m:d>",
+        letter("p"),
+        letter("a"),
+        letter("b")
+    );
+    assert_eq!(
+        all_grown_marks(&runs(&over_x(&two))),
+        [
+            GrownMark::Start,
+            GrownMark::Character('('),
+            GrownMark::Character('|'),
+            GrownMark::Character(')'),
+            GrownMark::End,
+        ]
+    );
+    // The element of one element keeps the characters' style, and the delimiter its base
+    // glyphs; so does a delimiter of two elements in a line's own text style.
+    let one = format!("{}<m:d><m:e>{}</m:e></m:d>", letter("p"), letter("a"));
+    assert_eq!(all_grown_marks(&runs(&over_x(&one))), []);
+    assert_eq!(all_grown_marks(&runs(&two)), []);
+    // With `m:grow` off, the delimiter keeps its base glyphs around the larger elements too.
+    let fixed = format!(
+        r#"{}<m:d><m:dPr><m:grow m:val="0"/></m:dPr><m:e>{}</m:e><m:e>{}</m:e></m:d>"#,
+        letter("p"),
+        letter("a"),
+        letter("b")
+    );
+    assert_eq!(all_grown_marks(&runs(&over_x(&fixed))), []);
+}
+
+#[test]
+fn spaces_a_separator_by_the_style_of_its_delimiter() {
+    // A comma between two elements takes a thin space after it in a line's own text style, and
+    // none in a numerator inside a line, where the delimiter is in script style while its
+    // elements take text style.
+    let comma = |around: &dyn Fn(&str) -> String| {
+        let delimiter = format!(
+            r#"<m:d><m:dPr><m:sepChr m:val=","/></m:dPr><m:e>{}</m:e><m:e>{}</m:e></m:d>"#,
+            letter("a"),
+            letter("b")
+        );
+        text(&runs(&around(&delimiter))).contains(",\u{2009}")
+    };
+    assert!(comma(&|d| d.to_owned()));
+    assert!(!comma(&|d| over_x(d)));
 }
 
 #[test]

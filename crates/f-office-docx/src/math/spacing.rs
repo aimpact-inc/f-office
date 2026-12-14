@@ -1500,11 +1500,13 @@ fn emit_delimiter_separator(
         runs.push(space);
         state.on_space(THIN_SPACE);
     }
+    // The separator is a character of the delimiter, so its punctuation spacing follows the
+    // delimiter's style, which its elements may leave for text style.
     emit_delimiter_glyph(
         control,
         d.base,
         &d.separator,
-        (d.elem_script, next_item),
+        (control.script, next_item),
         state,
         runs,
     );

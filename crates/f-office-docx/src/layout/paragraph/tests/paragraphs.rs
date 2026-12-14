@@ -4928,10 +4928,20 @@ fn math_run(text: &str) -> String {
 /// The display list of a 10 pt line of text with the equation `equation`, with the fonts
 /// `fonts`.
 fn equation_list(equation: &str, fonts: &dyn crate::Fonts) -> DisplayList {
+    equation_list_on(equation, fonts, crate::profile::Profile::clone)
+}
+
+/// The display list of a 10 pt line of text with the equation `equation`, with the fonts
+/// `fonts`, on the base target with the quirk variants of `change`.
+fn equation_list_on(
+    equation: &str,
+    fonts: &dyn crate::Fonts,
+    change: impl FnOnce(&crate::profile::Profile) -> crate::profile::Profile,
+) -> DisplayList {
     let body = format!(
         r#"<w:p><w:r><w:t>A</w:t></w:r><m:oMath xmlns:m="{MATH}">{equation}</m:oMath></w:p>"#
     );
-    let (device, quirks) = testing::on_base();
+    let (device, quirks) = testing::on_base_with(change);
     let target = (device, quirks, crate::layout::EarlierPass::default());
     let fonts = (fonts, ShaperSettings::base());
     testing::pass_on(
@@ -5317,6 +5327,48 @@ fn keeps_the_italic_correction_before_a_digit_that_starts_the_next_math_run() {
     // Two runs of the same properties, measured as one text, keep x's correction between them.
     let joined = step(&format!("{}{}", math_run("x"), math_run("2")));
     assert!(joined - plain > DOT, "{joined} {plain}");
+}
+
+#[test]
+fn keeps_the_italic_correction_of_an_element_before_a_smaller_character_of_its_delimiter() {
+    use crate::quirks::GrownDelimiters;
+    use testing::{FakeScripts, MATH_X};
+    // e to the power of (x|x) and of (2|2): the elements take text style around the
+    // delimiter's characters in script style, the glyphs of x and 2 have the same advance, and
+    // only x has an italic correction, 100 units. The steps from each element to the
+    // character after it, and the size of the elements.
+    let steps = |element: &str, glyph: char| {
+        let element = format!("<m:e>{}</m:e>", math_run(element));
+        let equation = format!(
+            "<m:sSup><m:e>{}</m:e><m:sup><m:d>{element}{element}</m:d></m:sup></m:sSup>",
+            math_run("e")
+        );
+        let list = equation_list_on(&equation, &FakeScripts, |p| {
+            p.with_variant(GrownDelimiters::Variant)
+        });
+        let starts = find_all(&list, glyph);
+        let size = list.pages()[0]
+            .painted()
+            .iter()
+            .find_map(|item| match item {
+                Painted::Glyphs(run) if run.text.starts_with(glyph) => Some(run.size),
+                _ => None,
+            })
+            .unwrap();
+        let steps = [
+            find(&list, '|').1 - starts[0].1,
+            find(&list, ')').1 - starts[1].1,
+        ];
+        (steps, size)
+    };
+    let ((slanted, size), (upright, _)) = (steps("x", MATH_X), steps("2", '2'));
+    let italic = size.units() / 10;
+    for (slanted, upright) in slanted.into_iter().zip(upright) {
+        assert!(
+            (slanted - upright - italic).abs() <= DOT,
+            "{slanted} {upright} {italic}"
+        );
+    }
 }
 
 #[test]

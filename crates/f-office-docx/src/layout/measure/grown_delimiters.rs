@@ -3,7 +3,9 @@
 //! measured, each of its characters draws the vertical variant of its glyph that reaches the
 //! need of the content's ink about the math axis, each bar structure in it with the white space
 //! of its box, or the parts of the glyph's assembly when no variant reaches it, and the thin
-//! spaces beside it keep their width only when that content counts as a subformula.
+//! spaces beside it keep their width only when that content counts as a subformula. A slanted
+//! glyph of the content keeps its italic correction before each of the characters, also at
+//! another size.
 
 use f_office_units::Length;
 
@@ -79,6 +81,9 @@ pub(in crate::layout) fn mark(
             }
         }
         GrownMark::Character(ch) => {
+            if let Some(open) = grown.open.last() {
+                keep_italic_correction(shaper, (open, pieces), props);
+            }
             let leading = shaper.equation_leading(props);
             if let (Some(grown), Some(leading)) = (grown.open.last_mut(), leading) {
                 grown.characters.push(Character {
@@ -131,6 +136,26 @@ fn nest(
         gap_minimums::boxed_on_line(shaper, &device, nested.unwrap_or(&[]), in_fraction)
     {
         open.nested.push(extent);
+    }
+}
+
+/// Gives the glyph that ends `pieces`, when it lies in the content of the grown delimiter
+/// `open`, the italic correction that it takes before the delimiter's next character, with the
+/// properties `props`, at any size of the character ([`Shaper::correct_italic_before_character`]).
+/// The glyph before the delimiter's start is left out, since the delimiter may start a script.
+fn keep_italic_correction(
+    shaper: &mut Shaper,
+    (open, pieces): (&OpenGrown, &mut [Piece]),
+    props: &RunProps,
+) {
+    if pieces.len() <= open.start {
+        return;
+    }
+    let Some(face) = shaper.face(props, true) else {
+        return;
+    };
+    if let Some(Piece::Glyph(left)) = pieces.last_mut() {
+        shaper.correct_italic_before_character(left, face);
     }
 }
 
