@@ -416,19 +416,20 @@ impl GroupClip {
     }
 
     /// The rectangle of the clip, as its top left and bottom right corners, when its outline is
-    /// one figure of four corners, closed or not, whose sides are level and upright in turn:
-    /// each side ends within [`CLIP_ROOM`] of the level or upright line through its start, and
-    /// is longer than that room. The rectangle is the box around the four corners, which a side
-    /// that leans within the room passes by less than the room. `None` for any other outline.
-    /// The raster cuts the items of a group by the rectangle of its clip, and a reader of a PDF
-    /// asks the same of the clip that it reads, so that both make one choice.
+    /// one figure of four corners, closed or not, after [`fill_commands`] drops zero-length
+    /// lines, whose sides are level and upright in turn: each side ends within [`CLIP_ROOM`] of
+    /// the level or upright line through its start, and is longer than that room. The rectangle
+    /// is the box around the four corners, which a side that leans within the room passes by less
+    /// than the room. `None` for any other outline. The raster cuts the items of a group by the
+    /// rectangle of its clip, and a reader of a PDF asks the same of the clip that it reads, so
+    /// that both make one choice.
     #[must_use]
     pub fn rectangle(&self) -> Option<(Point, Point)> {
         let near = |a: Length, b: Length| (a.units() - b.units()).abs() <= CLIP_ROOM.units();
         let mut corners: Vec<Point> = Vec::with_capacity(5);
         let mut closed = false;
-        for command in &self.commands {
-            match *command {
+        for command in fill_commands(&self.commands) {
+            match command {
                 PathCommand::MoveTo(point) if corners.is_empty() => corners.push(point),
                 PathCommand::LineTo(point) if !corners.is_empty() && !closed => {
                     corners.push(point);
@@ -3499,7 +3500,7 @@ mod tests {
             Option<((i64, i64), (i64, i64))>,
         );
         let upright = Some(((100, 200), (900, 600)));
-        let cases: [Case; 9] = [
+        let cases: [Case; 10] = [
             // Level side first or upright side first, closed, open or ending on its start.
             (
                 "level first",
@@ -3516,6 +3517,14 @@ mod tests {
             (
                 "ending on its start",
                 &[(100, 200), (900, 200), (900, 600), (100, 600), (100, 200)],
+                true,
+                upright,
+            ),
+            // A zero-length line repeats its corner, which `fill_commands` drops for both the
+            // raster and the PDF writer, leaving the same four corners.
+            (
+                "repeated corner",
+                &[(100, 200), (900, 200), (900, 200), (900, 600), (100, 600)],
                 true,
                 upright,
             ),
