@@ -7531,3 +7531,97 @@ fn reads_c15_leader_lines_for_bar_column_and_line_data_labels() {
         )
     );
 }
+
+/// Sample `<c:spPr>` with solid fill, 1 pt border, and Word 2013 outer shadow for label box tests.
+const SAMPLE_LABEL_BOX_SPPR: &str = concat!(
+    "<c:spPr>",
+    r#"<a:solidFill><a:srgbClr val="D9E1F2"/></a:solidFill>"#,
+    r#"<a:ln w="12700"><a:solidFill><a:srgbClr val="2F5597"/></a:solidFill></a:ln>"#,
+    r#"<a:effectLst><a:outerShdw blurRad="50800" dist="38100" dir="2700000" algn="tl" rotWithShape="0">"#,
+    r#"<a:prstClr val="black"><a:alpha val="40000"/></a:prstClr></a:outerShdw></a:effectLst>"#,
+    "</c:spPr>",
+);
+
+/// Parses a default column chart with `labels_xml` inside `<c:dLbls>` under `style_look` and
+/// returns the first series' resolved [`super::DataLabelText`].
+fn read_series_label_box(
+    labels_xml: &str,
+    style_look: crate::quirks::ChartStyleLook,
+) -> super::DataLabelText {
+    let xml = default_chart("b", TITLE).replacen(
+        "</c:ser>",
+        &format!(
+            r#"<c:dLbls>{labels_xml}<c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls></c:ser>"#,
+        ),
+        1,
+    );
+    let doc = parse(&xml);
+    let rules = crate::reader::settings::PlotRules::with_area(ChartPlotArea::DefaultChart)
+        .with_style_look(style_look);
+    let mut reader = PartReader::new(&doc);
+    let part = super::read(&mut reader, doc.root().unwrap(), rules).unwrap();
+    let SeriesLabels::Values(labels) = part.columns.series[0].labels.clone() else {
+        panic!("expected value data labels");
+    };
+    *labels
+}
+
+#[test]
+fn reads_data_label_box_fill_border_and_shadow_under_style_two() {
+    use crate::quirks::ChartStyleLook;
+    use f_office_paint::Rgb;
+    use f_office_units::Length;
+
+    let empty_sppr = "<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln><a:effectLst/></c:spPr>";
+    assert_eq!(
+        read_series_label_box(empty_sppr, ChartStyleLook::StyleTwo).box_look,
+        None
+    );
+    assert_eq!(
+        read_series_label_box(SAMPLE_LABEL_BOX_SPPR, ChartStyleLook::Unknown).box_look,
+        None
+    );
+    let styled = read_series_label_box(SAMPLE_LABEL_BOX_SPPR, ChartStyleLook::StyleTwo);
+    let theme = f_office_drawingml::theme::ShapeTheme::default();
+    let series_box = styled.box_look.as_deref().unwrap();
+    assert_eq!(
+        series_box.look.fill(&theme).map(|(rgb, _)| rgb),
+        Some(Rgb::from_hex("D9E1F2").unwrap())
+    );
+    assert_eq!(
+        series_box.look.line(&theme).map(|(rgb, _, w)| (rgb, w)),
+        Some((
+            Rgb::from_hex("2F5597").unwrap(),
+            Length::from_emus(12_700).unwrap(),
+        ))
+    );
+    assert!(series_box.shadow.is_some());
+}
+
+#[test]
+fn point_label_sppr_replaces_series_box_wholesale() {
+    use crate::quirks::ChartStyleLook;
+
+    let with_overrides = format!(
+        "{}{SAMPLE_LABEL_BOX_SPPR}",
+        concat!(
+            r#"<c:dLbl><c:idx val="0"/><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbl>"#,
+            r#"<c:dLbl><c:idx val="1"/><c:spPr><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FFF2CC"/></a:gs><a:gs pos="100000"><a:srgbClr val="F4B183"/></a:gs></a:gsLst><a:lin ang="5400000" scaled="1"/></a:gradFill></c:spPr><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbl>"#,
+            r#"<c:dLbl><c:idx val="2"/><c:spPr><a:noFill/></c:spPr><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbl>"#,
+        ),
+    );
+    let labels = read_series_label_box(&with_overrides, ChartStyleLook::StyleTwo);
+    let theme = f_office_drawingml::theme::ShapeTheme::default();
+    let point_box = |idx: usize| {
+        labels.point_overrides.iter().find_map(|(i, ov)| match ov {
+            super::PointLabelOverride::Custom(spec) if *i == idx => spec.label.box_look.clone(),
+            _ => None,
+        })
+    };
+    assert_eq!(point_box(0), labels.box_look);
+    let grad_box = point_box(1).unwrap();
+    assert!(grad_box.gradient.is_some());
+    assert_eq!(grad_box.look.line(&theme), None);
+    assert_eq!(grad_box.shadow, None);
+    assert_eq!(point_box(2), None);
+}

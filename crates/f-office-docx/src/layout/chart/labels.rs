@@ -225,6 +225,11 @@ impl Layout<'_> {
                 items.extend(self.label_leader_items(leader, text_box, CHART_BAR_LEADER_WIDTH));
             }
         }
+        if let Some(box_look) = labels.box_look.as_deref()
+            && let Some(rect) = label.label_box_rect(place, labels.insets)
+        {
+            self.push_label_box(box_look, rect, frame, items);
+        }
         label.push(items, place, self.label_looks())
     }
 
@@ -1035,6 +1040,42 @@ impl ShapedLabel<'_> {
                 Some((start, left + text.width()))
             })
             .collect()
+    }
+
+    /// The screen-space rectangle of the label's painted shape box around its text (excluding any
+    /// legend key, which stands to the left of the box), using the win line height `lines.line`
+    /// and `insets` for upright and quarter-turned orientations.
+    pub(super) fn label_box_rect(
+        &self,
+        place: (Length, Length),
+        insets: Edges<Length>,
+    ) -> Option<Edges<Length>> {
+        let win_lines = LabelLines {
+            single_line: self.lines.line,
+            single_top: self.lines.top,
+            ..self.lines
+        };
+        let (box_w, box_h) = label_box_size(
+            (self.max_width, self.line_count),
+            (insets, win_lines),
+            self.turn,
+        )?;
+        let origin = match self.turn {
+            DataLabelTurn::None => (place.0 + self.key.width(), place.1),
+            DataLabelTurn::Upward | DataLabelTurn::Downward => place,
+        };
+        let (left, top) = turned_box_top_left(
+            origin,
+            (box_w, box_h),
+            (self.max_width, insets, win_lines),
+            self.turn,
+        );
+        Some(Edges {
+            left,
+            top,
+            right: left + box_w,
+            bottom: top + box_h,
+        })
     }
 
     /// Appends the key and the lines of the label, painted against `theme` as the target paints

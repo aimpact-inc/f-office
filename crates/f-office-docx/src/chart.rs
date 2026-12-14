@@ -1714,6 +1714,7 @@ struct MarkupPointSpec {
     emphasis: Emphasis,
     rich_lines: Option<Vec<RichLabelParagraph>>,
     layout: PointLabelLayout,
+    box_look: Option<DataLabelBox>,
 }
 
 /// Whether a chart element's text is bold and italic (`b` and `i` of its `a:defRPr`), each
@@ -1788,7 +1789,7 @@ enum LabelMarkup {
         /// Whether their text is bold and italic.
         emphasis: Emphasis,
         /// The insets of their text box.
-        insets: Edges<Length>,
+        insets: Box<Edges<Length>>,
         /// Their number format code (own `c:numFmt`, else cached source format).
         format: FormatCode,
         /// The cached source format of the series' values (`c:numCache/c:formatCode`).
@@ -1801,6 +1802,8 @@ enum LabelMarkup {
         point_overrides: Vec<(usize, MarkupPointLabel)>,
         /// The leader lines that the labels' extension shows ([`extension_leader_lines`]).
         leader_lines: Option<Box<Look<LeaderLines>>>,
+        /// Optional shape box (`c:spPr`: fill, border, outer shadow) painted behind each label.
+        box_look: Option<Box<DataLabelBox>>,
     },
     /// Another form ([`SeriesLabels::Other`]).
     Other,
@@ -1848,6 +1851,7 @@ impl LabelMarkup {
                 point_formats,
                 point_overrides,
                 leader_lines,
+                box_look,
             } => {
                 if show_default && !drawn_at.contains(&position) {
                     return SeriesLabels::Other;
@@ -1901,7 +1905,7 @@ impl LabelMarkup {
                     bold,
                     italic,
                     fill: fill.value,
-                    insets,
+                    insets: *insets,
                     format: val_format,
                     point_formats: resolved_formats,
                     parts: DataLabelParts {
@@ -1915,6 +1919,7 @@ impl LabelMarkup {
                     show_default,
                     point_overrides: resolved_points,
                     leader_lines,
+                    box_look: box_look.filter(|_| rules.draws_style_look()),
                 }))
             }
         }
@@ -2089,6 +2094,10 @@ fn resolve_point_overrides(
                             show_default: true,
                             point_overrides: Vec::new(),
                             leader_lines: None,
+                            box_look: spec
+                                .box_look
+                                .filter(|_| rules.draws_style_look())
+                                .map(Box::new),
                         },
                         rich_lines: spec.rich_lines,
                         layout: spec.layout,
@@ -2284,6 +2293,7 @@ struct SeriesLabelDefaults<'a> {
     size: Option<i64>,
     font: Option<&'a FontRef>,
     insets: Edges<Length>,
+    box_look: Option<&'a DataLabelBox>,
     node: NodeId,
 }
 
@@ -2298,6 +2308,19 @@ fn point_label_key(doc: &Document, point: NodeId, missing: MissingFlags) -> Opti
     match Flag::of(doc, point, "showLegendKey") {
         Flag::Missing if missing == MissingFlags::Unknown => None,
         flag => Some(LabelKeyMode::of(flag.reads_on(missing, false))),
+    }
+}
+
+/// Resolves a per-point `<c:dLbl>` box look: replaces `<c:dLbls><c:spPr>` wholesale when
+/// `<c:dLbl>` writes its own `<c:spPr>`, and inherits `fallback` when `<c:dLbl>` omits `<c:spPr>`.
+fn point_box_look(
+    doc: &Document,
+    point: NodeId,
+    fallback: Option<&DataLabelBox>,
+) -> Option<DataLabelBox> {
+    match doc.child(point, C, "spPr") {
+        Some(sp_pr) => read_label_box(doc, sp_pr),
+        None => fallback.cloned(),
     }
 }
 
@@ -2374,6 +2397,7 @@ fn read_point_label(
     } else {
         text_fill(doc, series.node)
     };
+    let box_look = point_box_look(doc, point, series.box_look);
     Some((
         idx,
         MarkupPointLabel::Custom(Box::new(MarkupPointSpec {
@@ -2403,6 +2427,7 @@ fn read_point_label(
             emphasis: Emphasis::read(doc, point).or(series.emphasis),
             rich_lines,
             layout,
+            box_look,
         })),
     ))
 }
@@ -2414,6 +2439,39 @@ fn read_point_label(
 /// ([`DataLabelPosition`]), and with the bubble size that they show; their number format code is their `c:numFmt`'s, else
 /// `source` when it is linked to the source or missing. Labels that are deleted and show no
 /// point are hidden.
+/// Reads the display flags and separator of a series `<c:dLbls>` element, returning
+/// `(parts, show_bubble, any_part)`.
+fn read_series_label_parts(
+    doc: &Document,
+    labels: NodeId,
+    missing: MissingFlags,
+    own_format: Option<FormatCode>,
+) -> (MarkupLabelParts, bool, bool) {
+    let shown = |name| Flag::of(doc, labels, name).reads_on(missing, false);
+    let show_val = shown("showVal");
+    let show_cat_name = shown("showCatName");
+    let show_ser_name = shown("showSerName");
+    let show_percent = shown("showPercent");
+    let show_bubble = shown("showBubbleSize");
+    let any_part = show_val || show_cat_name || show_ser_name || show_percent;
+    let parts = MarkupLabelParts {
+        legend_key: LabelKeyMode::of(shown("showLegendKey")),
+        show_ser_name,
+        show_cat_name,
+        show_val,
+        percent: if show_percent {
+            MarkupPercent::Shown
+        } else {
+            MarkupPercent::Hidden
+        },
+        separator: doc
+            .child(labels, C, "separator")
+            .map(|sep| doc.text_content(sep)),
+        own_format,
+    };
+    (parts, show_bubble, any_part)
+}
+
 fn label_markup(
     reader: &mut PartReader,
     labels: Option<NodeId>,
@@ -2439,21 +2497,11 @@ fn label_markup(
     }
     let own_format = own_num_fmt(doc, labels);
     let format = own_format.clone().unwrap_or_else(|| source.clone());
-    let shown = |name| Flag::of(doc, labels, name).reads_on(missing, false);
-    let show_val = shown("showVal");
-    let show_cat_name = shown("showCatName");
-    let show_ser_name = shown("showSerName");
-    let show_percent = shown("showPercent");
-    let show_bubble = shown("showBubbleSize");
-    let any_part = show_val || show_cat_name || show_ser_name || show_percent;
+    let (parts, show_bubble, any_part) = read_series_label_parts(doc, labels, missing, own_format);
     let position = DataLabelPosition::own(doc, labels);
     if show_default && (!any_part || position == DataLabelPosition::Other) {
         return LabelMarkup::Other;
     }
-    let legend_key = LabelKeyMode::of(shown("showLegendKey"));
-    let separator = doc
-        .child(labels, C, "separator")
-        .map(|sep| doc.text_content(sep));
     let body = doc
         .child(labels, C, "txPr")
         .and_then(|text| doc.child(text, A, "bodyPr"));
@@ -2462,27 +2510,31 @@ fn label_markup(
     let font = text_font(doc, labels);
     let insets = body_insets(reader, body, CHART_DATA_LABEL_INSETS);
     let emphasis = Emphasis::read(doc, labels);
+    let box_look = doc
+        .child(labels, C, "spPr")
+        .and_then(|s| read_label_box(doc, s));
     let defaults = SeriesLabelDefaults {
         format: &format,
         source_format: source,
         point_formats,
-        own_format: own_format.as_ref(),
-        separator: separator.as_deref(),
+        own_format: parts.own_format.as_ref(),
+        separator: parts.separator.as_deref(),
         emphasis,
         turn,
         size,
         font: font.as_ref(),
         insets,
+        box_look: box_look.as_ref(),
         node: labels,
     };
-    let mut point_overrides = Vec::with_capacity(points.len());
-    for point in points {
-        let Some(entry) = read_point_label(reader, point, &defaults) else {
-            return LabelMarkup::Other;
-        };
-        point_overrides.push(entry);
-    }
-    let linked_point_formats = if own_format.is_none() {
+    let Some(point_overrides) = points
+        .into_iter()
+        .map(|point| read_point_label(reader, point, &defaults))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return LabelMarkup::Other;
+    };
+    let linked_point_formats = if parts.own_format.is_none() {
         point_formats.to_vec()
     } else {
         Vec::new()
@@ -2496,26 +2548,46 @@ fn label_markup(
         font,
         fill: Box::new(text_fill(doc, labels)),
         emphasis,
-        insets,
+        insets: Box::new(insets),
         format,
         source_format: source.clone(),
-        parts: Box::new(MarkupLabelParts {
-            legend_key,
-            show_ser_name,
-            show_cat_name,
-            show_val,
-            percent: if show_percent {
-                MarkupPercent::Shown
-            } else {
-                MarkupPercent::Hidden
-            },
-            separator,
-            own_format,
-        }),
+        parts: Box::new(parts),
         point_formats: linked_point_formats,
         point_overrides,
         leader_lines: extension_leader_lines(reader, labels).map(Box::new),
+        box_look: box_look.map(Box::new),
     }
+}
+
+/// Reads the visible shape box (`c:spPr`) of a `<c:dLbls>` or `<c:dLbl>` element: solid or pattern
+/// fill, linear gradient fill, perimeter outline, and optional outer shadow. Returns `None` when
+/// `<c:spPr>` paints neither a fill nor a border (such as `<a:noFill/><a:ln><a:noFill/></a:ln>`).
+fn read_label_box(doc: &Document, sp_pr: NodeId) -> Option<DataLabelBox> {
+    let look = columns_area(ShapeLook::read(
+        doc,
+        (Some(sp_pr), None),
+        &mut Warnings::new(),
+    ));
+    let has_solid = doc.child(sp_pr, A, "solidFill").is_some();
+    let gradient = (!has_solid)
+        .then(|| {
+            doc.child(sp_pr, A, "gradFill")
+                .and_then(|grad| LinearGradient::read(doc, grad, &mut Warnings::new()))
+        })
+        .flatten();
+    let has_fill = has_solid || look.pattern().is_some() || gradient.is_some();
+    let has_line = doc.child(sp_pr, A, "ln").is_some_and(|ln| {
+        doc.child(ln, A, "solidFill").is_some() || doc.child(ln, A, "pattFill").is_some()
+    });
+    if !has_fill && !has_line {
+        return None;
+    }
+    let shadow = f_office_drawingml::effect::effects(doc, sp_pr, &mut Warnings::new());
+    Some(DataLabelBox {
+        look,
+        gradient,
+        shadow,
+    })
 }
 
 /// The leader lines that the extension of the data labels `labels` (`c:dLbls/c:extLst/c:ext`)
@@ -3217,8 +3289,22 @@ impl DataLabelTurn {
     }
 }
 
+/// The shape box (`c:spPr`) painted behind a chart data label (`c:dLbls` or per-point `c:dLbl`):
+/// solid or preset pattern fill and perimeter outline (`look`), optional linear gradient fill
+/// (`gradient`), and optional outer shadow (`shadow`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataLabelBox {
+    /// Solid or preset pattern fill and perimeter border from `<c:spPr>`.
+    pub look: ShapeLook,
+    /// Optional linear gradient fill (`<a:gradFill>`) when `<c:spPr>` has no solid fill.
+    pub gradient: Option<LinearGradient>,
+    /// Optional outer shadow (`<a:effectLst><a:outerShdw>`) cast by the label's box.
+    pub shadow: Option<OuterShadow>,
+}
+
 /// What the data labels that show a series' values set of their text: their own `a:defRPr`, else
-/// the chart text's ([`ChartText`]), the insets of their text box, and their leader lines.
+/// the chart text's ([`ChartText`]), the insets of their text box, their leader lines, and their
+/// shape box.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataLabelText {
     /// Where the labels stand (`c:dLblPos`).
@@ -3253,6 +3339,8 @@ pub struct DataLabelText {
     /// that a manual layout moves to its point in a bar, column or line chart; `None` in a
     /// point's own label, which takes its series'.
     pub leader_lines: Option<LeaderLines>,
+    /// Optional visible shape box (`c:spPr`: fill, border, outer shadow) painted behind each label.
+    pub box_look: Option<Box<DataLabelBox>>,
 }
 
 impl DataLabelText {

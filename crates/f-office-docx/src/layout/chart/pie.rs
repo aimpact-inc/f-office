@@ -177,12 +177,7 @@ impl Layout<'_> {
         else {
             return Vec::new();
         };
-        let clip = Edges {
-            left: self.device.ceil(frame.left),
-            top: self.device.ceil(frame.top),
-            right: self.device.floor(frame.right),
-            bottom: self.device.floor(frame.bottom),
-        };
+        let clip = self.frame_shadow_clip(frame);
         let mut drawn = Vec::new();
         let mut pictures = Vec::new();
         let close = |pictures: &mut Vec<Item>, drawn: &mut Vec<Item>| {
@@ -413,7 +408,11 @@ impl Layout<'_> {
             let lines = label.lines;
             let width = label.width();
             let spans = label.line_spans();
-            let label_room = LabelRoom::of((width, &spans), (insets, lines), labels.turn)?;
+            let label_room = LabelRoom::of(
+                (width, &spans),
+                (insets, lines),
+                (labels.turn, labels.box_look.is_some()),
+            )?;
             let (room, height) = label_room.size;
             let eff = pie_place_of(labels.position).unwrap_or(series_place);
             let moved_best_fit =
@@ -458,6 +457,11 @@ impl Layout<'_> {
                 (place, width),
                 (lines, &spans, insets),
             ));
+            if let Some(box_look) = labels.box_look.as_deref()
+                && let Some(rect) = label.label_box_rect(place, insets)
+            {
+                self.push_label_box(box_look, rect, frame, &mut items);
+            }
             label.push(&mut items, place, self.label_looks())?;
         }
         Some(items)
@@ -775,11 +779,13 @@ pub(super) struct LabelRoom {
 impl LabelRoom {
     /// The room of a label of text `width` wide whose lines reach across as `spans` says
     /// ([`super::labels::ShapedLabel::line_spans`]), on lines of `lines`, in a text box with
-    /// `insets`, upright or turned by `turn` ([`label_box_size`]).
+    /// `insets`, upright or turned by `turn` ([`label_box_size`]). When `has_box` is true (a
+    /// visible fill or border on the label's shape box), best-fit placement treats the entire box
+    /// rectangle (including insets) as one solid block instead of fitting individual text lines.
     fn of(
         (width, spans): (Length, &[LineSpan]),
         (insets, lines): (Edges<Length>, LabelLines),
-        turn: DataLabelTurn,
+        (turn, has_box): (DataLabelTurn, bool),
     ) -> Option<Self> {
         let line_count = i64::try_from(spans.len()).ok()?;
         let size = label_box_size((width, line_count), (insets, lines), turn)?;
@@ -808,45 +814,12 @@ impl LabelRoom {
                 bottom: top.checked_add(lines.line)?,
             });
         }
-        let half = |low: Length, high: Length| (high - low).div_toward_zero(2);
-        let (text, win_size, shift, hang) = match turn {
-            DataLabelTurn::None => (
-                FitText {
-                    size: (width, height),
-                    lines: line_boxes,
-                },
-                (size.0, insets.top + height + insets.bottom),
-                (
-                    half(insets.left, insets.right),
-                    half(insets.top, insets.bottom),
-                ),
-                Length::ZERO,
-            ),
-            DataLabelTurn::Upward => (
-                FitText {
-                    size: (turned_height, width),
-                    lines: Vec::new(),
-                },
-                turned_size,
-                (
-                    half(insets.top, insets.bottom),
-                    half(insets.right, insets.left),
-                ),
-                Length::ZERO,
-            ),
-            DataLabelTurn::Downward => (
-                FitText {
-                    size: (turned_height, width),
-                    lines: Vec::new(),
-                },
-                turned_size,
-                (
-                    half(insets.bottom, insets.top),
-                    half(insets.left, insets.right),
-                ),
-                turned_size.0 - size.0,
-            ),
-        };
+        let (text, win_size, shift, hang) = Self::fit_geometry(
+            (width, height, turned_height),
+            (size, turned_size, insets),
+            line_boxes,
+            (turn, has_box),
+        );
         Some(Self {
             size,
             text,
@@ -854,6 +827,68 @@ impl LabelRoom {
             win_size,
             hang,
         })
+    }
+
+    /// Computes `(FitText, win_size, shift, hang)` for `LabelRoom::of`. When `has_box` is true,
+    /// best-fit placement treats the full box rectangle (including insets) as one solid block
+    /// with zero text-to-box center shift.
+    fn fit_geometry(
+        (width, height, turned_height): (Length, Length, Length),
+        (size, turned_size, insets): ((Length, Length), (Length, Length), Edges<Length>),
+        line_boxes: Vec<Edges<Length>>,
+        (turn, has_box): (DataLabelTurn, bool),
+    ) -> (FitText, (Length, Length), (Length, Length), Length) {
+        let half = |low: Length, high: Length| (high - low).div_toward_zero(2);
+        let upright_win = (size.0, insets.top + height + insets.bottom);
+        let (win_size, hang) = match turn {
+            DataLabelTurn::None => (upright_win, Length::ZERO),
+            DataLabelTurn::Upward => (turned_size, Length::ZERO),
+            DataLabelTurn::Downward => (turned_size, turned_size.0 - size.0),
+        };
+        if has_box {
+            return (
+                FitText {
+                    size: win_size,
+                    lines: Vec::new(),
+                },
+                win_size,
+                (Length::ZERO, Length::ZERO),
+                hang,
+            );
+        }
+        let (text, shift) = match turn {
+            DataLabelTurn::None => (
+                FitText {
+                    size: (width, height),
+                    lines: line_boxes,
+                },
+                (
+                    half(insets.left, insets.right),
+                    half(insets.top, insets.bottom),
+                ),
+            ),
+            DataLabelTurn::Upward => (
+                FitText {
+                    size: (turned_height, width),
+                    lines: Vec::new(),
+                },
+                (
+                    half(insets.top, insets.bottom),
+                    half(insets.right, insets.left),
+                ),
+            ),
+            DataLabelTurn::Downward => (
+                FitText {
+                    size: (turned_height, width),
+                    lines: Vec::new(),
+                },
+                (
+                    half(insets.bottom, insets.top),
+                    half(insets.left, insets.right),
+                ),
+            ),
+        };
+        (text, win_size, shift, hang)
     }
 
     /// The center of the text box whose text alone is centered at `text`.
@@ -1884,7 +1919,7 @@ mod tests {
         let room = LabelRoom::of(
             (points(2_000), &spans),
             (insets, lines),
-            DataLabelTurn::None,
+            (DataLabelTurn::None, false),
         );
         let text = Point {
             x: points(10_020),

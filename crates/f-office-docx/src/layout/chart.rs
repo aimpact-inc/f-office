@@ -20,9 +20,9 @@ use super::floating::compound_parts;
 use super::{Layout, shadow};
 use crate::chart::{
     AxisForms, AxisTitles, BarPointFill, BarStacking, CategoryCrossing, ChartGroup, Columns,
-    Decimal, LabelFormat, LabelPiece, LayoutBox, LayoutCorner, LegendPlace, LineDash, LineExtras,
-    LineLook, Marker, MarkerSymbol, PlotLayout, PlotPlace, PlotRule, SecondaryValueAxis,
-    SeriesFill, SeriesLabels, SetScale, StyleWidth, ValueLabels, WrittenLabel,
+    DataLabelBox, Decimal, LabelFormat, LabelPiece, LayoutBox, LayoutCorner, LegendPlace, LineDash,
+    LineExtras, LineLook, Marker, MarkerSymbol, PlotLayout, PlotPlace, PlotRule,
+    SecondaryValueAxis, SeriesFill, SeriesLabels, SetScale, StyleWidth, ValueLabels, WrittenLabel,
 };
 use crate::grid::{Device, Rounding};
 use crate::params::{
@@ -3047,7 +3047,7 @@ impl Layout<'_> {
     /// The outer shadow `shadow` that a chart's shape of the items `items` casts, with its
     /// picture's box held inside the clip `clip` ([`shadow::chart_items`]), or `None` when the
     /// theme does not give its color or it casts nothing.
-    fn chart_shadow(
+    pub(super) fn chart_shadow(
         &self,
         shadow: &OuterShadow,
         clip: Edges<Length>,
@@ -3061,6 +3061,77 @@ impl Layout<'_> {
             clip,
         };
         shadow::chart_items(&cast, items)
+    }
+
+    /// The chart frame `frame` drawn inward to whole device dots, used to clip slice and data
+    /// label shadows.
+    pub(super) fn frame_shadow_clip(&self, frame: Edges<Length>) -> Edges<Length> {
+        Edges {
+            left: self.device.ceil(frame.left),
+            top: self.device.ceil(frame.top),
+            right: self.device.floor(frame.right),
+            bottom: self.device.floor(frame.bottom),
+        }
+    }
+
+    /// Appends the painted shape box of a data label (`box_look`) at `rect` inside chart `frame`:
+    /// optional outer shadow clipped to [`Self::frame_shadow_clip`] when the target draws chart
+    /// shadows, followed by its fill (linear gradient, preset pattern, or solid color) and its
+    /// perimeter border.
+    pub(super) fn push_label_box(
+        &self,
+        box_look: &DataLabelBox,
+        rect: Edges<Length>,
+        frame: Edges<Length>,
+        items: &mut Vec<Item>,
+    ) {
+        if rect.right <= rect.left || rect.bottom <= rect.top {
+            return;
+        }
+        let looks = (&self.shaper.theme().shapes, &self.context.quirks);
+        let mut box_items = Vec::new();
+        if let Some(gradient) = &box_look.gradient {
+            let corners = (
+                Point {
+                    x: rect.left,
+                    y: rect.top,
+                },
+                Point {
+                    x: rect.right,
+                    y: rect.bottom,
+                },
+            );
+            box_items.extend(gradient.item(corners, &looks.0.colors).map(Item::Gradient));
+        } else {
+            push_box_fill(&box_look.look, rect, looks, &mut box_items);
+        }
+        push_box_border(&box_look.look, rect, looks, &mut box_items);
+        if box_items.is_empty() {
+            return;
+        }
+        if decisions::chart_shadows(looks.1)
+            && let Some(shadow) = &box_look.shadow
+        {
+            let clip = self.frame_shadow_clip(frame);
+            if let Some(cast) = self.chart_shadow(shadow, clip, &box_items) {
+                let shadow_items = match cast {
+                    shadow::ChartShadow::Picture(pic) => vec![pic],
+                    shadow::ChartShadow::Paths(paths) => paths,
+                };
+                items.push(Item::Group(Group {
+                    clip: Some(GroupClip::rect(
+                        clip.left,
+                        clip.top,
+                        clip.width(),
+                        clip.height(),
+                    )),
+                    items: shadow_items,
+                    places: f_office_paint::GroupPlaces::Own,
+                    opacity: Opacity::FULL,
+                }));
+            }
+        }
+        items.extend(box_items);
     }
 
     /// Appends one bar series' filled bars and optional centered outlines to `items`; returns

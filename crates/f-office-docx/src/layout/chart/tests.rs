@@ -1545,6 +1545,7 @@ fn labelled_columns(first: Decimal, (top, bottom): (Length, Length)) -> Columns 
             point_formats: Vec::new(),
             point_overrides: Vec::new(),
             leader_lines: None,
+            box_look: None,
         }));
     }
     chart
@@ -3133,6 +3134,7 @@ fn centers_the_data_labels_of_horizontal_bars_on_their_bars_and_keeps_the_gap_be
             point_formats: Vec::new(),
             point_overrides: Vec::new(),
             leader_lines: None,
+            box_look: None,
         }));
         let (runs, all) = data_label_runs(&chart, ChartDataLabels::OuterEnd, "1");
         assert_eq!(all, Some(true));
@@ -5070,6 +5072,7 @@ fn places_bar_inside_and_line_data_labels_with_marker_clearance() {
             point_formats: Vec::new(),
             point_overrides: Vec::new(),
             leader_lines: None,
+            box_look: None,
         }))
     };
     // Clustered column inEnd < ctr < inBase vertically (increasing y downward).
@@ -5345,6 +5348,7 @@ fn formats_pie_whole_percents_and_two_line_default_separator() {
             point_formats: Vec::new(),
             point_overrides: Vec::new(),
             leader_lines: None,
+            box_look: None,
         })),
     }];
     let (items, _) = font_line_items(&chart);
@@ -5392,6 +5396,7 @@ fn outside_end_values_text() -> DataLabelText {
         point_formats: Vec::new(),
         point_overrides: Vec::new(),
         leader_lines: None,
+        box_look: None,
     }
 }
 
@@ -6629,6 +6634,7 @@ fn pie_value_label(position: crate::chart::DataLabelPosition) -> DataLabelText {
         point_formats: Vec::new(),
         point_overrides: Vec::new(),
         leader_lines: None,
+        box_look: None,
     }
 }
 
@@ -8525,6 +8531,7 @@ fn draws_stacked_and_percent_area_charts_with_data_labels() {
             point_formats: Vec::new(),
             point_overrides: Vec::new(),
             leader_lines: None,
+            box_look: None,
         }));
     }
     let mut stacked_items = Vec::new();
@@ -10748,4 +10755,150 @@ fn draws_bar_column_and_line_leader_lines_and_keeps_moved_labels_in_frame() {
     let (clamped, xs) = red_leader_paths(cols, frame, ("-0.9", "-0.05"));
     assert_eq!(clamped, 1);
     assert!(!xs.is_empty() && xs.iter().all(|&x| x >= frame.left && x <= frame.right));
+}
+
+#[test]
+fn paints_data_label_box_fill_border_shadow_and_excludes_legend_key() {
+    use crate::chart::{
+        BarStacking, DataLabelBox, DataLabelParts, DataLabelPosition, LabelKeyMode, SeriesLabels,
+    };
+    use crate::quirks::{ChartDataLabels, ChartShadows};
+    use f_office_drawingml::shape::{Geometry, ShapeLook};
+    use f_office_warnings::Warnings;
+
+    let fill_rgb = Rgb::from_hex("D9E1F2").unwrap();
+    let line_rgb = Rgb::from_hex("2F5597").unwrap();
+    let shadow_xml = concat!(
+        r#"<a:spPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">"#,
+        r#"<a:effectLst><a:outerShdw blurRad="50800" dist="38100" dir="2700000" algn="tl" rotWithShape="0">"#,
+        r#"<a:prstClr val="black"><a:alpha val="40000"/></a:prstClr></a:outerShdw></a:effectLst></a:spPr>"#,
+    );
+    let shadow_doc =
+        f_office_xml::Document::parse(shadow_xml.as_bytes(), &f_office_xml::Limits::default())
+            .unwrap();
+    let shadow = f_office_drawingml::effect::effects(
+        &shadow_doc,
+        shadow_doc.root().unwrap(),
+        &mut Warnings::new(),
+    );
+    let box_look = DataLabelBox {
+        look: ShapeLook::plain(Geometry::Rect, Some(fill_rgb), Some((line_rgb, points(1)))),
+        gradient: None,
+        shadow,
+    };
+
+    let render_items = |with_key: bool, shadows: ChartShadows| {
+        let mut chart = three_reds(ChartGroup::Columns {
+            gap: 150,
+            overlap: 0,
+            stacking: BarStacking::Clustered,
+        });
+        chart.series.truncate(1);
+        let mut labels = outside_end_values_text();
+        labels.position = DataLabelPosition::OutsideEnd;
+        labels.parts = DataLabelParts {
+            legend_key: LabelKeyMode::of(with_key),
+            ..DataLabelParts::default()
+        };
+        labels.box_look = Some(Box::new(box_look.clone()));
+        chart.series[0].labels = SeriesLabels::Values(Box::new(labels));
+
+        let frame = Edges {
+            left: points(72),
+            top: points(85),
+            right: points(504),
+            bottom: points(337),
+        };
+        let mut out = None;
+        with_layout_on(
+            |p| {
+                p.with_variant(ChartPlotArea::FontLines)
+                    .with_variant(ChartDataLabels::OuterEnd)
+                    .with_variant(shadows)
+            },
+            |layout| out = layout.columns(&chart, frame),
+        );
+        out.unwrap().0
+    };
+
+    let count_images = |items: &[Item]| -> usize {
+        items
+            .iter()
+            .map(|it| match it {
+                Item::Image(_) => 1,
+                Item::Group(g) => g
+                    .items
+                    .iter()
+                    .filter(|inner| matches!(inner, Item::Image(_)))
+                    .count(),
+                _ => 0,
+            })
+            .sum()
+    };
+    let fill_rects = |items: &[Item]| -> Vec<f_office_paint::Rect> {
+        items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Rect(r) if r.color == fill_rgb => Some(r.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let no_shadow = render_items(false, ChartShadows::Unknown);
+    assert_eq!(count_images(&no_shadow), 0);
+    let plain_boxes = fill_rects(&no_shadow);
+    assert_eq!(plain_boxes.len(), 2);
+
+    let with_shadow = render_items(false, ChartShadows::Picture);
+    assert_eq!(count_images(&with_shadow), 2);
+
+    // Legend key stands outside to the left of the label box, so the painted box width stays equal
+    // to the no-key box width while shifting right past the key.
+    let with_key = render_items(true, ChartShadows::Unknown);
+    let key_boxes = fill_rects(&with_key);
+    assert_eq!(key_boxes.len(), 2);
+    assert_eq!(key_boxes[0].width, plain_boxes[0].width);
+    assert!(key_boxes[0].x > plain_boxes[0].x);
+}
+
+#[test]
+fn boxed_pie_best_fit_places_full_box_inward_relative_to_plain_label() {
+    use crate::chart::{
+        DataLabelBox, DataLabelParts, DataLabelPosition, PercentMode, PieLabelPlace,
+    };
+    use f_office_drawingml::shape::{Geometry, ShapeLook};
+
+    let run_pie = |with_box: bool| {
+        let mut labels = pie_value_label(DataLabelPosition::BestFit);
+        labels.parts = DataLabelParts {
+            show_cat_name: true,
+            show_val: false,
+            percent: PercentMode::Integer,
+            ..DataLabelParts::default()
+        };
+        if with_box {
+            labels.box_look = Some(Box::new(DataLabelBox {
+                look: ShapeLook::plain(
+                    Geometry::Rect,
+                    Some(Rgb::from_hex("404040").unwrap()),
+                    None,
+                ),
+                gradient: None,
+                shadow: None,
+            }));
+        }
+        let (drawn, starts) = lay_out_pie_labels(&[29, 17, 24, 30], labels, PieLabelPlace::BestFit);
+        assert!(drawn);
+        starts
+            .into_iter()
+            .find_map(|(text, x, y)| (text == "S1").then_some((x, y)))
+            .unwrap()
+    };
+
+    let plain_pos = run_pie(false);
+    let boxed_pos = run_pie(true);
+    // Boxed pie bestFit fits the full box + insets inside the top-right slice, shifting inward
+    // (to the left) relative to bare line-span fitting.
+    assert!(boxed_pos.0 < plain_pos.0);
 }
