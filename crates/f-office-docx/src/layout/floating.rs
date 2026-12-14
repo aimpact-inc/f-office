@@ -1507,18 +1507,28 @@ impl Layout<'_> {
         let page_height = self.page.unwrap_or(s).height;
         let band = |line: &PlacedLine| (line.top, line.top + line.height);
         let text_bottom = ty + height - bottom;
-        // A box that keeps its text inside it leaves out each line that reaches past its top or
-        // its bottom.
-        let outside = |(top, bottom): (Length, Length)| {
-            drawing.lines_inside && (top < ty || bottom > ty + height)
+        // A clipped box (`vertOverflow="clip"`) always keeps its first line, and stops before
+        // the first following line whose bottom reaches past its text area's bottom.
+        let clipped = drawing.vertical_overflow == crate::floating::VerticalOverflow::Clipped;
+        let clipped_from = if clipped {
+            lines
+                .iter()
+                .enumerate()
+                .position(|(i, line)| i > 0 && line.top + line.height > text_bottom)
+                .unwrap_or(lines.len())
+        } else {
+            lines.len()
         };
         let hidden: Vec<(Length, Length)> = lines
             .iter()
-            .map(band)
-            .filter(|&(top, bottom)| {
-                !self.device.draws_box_line((top, text_bottom), page_height)
-                    || outside((top, bottom))
+            .enumerate()
+            .filter(|&(i, line)| {
+                !self
+                    .device
+                    .draws_box_line((line.top, text_bottom), page_height)
+                    || i >= clipped_from
             })
+            .map(|(_, line)| band(line))
             .collect();
         let on_hidden = |at: Length| {
             hidden
@@ -1528,6 +1538,15 @@ impl Layout<'_> {
         let shown = without_hidden(text, &on_hidden);
         let (mut text, empty_clip) =
             self.cut_text(drawing, shown, (tx, tsize.width), (ty + top, text_bottom));
+        if clipped
+            && lines
+                .iter()
+                .take(clipped_from)
+                .any(|line| line.top < ty || line.top + line.height > ty + height)
+        {
+            let page_width = self.page.unwrap_or(s).width;
+            text = wrap_box_clipped(text, GroupClip::rect(Length::ZERO, ty, page_width, height));
+        }
         if apply_shape_turn(drawing, (x, y), size.with_height(shape_height), &mut text) {
             items.extend(text);
             return items;
@@ -1579,24 +1598,36 @@ impl Layout<'_> {
         if drawing.anchor == TextAnchor::Top && !drawing.fits_text {
             return (height, shape_height, Length::ZERO);
         }
-        let end = self.text_end(drawing, section, text_top);
+        let end = self.box_text_end(drawing, section, text_top, ty + height - insets.bottom);
         if drawing.fits_text {
             height = fitted_box_height(end, ty, insets, tsize.height);
             if !matches!(drawing.text_turn, TextTurn::UprightSwapped(_)) {
                 shape_height = height;
             }
         }
-        let room = ty + height - insets.bottom - end;
-        let room = match drawing.room {
-            Room::TextBox => room.max(Length::ZERO),
-            Room::Shape => room,
-        };
+        let room = box_vertical_room(drawing, ty + height - insets.bottom - end);
         let shift = match drawing.anchor {
             TextAnchor::Top => Length::ZERO,
             TextAnchor::Center => room.div_toward_zero(2),
             TextAnchor::Bottom => room,
         };
         (height, shape_height, shift)
+    }
+
+    /// Where the text of `drawing` ends for vertical anchoring: only the kept prefix when
+    /// `vertOverflow="clip"` is set, or the full story end otherwise.
+    fn box_text_end(
+        &mut self,
+        drawing: &Floating,
+        section: &Section,
+        text_top: Length,
+        limit_bottom: Length,
+    ) -> Length {
+        if drawing.vertical_overflow == crate::floating::VerticalOverflow::Clipped {
+            self.clipped_text_end(drawing, section, text_top, limit_bottom)
+        } else {
+            self.text_end(drawing, section, text_top)
+        }
     }
 
     /// The section that the text of the text box `drawing` lies in, between the insets
@@ -1614,6 +1645,28 @@ impl Layout<'_> {
         section.left = x + insets.left;
         section.right = s.width - (x + size.width - insets.right);
         (section, self.text_origin(drawing, y) + insets.top)
+    }
+
+    /// Where the kept lines of a clipped box (`VerticalOverflow::Clipped`) end when laid out from
+    /// `text_top` in `section`: the first line is always kept, followed by every subsequent line
+    /// whose bottom lies at or above `limit_bottom`.
+    fn clipped_text_end(
+        &mut self,
+        drawing: &Floating,
+        section: &Section,
+        text_top: Length,
+        limit_bottom: Length,
+    ) -> Length {
+        let story = self.text_box_story(drawing, None, None, false);
+        self.layout_without_warnings(|layout| {
+            layout.smartart_clipped_text_end(
+                section,
+                &drawing.blocks,
+                text_top,
+                limit_bottom,
+                story,
+            )
+        })
     }
 
     /// Where the text of the text box `drawing` that starts at `text_top` in `section` ends:
@@ -3176,6 +3229,18 @@ fn without_hidden(text: Vec<Item>, on_hidden: &dyn Fn(Length) -> bool) -> Vec<It
             item => Some(item),
         })
         .collect()
+}
+
+/// Clamps negative vertical room to zero for Word text boxes and clipped shapes, while letting
+/// unclipped shapes (`Room::Shape`) overflow upward.
+fn box_vertical_room(drawing: &Floating, room: Length) -> Length {
+    if drawing.room == Room::TextBox
+        || drawing.vertical_overflow == crate::floating::VerticalOverflow::Clipped
+    {
+        room.max(Length::ZERO)
+    } else {
+        room
+    }
 }
 
 /// The areas that a position counts from on one axis of a page of `length` with the margins

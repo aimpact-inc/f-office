@@ -1841,7 +1841,7 @@ fn charts<'a>(
                     ));
                 })
                 .ok();
-            let shapes =
+            let shapes = if rules.draws_style_look() {
                 chart::user_shapes::drawing_id(&doc, root).map_or_else(Vec::new, |drawing| {
                     chart_shapes(
                         package,
@@ -1850,7 +1850,10 @@ fn charts<'a>(
                         (frame, theme),
                         reading,
                     )
-                });
+                })
+            } else {
+                Vec::new()
+            };
             chart::Found { part, shapes }
         }
         Err((name, reason)) => {

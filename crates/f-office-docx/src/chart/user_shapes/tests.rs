@@ -4,21 +4,8 @@ use crate::floating::{Floating, TextAnchor};
 use crate::ns::{A, C, CDR, R};
 use crate::props::{Color, FontRef};
 use crate::reader::PartReader;
-use f_office_drawingml::theme::ShapeTheme;
+use crate::smartart::tests::{parse, theme};
 use f_office_units::Length;
-use f_office_warnings::Warnings;
-use f_office_xml::{Document, Limits};
-
-fn parse(xml: &str) -> Document {
-    Document::parse(xml.as_bytes(), &Limits::default()).unwrap()
-}
-
-fn theme() -> ShapeTheme {
-    let doc = parse(&format!(
-        r#"<a:theme xmlns:a="{A}"><a:themeElements><a:clrScheme><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:accent1><a:srgbClr val="4472C4"/></a:accent1></a:clrScheme></a:themeElements></a:theme>"#
-    ));
-    ShapeTheme::read(&doc, doc.root().unwrap(), &mut Warnings::new())
-}
 
 /// A frame of 432 by 252 pt, as wide as Word's default chart.
 fn frame() -> (Length, Length) {

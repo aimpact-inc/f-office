@@ -14,11 +14,11 @@ use f_office_units::Length;
 use f_office_warnings::Warnings;
 use f_office_xml::{Document, Limits};
 
-fn parse(xml: &str) -> Document {
+pub(crate) fn parse(xml: &str) -> Document {
     Document::parse(xml.as_bytes(), &Limits::default()).unwrap()
 }
 
-fn theme() -> ShapeTheme {
+pub(crate) fn theme() -> ShapeTheme {
     let doc = parse(&format!(
         r#"<a:theme xmlns:a="{A}"><a:themeElements><a:clrScheme><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:accent1><a:srgbClr val="4472C4"/></a:accent1></a:clrScheme></a:themeElements></a:theme>"#
     ));

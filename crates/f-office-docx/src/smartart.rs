@@ -269,20 +269,22 @@ impl Base {
     /// The default run properties (`a:defRPr`) of the level of the list style that the
     /// paragraph properties `ppr` name (`lvl`, the first level without it).
     fn level_run(&self, doc: &Document, ppr: Option<NodeId>) -> Option<NodeId> {
-        let level = ppr
+        let name = ppr
             .and_then(|n| doc.attribute(n, None, "lvl"))
-            .and_then(|lvl| lvl.parse::<u8>().ok())
-            .filter(|lvl| *lvl < LIST_LEVELS)
-            .unwrap_or(0);
-        let name = format!("lvl{}pPr", level + 1);
+            .and_then(|lvl| lvl.parse::<usize>().ok())
+            .and_then(|lvl| LEVEL_NAMES.get(lvl).copied())
+            .unwrap_or("lvl1pPr");
         self.list_style
-            .and_then(|list| doc.child(list, A, &name))
+            .and_then(|list| doc.child(list, A, name))
             .and_then(|level| doc.child(level, A, "defRPr"))
     }
 }
 
-/// The levels of a DrawingML list style (`a:lvl1pPr` to `a:lvl9pPr`).
-const LIST_LEVELS: u8 = 9;
+/// The element names of the levels of a DrawingML list style (`a:lvl1pPr` to `a:lvl9pPr`).
+const LEVEL_NAMES: &[&str] = &[
+    "lvl1pPr", "lvl2pPr", "lvl3pPr", "lvl4pPr", "lvl5pPr", "lvl6pPr", "lvl7pPr", "lvl8pPr",
+    "lvl9pPr",
+];
 
 /// The paragraphs (`a:p`) of the DrawingML text body `text`, each as a paragraph that sets
 /// everything it needs, with what `base` gives where its runs give nothing.
@@ -505,4 +507,4 @@ fn run_props(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

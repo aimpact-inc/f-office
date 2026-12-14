@@ -12,7 +12,7 @@ use f_office_xml::enumeration::{Values, another, own};
 use f_office_xml::{Document, NodeId};
 
 use super::Decimal;
-use crate::floating::{BoxText, Floating, TextAnchor, body_insets, unbroken};
+use crate::floating::{BoxText, Floating, TextAnchor, VerticalOverflow, body_insets, unbroken};
 use crate::ns::{A, C, CDR, R};
 use crate::params::{CHART_SHAPE_FONT_SIZE, TEXT_BOX_INSETS};
 use crate::picture::Picture;
@@ -218,9 +218,9 @@ fn shape(
             insets: body_insets(reader, body, TEXT_BOX_INSETS),
             anchor: TextAnchor::of(body.and_then(|b| doc.attribute(b, None, "anchor"))),
             fits_width: unbroken(reader, body),
-            lines_inside: body
+            vertical_overflow: body
                 .and_then(|b| reader.enumeration_in(b, (None, "vertOverflow"), VERTICAL_OVERFLOW))
-                == Some(Overflow::Clipped),
+                .unwrap_or(VerticalOverflow::Shown),
             preset_rect: props.and_then(|p| text_rect(doc, p)),
             box_text: BoxText::SmartArt,
             ..Floating::in_part(reader.part())
@@ -228,21 +228,12 @@ fn shape(
     ));
 }
 
-/// Whether the text of a body shows past the top and the bottom of its box.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Overflow {
-    /// The lines past the box show.
-    Shown,
-    /// Only the lines inside the box show.
-    Clipped,
-}
-
 /// `ST_TextVertOverflowType` (`vertOverflow` of `a:bodyPr`, ECMA-376 Part 1, 21.1.2.1.1): an
 /// ellipsis (`ellipsis`) is drawn as `clip` is, without the ellipsis, with a warning.
-const VERTICAL_OVERFLOW: &Values<Overflow> = &Values::new(&[
-    own("overflow", Overflow::Shown),
-    own("clip", Overflow::Clipped),
-    another("ellipsis", Overflow::Clipped),
+const VERTICAL_OVERFLOW: &Values<VerticalOverflow> = &Values::new(&[
+    own("overflow", VerticalOverflow::Shown),
+    own("clip", VerticalOverflow::Clipped),
+    another("ellipsis", VerticalOverflow::Clipped),
 ]);
 
 /// Reads a group (`cdr:grpSp`) in the box `place`: each shape of the group in the box that its

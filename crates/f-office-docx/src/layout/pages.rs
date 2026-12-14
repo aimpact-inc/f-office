@@ -634,6 +634,36 @@ impl<'a> Layout<'a> {
             .text_end(layout.output.placed.last(), layout.end_of_story())
     }
 
+    /// Where the kept lines of a clipped DrawingML text box (`vertOverflow="clip"`) end when laid
+    /// out from `top` in `section`: the first line is always kept, followed by every subsequent
+    /// line whose bottom lies at or above `limit_bottom`.
+    pub(super) fn smartart_clipped_text_end(
+        &mut self,
+        section: &Section,
+        blocks: &[Block],
+        top: Length,
+        limit_bottom: Length,
+        story: Story,
+    ) -> Length {
+        let layout = self.story_layout(section, blocks, top, story);
+        let kept = layout
+            .output
+            .placed
+            .iter()
+            .enumerate()
+            .take_while(|&(i, line)| i == 0 || line.top + line.height <= limit_bottom)
+            .count();
+        let last_kept = kept
+            .checked_sub(1)
+            .and_then(|i| layout.output.placed.get(i));
+        let fallback = if kept < layout.output.placed.len() {
+            last_kept.map_or(top, |line| line.top + line.height)
+        } else {
+            layout.end_of_story()
+        };
+        decisions::SmartArtSpacing::of(&self.context.quirks).text_end(last_kept, fallback)
+    }
+
     /// Where the footnote `number` ends when it starts at 0, without the space after its last
     /// paragraph, and that paragraph.
     pub(super) fn note_end(

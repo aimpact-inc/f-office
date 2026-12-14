@@ -278,10 +278,10 @@ pub struct Floating {
     /// Whether the shape is as wide as its text's widest line, whatever width it gives: its
     /// text body does not wrap (`wrap="none"`).
     pub fits_width: bool,
-    /// Whether the box draws only the lines of its text that lie wholly inside it, from its top
-    /// to its bottom: the text of a shape over a chart whose body clips its text
-    /// (`vertOverflow="clip"`).
-    pub lines_inside: bool,
+    /// Whether the text of the box shows past the top and the bottom of its box
+    /// (`vertOverflow="clip"` keeps the first line and drops following overflowing lines before
+    /// vertical anchoring).
+    pub vertical_overflow: VerticalOverflow,
     /// How the text of its text box turns on the page.
     pub text_turn: TextTurn,
     /// The width as a share of an area of the page (`wp14:sizeRelH`), in thousandths of a
@@ -422,7 +422,7 @@ impl Floating {
             preset_rect: None,
             fits_text: false,
             fits_width: false,
-            lines_inside: false,
+            vertical_overflow: VerticalOverflow::Shown,
             text_turn: TextTurn::Upright,
             relative_width: None,
             relative_height: None,
@@ -536,6 +536,18 @@ pub enum TextAnchor {
     Center,
     /// At the bottom.
     Bottom,
+}
+
+/// Whether the text of a DrawingML body shows past the top and the bottom of its box
+/// (`vertOverflow` of `a:bodyPr`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VerticalOverflow {
+    /// The lines past the box show.
+    #[default]
+    Shown,
+    /// The first line is always kept (clipped vertically to the outer box if it overflows), and
+    /// following lines past the text area's bottom are dropped before vertical anchoring.
+    Clipped,
 }
 
 impl TextAnchor {

@@ -3054,3 +3054,99 @@ fn a_grid_line_meets_wraps_over_its_text_from_mode_15() {
     assert!(y_of(EXACT_30, 15) > first_line);
     assert_eq!(y_of(EXACT_30, 15), y_of(EXACT_30, 14));
 }
+
+fn draw_clipped_chart_box(
+    height_tenths: i64,
+    anchor: crate::floating::TextAnchor,
+) -> (Vec<f_office_paint::Item>, Vec<crate::layout::PlacedLine>) {
+    use crate::body::{Block, Content, Paragraph, Run};
+    use crate::floating::{BoxText, VerticalOverflow};
+    use crate::props::{LineSpacing, ParaProps, RunProps};
+    use f_office_units::Edges;
+
+    let pt = |tenths: i64| Length::from_units(tenths * Length::UNITS_PER_POINT / 10);
+    let line_of = |text: &str| {
+        Block::Paragraph(Paragraph {
+            props: std::rc::Rc::new(ParaProps {
+                before: Some(Length::ZERO),
+                after: Some(Length::ZERO),
+                line: Some(LineSpacing::Auto(240)),
+                ..ParaProps::default()
+            }),
+            runs: vec![Run::new(
+                RunProps {
+                    size: Some(20),
+                    ..RunProps::default()
+                },
+                vec![Content::Text(text.to_owned())],
+            )],
+            ..Paragraph::empty()
+        })
+    };
+    let (styles, settings) = (Styles::default(), Settings::default());
+    let (theme, fonts) = (Theme::default(), FontTable::default());
+    let context = base_context(&styles, &settings);
+    let stories = context.for_stories();
+    let sections = Sections::one(SectionLayout::plain(&Section::default(), 0));
+    let mut layout = Layout::new(
+        (&context, &stories),
+        &sections,
+        Shaper::new(&Fake, &theme, &fonts, &ShaperSettings::base()),
+    );
+    let shape = Floating {
+        width: pt(1_000),
+        height: pt(height_tenths),
+        blocks: vec![line_of("alpha"), line_of("beta"), line_of("gamma")],
+        insets: Edges {
+            left: pt(72),
+            top: pt(36),
+            right: pt(72),
+            bottom: pt(36),
+        },
+        anchor,
+        vertical_overflow: VerticalOverflow::Clipped,
+        box_text: BoxText::SmartArt,
+        ..Floating::default()
+    };
+    let items = layout.draw_sized((&shape, Size::of(&shape)), pt(500), pt(300));
+    (items, layout.output.placed)
+}
+
+#[test]
+fn clipped_chart_shape_anchors_only_the_kept_lines() {
+    use crate::floating::TextAnchor;
+
+    let pt = |tenths: i64| Length::from_units(tenths * Length::UNITS_PER_POINT / 10);
+    // Fake font at 10 pt is 10 pt high per line. A 22 pt box with 3.6 pt top and bottom insets
+    // has 14.8 pt of inner height: only the first line ("alpha") fits, and middle/bottom
+    // anchoring places that single kept line inside the 14.8 pt band (shift +2.4 pt / +4.8 pt).
+    let (_, top_lines) = draw_clipped_chart_box(220, TextAnchor::Top);
+    let (_, mid_lines) = draw_clipped_chart_box(220, TextAnchor::Center);
+    let (_, bot_lines) = draw_clipped_chart_box(220, TextAnchor::Bottom);
+    let texts: Vec<Vec<&str>> = [&top_lines, &mid_lines, &bot_lines]
+        .into_iter()
+        .map(|lines| lines.iter().map(|l| l.text.text.as_str()).collect())
+        .collect();
+    assert_eq!(texts, vec![vec!["alpha"], vec!["alpha"], vec!["alpha"]]);
+    assert_eq!(mid_lines[0].top - top_lines[0].top, pt(24));
+    assert_eq!(bot_lines[0].top - top_lines[0].top, pt(48));
+}
+
+#[test]
+fn clipped_chart_shape_keeps_and_clips_overflowing_first_line() {
+    use crate::floating::TextAnchor;
+    use f_office_paint::{GroupClip, Item};
+
+    let pt = |tenths: i64| Length::from_units(tenths * Length::UNITS_PER_POINT / 10);
+    // A 10 pt box has 2.8 pt of inner height (shorter than one 10 pt line): line 1 is still
+    // kept and its painted glyphs are clipped vertically to the shape's outer box [30 pt, 40 pt].
+    let (short_items, short_lines) = draw_clipped_chart_box(100, TextAnchor::Top);
+    assert_eq!(short_lines.len(), 1);
+    assert_eq!(short_lines[0].text.text, "alpha");
+    let clip = short_items.iter().find_map(|item| match item {
+        Item::Group(group) => group.clip.as_ref(),
+        _ => None,
+    });
+    let expected_clip = GroupClip::rect(Length::ZERO, pt(300), Section::default().width, pt(100));
+    assert_eq!(clip, Some(&expected_clip));
+}
