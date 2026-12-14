@@ -1790,6 +1790,10 @@ fn same_piece(piece: &Piece, placed: &Piece) -> bool {
 
 /// Breaks pieces without anchor marks into lines.
 fn break_pieces(pieces: &[Piece], frame: &Frame) -> Vec<Line> {
+    let non_space_end = pieces
+        .iter()
+        .rposition(|piece| !is_trailing_space(piece))
+        .map_or(0, |k| k + 1);
     let mut breaker = Breaker {
         frame,
         thai: ThaiText::None,
@@ -1802,6 +1806,7 @@ fn break_pieces(pieces: &[Piece], frame: &Frame) -> Vec<Line> {
         stretching: false,
         counted: Length::ZERO,
         tab_rounding: 0,
+        placed_rounding_after_tab: 0,
         room: Length::ZERO,
         room_rounding: 0,
         blank: Halves::default(),
@@ -1811,10 +1816,13 @@ fn break_pieces(pieces: &[Piece], frame: &Frame) -> Vec<Line> {
         line_em: Length::ZERO,
         hyphen_lines: 0,
         ends_at_point: false,
+        all_leading_page_breaks: true,
+        non_space_end,
         implicit_decimal: ImplicitDecimal::Pending,
         active_border: None,
         past_end_mark: None,
         forced_break: None,
+        split_word: None,
     };
     let mut i = 0;
     while i < pieces.len() {
@@ -1875,6 +1883,9 @@ struct Breaker<'a> {
     /// What the line fit counts for the place of the line's last tab beside the rounding of the
     /// pieces placed after it ([`Breaker::tab_rounding`]), and nothing on a line without a tab.
     tab_rounding: i64,
+    /// Summed [`fit_rounding`] of pieces placed on the current line after its last tab (or from
+    /// the start of the line when it holds no tab).
+    placed_rounding_after_tab: i64,
     /// How far an aligned tab stop past the line end lets the line run on.
     room: Length,
     /// What the line fit counts for the end of `room` beside its length
@@ -1898,6 +1909,10 @@ struct Breaker<'a> {
     hyphen_lines: usize,
     /// Whether the line ends at an automatic hyphenation point.
     ends_at_point: bool,
+    /// Whether every finished line in `self.lines` so far holds only a page break.
+    all_leading_page_breaks: bool,
+    /// Exclusive index of the last piece in the paragraph that is not a trailing space.
+    non_space_end: usize,
     /// Per-line state of a table cell's implicit decimal tab stop.
     implicit_decimal: ImplicitDecimal,
     /// Currently open inline character border span on this line, if any.
@@ -1909,6 +1924,322 @@ struct Breaker<'a> {
     /// The index of the piece that starts the next line, where the breaker lays out such text
     /// again.
     forced_break: Option<usize>,
+    /// Cached suffix metrics for an overlong word currently being split across lines.
+    split_word: Option<SplitWordCache>,
+}
+
+/// Cached suffix metrics for an overlong word being split across multiple lines by `place_split`.
+///
+/// Built once in `O(M)` when a word first splits with a remaining tail, so every subsequent line
+/// of that word tests in `O(1)` whether the remaining tail still strictly overflows and jumps
+/// straight to `place_split` without re-scanning `i..end`.
+#[derive(Clone)]
+struct SplitWordCache {
+    origin: usize,
+    end: usize,
+    body_end: usize,
+    vis_end: usize,
+    had_joined_space: bool,
+    has_auto_hyphen: bool,
+    last_hangs: bool,
+    tail_mark_allowance: Length,
+    vis_tail_adjust: Length,
+    vis_hyphen_rounding: i64,
+    hang_width_delta: Length,
+    hang_rounding_delta: i64,
+    suffix_vis_width: Vec<Length>,
+    suffix_vis_rounding: Vec<i64>,
+    suffix_border_extra: Vec<Length>,
+    suffix_max_over: Vec<Length>,
+}
+
+impl SplitWordCache {
+    /// Builds suffix metrics for the remaining tail `pieces[origin..end]` of a split word.
+    fn build(
+        pieces: &[Piece],
+        origin: usize,
+        end: usize,
+        had_joined_space: bool,
+        frame: &Frame,
+    ) -> Option<Self> {
+        let slice = pieces.get(origin..end)?;
+        let body_rel = slice.iter().rposition(|p| !is_trailing_space(p))? + 1;
+        let vis_rel = slice
+            .iter()
+            .rposition(|p| !is_trailing_space(p) && !is_operator_space(p))
+            .map_or(0, |k| k + 1);
+        if vis_rel == 0 {
+            return None;
+        }
+        let body_end = origin + body_rel;
+        let vis_end = origin + vis_rel;
+        let last_non_space = slice.get(body_rel - 1)?;
+        let last_hangs =
+            frame.overflow_punct != OverflowPunct::Off && glyph_can_hang(last_non_space, frame);
+        let tail_mark_allowance = tail_mark_max_over(last_non_space, frame, last_hangs);
+        let restore_closed = frame
+            .punctuation
+            .is_none_or(|c| c.trailing_trim == TrailingTrim::None);
+        let (vis_tail_adjust, vis_hyphen_rounding) =
+            tail_end_adjustments(slice.last(), restore_closed);
+        let (hang_width_delta, hang_rounding_delta) =
+            hang_prefix_deltas(slice, vis_rel, body_rel, last_non_space);
+        let (
+            has_auto_hyphen,
+            suffix_vis_width,
+            suffix_vis_rounding,
+            suffix_border_extra,
+            suffix_max_over,
+        ) = scan_split_suffixes(slice, vis_rel, body_rel, frame);
+        Some(Self {
+            origin,
+            end,
+            body_end,
+            vis_end,
+            had_joined_space,
+            has_auto_hyphen,
+            last_hangs,
+            tail_mark_allowance,
+            vis_tail_adjust,
+            vis_hyphen_rounding,
+            hang_width_delta,
+            hang_rounding_delta,
+            suffix_vis_width,
+            suffix_vis_rounding,
+            suffix_border_extra,
+            suffix_max_over,
+        })
+    }
+}
+
+/// Whether `piece` is a glyph that could hang past the right margin under `frame`.
+fn glyph_can_hang(piece: &Piece, frame: &Frame) -> bool {
+    let Piece::Glyph(mark) = piece else {
+        return false;
+    };
+    match mark.east_asian_language {
+        Some(EastAsianLanguage::NonEastAsian) => false,
+        Some(EastAsianLanguage::Script(script)) => Kinsoku::of(script).hangs(mark.ch),
+        None => frame.kinsoku.is_some_and(|k| k.hangs(mark.ch)),
+    }
+}
+
+/// Maximum extra overrun allowance attributable solely to the last non-space glyph (hanging mark
+/// em or trailing closing trim).
+fn tail_mark_max_over(last_non_space: &Piece, frame: &Frame, last_hangs: bool) -> Length {
+    let Piece::Glyph(mark) = last_non_space else {
+        return Length::ZERO;
+    };
+    let trims = frame
+        .punctuation
+        .is_some_and(|c| c.trailing_trim != TrailingTrim::None && c.trailing_trim.trims(mark.ch));
+    if !last_hangs && !trims {
+        return Length::ZERO;
+    }
+    let em = mark
+        .punctuation_half
+        .full_em(mark.advance)
+        .max(
+            mark.punctuation_half
+                .full_em(mark.advance - mark.trailing_auto_space),
+        )
+        .max(Length::ZERO);
+    em + Length::from_units(1)
+}
+
+/// Constant end-of-word width and rounding adjustments from `widths_opt_end` and `visible_rounding`.
+fn tail_end_adjustments(last: Option<&Piece>, restore_closed: bool) -> (Length, i64) {
+    let Some(Piece::Glyph(g)) = last else {
+        return (Length::ZERO, 0);
+    };
+    let last_auto = g.trailing_auto_space;
+    let last_kern = g.punctuation_half.taken_at_line_end(restore_closed);
+    let (hyphen_w, hyphen_r) = if is_hyphen_point(g.ch) {
+        (g.advance, g.fit_rounding)
+    } else {
+        (Length::ZERO, 0)
+    };
+    (last_kern + hyphen_w - last_auto, hyphen_r)
+}
+
+/// Width and rounding deltas converting `slice[k..vis_rel]` into `slice[k..body_rel - 1]` for
+/// `hanging_prefix`.
+fn hang_prefix_deltas(
+    slice: &[Piece],
+    vis_rel: usize,
+    body_rel: usize,
+    last_non_space: &Piece,
+) -> (Length, i64) {
+    let op_tail = slice.get(vis_rel..body_rel).unwrap_or(&[]);
+    let op_w: Length = op_tail.iter().map(|p| advance(p) + counted(p)).sum();
+    let op_r: i64 = op_tail.iter().map(fit_rounding).sum();
+    let last_w = advance(last_non_space) + counted(last_non_space);
+    let last_r = fit_rounding(last_non_space);
+    (op_w - last_w, op_r - last_r)
+}
+
+/// Upper bound on how much a single piece can add to `punctuation_over` / `word_nbsp_shrink`.
+fn piece_max_over(piece: &Piece, frame: &Frame) -> Length {
+    let Piece::Glyph(g) = piece else {
+        return Length::ZERO;
+    };
+    let mut over = Length::ZERO;
+    if frame.ea_space_shrink == EastAsianSpaceShrink::QuarterFace && g.space == SpaceKind::NoBreak {
+        over += g.ea_space_shrink.max(Length::ZERO);
+    }
+    if frame.punctuation.is_some() {
+        if !g.label {
+            let em = g
+                .punctuation_half
+                .full_em(g.advance)
+                .max(
+                    g.punctuation_half
+                        .full_em(g.advance - g.trailing_auto_space),
+                )
+                .max(Length::ZERO);
+            over += em.div_toward_zero(2) + Length::from_units(1);
+        }
+        if compressible_auto_space(g) {
+            over += g.trailing_auto_space.div_toward_zero(2) + Length::from_units(1);
+        }
+    }
+    over
+}
+
+type SplitSuffixArrays = (bool, Vec<Length>, Vec<i64>, Vec<Length>, Vec<Length>);
+
+/// Backward-scan state for the nearest piece to the right that participates in run borders.
+#[derive(Copy, Clone)]
+enum SuffixRightBorder {
+    Unset,
+    Seen(Option<(crate::text::RunBorderIndex, Length)>),
+}
+
+impl SuffixRightBorder {
+    fn open_pad(self) -> Length {
+        match self {
+            Self::Seen(Some((_, pad))) => pad,
+            Self::Unset | Self::Seen(None) => Length::ZERO,
+        }
+    }
+}
+
+/// Single `O(M)` backward scan computing exact suffix widths, roundings, border extras, and
+/// sound compression upper bounds for `slice[..vis_rel]` / `slice[..body_rel]`.
+fn scan_split_suffixes(
+    slice: &[Piece],
+    vis_rel: usize,
+    body_rel: usize,
+    frame: &Frame,
+) -> SplitSuffixArrays {
+    let mut suffix_vis_width = vec![Length::ZERO; vis_rel + 1];
+    let mut suffix_vis_rounding = vec![0i64; vis_rel + 1];
+    let mut suffix_border_extra = vec![Length::ZERO; vis_rel + 1];
+    let mut suffix_max_over = vec![Length::ZERO; vis_rel + 1];
+    let mut has_auto_hyphen = slice
+        .get(body_rel..)
+        .unwrap_or(&[])
+        .iter()
+        .any(|p| matches!(p, Piece::Glyph(g) if g.ch == AUTOMATIC_HYPHEN));
+    let mut running = (Length::ZERO, 0i64, Length::ZERO);
+    let mut inner_border = Length::ZERO;
+    let mut right_border = SuffixRightBorder::Unset;
+    for idx in (0..body_rel).rev() {
+        let Some(piece) = slice.get(idx) else {
+            continue;
+        };
+        has_auto_hyphen |= matches!(piece, Piece::Glyph(g) if g.ch == AUTOMATIC_HYPHEN);
+        running.2 += piece_max_over(piece, frame);
+        update_border_suffix(piece, &mut inner_border, &mut right_border);
+        if idx < vis_rel {
+            running.0 += advance(piece) + counted(piece);
+            running.1 += fit_rounding(piece);
+            record_split_suffix(
+                idx,
+                (
+                    running.0,
+                    running.1,
+                    inner_border + right_border.open_pad(),
+                    running.2,
+                ),
+                (
+                    &mut suffix_vis_width,
+                    &mut suffix_vis_rounding,
+                    &mut suffix_border_extra,
+                    &mut suffix_max_over,
+                ),
+            );
+        }
+    }
+    (
+        has_auto_hyphen,
+        suffix_vis_width,
+        suffix_vis_rounding,
+        suffix_border_extra,
+        suffix_max_over,
+    )
+}
+
+/// Stores one backward-scan suffix entry into the four preallocated `SplitWordCache` arrays.
+fn record_split_suffix(
+    idx: usize,
+    (width, rounding, border, over): (Length, i64, Length, Length),
+    (widths, roundings, borders, overs): (&mut [Length], &mut [i64], &mut [Length], &mut [Length]),
+) {
+    if let (Some(w), Some(r), Some(b), Some(o)) = (
+        widths.get_mut(idx),
+        roundings.get_mut(idx),
+        borders.get_mut(idx),
+        overs.get_mut(idx),
+    ) {
+        *w = width;
+        *r = rounding;
+        *b = border;
+        *o = over;
+    }
+}
+
+/// Updates backward border-transition state for one piece inside `scan_split_suffixes`.
+fn update_border_suffix(
+    piece: &Piece,
+    inner_border: &mut Length,
+    right_border: &mut SuffixRightBorder,
+) {
+    let border = match piece {
+        Piece::Glyph(g) => Some(g.run_border),
+        Piece::Object { .. } | Piece::CheckBox { .. } | Piece::Rule { .. } => Some(None),
+        _ => None,
+    };
+    let Some(cur) = border else {
+        return;
+    };
+    let cur_pad = cur.map_or(Length::ZERO, |(_, pad)| pad);
+    match *right_border {
+        SuffixRightBorder::Unset => *inner_border += cur_pad,
+        SuffixRightBorder::Seen(right) if right != cur => {
+            *inner_border += cur_pad + right.map_or(Length::ZERO, |(_, pad)| pad);
+        }
+        SuffixRightBorder::Seen(_) => {}
+    }
+    *right_border = SuffixRightBorder::Seen(cur);
+}
+
+/// Whether `piece` starts a word body directly via the non-space glyph branch of `word_end_with`,
+/// guaranteeing that `word_end(pieces, k, frame)` matches the enclosing word's `end` even when the
+/// word contains joined spaces.
+fn is_word_body_glyph(piece: Option<&Piece>) -> bool {
+    matches!(
+        piece,
+        Some(Piece::Glyph(g))
+            if !is_trailing_space_char(g.ch)
+                || matches!(
+                    g.space,
+                    SpaceKind::Equation
+                        | SpaceKind::Assembly
+                        | SpaceKind::Fixed
+                        | SpaceKind::FormBlank
+                )
+    )
 }
 
 /// The state of a [`Breaker`] before a tab, with the tab's index in the paragraph's pieces and
@@ -1981,6 +2312,7 @@ impl Breaker<'_> {
         restore_trailing_punct_kerning(&mut line, self.restores_closed_punct_kern());
         close_line_borders(&mut line);
         line.end = end;
+        self.all_leading_page_breaks &= line.holds_only_page_break();
         self.lines.push(line);
         self.x = Length::ZERO;
         self.thai = ThaiText::None;
@@ -1990,6 +2322,7 @@ impl Breaker<'_> {
         self.stretching = false;
         self.counted = Length::ZERO;
         self.tab_rounding = 0;
+        self.placed_rounding_after_tab = 0;
         self.room = Length::ZERO;
         self.room_rounding = 0;
         self.blank = Halves::default();
@@ -2072,12 +2405,14 @@ impl Breaker<'_> {
         }
     }
 
-    /// A copy of the breaker without its finished lines and its mark.
+    /// A copy of the breaker without its finished lines, its mark, and its split-word cache.
     fn saved(&mut self) -> Box<Self> {
         let lines = std::mem::take(&mut self.lines);
+        let split_word = self.split_word.take();
         self.past_end_mark = None;
         let state = Box::new(self.clone());
         self.lines = lines;
+        self.split_word = split_word;
         state
     }
 
@@ -2161,7 +2496,7 @@ impl Breaker<'_> {
             .breaking
             .leading_breaks
             .before_first_line(self.lines.len());
-        self.lines.len() == before && self.lines.iter().all(Line::holds_only_page_break)
+        self.lines.len() == before && self.all_leading_page_breaks
     }
 
     /// Whether `absolute` is sitting right at the cell's implicit decimal stop before any
@@ -2447,8 +2782,105 @@ impl Breaker<'_> {
         }
     }
 
+    /// Fast `O(1)` continuation path for an overlong word already cached in `self.split_word`.
+    ///
+    /// Returns `Some(next_index)` when the line is empty and the remaining tail `pieces[i..end]`
+    /// is mathematically guaranteed to overflow even under maximum possible shrink, punctuation
+    /// compression, hanging punctuation, and trailing trim, jumping straight to `place_split`.
+    fn try_split_word_fast_path(&mut self, pieces: &[Piece], i: usize) -> Option<usize> {
+        if !self.line.placed.is_empty() || self.frame.word_overflow != WordOverflow::Split {
+            return None;
+        }
+        let cache = self.split_word.as_ref()?;
+        if i < cache.origin || i >= cache.vis_end || i >= cache.body_end {
+            return None;
+        }
+        if cache.had_joined_space && !is_word_body_glyph(pieces.get(i)) {
+            return None;
+        }
+        if cache.has_auto_hyphen && self.can_auto_hyphenate_empty_line() {
+            return None;
+        }
+        let offset = i - cache.origin;
+        let vis_w = *cache.suffix_vis_width.get(offset)?;
+        let vis_r = *cache.suffix_vis_rounding.get(offset)?;
+        let border = *cache.suffix_border_extra.get(offset)?;
+        let suffix_over = *cache.suffix_max_over.get(offset)?;
+        let visible = vis_w + cache.vis_tail_adjust + border;
+        let rounding = vis_r + cache.vis_hyphen_rounding;
+        let (lower_w, max_nat_w, min_r) = if cache.last_hangs {
+            let hang_w = vis_w + cache.hang_width_delta;
+            let hang_r = vis_r + cache.hang_rounding_delta;
+            (
+                visible.min(hang_w),
+                visible.max(hang_w),
+                rounding.min(hang_r),
+            )
+        } else {
+            (visible, visible, rounding)
+        };
+        let width = self.width();
+        let nat_over = self
+            .frame
+            .shrink
+            .of_natural(self.first_line_indent() + max_nat_w)
+            .unwrap_or(Length::ZERO)
+            .max(Length::ZERO);
+        let max_over = nat_over + suffix_over + cache.tail_mark_allowance;
+        let worst_rounding = min_r - self.twips_rounding(width);
+        if ends_within(lower_w - width - max_over, worst_rounding) {
+            return None;
+        }
+        let end = cache.end;
+        let word = pieces.get(i..end).unwrap_or(&[]);
+        Some(i + self.place_split(word))
+    }
+
+    /// Whether automatic hyphenation is active and eligible on the current empty line.
+    fn can_auto_hyphenate_empty_line(&self) -> bool {
+        let Some(rules) = self.frame.hyphenation else {
+            return false;
+        };
+        let under_limit = rules
+            .limit
+            .is_none_or(|limit| self.hyphen_lines < limit.get());
+        let outside_zone = rules.zone.is_none_or(|zone| self.width() > zone);
+        under_limit && outside_zone
+    }
+
+    /// Splits `pieces[i..end]` via `place_split` and caches suffix metrics for its remaining tail
+    /// when `place_split` does not consume the whole word.
+    fn split_and_cache(
+        &mut self,
+        pieces: &[Piece],
+        i: usize,
+        end: usize,
+        had_joined_space: bool,
+    ) -> usize {
+        let word = pieces.get(i..end).unwrap_or(&[]);
+        let placed = self.place_split(word);
+        let next = i + placed;
+        if next < end {
+            let needs_cache = self
+                .split_word
+                .as_ref()
+                .is_none_or(|c| c.end != end || next < c.origin);
+            if needs_cache {
+                self.split_word =
+                    SplitWordCache::build(pieces, next, end, had_joined_space, self.frame);
+            }
+        }
+        next
+    }
+
     fn place_word(&mut self, pieces: &[Piece], i: usize) -> usize {
-        let base_end = word_end(pieces, i, self.frame);
+        if let Some(next) = self.try_split_word_fast_path(pieces, i) {
+            return next;
+        }
+        if self.split_word.as_ref().is_some_and(|c| i >= c.end) {
+            self.split_word = None;
+        }
+        let (base_end, had_joined_space) = word_end_with_joined(pieces, i, self.frame, false);
         let end = self.line_cap_ea_symbol_end(pieces, i, base_end);
         let word = pieces.get(i..end).unwrap_or(&[]);
         let ends = self.fitted_end_spaces(word, pieces.get(end));
@@ -2461,11 +2893,7 @@ impl Breaker<'_> {
                 ThaiText::None
             };
         }
-        let ends_paragraph = pieces
-            .get(end..)
-            .unwrap_or(&[])
-            .iter()
-            .all(is_trailing_space);
+        let ends_paragraph = self.non_space_end <= end;
         let place = WordPlace::of(ends_paragraph, self.frame.overflow_punct);
         let fit = self.fit_ending(visible, rounding, self.punctuation_over(word, place), ends);
         // Spaces that follow a word stay on its line, even one that runs past its width
@@ -2505,7 +2933,7 @@ impl Breaker<'_> {
             return i + self.place_to_point(word, point, fit);
         }
         if overflows && !spaces && !Self::has_fit_text(word) && self.should_split_after_tab(word) {
-            return i + self.place_split(word);
+            return self.split_and_cache(pieces, i, end, had_joined_space || end != base_end);
         }
         if overflows
             && !self.line.placed.is_empty()
@@ -2521,7 +2949,7 @@ impl Breaker<'_> {
             && !Self::has_fit_text(word)
             && self.frame.word_overflow == WordOverflow::Split
         {
-            return i + self.place_split(word);
+            return self.split_and_cache(pieces, i, end, had_joined_space || end != base_end);
         }
         self.line.kept = Some(self.fit(visible, rounding));
         for piece in word {
@@ -2563,12 +2991,12 @@ impl Breaker<'_> {
     /// current line) that must be tested against the line width under [`TrailSpaces::Wrap`].
     fn is_wrapping_extra_space(&self, word: &[Piece]) -> bool {
         self.frame.breaking.trail_spaces == TrailSpaces::Wrap
-            && word.iter().all(is_trailing_space)
             && self
                 .line
                 .placed
                 .last()
                 .is_some_and(|p| is_trailing_space(&p.piece))
+            && word.iter().all(is_trailing_space)
     }
 
     /// The spaces at the end of `word` that count in its fit ([`Frame::end_space_fit`]).
@@ -3240,21 +3668,8 @@ impl Breaker<'_> {
     /// What the line fit counts beside the advances of the pieces placed on the line: for the
     /// place of its last tab ([`Self::tab_rounding`]), from which the place counts again, and
     /// for each piece placed after it ([`fit_rounding`]).
-    fn placed_rounding(&self) -> i64 {
-        self.tab_rounding
-            + self
-                .line
-                .placed
-                .iter()
-                .rev()
-                .take_while(|placed| {
-                    !matches!(
-                        placed.piece,
-                        Piece::Tab(_) | Piece::LabelTab(_) | Piece::PositionTab(..)
-                    )
-                })
-                .map(|placed| fit_rounding(&placed.piece))
-                .sum::<i64>()
+    const fn placed_rounding(&self) -> i64 {
+        self.tab_rounding + self.placed_rounding_after_tab
     }
 
     /// What the line fit adds to the line's limit: to its width ([`Self::twips_rounding`]), or,
@@ -3533,18 +3948,22 @@ impl Breaker<'_> {
             self.stretching = false;
             self.counted = Length::ZERO;
             self.tab_rounding = 0;
+            self.placed_rounding_after_tab = 0;
             self.blank = Halves::default();
             self.auto_space = Length::ZERO;
             self.auto_space_count = 0;
             self.ea_space_shrink = Length::ZERO;
-        } else if !is_space(&piece) {
-            self.record_ea_space_shrink(piece);
-            self.stretching = true;
-            if let Piece::Glyph(g) = piece {
-                self.record_glyph_spacing(g);
+        } else {
+            self.placed_rounding_after_tab += fit_rounding(&piece);
+            if !is_space(&piece) {
+                self.record_ea_space_shrink(piece);
+                self.stretching = true;
+                if let Piece::Glyph(g) = piece {
+                    self.record_glyph_spacing(g);
+                }
+            } else if self.stretching {
+                self.record_stretched_space(piece, advance + fit_difference(&piece));
             }
-        } else if self.stretching {
-            self.record_stretched_space(piece, advance + fit_difference(&piece));
         }
         self.counted += counted(&piece);
         if self.blank_counts(&piece) {
@@ -3613,7 +4032,17 @@ fn word_end(pieces: &[Piece], i: usize, frame: &Frame) -> usize {
 }
 
 fn word_end_with(pieces: &[Piece], i: usize, frame: &Frame, break_auto_hyphen: bool) -> usize {
+    word_end_with_joined(pieces, i, frame, break_auto_hyphen).0
+}
+
+fn word_end_with_joined(
+    pieces: &[Piece],
+    i: usize,
+    frame: &Frame,
+    break_auto_hyphen: bool,
+) -> (usize, bool) {
     let mut j = i;
+    let mut had_joined_space = false;
     loop {
         match pieces.get(j) {
             Some(Piece::Glyph(g))
@@ -3631,7 +4060,7 @@ fn word_end_with(pieces: &[Piece], i: usize, frame: &Frame, break_auto_hyphen: b
                     || (break_auto_hyphen && is_hyphen_point(g.ch))
                     || ends_word_after(g, pieces.get(j), frame.kinsoku, frame.breaking.dash_break)
                 {
-                    return j;
+                    return (j, had_joined_space);
                 }
             }
             // The parts of a stacked fraction stay on one line, and a note's own mark with the
@@ -3654,7 +4083,7 @@ fn word_end_with(pieces: &[Piece], i: usize, frame: &Frame, break_auto_hyphen: b
                     joins_before: true, ..
                 }
                 | Piece::Advance(_),
-            ) => return j + 1,
+            ) => return (j + 1, had_joined_space),
             // A footnote reference's mark is text of its word, where the quirk says so: the
             // word goes on after it unless its last glyph and the next piece allow a break.
             // quirk: NoteReferenceBreak (src/quirks.rs)
@@ -3664,7 +4093,7 @@ fn word_end_with(pieces: &[Piece], i: usize, frame: &Frame, break_auto_hyphen: b
                 if let Some(Piece::Glyph(g)) = before
                     && ends_word_after(g, pieces.get(j), frame.kinsoku, frame.breaking.dash_break)
                 {
-                    return j;
+                    return (j, had_joined_space);
                 }
             }
             // A joined space run (beside U+00A0, or beside a non-breaking hyphen where the frame
@@ -3674,12 +4103,16 @@ fn word_end_with(pieces: &[Piece], i: usize, frame: &Frame, break_auto_hyphen: b
                 if joins(pieces, (i, j), frame.joined_spaces)
                     || kinsoku_joins_spaces(pieces, (i, j), frame.kinsoku) =>
             {
+                had_joined_space = true;
                 j = spaces_end(pieces, j);
             }
             _ => break,
         }
     }
-    trailing_spaces_end(pieces, i, j, frame.breaking.trail_spaces)
+    (
+        trailing_spaces_end(pieces, i, j, frame.breaking.trail_spaces),
+        had_joined_space,
+    )
 }
 
 /// Whether `placed` holds text: a glyph other than a space, or an inline object.
@@ -8719,5 +9152,115 @@ mod tests {
             texts(&break_lines(&mk("甲乙丙项。 \u{00A0}（ab"), &cn)),
             ["甲乙丙", "项。 \u{00A0}（ab"]
         );
+    }
+
+    #[test]
+    fn splits_overlong_unbroken_word_into_exact_lines() {
+        // 32,768 unbroken glyphs in a 10-glyph frame split into 3,276 full lines + 1 tail line.
+        let long = glyphs(&"a".repeat(32_768));
+        let lines = break_lines(&long, &frame(100));
+        assert_eq!(lines.len(), 3_277);
+        assert!(lines[..3_276].iter().all(|line| {
+            line.placed.len() == 10
+                && line.width() == Length::from_units(100)
+                && line.end == LineEnd::Split
+        }));
+        let last = lines.last().expect("final line");
+        assert_eq!(
+            (last.placed.len(), last.width(), last.end),
+            (8, Length::from_units(80), LineEnd::Wrap)
+        );
+    }
+
+    #[test]
+    fn splits_overlong_words_with_spaces_borders_and_hanging_punct() {
+        let trailing = glyphs(&format!("{}   ", "a".repeat(35)));
+        let trailing_lines = break_lines(&trailing, &frame(100));
+        assert_eq!(
+            (texts(&trailing_lines), trailing_lines[3].width()),
+            (
+                vec![
+                    "aaaaaaaaaa".to_string(),
+                    "aaaaaaaaaa".to_string(),
+                    "aaaaaaaaaa".to_string(),
+                    "aaaaa   ".to_string(),
+                ],
+                Length::from_units(50),
+            )
+        );
+
+        let joined_frame = Frame {
+            joined_spaces: JoinedSpaces::NoBreakSpace,
+            ..frame(100)
+        };
+        let joined_word = glyphs(&format!(
+            "{} {}",
+            "\u{00A0}".repeat(25),
+            "\u{00A0}".repeat(14)
+        ));
+        let joined_lines = break_lines(&joined_word, &joined_frame);
+        let joined_counts: Vec<usize> = joined_lines.iter().map(|l| l.placed.len()).collect();
+        assert_eq!(
+            (joined_counts, Line::pieces(&joined_lines)),
+            (vec![10, 10, 10, 10], joined_word)
+        );
+
+        let hang_frame = Frame {
+            kinsoku: Some(crate::kinsoku::Kinsoku::of(
+                crate::props::EastAsianScript::Simplified,
+            )),
+            overflow_punct: super::OverflowPunct::Hang,
+            ..frame(100)
+        };
+        let hanging = glyphs(&format!("{}，", "a".repeat(30)));
+        assert_eq!(
+            texts(&break_lines(&hanging, &hang_frame)),
+            ["aaaaaaaaaa", "aaaaaaaaaa", "aaaaaaaaaa，"]
+        );
+
+        let border_id = crate::text::RunBorderIndex::from_slot(0).expect("border slot");
+        let bordered: Vec<Piece> = glyphs(&"a".repeat(25))
+            .into_iter()
+            .map(|piece| match piece {
+                Piece::Glyph(mut g) => {
+                    g.run_border = Some((border_id, Length::from_units(10)));
+                    Piece::Glyph(g)
+                }
+                other => other,
+            })
+            .collect();
+        let bordered_lines = break_lines(&bordered, &frame(100));
+        assert_eq!(
+            (
+                texts(&bordered_lines),
+                bordered_lines[0].width(),
+                bordered_lines[3].width(),
+            ),
+            (
+                vec![
+                    "|aaaaaaaa|".to_string(),
+                    "|aaaaaaaa|".to_string(),
+                    "|aaaaaaaa|".to_string(),
+                    "|a|".to_string(),
+                ],
+                Length::from_units(100),
+                Length::from_units(30),
+            )
+        );
+    }
+
+    #[test]
+    fn preserves_first_line_width_after_many_leading_page_breaks() {
+        let mut pieces = vec![Piece::PageBreak; 2_048];
+        pieces.extend(glyphs("aaaa bbbb"));
+        let none = break_lines(&pieces, &narrow_first(LeadingBreaks::None));
+        assert_eq!(none.len(), 2_049);
+        assert_eq!(Line::first_index(&none, LeadingBreaks::None), 0);
+        assert_eq!(texts(&none[2_048..]), ["aaaa bbbb"]);
+
+        let all = break_lines(&pieces, &narrow_first(LeadingBreaks::All));
+        assert_eq!(all.len(), 2_050);
+        assert_eq!(Line::first_index(&all, LeadingBreaks::All), 2_048);
+        assert_eq!(texts(&all[2_048..]), ["aaaa ", "bbbb"]);
     }
 }

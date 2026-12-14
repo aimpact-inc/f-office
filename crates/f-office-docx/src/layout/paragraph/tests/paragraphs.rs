@@ -7008,3 +7008,32 @@ fn script_justified_nonlast_lines_step_words_without_edge_check() {
         first_line_word_span("thaiDistribute")
     );
 }
+
+#[test]
+fn paginates_many_repeated_page_breaks_in_one_paragraph() {
+    let breaks = r#"<w:br w:type="page"/>"#.repeat(2_048);
+    let many_body = format!("<w:p><w:r>{breaks}<w:t>Z</w:t></w:r></w:p>");
+    let plain_body = "<w:p><w:r><w:t>Z</w:t></w:r></w:p>";
+    let target = testing::on_base();
+    let many = testing::pass_with(
+        &many_body,
+        (NORMAL, None),
+        None,
+        Numbering::default(),
+        target,
+    )
+    .list;
+    let plain = testing::pass_with(
+        plain_body,
+        (NORMAL, None),
+        None,
+        Numbering::default(),
+        target,
+    )
+    .list;
+    assert_eq!(many.pages().len(), 2_049);
+    let (page, x, y) = find(&many, 'Z');
+    let (_, plain_x, plain_y) = find(&plain, 'Z');
+    assert_eq!(page, 2_048);
+    assert_eq!((x, y), (plain_x, plain_y));
+}

@@ -788,6 +788,9 @@ struct WidowBreak {
     /// Whether a `w:keepLines` paragraph in compatibility modes below 15 has already checked
     /// for wraps starting inside its vertical span.
     aligned_keep_wrap: bool,
+    /// Cached [`Line::first_index`] for the paragraph's current `lines`, refreshed whenever
+    /// `lines` is re-broken or trimmed.
+    first_line: usize,
 }
 
 impl WidowBreak {
@@ -798,6 +801,20 @@ impl WidowBreak {
             self.column = (here, index);
         }
         self.overflow_widow = false;
+    }
+
+    /// Trims any rebroken trailing empty/page-break line and refreshes `first_line` when `lines`
+    /// changed (or `rebroken` is already known).
+    fn sync_end(
+        &mut self,
+        lines: &mut Vec<Line>,
+        narrow: &mut Narrowed,
+        frame: &Frame,
+        (end_trim, rebroken): ((bool, bool), bool),
+    ) {
+        if trim_rebroken_end(lines, narrow, end_trim) || rebroken {
+            self.first_line = Line::first_index(lines, frame.breaking.leading_breaks);
+        }
     }
 
     /// Whether the page breaks before the line `index`, in the part `part` of a split cell,
@@ -1620,7 +1637,8 @@ impl Layout<'_> {
         mark: Option<FaceIndex>,
     ) -> bool {
         let kept = (self.kept_tail, self.page_notes.clone());
-        let whole = self.widow_break(lines, frame, props, mark, None) == Some(0);
+        let first_line = Line::first_index(lines, frame.breaking.leading_breaks);
+        let whole = self.widow_break(lines, (frame, first_line), props, mark, None) == Some(0);
         (self.kept_tail, self.page_notes) = kept;
         whole
     }
@@ -1863,7 +1881,7 @@ impl Layout<'_> {
                 continue;
             };
             // The paragraph's first line, which may come after leading page breaks.
-            let first = index == Line::first_index(&lines, frame.breaking.leading_breaks);
+            let first = index == widows.first_line;
             let (bidi, line_props) = (props.flags().bidi, resolved.line_props(&props, first));
             let now = self.wrap_for(&frame, (index, first), bidi);
             // A drawing that waits for the line of its anchor is placed before the line meets
@@ -1871,16 +1889,16 @@ impl Layout<'_> {
             if self.floating_on_line(paragraph, (&lines, index, &props, mark_face), &mut waiting) {
                 widows.line = None;
             }
-            if self.wrap_and_forecast(
+            let retry = self.wrap_and_forecast(
                 (&mut lines, &mut narrow),
                 (now, &frame),
                 (&props, mark_face),
                 (&mut widows, stays || continues, paragraph.id),
-            ) {
-                trim_rebroken_end(&mut lines, &mut narrow, end_trim);
+            );
+            widows.sync_end(&mut lines, &mut narrow, &frame, (end_trim, false));
+            if retry {
                 continue;
             }
-            trim_rebroken_end(&mut lines, &mut narrow, end_trim);
             let Some(line) = lines.get(index) else {
                 self.pre_wrap_column_end = None;
                 break;
@@ -1900,7 +1918,7 @@ impl Layout<'_> {
                 ),
                 (&mut pages, &mut widows, &mut overflow_previous),
             );
-            self.space_after_leading_breaks((&lines, index, &frame), page, own_before);
+            self.space_after_leading_breaks((index, widows.first_line), page, own_before);
             self.open_box_after_break(
                 (&mut after_break, index),
                 &props,
@@ -1908,7 +1926,7 @@ impl Layout<'_> {
                 &mut from,
             );
             continues = self.go_on_beside(&mut lines, &mut narrow, index, &frame, (top, page));
-            trim_rebroken_end(&mut lines, &mut narrow, end_trim);
+            widows.sync_end(&mut lines, &mut narrow, &frame, (end_trim, continues));
             if index == 0 && !held {
                 self.note_bookmarks(paragraph, resolved);
             }
@@ -1945,12 +1963,14 @@ impl Layout<'_> {
         let (stays, overflowed) =
             self.leave_before_line_wrap(lines, index, (props, mark_face), (waiting, later));
         // The lines that go on in a column of another width break for that width.
-        self.column_frame(
+        let rebroken = self.column_frame(
             (column_width, frame),
-            (&mut *lines, &mut *narrow, index),
+            (&mut *lines, &mut *narrow, index, widows.first_line),
             resolved,
         );
-        trim_rebroken_end(lines, narrow, end_trim);
+        if rebroken || trim_rebroken_end(lines, narrow, end_trim) {
+            widows.first_line = Line::first_index(lines, frame.breaking.leading_breaks);
+        }
         if self.continue_widow_in_column(
             lines,
             index,
@@ -2013,7 +2033,7 @@ impl Layout<'_> {
             }
             return None;
         }
-        self.widow_break_from_column(lines, index, frame, props, mark)
+        self.widow_break_from_column(lines, (index, widows.first_line), frame, props, mark)
     }
 
     /// Advances to the next column or page before line `index` meets wraps when the line cannot
@@ -2272,11 +2292,11 @@ impl Layout<'_> {
     /// ([`super::decisions::leading_break_space`]); the box of the paragraph starts below it.
     fn space_after_leading_breaks(
         &mut self,
-        (lines, index, frame): (&[Line], usize, &Frame),
+        (index, first_line): (usize, usize),
         page: usize,
         own: Length,
     ) {
-        let last_break = index + 1 == Line::first_index(lines, frame.breaking.leading_breaks);
+        let last_break = index + 1 == first_line;
         if last_break
             && self.output.pages.len() > page
             && self.column.cell.is_none()
@@ -2581,13 +2601,15 @@ impl Layout<'_> {
     fn column_frame(
         &self,
         (width, frame): (&mut Length, &mut Frame),
-        (lines, narrow, index): (&mut Vec<Line>, &mut Narrowed, usize),
+        (lines, narrow, index, first_line): (&mut Vec<Line>, &mut Narrowed, usize, usize),
         resolved: &Resolved,
-    ) {
-        if std::mem::replace(width, self.column.width) != self.column.width {
-            *frame = self.frame(resolved);
-            break_again(lines, narrow, index, frame);
+    ) -> bool {
+        if std::mem::replace(width, self.column.width) == self.column.width {
+            return false;
         }
+        *frame = self.frame(resolved);
+        break_again(lines, narrow, index, first_line, frame);
+        true
     }
 
     /// The room that a line of the box `size` with the space `after` below it needs to stay
@@ -2607,16 +2629,18 @@ impl Layout<'_> {
     fn forced_break(
         &mut self,
         lines: &[Line],
-        frame: &Frame,
+        (frame, first_line): (&Frame, usize),
         props: &ParaProps,
         mark: Option<FaceIndex>,
     ) -> Option<usize> {
         if self.column.cell.is_none() {
-            return self.widow_break(lines, frame, props, mark, None);
+            return self.widow_break(lines, (frame, first_line), props, mark, None);
         }
         self.carry_limit()
             .filter(|_| self.settings.mode_rules.controls_widows_in_cells())
-            .and_then(|limit| self.widow_break(lines, frame, props, mark, Some(limit)))
+            .and_then(|limit| {
+                self.widow_break(lines, (frame, first_line), props, mark, Some(limit))
+            })
     }
 
     /// Starts the next column or page before a line, or, in a cell, moves the rest of the
@@ -3158,7 +3182,7 @@ impl Layout<'_> {
     fn widow_break(
         &mut self,
         lines: &[Line],
-        frame: &Frame,
+        (frame, first_line): (&Frame, usize),
         props: &ParaProps,
         mark: Option<FaceIndex>,
         limit: Option<Length>,
@@ -3172,7 +3196,6 @@ impl Layout<'_> {
         // The forecast records the footnotes of the lines, and the page gets its footnotes
         // back as they were before it.
         let notes = self.page_notes.clone();
-        let first_line = Line::first_index(lines, frame.breaking.leading_breaks);
         let first_break = self.first_break(lines, (frame, 0, first_line), props, mark, limit);
         let splits = self.forecast_splits(&notes);
         self.page_notes = notes;
@@ -3200,7 +3223,7 @@ impl Layout<'_> {
     fn widow_break_from_column(
         &mut self,
         lines: &[Line],
-        from: usize,
+        (from, first_line): (usize, usize),
         frame: &Frame,
         props: &ParaProps,
         mark: Option<FaceIndex>,
@@ -3212,7 +3235,6 @@ impl Layout<'_> {
             return None;
         }
         let notes = self.page_notes.clone();
-        let first_line = Line::first_index(lines, frame.breaking.leading_breaks);
         let first_break = self.first_break(remaining, (frame, from, first_line), props, mark, None);
         let splits = self.forecast_splits(&notes);
         self.page_notes = notes;
@@ -3236,14 +3258,16 @@ impl Layout<'_> {
         mark: Option<FaceIndex>,
     ) -> WidowBreak {
         let here = (self.output.pages.len(), self.column_index);
+        let first_line = Line::first_index(lines, frame.breaking.leading_breaks);
         WidowBreak {
-            line: self.forced_break(lines, frame, props, mark),
+            line: self.forced_break(lines, (frame, first_line), props, mark),
             cell_part: self.filled_part(),
             column: (here, 0),
             forecast_column: here,
             overflow_widow: false,
             after_wraps: false,
             aligned_keep_wrap: false,
+            first_line,
         }
     }
 
@@ -3279,6 +3303,9 @@ impl Layout<'_> {
         if was.1.is_some() || !self.squares.is_empty() {
             self.wrap_beside(lines, narrow, now, frame, (props, mark));
             let broken = (lines.len(), narrow.get(now.index).copied().flatten()) != was;
+            if broken {
+                widows.first_line = Line::first_index(lines, frame.breaking.leading_breaks);
+            }
             if broken
                 && self.column.cell.is_none()
                 && self.story.is_none()
@@ -3336,7 +3363,12 @@ impl Layout<'_> {
         } else {
             from
         };
-        widows.line = self.widow_break_from(lines, (frame, from, part_start), props, mark);
+        widows.line = self.widow_break_from(
+            lines,
+            (frame, from, part_start, widows.first_line),
+            props,
+            mark,
+        );
         widows.cell_part = self.filled_part();
         widows.after_wraps = true;
     }
@@ -3350,7 +3382,7 @@ impl Layout<'_> {
     fn widow_break_from(
         &mut self,
         lines: &[Line],
-        (frame, from, part_start): (&Frame, usize, usize),
+        (frame, from, part_start, first_line): (&Frame, usize, usize, usize),
         props: &ParaProps,
         mark: Option<FaceIndex>,
     ) -> Option<usize> {
@@ -3361,7 +3393,6 @@ impl Layout<'_> {
         // The forecast records the footnotes of the lines, and the page gets its footnotes
         // back as they were before it.
         let notes = self.page_notes.clone();
-        let first_line = Line::first_index(lines, frame.breaking.leading_breaks);
         let first_break = self.first_break(
             lines.get(from..)?,
             (frame, from, first_line),
@@ -4422,9 +4453,15 @@ fn anchors_before_column_break(paragraph: &Paragraph) -> bool {
 /// Breaks the lines of a paragraph from `index` on again for `frame`, the paragraph's frame
 /// in a column of another width. A line after the paragraph's first one has no first-line
 /// indent; the lines up to the first one, after leading page breaks, break as the paragraph.
-fn break_again(lines: &mut Vec<Line>, narrow: &mut Narrowed, index: usize, frame: &Frame) {
+fn break_again(
+    lines: &mut Vec<Line>,
+    narrow: &mut Narrowed,
+    index: usize,
+    first_line: usize,
+    frame: &Frame,
+) {
     let pieces = Line::pieces(lines.get(index..).unwrap_or_default());
-    let rest = if index <= Line::first_index(lines, frame.breaking.leading_breaks) {
+    let rest = if index <= first_line {
         break_lines(&pieces, frame)
     } else {
         break_part(
@@ -4481,13 +4518,21 @@ fn trim_rebroken_end(
     lines: &mut Vec<Line>,
     narrow: &mut Narrowed,
     (dropped_end, drop_page_break): (bool, bool),
-) {
+) -> bool {
+    let mut changed = false;
     if dropped_end && drop_trailing_empty_break_line(lines) {
         narrow.truncate(lines.len());
+        changed = true;
     }
-    if drop_page_break {
+    if drop_page_break
+        && lines
+            .last()
+            .is_some_and(|line| line.end == LineEnd::PageBreak)
+    {
         clear_trailing_continuous_page_break(lines);
+        changed = true;
     }
+    changed
 }
 
 /// Breaks the rest of a paragraph into lines that start at `start` with `width` from the
