@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- **The build of `@f-office/core` fails rather than ship a module that it did not optimize (`@f-office/core`)**: `packages/core/scripts/build.mjs` now needs wasm-bindgen 0.2.130 and Binaryen's `wasm-opt` of version_133 and fails when either is missing, of another version or fails, and when the cargo build of the profile `wasm-release` fails; it no longer builds with another profile, takes an older file or leaves the module unoptimized, and the environment no longer changes its profile or flags. The package's `dist/wasm/build.json` records the commit, the tools and the bytes and SHA-256 of `f_office_wasm_bg.wasm` and `f_office_wasm.js`.
+
 ### Fixed
 
 - **Single lines that nearly fill their document grid steps, for Word for Windows (`f-office-docx`)**: Where a single line's text nearly fills the steps of the document grid that it takes, such as 12 pt SimSun on a pitch of 312 twips, Word for Windows puts the line no lower than its place from the bottom of its steps, so that the line often lies one dot higher than its place from their top. F-Office now does the same for Word for Windows.
