@@ -25,7 +25,7 @@ use super::page_items;
 use super::paragraph::{HeldBorders, NewPageSpace, ParagraphChunkState, PartFrame, Previous};
 use super::sections::{SectionFlow, SectionIndex};
 use super::{
-    AlignedParts, Band, CellPlace, Column, Context, Layout, PageWraps, PlacedLine, Rest,
+    AlignedParts, Band, BodyTop, CellPlace, Column, Context, Layout, PageWraps, PlacedLine, Rest,
     SectionLayout, Story, TableChain, TableTwips, TwipsRest, UpwardWrap,
 };
 
@@ -41,7 +41,7 @@ pub(crate) struct LayoutState {
     y_twips: Option<TwipsRest>,
     table_twips: TableTwips,
     previous: Option<Previous>,
-    tops: [Length; 3],
+    tops: [BodyTop; 3],
     bottoms: [Length; 3],
     story: Option<Story>,
     body_part: Rc<f_office_warnings::Name>,

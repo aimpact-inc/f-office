@@ -12,7 +12,7 @@ use crate::numbering::Numbering;
 use super::output::BodyArea;
 use super::paragraph::{HeldBorders, NewPageSpace, Previous};
 use super::sections::{SectionFlow, SectionIndex};
-use super::{BodyEastAsian, Layout, Pass, PlacedLine, Rest, TableChain, TwipsRest};
+use super::{BodyEastAsian, BodyTop, Layout, Pass, PlacedLine, Rest, TableChain, TwipsRest};
 
 /// Flow cursor and inter-paragraph boundary state entering or leaving a paragraph slot.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +71,8 @@ pub(crate) struct PageCheckpoint {
     tables: usize,
     east_asian_text: BodyEastAsian,
     body_area: BodyArea,
+    /// Where the body starts on this page, with the twips rest that the cursor takes there.
+    body_top: BodyTop,
     /// Number of items prepended ahead of body items (page color + header/footer items).
     header_prefix_len: usize,
     /// First body line index in `TextMap` belonging to this page.
@@ -294,7 +296,7 @@ impl Layout<'_> {
         }
         self.section = ckpt.section;
         self.set_columns();
-        self.tops = [ckpt.body_area.top; 3];
+        self.tops = [ckpt.body_top; 3];
         self.bottoms = [ckpt.body_area.end; 3];
         self.column_top = ckpt.body_area.top;
         if slot.at_page_top {
@@ -430,7 +432,7 @@ impl Layout<'_> {
         self.output.chapter_number = ckpt.chapter_number;
         self.output.tables = ckpt.tables;
         self.set_columns();
-        self.tops = [ckpt.body_area.top; 3];
+        self.tops = [ckpt.body_top; 3];
         self.bottoms = [ckpt.body_area.end; 3];
         self.move_to_body_top(0);
         self.first_column();
@@ -586,6 +588,7 @@ impl Layout<'_> {
             return false;
         }
         let body_area = self.current_body_area(local_page);
+        let body_top = self.body_top_of(local_page);
         let resumable = self.items.is_empty() && self.is_resumable_context();
         let ckpt = PageCheckpoint {
             first_block_idx: block_idx,
@@ -604,6 +607,7 @@ impl Layout<'_> {
             tables: self.output.tables,
             east_asian_text: self.east_asian_text,
             body_area,
+            body_top,
             header_prefix_len: 0,
             first_line_idx: rec.line_offset + self.output.placed.len(),
             resumable,
@@ -644,6 +648,7 @@ impl Layout<'_> {
             .as_ref()
             .is_none_or(|p| p.next_space == NewPageSpace::Goes);
         let body_area = self.current_body_area(pages_after);
+        let body_top = self.body_top_of(pages_after);
         let ckpt = PageCheckpoint {
             first_block_idx: block_idx,
             section_index,
@@ -661,6 +666,7 @@ impl Layout<'_> {
             tables: snap.tables,
             east_asian_text: self.east_asian_text,
             body_area,
+            body_top,
             header_prefix_len: 0,
             first_line_idx: rec.line_offset + snap.lines_start,
             resumable: snap.resumable_context && goes_at_top,

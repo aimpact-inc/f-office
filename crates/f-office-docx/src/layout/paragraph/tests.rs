@@ -13,6 +13,7 @@ mod frame_lefts;
 mod frame_pieces;
 mod frame_tops;
 mod frame_twips;
+mod header_twips;
 mod lines;
 mod paragraphs;
 mod part_frames;

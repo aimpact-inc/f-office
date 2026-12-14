@@ -56,7 +56,7 @@ use crate::quirks::{
     BorderSides, BottomBorderSpaceAfter, BoxCorners, BoxLastLine, BoxOutlineLeft, BoxTextTop,
     CellLineTies, ColumnBalanceBefore15, ColumnSeparator, ColumnTopSpace, ColumnWidths,
     ContinuousSectionEnd, DeletedTableTop, FootBorderRoom, FrameFittedWidth, FrameLastBox,
-    FrameLastLine, FrameLeft, FrameTop, FrameTwips, FromLine, HiddenHeaderFooterEnd,
+    FrameLastLine, FrameLeft, FrameTop, FrameTwips, FromLine, HeaderTwips, HiddenHeaderFooterEnd,
     HiddenMarkBorders, KashidaJustification, LastPageBalance, LeadingBreakBorders,
     LeadingBreakSpace, LineWrapBand, LonePageBreakBorders, LowMultipleFoot, MovedBoxTop,
     MultipleBottomBorder, MultipleTopBorder, PageBreakBeforeSpace, PageBreakEnd, PolygonPlace,
@@ -3017,6 +3017,18 @@ pub(in crate::layout) fn frame_starts_twips(quirks: &Quirks) -> bool {
         // quirk: FrameTwips::FromTop (src/quirks.rs)
         FrameTwips::FromTop => true,
         FrameTwips::Unstarted => false,
+    }
+}
+
+/// Whether the cursor starts its twips rest at a header's top, the header distance from the
+/// page's top, and the body below a header that reaches past the top margin goes on with the
+/// rest at the header's end: under `HeaderTwips::FromDistance`; never under
+/// `HeaderTwips::Unstarted`.
+pub(in crate::layout) fn header_starts_twips(quirks: &Quirks) -> bool {
+    match quirks.header_twips {
+        // quirk: HeaderTwips::FromDistance (src/quirks.rs)
+        HeaderTwips::FromDistance => true,
+        HeaderTwips::Unstarted => false,
     }
 }
 

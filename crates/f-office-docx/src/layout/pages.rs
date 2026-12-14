@@ -18,13 +18,15 @@ use crate::props::{ArtStyle, Border, DashStyle, PieceStyle};
 
 use super::dashes::{self, Direction};
 use super::decisions;
-use super::line::height::REST_PARTS;
+use super::line::height::{REST_PARTS, twips_rest};
 use super::notes::{Footnote, Separator};
 use super::output::{BodyArea, PassOutput};
 use super::page_items::painted;
 use super::sections::Parity;
 use super::style_refs::StyledPages;
-use super::{Kind, Layout, LineStory, PartStory, PlacedLine, Story, StoryKind, StoryNumbers};
+use super::{
+    BodyTop, Kind, Layout, LineStory, PartStory, PlacedLine, Story, StoryKind, StoryNumbers,
+};
 use super::{art_borders, piece_borders};
 
 /// The height of the page on which a story (a header, a footer, a footnote, a text box) is
@@ -120,10 +122,16 @@ impl<'a> Layout<'a> {
     }
 
     pub(super) fn page_top(&self, index: usize) -> Length {
+        self.body_top_of(index).at()
+    }
+
+    /// Where the body starts on the page of `index`, with the twips rest that the cursor takes
+    /// there.
+    pub(super) fn body_top_of(&self, index: usize) -> BodyTop {
         self.tops
             .get(Self::slot(self.kind(index)))
             .copied()
-            .unwrap_or(self.section.top)
+            .unwrap_or(BodyTop::Margin(self.section.top))
     }
 
     /// Where the body ends on the page being filled, or where balanced columns end.
@@ -180,8 +188,9 @@ impl<'a> Layout<'a> {
     }
 
     /// The body starts at the top margin, or below the header and the space after its last
-    /// paragraph when they reach further down.
-    fn body_top(&mut self, kind: Kind) -> Length {
+    /// paragraph when they reach further down, with the twips rest there that the header's
+    /// layout carries (`decisions::header_starts_twips`) and the space after adds.
+    fn body_top(&mut self, kind: Kind) -> BodyTop {
         // A copy of the current section's headers, which share their blocks, so that the
         // header's layout can read them while it writes into this layout; the same holds for
         // the footers below.
@@ -189,15 +198,24 @@ impl<'a> Layout<'a> {
         let top = self.section.top;
         // A fixed top margin keeps the body where it is, over a header that reaches below it.
         let Some(header) = headers.get(kind) else {
-            return top;
+            return BodyTop::Margin(top);
         };
         if self.section.fixed.0 || !self.shows(kind) {
-            return top;
+            return BodyTop::Margin(top);
         }
         let section = margin_story(&self.section);
         let layout = self.header_layout(&section, header, section.header, StoryNumbers::PAGE_ONE);
-        let end = layout.y + layout.previous.as_ref().map_or(Length::ZERO, |p| p.after);
-        top.max(end)
+        let after = layout.previous.as_ref().map_or(Length::ZERO, |p| p.after);
+        let end = layout.y + after;
+        if end <= top {
+            return BodyTop::Margin(top);
+        }
+        // quirk: HeaderTwips::FromDistance (src/quirks.rs)
+        let twips = layout
+            .twips_here()
+            .zip(twips_rest(&layout.device, after))
+            .map(|(header, space)| header + space);
+        BodyTop::BelowHeader(end, twips)
     }
 
     /// The body ends at the bottom margin, or above the footer when the footer reaches
@@ -834,12 +852,17 @@ impl<'a> Layout<'a> {
         {
             layout.column.within = super::Within::TurnedFrame(false, turn, glyphs);
         }
-        let frame = matches!(story.kind, StoryKind::Frame { .. });
+        let starts_twips = match story.kind {
+            StoryKind::Frame { .. } => decisions::frame_starts_twips(&layout.context.quirks),
+            StoryKind::Header { .. } => decisions::header_starts_twips(&layout.context.quirks),
+            _ => false,
+        };
         layout.story = Some(story);
         layout.y_rest = rest;
-        // A frame's top at whole twips starts the cursor's twips rest, as the body's top at the
-        // top margin does, on a target whose frames start one.
-        if frame && decisions::frame_starts_twips(&layout.context.quirks) {
+        // A frame's top at whole twips, and a header's top at the header distance, start the
+        // cursor's twips rest, as the body's top at the top margin does, on a target whose
+        // frames or headers start one.
+        if starts_twips {
             layout.start_twips(top);
         }
         // The story's lines are written on its page, so the PDF writer offsets their text
@@ -1135,13 +1158,16 @@ impl<'a> Layout<'a> {
 
     /// Moves the cursor to the body's top on the page of `index`. The body's top at the top
     /// margin, a length of whole twips from the page's top, starts the cursor's twips rest; a
-    /// body below its header starts none.
+    /// body below its header takes the rest at the header's end where the header carries one
+    /// (`HeaderTwips::FromDistance`), and otherwise starts none.
     pub(super) fn move_to_body_top(&mut self, index: usize) {
-        let top = self.page_top(index);
-        self.move_to(top);
-        // quirk: TwipLengthUnit::Nearest4096ths (src/quirks.rs)
-        if top == self.section.top {
-            self.start_twips(top);
+        let top = self.body_top_of(index);
+        self.move_to(top.at());
+        match top {
+            // quirk: TwipLengthUnit::Nearest4096ths (src/quirks.rs)
+            BodyTop::Margin(at) => self.start_twips(at),
+            // quirk: HeaderTwips::FromDistance (src/quirks.rs)
+            BodyTop::BelowHeader(_, twips) => self.set_twips(twips),
         }
     }
 }

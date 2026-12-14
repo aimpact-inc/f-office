@@ -1230,6 +1230,28 @@ struct TwipsRest {
     rest: i64,
 }
 
+/// Where the body starts on the pages of one kind, and the twips rest that the cursor takes
+/// there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BodyTop {
+    /// At the top margin, a length of whole twips from the page's top, which starts the
+    /// cursor's twips rest.
+    Margin(Length),
+    /// Below a header that reaches past the top margin, with the twips rest at the header's end
+    /// and below the space after its last paragraph, where the target carries the header's rest
+    /// into the body (`HeaderTwips::FromDistance`) and it is known there; otherwise none.
+    BelowHeader(Length, Option<i64>),
+}
+
+impl BodyTop {
+    /// The body's top on the page.
+    const fn at(self) -> Length {
+        match self {
+            Self::Margin(at) | Self::BelowHeader(at, _) => at,
+        }
+    }
+}
+
 /// The rests of a table cell laid out in a row: the twips rest at its bottom where it is known
 /// (`end`), the twips rest at its text top (`top`) and the height rest there (`top_height`),
 /// and, where its content sets its bottom, the height rest there (`end_height`) and the sum of
@@ -1445,8 +1467,9 @@ pub struct Layout<'a> {
     /// The twips rests that a body table carries from row to row (`table::rows`).
     table_twips: TableTwips,
     previous: Option<Previous>,
-    /// Where the body starts on a page of each kind: first, even, default.
-    tops: [Length; 3],
+    /// Where the body starts on a page of each kind (first, even, default), and the twips rest
+    /// that the cursor takes there.
+    tops: [BodyTop; 3],
     /// Where the body ends on a page of each kind.
     bottoms: [Length; 3],
     /// The story that this layout fills, or `None` for the body.
@@ -1852,7 +1875,7 @@ impl<'a> Layout<'a> {
             y_twips: None,
             table_twips: TableTwips::default(),
             previous: None,
-            tops: [section.top; 3],
+            tops: [BodyTop::Margin(section.top); 3],
             bottoms: [section.height - section.bottom; 3],
             story: None,
             body_part: std::rc::Rc::default(),

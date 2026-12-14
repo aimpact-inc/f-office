@@ -992,6 +992,13 @@ value = "RoomOnDots"
 [quirks.FrameTwips]
 value = "FromTop"
 
+# The header distance, a length of whole twips from the page's top, starts the cursor's twips
+# rest in a header, and the body below a header that reaches past the top margin goes on with
+# the rest at the header's end, so that a line exactly on half a dot takes the dot on the side
+# of that rest.
+[quirks.HeaderTwips]
+value = "FromDistance"
+
 # A DrawingML text box keeps its text half its outline inside its left edge, that half cut
 # to whole twips.
 [quirks.BoxOutlineLeft]

@@ -3639,6 +3639,32 @@ pub enum FrameTwips {
 }
 quirk!(FrameTwips: Unstarted, FromTop);
 
+/// Whether the header distance starts the cursor's twips rest in a header, the part by which the
+/// target adds lengths of whole twips past their exact sum (`TwipLengthUnit`), and whether the
+/// body below a header that reaches past the top margin goes on with the rest at the header's
+/// end, so that a line exactly on half a dot, in the header or below it, takes the dot on the
+/// side of that rest. A body at the top margin starts the rest of the margin on every variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeaderTwips {
+    /// Starts none: a line of a header, and a line of the body below a header that reaches past
+    /// the top margin, on half a dot take the dot that a place without a rest takes. This is
+    /// F-Office's layout before the rule of the other variant.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Unstarted,
+    /// Starts the rest of the header distance, a length of whole twips from the page's top, at
+    /// the header's top, as the body's top at the top margin does; lines whose heights are whole
+    /// twips or whole 1/4,096 pt keep it, and the body below a header that reaches past the top
+    /// margin starts with the rest at the header's end and the rest of the space after the
+    /// header's last paragraph.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    FromDistance,
+}
+quirk!(HeaderTwips: Unstarted, FromDistance);
+
 /// How far inside the horizontal edges of a DrawingML text box's outline its text keeps its left
 /// and right insets: half the outline's width. The bottom inset keeps the exact half on every
 /// variant, the top inset takes the half that [`BoxTextTop`] says, and a VML text box keeps its
@@ -9473,6 +9499,8 @@ pub struct Quirks {
     pub(crate) frame_last_line: FrameLastLine,
     /// See [`FrameTwips`].
     pub(crate) frame_twips: FrameTwips,
+    /// See [`HeaderTwips`].
+    pub(crate) header_twips: HeaderTwips,
     /// See [`BoxOutlineLeft`].
     pub(crate) box_outline_left: BoxOutlineLeft,
     /// See [`BoxTextTop`].
@@ -10168,6 +10196,7 @@ pub const NAMES: &[&str] = &[
     FrameTop::NAME,
     FrameLastLine::NAME,
     FrameTwips::NAME,
+    HeaderTwips::NAME,
     BoxOutlineLeft::NAME,
     BoxTextTop::NAME,
     BoxLastLine::NAME,
@@ -10605,6 +10634,7 @@ impl Quirks {
             frame_top: one(variant)?,
             frame_last_line: one(variant)?,
             frame_twips: one(variant)?,
+            header_twips: one(variant)?,
             box_outline_left: one(variant)?,
             box_text_top: one(variant)?,
             box_last_line: one(variant)?,
@@ -11010,6 +11040,7 @@ impl Quirks {
             chosen(self.frame_top),
             chosen(self.frame_last_line),
             chosen(self.frame_twips),
+            chosen(self.header_twips),
             chosen(self.box_outline_left),
             chosen(self.box_text_top),
             chosen(self.box_last_line),
