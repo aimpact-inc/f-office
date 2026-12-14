@@ -770,11 +770,13 @@ pub enum EquationRunSteps {
     /// - status: derived
     Checked,
     /// The glyph steps from the glyph before by their exact distance at the drawn size rounded
-    /// to the nearest dot, without the bias, the device width of the glyph before and the
-    /// segment rule's start of the steps. Then the run's own edge check moves it one dot left
-    /// when it lies more than the edge limit right of its exact place moved by the whole dots,
-    /// a half up, by which the run's first glyph lies from its exact place, or one dot right
-    /// when it lies the limit or more left of it.
+    /// to the nearest dot without the bias (or, after a base-height `m:d` delimiter character, by
+    /// that delimiter glyph's hinted device width) and without the segment rule's start of the
+    /// steps, then takes the run's own 1.5-dot edge check against its exact place moved by the
+    /// whole dots, a half up, by which the run's first glyph lies from its exact place. Trailing
+    /// `MATH` italic correction steps separately under the same check, and entering an opening
+    /// delimiter or leaving a closing delimiter clamps forward from the previous glyph's own
+    /// endpoint to the nearest exact dot in the run's frame.
     ///
     /// - class: undocumented
     /// - status: derived
