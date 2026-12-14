@@ -9,7 +9,7 @@
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 
-use f_office_fonts::FontDb;
+use f_office_fonts::{FamilyName, FontDb};
 use f_office_opc::{Limits, Package};
 use f_office_paint::{DisplayList, Page};
 use f_office_units::Length;
@@ -25,7 +25,9 @@ use crate::text::{Shaper, ShaperSettings};
 use crate::text_blocks::{Address, AddressStep};
 use crate::text_map::{TextMap, turned_apart};
 use crate::web_settings::{HtmlDivs, HtmlDivsCache};
-use crate::{ArtPictures, Error, Options, ParsedDocx, Warnings, profile, text_addresses};
+use crate::{
+    ArtPictures, Error, Fonts as _, Options, ParsedDocx, Warnings, profile, text_addresses,
+};
 
 /// Dirty region reported for one laid-out page after an incremental edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +154,21 @@ impl EditableLayoutEngine {
     #[must_use]
     pub const fn fonts(&self) -> &FontDb {
         &self.fonts
+    }
+
+    /// The family of the face that draws text that asks for the family `family`, for the
+    /// document's target and the fonts of the last layout: `family` itself where the fonts hold a
+    /// face of it that the target's font environment permits, else the family that stands in for
+    /// it, such as Arimo CF for Arial, or the family of Word's substitute for it; `None` when no
+    /// face of the fonts draws it. It reads the font choice of the layout and changes no layout.
+    #[must_use]
+    pub fn drawing_family(&self, family: &str) -> Option<String> {
+        let choice = FontChoice::of(&self.fonts, &self.profile);
+        let name = FamilyName::new(family);
+        let face = choice
+            .face(&name, false, false)
+            .or_else(|| choice.family_substitute(&name, false, false))?;
+        choice.family_name(face.font)
     }
 
     /// Number of top-level blocks tracked by the layout cache.
@@ -1004,6 +1021,33 @@ mod tests {
                 "page {p} text_map differs"
             );
         }
+    }
+
+    /// The lookup names the family whose face draws each asked family: a stand-in of the caller's
+    /// fonts for a family that they lack, such as Liberation Sans for Arial, and nothing for a
+    /// family that no face draws.
+    #[test]
+    fn drawing_family_names_the_stand_in_of_a_missing_family() {
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        let bytes = make_multi_page_docx(1);
+        let engine =
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        let has = |family: &str| {
+            fonts
+                .query(&FamilyName::new(family), false, false)
+                .is_some()
+        };
+        for (asked, stand_in) in [("Arial", "Liberation Sans"), ("Calibri", "Carlito")] {
+            if has(stand_in) && !has(asked) {
+                assert_eq!(
+                    engine.drawing_family(asked).as_deref(),
+                    Some(stand_in),
+                    "{asked}"
+                );
+            }
+        }
+        assert_eq!(engine.drawing_family("No Such Family F-Office"), None);
     }
 
     #[test]

@@ -22,10 +22,20 @@ pub enum HostActionKind {
     DownloadDocx,
     /// Export as `.pdf`.
     ExportPdf,
+    /// Export as `.docx`.
+    ExportDocx,
+    /// Export the body text as plain text.
+    ExportText,
+    /// Export the body text as Markdown.
+    ExportMarkdown,
     /// Print the document (`Ctrl+P`).
     Print,
-    /// Open account menu or sign-in flow.
-    Account,
+    /// Move the document to the trash of the host's store.
+    MoveToTrash,
+    /// Close the document.
+    CloseDocument,
+    /// Show what F-Office is.
+    About,
     /// Open an external URL (`Ctrl+click` on hyperlink).
     OpenUrl,
 }
@@ -52,10 +62,20 @@ pub enum HostAction {
     DownloadDocx,
     /// Export the document as PDF.
     ExportPdf,
+    /// Export the document as a `.docx` file.
+    ExportDocx,
+    /// Export the document's body text as a plain text file.
+    ExportText,
+    /// Export the document's body text as a Markdown file.
+    ExportMarkdown,
     /// Print the document (`Ctrl+P`).
     Print,
-    /// Open the host account menu or sign-in flow.
-    Account,
+    /// Move the document to the trash of the host's store, from which the host can restore it.
+    MoveToTrash,
+    /// Close the document: the web host goes back to its start, the desktop closes the window.
+    CloseDocument,
+    /// Show what F-Office is.
+    About,
     /// Navigate to an external hyperlink URL.
     OpenUrl {
         /// External target URL.
@@ -76,17 +96,31 @@ impl HostAction {
             Self::ConnectAgent => HostActionKind::ConnectAgent,
             Self::DownloadDocx => HostActionKind::DownloadDocx,
             Self::ExportPdf => HostActionKind::ExportPdf,
+            Self::ExportDocx => HostActionKind::ExportDocx,
+            Self::ExportText => HostActionKind::ExportText,
+            Self::ExportMarkdown => HostActionKind::ExportMarkdown,
             Self::Print => HostActionKind::Print,
-            Self::Account => HostActionKind::Account,
+            Self::MoveToTrash => HostActionKind::MoveToTrash,
+            Self::CloseDocument => HostActionKind::CloseDocument,
+            Self::About => HostActionKind::About,
             Self::OpenUrl { .. } => HostActionKind::OpenUrl,
         }
     }
 }
 
-/// Synchronization and agent-activity status displayed in the header sync indicator.
+/// Where the document lives and how its saving stands, displayed in the header's sync
+/// indicator: a file on this computer, or a document of the host's cloud store (Drive) with its
+/// save state and agent activity.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum SyncStatus {
-    /// All edits are saved.
+    /// A file on this computer that no cloud store keeps.
+    Local {
+        /// The file's path, `None` for a new document that has no file yet.
+        path: Option<String>,
+        /// Whether the document has edits that are not written to the file yet.
+        modified: bool,
+    },
+    /// All edits are saved to the cloud store.
     #[default]
     Saved,
     /// Save is currently in flight.
@@ -112,24 +146,24 @@ pub enum SyncStatus {
 pub struct HostCapabilities {
     /// Whether `HostAction::Share` is supported.
     pub share: bool,
-    /// Whether `HostAction::Account` is supported.
-    pub account: bool,
     /// Whether `HostAction::ConnectAgent` is supported.
     pub connect_agent: bool,
     /// Whether `HostAction::OpenDocumentList` is supported.
     pub open_document_list: bool,
     /// Whether `HostAction::Print` is supported.
     pub print: bool,
+    /// Whether `HostAction::MoveToTrash` is supported: the document is in a store with a trash.
+    pub move_to_trash: bool,
 }
 
 impl Default for HostCapabilities {
     fn default() -> Self {
         Self {
             share: false,
-            account: false,
             connect_agent: false,
             open_document_list: true,
             print: true,
+            move_to_trash: false,
         }
     }
 }
@@ -140,22 +174,22 @@ impl HostCapabilities {
     pub const fn web() -> Self {
         Self {
             share: true,
-            account: true,
             connect_agent: true,
             open_document_list: true,
             print: true,
+            move_to_trash: true,
         }
     }
 
-    /// Standard native desktop capabilities (no Share/Account unless signed in).
+    /// Standard native desktop capabilities (no Share and no trash of a store).
     #[must_use]
     pub const fn desktop() -> Self {
         Self {
             share: false,
-            account: false,
             connect_agent: true,
             open_document_list: true,
             print: true,
+            move_to_trash: false,
         }
     }
 
@@ -164,15 +198,20 @@ impl HostCapabilities {
     pub const fn supports(&self, kind: HostActionKind) -> bool {
         match kind {
             HostActionKind::Share => self.share,
-            HostActionKind::Account => self.account,
             HostActionKind::ConnectAgent => self.connect_agent,
             HostActionKind::OpenDocumentList => self.open_document_list,
             HostActionKind::Print => self.print,
+            HostActionKind::MoveToTrash => self.move_to_trash,
             HostActionKind::NewDocument
             | HostActionKind::OpenFile
             | HostActionKind::RenameDocument
             | HostActionKind::DownloadDocx
             | HostActionKind::ExportPdf
+            | HostActionKind::ExportDocx
+            | HostActionKind::ExportText
+            | HostActionKind::ExportMarkdown
+            | HostActionKind::CloseDocument
+            | HostActionKind::About
             | HostActionKind::OpenUrl => true,
         }
     }

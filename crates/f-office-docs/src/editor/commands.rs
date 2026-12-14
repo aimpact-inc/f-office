@@ -425,6 +425,14 @@ pub enum EditorCommand {
     ToggleWordCountPill,
     /// Set canvas zoom level.
     SetZoom(ZoomLevel),
+    /// Zoom in to the viewer's next zoom step. The view of the pages carries it out, as the
+    /// steps follow the zoom that the pages have; the session keeps the level that results.
+    ZoomIn,
+    /// Zoom out to the viewer's next zoom step, as [`EditorCommand::ZoomIn`] does.
+    ZoomOut,
+    /// Scroll to the page with this index, 0 for the first page. The view of the pages carries
+    /// it out; it changes nothing in the session.
+    GoToPage(usize),
     /// Set editor theme mode.
     SetTheme(ThemeMode),
     /// Focus the document title field.

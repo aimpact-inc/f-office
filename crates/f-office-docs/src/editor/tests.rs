@@ -198,12 +198,24 @@ fn cut_copy_paste_and_paste_text_only_follow_priority() {
 }
 
 #[test]
-fn host_capabilities_gate_actions_and_null_host_records() {
-    let mut host = NullHost::new("Untitled");
-    assert!(!host.capabilities().supports(HostActionKind::Share));
-    assert!(host.capabilities().supports(HostActionKind::ConnectAgent));
-    assert!(HostCapabilities::web().supports(HostActionKind::Share));
+fn host_capabilities_gate_actions() {
+    let host = NullHost::new("Untitled");
+    let null = host.capabilities();
+    let web = HostCapabilities::web();
+    let kinds = [
+        HostActionKind::Share,
+        HostActionKind::ConnectAgent,
+        HostActionKind::MoveToTrash,
+        HostActionKind::ExportMarkdown,
+    ];
+    let of = |capabilities: HostCapabilities| kinds.map(|kind| capabilities.supports(kind));
+    assert_eq!(of(null), [false, true, false, true]);
+    assert_eq!(of(web), [true, true, true, true]);
+}
 
+#[test]
+fn null_host_records_its_actions() {
+    let mut host = NullHost::new("Untitled");
     host.send_action(HostAction::RenameDocument {
         title: "Report".to_owned(),
     });
