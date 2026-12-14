@@ -175,6 +175,15 @@ impl EditableLayoutEngine {
         choice.family_name(face.font)
     }
 
+    /// The Compatifont family that draws text that asks for the family `family` where the fonts
+    /// lack a face of `family` itself, for the document's target, whether or not the fonts hold
+    /// a face of that family yet, such as Tinos CF for Times New Roman; `None` when no
+    /// Compatifont family draws it. It reads the font choice and changes no layout.
+    #[must_use]
+    pub fn stand_in_family(&self, family: &str) -> Option<String> {
+        FontChoice::of(&self.fonts, &self.profile).stand_in_family(family)
+    }
+
     /// Whether the current font database already holds either `family` itself or its direct
     /// Compatifont/configured stand-in face (excluding loose family-substitute fallbacks).
     #[must_use]
@@ -1226,6 +1235,37 @@ mod tests {
             }
         }
         assert_eq!(engine.drawing_family("No Such Family F-Office"), None);
+    }
+
+    /// The lookup of a stand-in names the Compatifont family that draws a family in its place
+    /// also while the fonts hold no face of it, and the family that draws a family by F-Office's
+    /// drawing rule leads to its own stand-in; a family that no Compatifont family draws has
+    /// none.
+    #[test]
+    fn stand_in_family_names_the_compatifont_family_before_its_face_loads() {
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        let bytes = make_multi_page_docx(1);
+        let engine =
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        for (asked, stand_in) in [
+            ("Times New Roman", "Tinos CF"),
+            ("Arial", "Arimo CF"),
+            ("Helvetica", "Arimo CF"),
+        ] {
+            assert!(
+                fonts
+                    .query(&FamilyName::new(stand_in), false, false)
+                    .is_none(),
+                "the test fonts hold {stand_in}"
+            );
+            assert_eq!(
+                engine.stand_in_family(asked).as_deref(),
+                Some(stand_in),
+                "{asked}"
+            );
+        }
+        assert_eq!(engine.stand_in_family("No Such Family F-Office"), None);
     }
 
     #[test]

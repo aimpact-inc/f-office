@@ -1014,6 +1014,16 @@ impl<'a> FontChoice<'a> {
         drawn_with
     }
 
+    /// The Compatifont family that draws `family` in its place where the fonts lack a face of
+    /// `family` itself, whether or not they hold a face of that family yet: the first
+    /// Compatifont family among the families that draw it ([`FontChoice::drawn_with`]), such
+    /// as Tinos CF for Times New Roman, or Arimo CF for Helvetica, which Arial draws.
+    pub(crate) fn stand_in_family(&self, family: &str) -> Option<String> {
+        self.drawn_with(family)
+            .into_iter()
+            .find(|name| is_compatifont_stand_in(name))
+    }
+
     /// Whether `font` is a configured, built-in, or Compatifont stand-in for `asked`.
     fn is_stand_in_for(&self, asked: &FamilyName, font: FontId) -> bool {
         let Some(info) = self.db.info(font) else {
