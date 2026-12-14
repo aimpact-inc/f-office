@@ -309,6 +309,45 @@ impl TextMap {
         self.lines.splice(start..end, replacement);
     }
 
+    /// Replaces the body lines in `range` with `new_lines` in place while preserving any
+    /// interleaved non-body lines (such as footnotes flushed on a leading page break) at the page
+    /// boundary after `start_page`. Returns the total number of lines written into `range`.
+    pub(crate) fn splice_body_lines(
+        &mut self,
+        range: Range<usize>,
+        start_page: usize,
+        new_lines: Vec<PlacedLine>,
+    ) -> usize {
+        let end = range.end.min(self.lines.len());
+        let start = range.start.min(end);
+        let preserved: Vec<CompactLine> = self
+            .lines
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .filter(|line| !(line.story == LineStory::Body && line.part == StoryPart::Own))
+            .cloned()
+            .collect();
+        if preserved.is_empty() {
+            let count = new_lines.len();
+            let replacement = new_lines.into_iter().map(CompactLine::from_owned);
+            self.lines.splice(start..end, replacement);
+            return count;
+        }
+        let split = new_lines
+            .iter()
+            .position(|line| line.page > start_page)
+            .unwrap_or(new_lines.len());
+        let mut merged = Vec::with_capacity(new_lines.len() + preserved.len());
+        let mut iter = new_lines.into_iter().map(CompactLine::from_owned);
+        merged.extend(iter.by_ref().take(split));
+        merged.extend(preserved);
+        merged.extend(iter);
+        let count = merged.len();
+        self.lines.splice(start..end, merged);
+        count
+    }
+
     /// Shifts page indices of lines in `start_line..` by `page_delta` after a converged reflow.
     pub(crate) fn shift_pages_from(&mut self, start_line: usize, page_delta: isize) {
         if page_delta == 0 {
@@ -319,6 +358,12 @@ impl TextMap {
                 line.page = line.page.saturating_add_signed(page_delta);
             }
         }
+    }
+
+    /// Updates only the document address of `id`, leaving its existing hyperlink/bookmark marks
+    /// intact.
+    pub(crate) fn set_paragraph_address(&mut self, id: ParagraphId, address: Address) {
+        self.addresses.insert(id, address);
     }
 
     /// Registers or updates the address and hyperlink/bookmark marks of a paragraph.

@@ -38,6 +38,48 @@ pub fn mark(blocks: &mut [Block], counting: &Counting<'_>) {
     mark_text_boxes(blocks, counting);
 }
 
+/// Marks every block in `blocks` as [`mark`] does, returning the text-buffer fill after each
+/// top-level block so later edits can resume marking from the edited block.
+pub(crate) fn mark_with_fills(blocks: &mut [Block], counting: &Counting<'_>) -> Vec<usize> {
+    let mut filled = TEXT_BUFFER_FIRST_FILL;
+    let mut fills = Vec::with_capacity(blocks.len());
+    for block in blocks.iter_mut() {
+        let _ = mark_block(block, &mut filled, counting);
+        fills.push(filled);
+    }
+    mark_text_boxes(blocks, counting);
+    fills
+}
+
+/// Marks a single top-level `block` starting from `*filled` and returns whether any
+/// layout-visible `starts_buffer` mark changed (a non-first run in a paragraph, or a first run
+/// containing a tab).
+pub(crate) fn mark_block_from(
+    block: &mut Block,
+    filled: &mut usize,
+    counting: &Counting<'_>,
+) -> bool {
+    mark_block(block, filled, counting)
+}
+
+/// Whether `block` contains any floating or inline drawing with text-box paragraphs.
+pub(crate) fn block_has_text_boxes(block: &Block) -> bool {
+    match block {
+        Block::Paragraph(paragraph) => paragraph.runs.iter().any(|run| {
+            run.content.iter().any(|content| match content {
+                Content::Floating(drawing) => holds_box_text(drawing),
+                Content::Drawing(inline) => holds_box_text(&inline.shape),
+                _ => false,
+            })
+        }),
+        Block::Table(table) => table.rows.iter().any(|row| {
+            row.cells
+                .iter()
+                .any(|cell| cell.blocks.iter().any(block_has_text_boxes))
+        }),
+    }
+}
+
 /// Whether each run of `block` starts a text buffer, in order: the runs of its paragraphs and
 /// table cells, each followed by the runs of the text boxes that it anchors. A block whose
 /// marks an edit of the blocks before it changes is laid out again.
@@ -168,63 +210,107 @@ fn mark_drawing_boxes(drawing: &mut Floating, filled: &mut usize, counting: &Cou
     }
 }
 
-fn mark_blocks(blocks: &mut [Block], filled: &mut usize, counting: &Counting<'_>) {
+fn mark_blocks(blocks: &mut [Block], filled: &mut usize, counting: &Counting<'_>) -> bool {
+    let mut changed = false;
     for block in blocks {
-        match block {
-            Block::Paragraph(paragraph) => mark_paragraph(paragraph, filled, counting),
-            Block::Table(table) => {
-                for row in &mut table.rows {
-                    for cell in &mut row.cells {
-                        mark_blocks(&mut cell.blocks, filled, counting);
-                        // The end of a cell is a mark of its own, after the end of the
-                        // cell's last paragraph.
-                        *filled += TEXT_BUFFER_MARK_LENGTH;
-                    }
-                    // The end of a row is a mark of its own in Word's text.
-                    *filled += TEXT_BUFFER_MARK_LENGTH;
-                }
-            }
-        }
+        changed |= mark_block(block, filled, counting);
+    }
+    changed
+}
+
+fn mark_block(block: &mut Block, filled: &mut usize, counting: &Counting<'_>) -> bool {
+    match block {
+        Block::Paragraph(paragraph) => mark_paragraph(paragraph, filled, counting),
+        Block::Table(table) => mark_table(table, filled, counting),
     }
 }
 
-fn mark_paragraph(paragraph: &mut Paragraph, filled: &mut usize, counting: &Counting<'_>) {
+fn mark_table(
+    table: &mut crate::table::Table,
+    filled: &mut usize,
+    counting: &Counting<'_>,
+) -> bool {
+    let mut changed = false;
+    for row in &mut table.rows {
+        for cell in &mut row.cells {
+            changed |= mark_blocks(&mut cell.blocks, filled, counting);
+            // The end of a cell is a mark of its own, after the end of the cell's last paragraph.
+            *filled += TEXT_BUFFER_MARK_LENGTH;
+        }
+        // The end of a row is a mark of its own in Word's text.
+        *filled += TEXT_BUFFER_MARK_LENGTH;
+    }
+    changed
+}
+
+fn mark_paragraph(paragraph: &mut Paragraph, filled: &mut usize, counting: &Counting<'_>) -> bool {
     // A buffer that a run without content starts starts a text object at the next text, and a
     // run longer than a buffer occupies a buffer of its own so the next text starts a new one.
     // Each run's mark is set both ways, so that marking the blocks again after an edit clears
     // the marks of the runs that no longer start a buffer.
     let mut carried = false;
-    for run in &mut paragraph.runs {
-        let text = run
-            .content
-            .iter()
-            .any(|content| matches!(content, Content::Text(_)));
-        let starts_carried = carried && text;
-        if starts_carried {
-            carried = false;
-        }
-        let length = buffer_only(run, counting)
-            + run
-                .content
-                .iter()
-                .map(|content| length_of(content, counting))
-                .sum::<usize>();
-        let (open, held) = open_marks(run, counting);
-        let overflows = *filled + length > TEXT_BUFFER_LENGTH + open;
-        run.starts_buffer = starts_carried || overflows;
-        if overflows {
-            carried |= run.content.is_empty() || length > TEXT_BUFFER_LENGTH;
-            *filled = held
-                + if length > TEXT_BUFFER_LENGTH {
-                    0
-                } else {
-                    length
-                };
-        } else {
-            *filled += length;
+    let mut changed = false;
+    for (run_idx, run) in paragraph.runs.iter_mut().enumerate() {
+        let prev = run.starts_buffer;
+        let next = mark_run(run, filled, &mut carried, counting);
+        if next != prev && run_buffer_mark_visible(run, run_idx) {
+            changed = true;
         }
     }
     *filled += TEXT_BUFFER_MARK_LENGTH;
+    changed
+}
+
+/// Whether flipping `run.starts_buffer` can affect rendered items or `TextMap` (only runs with
+/// text content can join a preceding run or tab prefix via `starts_buffer`).
+fn run_buffer_mark_visible(run: &Run, run_idx: usize) -> bool {
+    let mut has_text = false;
+    let mut has_tab = false;
+    for content in &run.content {
+        match content {
+            Content::Text(_) => has_text = true,
+            Content::Tab => has_tab = true,
+            _ => {}
+        }
+    }
+    has_text && (run_idx > 0 || has_tab)
+}
+
+fn mark_run(
+    run: &mut Run,
+    filled: &mut usize,
+    carried: &mut bool,
+    counting: &Counting<'_>,
+) -> bool {
+    let text = run
+        .content
+        .iter()
+        .any(|content| matches!(content, Content::Text(_)));
+    let starts_carried = *carried && text;
+    if starts_carried {
+        *carried = false;
+    }
+    let length = buffer_only(run, counting)
+        + run
+            .content
+            .iter()
+            .map(|content| length_of(content, counting))
+            .sum::<usize>();
+    let (open, held) = open_marks(run, counting);
+    let overflows = *filled + length > TEXT_BUFFER_LENGTH + open;
+    run.starts_buffer = starts_carried || overflows;
+    if overflows {
+        *carried |= run.content.is_empty() || length > TEXT_BUFFER_LENGTH;
+        *filled = held
+            + if length > TEXT_BUFFER_LENGTH {
+                0
+            } else {
+                length
+            };
+    } else {
+        *filled += length;
+    }
+    run.starts_buffer
 }
 
 /// The buffer-only characters of a run (`Run::buffer_only`) that the target counts: the marks

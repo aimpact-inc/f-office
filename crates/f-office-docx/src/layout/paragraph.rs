@@ -108,6 +108,13 @@ pub(super) struct Previous {
     fill: Option<FillAbove>,
 }
 
+impl Previous {
+    /// Whether this paragraph ended with an open shading fill that a following paragraph may meet.
+    pub(super) const fn has_fill(&self) -> bool {
+        self.fill.is_some()
+    }
+}
+
 /// The fill of a shaded paragraph as it lies among the page items: its place there, the page,
 /// from 1, and the column that it lies in, its rectangle, and the border group of its paragraph
 /// ([`border_group`]).
@@ -859,6 +866,13 @@ impl Wrap {
     }
 }
 
+/// Whether a resolved paragraph in a lazy recorded chunk may inspect or group with paragraphs
+/// beyond the immediately following one (`index + 1` is always resolved via `min_end = index + 2`).
+fn resolved_needs_lookahead(resolved: &Resolved) -> bool {
+    let props = &resolved.props;
+    props.flags().keep_next || props.frame.is_some()
+}
+
 /// Resumable state for stepping through one contiguous chunk of paragraphs.
 pub(super) struct ParagraphChunkState {
     resolved: Vec<Resolved>,
@@ -874,6 +888,7 @@ pub(super) struct ParagraphChunkState {
     after_kept_row: bool,
     framed_until: usize,
     with_frame: bool,
+    lazy: bool,
     pub(super) index: usize,
 }
 
@@ -882,6 +897,25 @@ impl ParagraphChunkState {
     /// chunk keeps.
     pub(super) fn numbering_before(&self, index: usize) -> Option<&crate::numbering::Numbering> {
         self.numbering_before.get(index)
+    }
+
+    /// The numbering immediately after resolving paragraph `index`.
+    pub(super) fn numbering_after<'a>(
+        &'a self,
+        index: usize,
+        fallback: &'a crate::numbering::Numbering,
+    ) -> &'a crate::numbering::Numbering {
+        self.numbering_before.get(index + 1).unwrap_or(fallback)
+    }
+
+    /// Resolved properties and list label of paragraph `index`, if already resolved.
+    pub(super) fn resolved_at(&self, index: usize) -> Option<&Resolved> {
+        self.resolved.get(index)
+    }
+
+    /// Whether paragraph `index` is part of a run-on hidden-mark join.
+    pub(super) fn is_joined(&self, index: usize) -> bool {
+        self.joined.iter().any(|(at, _)| *at == index)
     }
 
     /// Whether the chunk's paragraph `index` has a list label, which the list items before it
@@ -945,6 +979,84 @@ impl Layout<'_> {
         self.begin_chunk(paragraphs, 0, true)
     }
 
+    /// Prepares a chunk for recorded reflow, resolving paragraphs lazily on demand when no
+    /// footnote stories, `STYLEREF` headers, or page-mark trials can observe ahead-of-cursor list
+    /// counters. Falls back to eager resolution for all other chunks.
+    pub(super) fn begin_lazy_recorded_paragraph_chunk(
+        &mut self,
+        paragraphs: &[&Paragraph],
+    ) -> ParagraphChunkState {
+        let can_defer = self.context.notes.by_id.is_empty()
+            && self.context.earlier.header_styles.0.is_none()
+            && !self.keeps_page_marks();
+        if !can_defer {
+            return self.begin_recorded_paragraph_chunk(paragraphs);
+        }
+        let after_kept_row = std::mem::take(&mut self.table_chain) == super::TableChain::GoesOn;
+        ParagraphChunkState {
+            resolved: Vec::new(),
+            joined: Vec::new(),
+            run_start: None,
+            numbering_before: Vec::new(),
+            after_kept_row,
+            framed_until: 0,
+            with_frame: false,
+            lazy: true,
+            index: 0,
+        }
+    }
+
+    /// Ensures `state.resolved` and `state.numbering_before` cover paragraph `index` and any
+    /// immediately chaining lookahead neighbors needed by `flow_step`.
+    pub(super) fn ensure_chunk_resolved(
+        &mut self,
+        state: &mut ParagraphChunkState,
+        paragraphs: &[&Paragraph],
+        index: usize,
+    ) {
+        if !state.lazy {
+            return;
+        }
+        let min_end = (index + 2).min(paragraphs.len());
+        while state.resolved.len() < paragraphs.len() {
+            let need_more = state.resolved.len() < min_end
+                || state.resolved.last().is_some_and(resolved_needs_lookahead);
+            if !need_more {
+                break;
+            }
+            let next_idx = state.resolved.len();
+            let Some(&paragraph) = paragraphs.get(next_idx) else {
+                break;
+            };
+            state.numbering_before.push(self.numbering.clone());
+            let resolved = self.resolve(paragraph);
+            let needs_eager = resolved.props.div.is_some()
+                || self.mark_hidden(&resolved)
+                || resolved.props.flags().continuous_end;
+            state.resolved.push(resolved);
+            if needs_eager {
+                self.finish_eager_chunk_resolve(state, paragraphs);
+                return;
+            }
+        }
+    }
+
+    fn finish_eager_chunk_resolve(
+        &mut self,
+        state: &mut ParagraphChunkState,
+        paragraphs: &[&Paragraph],
+    ) {
+        let already = state.resolved.len();
+        for &paragraph in paragraphs.get(already..).unwrap_or_default() {
+            state.numbering_before.push(self.numbering.clone());
+            state.resolved.push(self.resolve(paragraph));
+        }
+        self.apply_div_vertical_margins(&mut state.resolved);
+        self.join_hidden_mark_borders(paragraphs, &mut state.resolved);
+        state.joined = self.join_run_ons(paragraphs, &mut state.resolved);
+        state.lazy = false;
+    }
+
     fn begin_chunk(
         &mut self,
         paragraphs: &[&Paragraph],
@@ -976,6 +1088,7 @@ impl Layout<'_> {
             after_kept_row,
             framed_until: 0,
             with_frame: false,
+            lazy: false,
             index: first,
         }
     }

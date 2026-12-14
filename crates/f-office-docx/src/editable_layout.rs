@@ -6,6 +6,7 @@
 //! strip for clipped `render_region` rasterization. Height-changing edits resume layout from the
 //! affected page's checkpoint and stop as soon as a downstream page boundary converges.
 
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 
@@ -17,7 +18,7 @@ use f_office_units::Length;
 use crate::body::{Block, Content, Paragraph, ParagraphId};
 use crate::font_choice::FontChoice;
 use crate::layout::{
-    Context, ConvergenceTarget, EarlierPass, Layout, PageCheckpoint, ParagraphSlot,
+    Context, ConvergenceTarget, EarlierPass, Layout, PageCheckpoint, ParagraphSlot, RecordedNotes,
 };
 use crate::parts::{self, Reading};
 use crate::pass_loop::{PassDecision, PassLoop};
@@ -60,6 +61,14 @@ pub struct IncrementalEditUpdate {
     pub total_pages: usize,
 }
 
+/// Document-wide feature flags cached on [`EditableLayoutEngine`].
+#[derive(Clone, Copy, Debug, Default)]
+struct DocFeatureFlags {
+    page_count_fields: bool,
+    bookmark_refs: bool,
+    text_boxes: bool,
+}
+
 /// Single-threaded, lock-free incremental layout session for live document editing.
 pub struct EditableLayoutEngine {
     package: Package,
@@ -71,13 +80,16 @@ pub struct EditableLayoutEngine {
     fonts: FontDb,
     slots: Vec<Option<ParagraphSlot>>,
     checkpoints: Vec<PageCheckpoint>,
+    recorded_notes: RecordedNotes,
     body_line_count: usize,
     /// The text map's lines through the end of the body's flow: the body's lines, then those
     /// of the endnotes at the document's end and of the footnotes of the last pages.
     ended_line_count: usize,
     checkpoint_safe: bool,
     deferred_fields_dirty: bool,
-    has_page_count_fields: bool,
+    doc_flags: DocFeatureFlags,
+    rel_target_lens: HashMap<String, usize>,
+    buffer_fills: Vec<usize>,
     html_divs_cache: HtmlDivsCache,
 }
 
@@ -105,8 +117,19 @@ impl EditableLayoutEngine {
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> Result<Self, Error> {
         let profile = options.profile().map_err(Error::Configuration)?;
-        let parsed = ParsedDocx::parse(&package, &options, &profile)?;
-        let has_page_count_fields = body_or_stories_have_page_count(&parsed);
+        let mut parsed = ParsedDocx::parse(&package, &options, &profile)?;
+        let doc_flags = DocFeatureFlags {
+            page_count_fields: body_or_stories_have_page_count(&parsed),
+            bookmark_refs: body_or_stories_have_bookmark_refs(&parsed),
+            text_boxes: parsed
+                .body
+                .blocks
+                .iter()
+                .any(crate::buffers::block_has_text_boxes),
+        };
+        let rel_target_lens = read_rel_target_lens(&package, &parsed.main)?;
+        let buffer_fills =
+            compute_buffer_fills(&mut parsed.body.blocks, parsed.reader, &rel_target_lens);
         let mut engine = Self {
             package,
             options,
@@ -117,11 +140,14 @@ impl EditableLayoutEngine {
             fonts: FontDb::default(),
             slots: Vec::new(),
             checkpoints: Vec::new(),
+            recorded_notes: RecordedNotes::default(),
             body_line_count: 0,
             ended_line_count: 0,
             checkpoint_safe: false,
             deferred_fields_dirty: false,
-            has_page_count_fields,
+            doc_flags,
+            rel_target_lens,
+            buffer_fills,
             html_divs_cache: None,
         };
         engine.run_full_layout((fonts, art));
@@ -268,12 +294,11 @@ impl EditableLayoutEngine {
             )),
             new_marks,
         );
-        let later = self.buffer_starts_from(block_idx + 1);
         if let Some(slot_block) = self.parsed.body.blocks.get_mut(block_idx) {
             *slot_block = Block::Paragraph(new_para);
         }
         self.keep_section_ends(block_idx..block_idx + 1);
-        let moved = self.mark_buffers_again(block_idx + 1, &later)?;
+        let moved = self.mark_buffers_from(block_idx, 1, 1);
 
         if moved.is_none()
             && let Some(update) = self.try_fast_update(block_idx, (fonts, art))
@@ -326,9 +351,15 @@ impl EditableLayoutEngine {
         let removed = end - start_block;
         let block_delta =
             isize::try_from(added).unwrap_or(0) - isize::try_from(removed).unwrap_or(0);
-        let later = self.buffer_starts_from(end);
+        let had_open_links = blocks_leave_open_links(
+            self.parsed
+                .body
+                .blocks
+                .get(start_block..end)
+                .unwrap_or_default(),
+        );
         self.parsed.body.blocks.splice(start_block..end, parsed_new);
-        let moved = self.mark_buffers_again(start_block + added, &later)?;
+        let moved = self.mark_buffers_from(start_block, removed, added);
         if block_delta != 0 {
             self.parsed.sections.for_each_mut(|sec| {
                 if sec.end >= end {
@@ -337,20 +368,7 @@ impl EditableLayoutEngine {
             });
         }
         self.keep_section_ends(start_block..start_block + added);
-        let mut open_links = Vec::new();
-        for (idx, block) in self.parsed.body.blocks.iter().enumerate().skip(start_block) {
-            if let Block::Paragraph(para) = block {
-                let marks = crate::text_links::RunMarks::of(para, &mut open_links);
-                let opt_marks = (!marks.is_empty()).then_some(marks);
-                self.text_map.upsert_paragraph_meta(
-                    para.id,
-                    Address::top(AddressStep::Paragraph(
-                        NonZeroUsize::new(idx + 1).unwrap_or(NonZeroUsize::MIN),
-                    )),
-                    opt_marks,
-                );
-            }
-        }
+        self.update_spliced_paragraph_meta(start_block, added, block_delta, had_open_links);
         let last_spliced = start_block.saturating_add(added.saturating_sub(1));
         let last_dirty = moved.map_or(last_spliced, |moved| moved.max(last_spliced));
         Ok(self.reflow_dirty_range(start_block, last_dirty, block_delta, (fonts, art)))
@@ -385,9 +403,51 @@ impl EditableLayoutEngine {
         Ok(self.run_full_layout((fonts, art)))
     }
 
+    /// Updates `TextMap` paragraph metadata for the spliced range, avoiding `RunMarks::of` scans
+    /// over trailing blocks whenever no open hyperlink crosses the splice boundary.
+    fn update_spliced_paragraph_meta(
+        &mut self,
+        start_block: usize,
+        added: usize,
+        block_delta: isize,
+        had_open_links: bool,
+    ) {
+        let splice_end = start_block + added;
+        let mut open_links = Vec::new();
+        for idx in start_block..splice_end {
+            if let Some(Block::Paragraph(para)) = self.parsed.body.blocks.get(idx) {
+                let marks = crate::text_links::RunMarks::of(para, &mut open_links);
+                let opt_marks = (!marks.is_empty()).then_some(marks);
+                self.text_map
+                    .upsert_paragraph_meta(para.id, paragraph_top_address(idx), opt_marks);
+            }
+        }
+        let links_crossed = had_open_links || !open_links.is_empty();
+        if !links_crossed && block_delta == 0 {
+            return;
+        }
+        for (idx, block) in self.parsed.body.blocks.iter().enumerate().skip(splice_end) {
+            let Block::Paragraph(para) = block else {
+                continue;
+            };
+            if links_crossed {
+                let marks = crate::text_links::RunMarks::of(para, &mut open_links);
+                let opt_marks = (!marks.is_empty()).then_some(marks);
+                self.text_map
+                    .upsert_paragraph_meta(para.id, paragraph_top_address(idx), opt_marks);
+            } else {
+                self.text_map
+                    .set_paragraph_address(para.id, paragraph_top_address(idx));
+            }
+        }
+    }
+
     /// Gives the paragraphs of the body at the indices `touched`, read again from an edit, the
     /// properties that a full read gives the paragraph that ends a section.
     fn keep_section_ends(&mut self, touched: std::ops::Range<usize>) {
+        if self.parsed.sections.count() <= 1 {
+            return;
+        }
         let ends = self
             .parsed
             .sections
@@ -401,41 +461,116 @@ impl EditableLayoutEngine {
         );
     }
 
-    /// Whether each run of each body block from `first` on starts a text buffer.
-    fn buffer_starts_from(&self, first: usize) -> Vec<Vec<bool>> {
-        self.parsed
+    /// Incrementally updates Word text-buffer start marks after replacing `removed` blocks at
+    /// `start_block` with `added` new blocks. Stops as soon as the buffer fill converges back to
+    /// the cached pre-edit fill, and returns the last trailing block index (if any) whose
+    /// layout-visible `starts_buffer` mark changed.
+    fn mark_buffers_from(
+        &mut self,
+        start_block: usize,
+        removed: usize,
+        added: usize,
+    ) -> Option<usize> {
+        let splice_end = start_block + added;
+        let new_has_boxes = self
+            .parsed
             .body
             .blocks
-            .get(first..)
+            .get(start_block..splice_end)
+            .unwrap_or_default()
+            .iter()
+            .any(crate::buffers::block_has_text_boxes);
+        if self.doc_flags.text_boxes || new_has_boxes {
+            self.doc_flags.text_boxes = self
+                .parsed
+                .body
+                .blocks
+                .iter()
+                .any(crate::buffers::block_has_text_boxes);
+            return self.mark_buffers_with_text_boxes(start_block, removed, added);
+        }
+        let target = |id: &str| self.rel_target_lens.get(id).copied().unwrap_or(0);
+        let counting = crate::buffers::Counting {
+            settings: self.parsed.reader,
+            target: &target,
+        };
+        let old_after_removed = start_block
+            .checked_add(removed)
+            .and_then(|end| end.checked_sub(1))
+            .and_then(|idx| self.buffer_fills.get(idx).copied())
+            .unwrap_or(crate::params::TEXT_BUFFER_FIRST_FILL);
+        let mut filled = start_block
+            .checked_sub(1)
+            .and_then(|idx| self.buffer_fills.get(idx).copied())
+            .unwrap_or(crate::params::TEXT_BUFFER_FIRST_FILL);
+        let mut new_fills = Vec::with_capacity(added);
+        for block in self
+            .parsed
+            .body
+            .blocks
+            .get_mut(start_block..splice_end)
+            .unwrap_or_default()
+        {
+            let _ = crate::buffers::mark_block_from(block, &mut filled, &counting);
+            new_fills.push(filled);
+        }
+        let old_end = start_block
+            .saturating_add(removed)
+            .min(self.buffer_fills.len());
+        self.buffer_fills.splice(start_block..old_end, new_fills);
+
+        let mut prev_old_fill = old_after_removed;
+        let mut last_moved = None;
+        for idx in splice_end..self.parsed.body.blocks.len() {
+            if filled == prev_old_fill {
+                break;
+            }
+            let Some(old_cur) = self.buffer_fills.get(idx).copied() else {
+                break;
+            };
+            prev_old_fill = old_cur;
+            if let Some(block) = self.parsed.body.blocks.get_mut(idx)
+                && crate::buffers::mark_block_from(block, &mut filled, &counting)
+            {
+                last_moved = Some(idx);
+            }
+            if let Some(slot) = self.buffer_fills.get_mut(idx) {
+                *slot = filled;
+            }
+        }
+        last_moved
+    }
+
+    fn mark_buffers_with_text_boxes(
+        &mut self,
+        start_block: usize,
+        _removed: usize,
+        added: usize,
+    ) -> Option<usize> {
+        let splice_end = start_block + added;
+        let before: Vec<Vec<bool>> = self
+            .parsed
+            .body
+            .blocks
+            .get(splice_end..)
             .unwrap_or_default()
             .iter()
             .map(crate::buffers::starts)
-            .collect()
-    }
-
-    /// Marks the runs of the body that start a text buffer again, as a full parse marks them,
-    /// after an edit changed the blocks before block `first`: the characters before a block
-    /// decide which of its runs starts a buffer. Returns the last block from `first` on whose
-    /// marks differ from `before`, the marks of the same blocks before the edit, which must be
-    /// laid out again.
-    fn mark_buffers_again(
-        &mut self,
-        first: usize,
-        before: &[Vec<bool>],
-    ) -> Result<Option<usize>, Error> {
-        let mut warnings = Warnings::new();
-        let relationships = parts::relationships(&self.package, &self.parsed.main, &mut warnings)?;
-        crate::mark_buffers(
+            .collect();
+        self.buffer_fills = compute_buffer_fills(
             &mut self.parsed.body.blocks,
             self.parsed.reader,
-            relationships,
+            &self.rel_target_lens,
         );
-        let after = self.parsed.body.blocks.get(first..).unwrap_or_default();
-        Ok(after
+        self.parsed
+            .body
+            .blocks
+            .get(splice_end..)
+            .unwrap_or_default()
             .iter()
-            .zip(before)
+            .zip(&before)
             .rposition(|(block, old)| crate::buffers::starts(block) != *old)
-            .map(|moved| first + moved))
+            .map(|moved| splice_end + moved)
     }
 
     /// Replaces the engine's package from fresh DOCX bytes (used for structural changes such as
@@ -451,8 +586,23 @@ impl EditableLayoutEngine {
     ) -> Result<IncrementalEditUpdate, Error> {
         let package = Package::open(bytes, &Limits::default()).map_err(Error::Package)?;
         self.parsed = ParsedDocx::parse(&package, &self.options, &self.profile)?;
+        self.rel_target_lens = read_rel_target_lens(&package, &self.parsed.main)?;
+        self.doc_flags = DocFeatureFlags {
+            page_count_fields: body_or_stories_have_page_count(&self.parsed),
+            bookmark_refs: body_or_stories_have_bookmark_refs(&self.parsed),
+            text_boxes: self
+                .parsed
+                .body
+                .blocks
+                .iter()
+                .any(crate::buffers::block_has_text_boxes),
+        };
+        self.buffer_fills = compute_buffer_fills(
+            &mut self.parsed.body.blocks,
+            self.parsed.reader,
+            &self.rel_target_lens,
+        );
         self.package = package;
-        self.has_page_count_fields = body_or_stories_have_page_count(&self.parsed);
         self.html_divs_cache = None;
         Ok(self.run_full_layout((fonts, art)))
     }
@@ -547,15 +697,15 @@ impl EditableLayoutEngine {
         if !slot.fast_eligible {
             return None;
         }
+        let has_bookmark_refs = self.doc_flags.bookmark_refs;
         let (effective, _, fast) = self.with_layout(
             (fonts, art),
             EarlierPass::default(),
-            |parsed, ckpts, _, layout| {
-                let ckpt = ckpts.get(slot.page)?;
+            |parsed, ckpts, recorded_notes, _, layout| {
                 let Block::Paragraph(para) = parsed.body.blocks.get(block_idx)? else {
                     return None;
                 };
-                layout.try_fast_paragraph(para, &slot, ckpt)
+                layout.try_fast_paragraph(para, &slot, (ckpts, recorded_notes, has_bookmark_refs))
             },
         );
         let fast = fast?;
@@ -576,10 +726,7 @@ impl EditableLayoutEngine {
         let items_delta =
             isize::try_from(new_items_len).ok()? - isize::try_from(old_items_len).ok()?;
 
-        let new_lines_len = fast.lines.len();
         let old_lines_len = slot.lines_range.end.saturating_sub(slot.lines_range.start);
-        let lines_delta =
-            isize::try_from(new_lines_len).ok()? - isize::try_from(old_lines_len).ok()?;
 
         // Splice page items in place without cloning unrelated pages.
         let empty = Page::new(pw, ph, orient, Vec::new());
@@ -592,9 +739,13 @@ impl EditableLayoutEngine {
                 items
             });
         }
-        // Splice TextMap lines in place.
-        self.text_map
-            .splice_lines(slot.lines_range.clone(), fast.lines);
+        // Splice TextMap lines in place, preserving any non-body lines (such as footnotes flushed
+        // by a leading page break on `slot.start_page`).
+        let new_lines_len =
+            self.text_map
+                .splice_body_lines(slot.lines_range.clone(), slot.start_page, fast.lines);
+        let lines_delta =
+            isize::try_from(new_lines_len).ok()? - isize::try_from(old_lines_len).ok()?;
         self.body_line_count = self.body_line_count.saturating_add_signed(lines_delta);
         self.ended_line_count = self.ended_line_count.saturating_add_signed(lines_delta);
         self.fonts = effective;
@@ -643,6 +794,24 @@ impl EditableLayoutEngine {
             edited.visual_top = visual_top;
             edited.visual_bottom = visual_bottom;
         }
+        if items_delta == 0 && lines_delta == 0 {
+            return;
+        }
+        self.shift_slots_after_fast_splice(block_idx, page_idx, items_delta, lines_delta);
+        if lines_delta != 0 {
+            for ckpt in self.checkpoints.iter_mut().skip(page_idx + 1) {
+                ckpt.first_line_idx = ckpt.first_line_idx.saturating_add_signed(lines_delta);
+            }
+        }
+    }
+
+    fn shift_slots_after_fast_splice(
+        &mut self,
+        block_idx: usize,
+        page_idx: usize,
+        items_delta: isize,
+        lines_delta: isize,
+    ) {
         for slot in self.slots.iter_mut().skip(block_idx + 1).flatten() {
             if slot.page == page_idx && items_delta != 0 {
                 slot.items_range = slot.items_range.start.saturating_add_signed(items_delta)
@@ -651,11 +820,8 @@ impl EditableLayoutEngine {
             if lines_delta != 0 {
                 slot.lines_range = slot.lines_range.start.saturating_add_signed(lines_delta)
                     ..slot.lines_range.end.saturating_add_signed(lines_delta);
-            }
-        }
-        if lines_delta != 0 {
-            for ckpt in self.checkpoints.iter_mut().skip(page_idx + 1) {
-                ckpt.first_line_idx = ckpt.first_line_idx.saturating_add_signed(lines_delta);
+            } else if slot.page > page_idx {
+                break;
             }
         }
     }
@@ -681,6 +847,7 @@ impl EditableLayoutEngine {
         }
 
         let old_total_pages = self.pages.len();
+        let has_bookmark_refs = self.doc_flags.bookmark_refs;
         let (
             effective,
             _,
@@ -693,17 +860,20 @@ impl EditableLayoutEngine {
                 converged_block_idx,
                 has_headers_or_footers,
                 ended_from,
+                new_recorded_notes,
             ),
         ) = self.with_layout(
             (fonts, art),
             EarlierPass::default(),
-            |parsed, ckpts, font_choice, layout| {
+            |parsed, ckpts, recorded_notes, font_choice, layout| {
                 let convergence = ConvergenceTarget {
                     old_checkpoints: ckpts,
+                    old_notes: recorded_notes,
                     last_dirty_block,
                     block_delta,
                     start_page,
                     old_total_pages,
+                    has_bookmark_refs,
                 };
                 let reflow = layout.reflow_from_checkpoint(&parsed.body, &ckpt, convergence);
                 let drawn_pages = font_choice
@@ -718,6 +888,7 @@ impl EditableLayoutEngine {
                     reflow.converged_block_idx,
                     reflow.has_headers_or_footers,
                     reflow.ended_from,
+                    reflow.recorded_notes,
                 )
             },
         );
@@ -736,10 +907,13 @@ impl EditableLayoutEngine {
             converged_block_idx,
             ended_from,
         );
+        if let Some(notes) = new_recorded_notes {
+            self.recorded_notes = notes;
+        }
         self.fonts = effective;
 
         let page_count_changed = self.pages.len() != old_total_pages;
-        if page_count_changed && (has_headers_or_footers || self.has_page_count_fields) {
+        if page_count_changed && (has_headers_or_footers || self.doc_flags.page_count_fields) {
             self.deferred_fields_dirty = true;
         }
         let dirty_pages = (start_page..start_page + reflowed_pages)
@@ -759,7 +933,7 @@ impl EditableLayoutEngine {
         let mut page = self
             .slots
             .get(first_dirty_block)
-            .and_then(|s| s.as_ref().map(|slot| slot.page))
+            .and_then(|s| s.as_ref().map(|slot| slot.start_page))
             .or_else(|| {
                 self.checkpoints
                     .iter()
@@ -835,8 +1009,7 @@ impl EditableLayoutEngine {
             start_page,
             old_page_end,
             new_checkpoints,
-            block_delta,
-            line_delta,
+            (block_delta, page_delta, line_delta),
         );
         self.rebuild_slots_after_reflow(
             start_ckpt.first_block_idx,
@@ -851,8 +1024,7 @@ impl EditableLayoutEngine {
         start_page: usize,
         old_page_end: usize,
         new_checkpoints: Vec<PageCheckpoint>,
-        block_delta: isize,
-        line_delta: isize,
+        (block_delta, page_delta, line_delta): (isize, isize, isize),
     ) {
         let mut tail_ckpts = if old_page_end < self.checkpoints.len() {
             self.checkpoints.split_off(old_page_end)
@@ -864,6 +1036,9 @@ impl EditableLayoutEngine {
         for ckpt in &mut tail_ckpts {
             ckpt.first_block_idx = ckpt.first_block_idx.saturating_add_signed(block_delta);
             ckpt.first_line_idx = ckpt.first_line_idx.saturating_add_signed(line_delta);
+            if page_delta != 0 {
+                ckpt.shift_section_pages(old_page_end, page_delta);
+            }
         }
         self.checkpoints.extend(tail_ckpts);
     }
@@ -873,51 +1048,57 @@ impl EditableLayoutEngine {
         prefix_blocks: usize,
         touched_slots: Vec<(usize, Option<ParagraphSlot>)>,
         converged_block_idx: Option<usize>,
-        deltas: (isize, isize, isize),
+        (block_delta, page_delta, line_delta): (isize, isize, isize),
     ) {
         let new_block_count = self.parsed.body.blocks.len();
-        let mut next_slots: Vec<Option<ParagraphSlot>> = vec![None; new_block_count];
-        for (idx, slot) in self.slots.iter().enumerate().take(prefix_blocks) {
-            if let Some(target) = next_slots.get_mut(idx) {
-                target.clone_from(slot);
-            }
-        }
+        let new_span_end = converged_block_idx.unwrap_or(new_block_count);
+        let old_span_end = match converged_block_idx {
+            Some(conv_block) => conv_block
+                .saturating_add_signed(-block_delta)
+                .min(self.slots.len()),
+            None => self.slots.len(),
+        };
+        let span_start = prefix_blocks.min(self.slots.len()).min(old_span_end);
+        let span_len = new_span_end.saturating_sub(span_start);
+        let mut replacement: Vec<Option<ParagraphSlot>> = vec![None; span_len];
         for (idx, slot) in touched_slots {
-            if let Some(target) = next_slots.get_mut(idx) {
+            if let Some(rel) = idx.checked_sub(span_start)
+                && let Some(target) = replacement.get_mut(rel)
+            {
                 *target = slot;
             }
         }
-        if let Some(conv_block) = converged_block_idx {
-            self.copy_shifted_tail_slots(&mut next_slots, conv_block, deltas);
-        }
-        self.slots = next_slots;
-    }
-
-    fn copy_shifted_tail_slots(
-        &self,
-        next_slots: &mut [Option<ParagraphSlot>],
-        conv_block: usize,
-        (block_delta, page_delta, line_delta): (isize, isize, isize),
-    ) {
-        for (new_idx, target) in next_slots.iter_mut().enumerate().skip(conv_block) {
-            let old_idx = new_idx.saturating_add_signed(-block_delta);
-            if let Some(Some(mut slot)) = self.slots.get(old_idx).cloned() {
-                slot.block_idx = new_idx;
+        self.slots.splice(span_start..old_span_end, replacement);
+        if let Some(conv_block) = converged_block_idx
+            && (block_delta != 0 || page_delta != 0 || line_delta != 0)
+        {
+            for slot in self.slots.iter_mut().skip(conv_block).flatten() {
+                slot.block_idx = slot.block_idx.saturating_add_signed(block_delta);
+                slot.start_page = slot.start_page.saturating_add_signed(page_delta);
                 slot.page = slot.page.saturating_add_signed(page_delta);
                 slot.lines_range = slot.lines_range.start.saturating_add_signed(line_delta)
                     ..slot.lines_range.end.saturating_add_signed(line_delta);
-                *target = Some(slot);
             }
         }
+        self.slots.resize(new_block_count, None);
     }
 
     fn run_full_layout(&mut self, (fonts, art): (&FontDb, &ArtPictures)) -> IncrementalEditUpdate {
         let mut pass_loop = PassLoop::new();
         let mut earlier = EarlierPass::default();
-        let (effective, final_pass, slots, checkpoints, line_counts, checkpoint_safe) = loop {
+        let has_bookmark_refs = self.doc_flags.bookmark_refs;
+        let (
+            effective,
+            final_pass,
+            slots,
+            checkpoints,
+            recorded_notes,
+            line_counts,
+            checkpoint_safe,
+        ) = loop {
             let (effective, earlier_done, mut recorded) =
-                self.with_layout((fonts, art), earlier, |parsed, _, _, layout| {
-                    layout.run_recording(&parsed.body)
+                self.with_layout((fonts, art), earlier, |parsed, _, _, _, layout| {
+                    layout.run_recording(&parsed.body, has_bookmark_refs)
                 });
             match pass_loop.advance(
                 &self.parsed.body,
@@ -935,6 +1116,7 @@ impl EditableLayoutEngine {
                         recorded.pass,
                         recorded.slots,
                         recorded.checkpoints,
+                        recorded.recorded_notes,
                         (recorded.body_line_count, recorded.ended_line_count),
                         recorded.checkpoint_safe && single_pass,
                     );
@@ -960,6 +1142,7 @@ impl EditableLayoutEngine {
         self.fonts = effective;
         self.slots = slots;
         self.checkpoints = checkpoints;
+        self.recorded_notes = recorded_notes;
         (self.body_line_count, self.ended_line_count) = line_counts;
         self.checkpoint_safe = checkpoint_safe && turned_empty;
         if !turned_empty {
@@ -985,7 +1168,13 @@ impl EditableLayoutEngine {
         &mut self,
         (fonts, art): (&FontDb, &ArtPictures),
         earlier: EarlierPass,
-        run: impl FnOnce(&ParsedDocx, &[PageCheckpoint], &FontChoice<'_>, Layout<'_>) -> R,
+        run: impl FnOnce(
+            &ParsedDocx,
+            &[PageCheckpoint],
+            &RecordedNotes,
+            &FontChoice<'_>,
+            Layout<'_>,
+        ) -> R,
     ) -> (FontDb, EarlierPass, R) {
         let effective = self.effective_fonts(fonts);
         let font_choice = FontChoice::of(&effective, &self.profile);
@@ -1005,7 +1194,13 @@ impl EditableLayoutEngine {
             &shaper_settings,
         );
         let layout = Layout::new((&context, &stories), &self.parsed.sections, shaper);
-        let result = run(&self.parsed, &self.checkpoints, &font_choice, layout);
+        let result = run(
+            &self.parsed,
+            &self.checkpoints,
+            &self.recorded_notes,
+            &font_choice,
+            layout,
+        );
         let earlier_done = context.earlier;
         self.html_divs_cache = html_divs.into_cache();
         (effective, earlier_done, result)
@@ -1055,8 +1250,62 @@ impl EditableLayoutEngine {
     }
 }
 
+fn paragraph_top_address(idx: usize) -> Address {
+    Address::top(AddressStep::Paragraph(
+        NonZeroUsize::new(idx + 1).unwrap_or(NonZeroUsize::MIN),
+    ))
+}
+
+fn blocks_leave_open_links(blocks: &[Block]) -> bool {
+    let mut open_links = Vec::new();
+    for block in blocks {
+        if let Block::Paragraph(para) = block {
+            let _ = crate::text_links::RunMarks::of(para, &mut open_links);
+        }
+    }
+    !open_links.is_empty()
+}
+
+fn read_rel_target_lens(package: &Package, main: &str) -> Result<HashMap<String, usize>, Error> {
+    let mut warnings = Warnings::new();
+    let relationships = parts::relationships(package, main, &mut warnings)?;
+    let mut lens = HashMap::new();
+    for rel in relationships {
+        if rel.external {
+            lens.entry(rel.id.clone())
+                .or_insert_with(|| crate::buffers::address_characters(&rel.target));
+        }
+    }
+    Ok(lens)
+}
+
+fn compute_buffer_fills(
+    blocks: &mut [Block],
+    settings: crate::reader::settings::ReaderSettings,
+    rel_target_lens: &HashMap<String, usize>,
+) -> Vec<usize> {
+    let target = |id: &str| rel_target_lens.get(id).copied().unwrap_or(0);
+    let counting = crate::buffers::Counting {
+        settings,
+        target: &target,
+    };
+    crate::buffers::mark_with_fills(blocks, &counting)
+}
+
 fn body_or_stories_have_page_count(parsed: &ParsedDocx) -> bool {
-    if blocks_have_page_count(&parsed.body.blocks) {
+    body_or_stories_any_content(parsed, &|c| {
+        matches!(c, Content::PageCount | Content::PageRef(_))
+    })
+}
+
+fn body_or_stories_have_bookmark_refs(parsed: &ParsedDocx) -> bool {
+    body_or_stories_any_content(parsed, &|c| {
+        matches!(c, Content::PageRef(_) | Content::NumberRef(_))
+    })
+}
+
+fn body_or_stories_any_content(parsed: &ParsedDocx, pred: &impl Fn(&Content) -> bool) -> bool {
+    if blocks_any_content(&parsed.body.blocks, pred) {
         return true;
     }
     for i in 0..parsed.sections.count() {
@@ -1072,26 +1321,27 @@ fn body_or_stories_have_page_count(parsed: &ParsedDocx) -> bool {
             .into_iter()
             .flatten()
             {
-                if blocks_have_page_count(&story.blocks) {
+                if blocks_any_content(&story.blocks, pred) {
                     return true;
                 }
             }
         }
     }
-    false
+    parsed
+        .notes
+        .by_id
+        .values()
+        .chain(parsed.endnotes.by_id.values())
+        .any(|blocks| blocks_any_content(blocks, pred))
 }
 
-fn blocks_have_page_count(blocks: &[Block]) -> bool {
+fn blocks_any_content(blocks: &[Block], pred: &impl Fn(&Content) -> bool) -> bool {
     blocks.iter().any(|block| match block {
-        Block::Paragraph(p) => p.runs.iter().any(|r| {
-            r.content
-                .iter()
-                .any(|c| matches!(c, Content::PageCount | Content::PageRef(_)))
-        }),
+        Block::Paragraph(p) => p.runs.iter().any(|r| r.content.iter().any(pred)),
         Block::Table(t) => t.rows.iter().any(|row| {
             row.cells
                 .iter()
-                .any(|cell| blocks_have_page_count(&cell.blocks))
+                .any(|cell| blocks_any_content(&cell.blocks, pred))
         }),
     })
 }
@@ -1480,10 +1730,26 @@ mod tests {
 
         let update = engine.update_paragraph(3, &last, (&fonts, &art)).unwrap();
         assert!(
-            !update.fast_path,
-            "the update must resume from the page's checkpoint"
+            update.fast_path,
+            "same-height footnote edit must hit the fast path"
         );
         assert_matches_layout_of(&engine, &bytes, &fonts, &art);
+
+        // A height-changing edit on the same footnote paragraph must resume from the section
+        // start checkpoint and match a full cold layout.
+        let taller = format!(
+            "<w:p><w:r><w:t>{}</w:t></w:r>{}</w:p>",
+            "Next words that wrap onto more lines. ".repeat(10),
+            note(2)
+        );
+        let reflow_update = engine.update_paragraph(3, &taller, (&fonts, &art)).unwrap();
+        assert!(
+            !reflow_update.fast_path && reflow_update.reflowed_pages < reflow_update.total_pages,
+            "height-changing update must resume from the page's checkpoint: {reflow_update:?}"
+        );
+        let taller_body = body.replace(&last, &taller);
+        let taller_bytes = docx_with_notes(&taller_body, "footnote", &[(1, "one"), (2, "two")]);
+        assert_matches_layout_of(&engine, &taller_bytes, &fonts, &art);
     }
 
     /// The body of a document of two sections, whose first section ends with a paragraph of
@@ -1786,5 +2052,210 @@ mod tests {
         let mut engine =
             EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
         type_into((&mut doc, &mut engine), 2, "X", (&fonts, &art));
+    }
+
+    #[test]
+    fn fast_path_handles_lists_and_page_break_before_with_exact_parity() {
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        let props = format!("<w:pageBreakBefore/>{DECIMAL_LIST}");
+        let bytes = docx_of_body(&three_items(&props));
+        let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+        let mut engine =
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        let node_id = doc.story(StoryId::Body).unwrap().blocks[1].id();
+        doc.insert_text(DocPosition::new(StoryId::Body, node_id, 0), "Z", None)
+            .unwrap();
+        let xml = doc.serialize_paragraph_xml(StoryId::Body, node_id).unwrap();
+        let update = engine.update_paragraph(1, &xml, (&fonts, &art)).unwrap();
+        assert!(update.fast_path, "list edit must hit fast path: {update:?}");
+        assert_matches_full_layout(&engine, &doc, &fonts, &art);
+    }
+
+    #[test]
+    fn fast_path_handles_paragraph_before_shaded_table_with_exact_parity() {
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        let mut rows = String::new();
+        for i in 0..12 {
+            use std::fmt::Write;
+            let _ = write!(
+                rows,
+                r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="EEEEEE"/></w:tcPr><w:p><w:r><w:t>Cell {i}</w:t></w:r></w:p></w:tc></w:tr>"#
+            );
+        }
+        let body = format!(
+            concat!(
+                "<w:p><w:r><w:t>Before table</w:t></w:r></w:p>",
+                r#"<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>{rows}</w:tbl>"#,
+                "<w:p><w:r><w:t>After table</w:t></w:r></w:p>",
+            ),
+            rows = rows,
+        );
+        let bytes = docx_of_body(&body);
+        let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+        let mut engine =
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        let node_id = doc.story(StoryId::Body).unwrap().blocks[0].id();
+        doc.insert_text(DocPosition::new(StoryId::Body, node_id, 0), "X ", None)
+            .unwrap();
+        let xml = doc.serialize_paragraph_xml(StoryId::Body, node_id).unwrap();
+        let update = engine.update_paragraph(0, &xml, (&fonts, &art)).unwrap();
+        assert!(
+            update.fast_path,
+            "paragraph before table must hit fast path: {update:?}"
+        );
+        assert_matches_full_layout(&engine, &doc, &fonts, &art);
+    }
+
+    #[test]
+    fn fast_path_handles_leading_page_breaks_including_last_page_with_exact_parity() {
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        let body = concat!(
+            "<w:p><w:r><w:t>Page one</w:t></w:r></w:p>",
+            r#"<w:p><w:r><w:br w:type="page"/><w:t>Page two</w:t></w:r></w:p>"#,
+            r#"<w:p><w:r><w:br w:type="page"/><w:t>Page three</w:t></w:r></w:p>"#,
+        );
+        let bytes = docx_of_body(body);
+        let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+        let mut engine =
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        for idx in [1, 2] {
+            let node_id = doc.story(StoryId::Body).unwrap().blocks[idx].id();
+            // Insert after the leading page break so the paragraph stays a leading-break paragraph.
+            doc.insert_text(DocPosition::new(StoryId::Body, node_id, 2), "Q ", None)
+                .unwrap();
+            let xml = doc.serialize_paragraph_xml(StoryId::Body, node_id).unwrap();
+            let update = engine.update_paragraph(idx, &xml, (&fonts, &art)).unwrap();
+            assert!(
+                update.fast_path,
+                "leading page-break paragraph {idx} must hit fast path: {update:?}"
+            );
+            assert_matches_full_layout(&engine, &doc, &fonts, &art);
+        }
+        // Inserting before the leading page break places text on the preceding page and must fall
+        // back from the fast path while preserving exact parity.
+        let p1 = doc.story(StoryId::Body).unwrap().blocks[1].id();
+        doc.insert_text(DocPosition::new(StoryId::Body, p1, 0), "Before ", None)
+            .unwrap();
+        let xml = doc.serialize_paragraph_xml(StoryId::Body, p1).unwrap();
+        let update = engine.update_paragraph(1, &xml, (&fonts, &art)).unwrap();
+        assert!(
+            !update.fast_path,
+            "text inserted before leading page break must not hit fast path"
+        );
+        assert_matches_full_layout(&engine, &doc, &fonts, &art);
+    }
+
+    #[test]
+    fn fast_path_handles_footnotes_and_endnotes_across_pages_with_exact_parity() {
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        for kind in ["footnote", "endnote"] {
+            let body = format!(
+                concat!(
+                    r#"<w:p><w:r><w:t>First</w:t></w:r><w:r><w:{kind}Reference w:id="1"/></w:r></w:p>"#,
+                    r#"<w:p><w:r><w:br w:type="page"/><w:t>Second</w:t></w:r><w:r><w:{kind}Reference w:id="2"/></w:r></w:p>"#,
+                    r#"<w:p><w:r><w:br w:type="page"/><w:t>Third</w:t></w:r><w:r><w:{kind}Reference w:id="3"/></w:r></w:p>"#,
+                ),
+                kind = kind,
+            );
+            let bytes = docx_with_notes(&body, kind, &[(1, "one"), (2, "two"), (3, "three")]);
+            let mut engine =
+                EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art))
+                    .unwrap();
+            let edited_mid = format!(
+                r#"<w:p><w:r><w:br w:type="page"/><w:t>Second edited</w:t></w:r><w:r><w:{kind}Reference w:id="2"/></w:r></w:p>"#
+            );
+            let upd_mid = engine
+                .update_paragraph(1, &edited_mid, (&fonts, &art))
+                .unwrap();
+            assert!(upd_mid.fast_path, "{kind} mid edit must hit fast path");
+            let edited_end = format!(
+                r#"<w:p><w:r><w:br w:type="page"/><w:t>Third edited</w:t></w:r><w:r><w:{kind}Reference w:id="3"/></w:r></w:p>"#
+            );
+            let upd_end = engine
+                .update_paragraph(2, &edited_end, (&fonts, &art))
+                .unwrap();
+            assert!(upd_end.fast_path, "{kind} end edit must hit fast path");
+            let expected_body = format!(
+                r#"<w:p><w:r><w:t>First</w:t></w:r><w:r><w:{kind}Reference w:id="1"/></w:r></w:p>{edited_mid}{edited_end}"#
+            );
+            let expected_bytes = docx_with_notes(
+                &expected_body,
+                kind,
+                &[(1, "one"), (2, "two"), (3, "three")],
+            );
+            assert_matches_layout_of(&engine, &expected_bytes, &fonts, &art);
+        }
+    }
+
+    #[test]
+    fn checkpoint_reflow_preserves_page_number_field_in_footer() {
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        let mut body = String::new();
+        for i in 0..40 {
+            use std::fmt::Write;
+            let _ = write!(
+                body,
+                "<w:p><w:r><w:t>Line {i}: repeated filler words to ensure two pages in this test document.</w:t></w:r></w:p>"
+            );
+        }
+        let build = |body_xml: &str| {
+            let mut parts = BlankDocument::default().parts().unwrap();
+            let doc_xml = format!(
+                concat!(
+                    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+                    r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+                    r#"<w:body>{body_xml}<w:sectPr><w:footerReference w:type="default" r:id="rIdFtr"/>"#,
+                    r#"<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#,
+                    r#"</w:sectPr></w:body></w:document>"#,
+                ),
+                body_xml = body_xml,
+            );
+            let footer_xml = concat!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+                r#"<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+                r#"<w:p><w:r><w:t xml:space="preserve">page </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+                r#"<w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+                r#"<w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:ftr>"#,
+            );
+            for (name, xml) in &mut parts {
+                match *name {
+                    "word/document.xml" => *xml = doc_xml.clone(),
+                    "[Content_Types].xml" => {
+                        *xml = xml.replace(
+                            "</Types>",
+                            r#"<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>"#,
+                        );
+                    }
+                    "word/_rels/document.xml.rels" => {
+                        *xml = xml.replace(
+                            "</Relationships>",
+                            r#"<Relationship Id="rIdFtr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/></Relationships>"#,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            parts.push(("word/footer1.xml", footer_xml.to_owned()));
+            let refs: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (*n, d.as_bytes())).collect();
+            write_new_package(&refs, &Limits::default()).unwrap()
+        };
+        let bytes = build(&body);
+        let mut engine =
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        assert!(engine.pages().len() >= 2);
+        let xml =
+            "<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>Updated on page two</w:t></w:r></w:p>";
+        let update = engine.update_paragraph(39, xml, (&fonts, &art)).unwrap();
+        assert!(!update.fast_path && update.reflowed_pages < update.total_pages);
+        let expected_body = body.replace(
+            "<w:p><w:r><w:t>Line 39: repeated filler words to ensure two pages in this test document.</w:t></w:r></w:p>",
+            xml,
+        );
+        assert_matches_layout_of(&engine, &build(&expected_body), &fonts, &art);
     }
 }

@@ -43,7 +43,7 @@ mod text_path;
 
 pub(crate) use chart::chart_text_looks;
 pub(crate) use decisions::{run_format, take_border_sides};
-pub(crate) use edit_cache::{ConvergenceTarget, PageCheckpoint, ParagraphSlot};
+pub(crate) use edit_cache::{ConvergenceTarget, PageCheckpoint, ParagraphSlot, RecordedNotes};
 pub use floating::{LaterAnchors, NoteHeights};
 pub(crate) use incremental_state::{BodyCursor, LayoutState};
 pub(crate) use line_text::RunSpan;
@@ -2092,14 +2092,32 @@ impl<'a> Layout<'a> {
     /// Finishes a body pass whose flow [`Self::end_body`] ended: stamps final headers/footers
     /// and page color, prints the markup, and builds [`Pass`].
     #[must_use]
-    fn finish_ended_pass(mut self) -> Pass {
+    fn finish_ended_pass(self) -> Pass {
+        self.finish_ended_pass_with_meta().0
+    }
+
+    /// Like [`Self::finish_ended_pass`], also returning per-page header prefixes, per-page body
+    /// prefixes (`behind + page_fills`), and the finalized footnote and endnote numbering tables.
+    #[must_use]
+    fn finish_ended_pass_with_meta(
+        mut self,
+    ) -> (
+        Pass,
+        Vec<usize>,
+        Vec<usize>,
+        Vec<notes::NumberedNote>,
+        Vec<notes::NumberedNote>,
+    ) {
         self.output.style_pages = self.output.styled.take().map(style_refs::Record::finish);
         let count = count_factor(self.output.pages.len());
-        let (stamped, _, _) = self.stamp_pages_with_chrome(count, true);
+        let (stamped, header_prefixes, _) = self.stamp_pages_with_chrome(count, true);
         self.output.pages = stamped;
         self.print_markup();
         let styles = HeaderStyles(self.output.style_pages.clone());
         let note_places = self.output.notes.take_places();
+        let page_body_prefixes = std::mem::take(&mut self.output.page_body_prefixes);
+        let recorded_footnotes = self.output.notes.numbered().to_vec();
+        let recorded_endnotes = std::mem::take(&mut self.output.endnotes);
         let areas = &self.output.body_areas;
         let notes_missed = self
             .output
@@ -2107,7 +2125,7 @@ impl<'a> Layout<'a> {
             .iter()
             .any(|&(page, notes)| areas.get(page).is_some_and(|area| area.notes != notes));
         let note_heights = NoteHeights::of_areas(areas);
-        Pass {
+        let pass = Pass {
             list: DisplayList::new(self.output.pages),
             page_numbers: self.output.page_numbers,
             wraps: self.output.found,
@@ -2122,7 +2140,14 @@ impl<'a> Layout<'a> {
             tables: last_columns(self.output.table_columns),
             warnings: self.output.warnings,
             font_notes: self.shaper.take_notes(),
-        }
+        };
+        (
+            pass,
+            header_prefixes,
+            page_body_prefixes,
+            recorded_footnotes,
+            recorded_endnotes,
+        )
     }
 
     /// Lays out a whole body, then the header and footer of each page. Gives the pages with
@@ -2204,16 +2229,8 @@ impl<'a> Layout<'a> {
                     return false;
                 }
             } else {
-                let pages_before = self.output.pages.len();
                 let _ = self.step_table_chunk(chunk, next, rest, &mut joined);
-                let pages_after = self.output.pages.len();
-                if !on_chunk(
-                    self,
-                    ChunkStep::Table {
-                        pages_before,
-                        pages_after,
-                    },
-                ) {
+                if !on_chunk(self, ChunkStep::Table) {
                     return false;
                 }
             }
@@ -2252,10 +2269,7 @@ pub(super) enum ChunkStep<'a> {
         offset: usize,
         rest: Rest<'a>,
     },
-    Table {
-        pages_before: usize,
-        pages_after: usize,
-    },
+    Table,
 }
 
 /// Extracts paragraph references from a paragraph chunk produced by [`paragraph_chunks`].

@@ -36,9 +36,11 @@ pub(super) struct Rest {
 /// The footnotes that a layout pass has numbered: part of its output.
 #[derive(Clone, Debug, Default)]
 pub(super) struct NoteNumbers {
+    /// Global index of `numbered[0]` (`0` in full passes; `> 0` when seeded for a fast update).
+    base: usize,
     /// The number of each footnote ID, in the order of the first references.
     numbers: HashMap<NoteId, NoteNumber>,
-    /// Each numbered footnote, at the place of its number.
+    /// Each numbered footnote, at the place of its number minus `base`.
     numbered: Vec<NumberedNote>,
     /// The place of each footnote among the footnotes whose references stand on its page, as
     /// the pages of this pass end.
@@ -54,33 +56,55 @@ pub(super) struct NoteNumbers {
 }
 
 impl NoteNumbers {
+    /// Seeds a [`NoteNumbers`] table from a slice of previously numbered notes starting at global
+    /// index `base`.
+    pub(super) fn seeded(base: usize, notes: &[NumberedNote]) -> Self {
+        let mut numbers = HashMap::with_capacity(notes.len());
+        for (offset, note) in notes.iter().enumerate() {
+            numbers.insert(note.id, NoteNumber::of_index(base + offset));
+        }
+        Self {
+            base,
+            numbers,
+            numbered: notes.to_vec(),
+            ..Self::default()
+        }
+    }
+
+    /// The numbered notes stored in this table (starting at global index `base`).
+    pub(super) fn numbered(&self) -> &[NumberedNote] {
+        &self.numbered
+    }
+
+    /// Looks up a numbered footnote by its global [`NoteNumber`].
+    pub(super) fn get(&self, number: NoteNumber) -> Option<&NumberedNote> {
+        number
+            .index()
+            .checked_sub(self.base)
+            .and_then(|idx| self.numbered.get(idx))
+    }
+
     /// The places of the footnotes on their pages that this pass found.
     pub(super) fn take_places(&mut self) -> NotePlaces {
         std::mem::take(&mut self.places)
     }
 
-    /// How many footnotes have been numbered so far, for rewinding a trial.
+    /// How many footnotes have been numbered so far (global count), for rewinding a trial.
     pub(super) fn count(&self) -> usize {
-        self.numbered.len()
+        self.base + self.numbered.len()
     }
 
-    /// Whether `other` numbered the same footnotes with the same labels and running numbers, in
-    /// the same sections, so that the footnotes after them take the same numbers.
-    pub(super) fn numbers_eq(&self, other: &Self) -> bool {
-        self.numbered.len() == other.numbered.len()
-            && self
-                .numbered
-                .iter()
-                .zip(&other.numbered)
-                .all(|(ours, theirs)| ours.numbers_as(theirs))
-    }
-
-    /// Discards footnotes numbered after `count`, keeping cached sizes of earlier notes and
+    /// Discards footnotes numbered after global `count`, keeping cached sizes of earlier notes and
     /// separators.
     pub(super) fn take_back(&mut self, count: usize) {
-        for (offset, note) in self.numbered.drain(count..).enumerate() {
+        let local = count.saturating_sub(self.base);
+        if local >= self.numbered.len() {
+            return;
+        }
+        for (offset, note) in self.numbered.drain(local..).enumerate() {
             self.numbers.remove(&note.id);
-            self.sizes.remove(&NoteNumber::of_index(count + offset));
+            self.sizes
+                .remove(&NoteNumber::of_index(self.base + local + offset));
         }
     }
 
@@ -115,7 +139,7 @@ pub(super) struct NumberedNote {
 impl NumberedNote {
     /// Whether `other` is the same note with the same number: its ID, section, label and
     /// running number, wherever its reference was measured.
-    fn numbers_as(&self, other: &Self) -> bool {
+    pub(super) fn numbers_as(&self, other: &Self) -> bool {
         self.id == other.id
             && self.section == other.section
             && self.label == other.label
@@ -203,6 +227,16 @@ impl PageNotes {
         self.page.is_empty()
     }
 
+    /// Smallest global note index referenced by this page's footnotes or carried rest, if any.
+    pub(super) fn min_note_index(&self) -> Option<usize> {
+        let mut min = self.page.iter().map(|n| n.index()).min();
+        if let Some(rest) = self.rest {
+            let idx = rest.number.index();
+            min = Some(min.map_or(idx, |m| m.min(idx)));
+        }
+        min
+    }
+
     /// The footnotes of the page that go on to the next page whole with the rest of its part.
     pub(super) fn carried(&self) -> Vec<NoteNumber> {
         self.part.map_or_else(Vec::new, |part| {
@@ -233,7 +267,7 @@ impl<'a> Layout<'a> {
         let setup = self.section_layout(self.section_index).notes.footnotes;
         let places = Some(&self.context.earlier.note_places);
         let note = self.numbered_note((id, mark), &self.output.notes.numbered, setup, places);
-        let number = NoteNumber::of_index(self.output.notes.numbered.len());
+        let number = NoteNumber::of_index(self.output.notes.count());
         self.output.notes.numbered.push(note);
         self.output.notes.numbers.insert(id, number);
         number
@@ -243,8 +277,7 @@ impl<'a> Layout<'a> {
     pub(super) fn note_label(&self, number: NoteNumber) -> NoteLabel {
         self.output
             .notes
-            .numbered
-            .get(number.index())
+            .get(number)
             .map_or(NoteLabel::FIRST, |note| note.label)
     }
 
@@ -689,7 +722,7 @@ impl<'a> Layout<'a> {
             Some(**number) != rest.map(|rest| rest.number) && !carried.contains(number)
         });
         for (place, number) in referenced.enumerate() {
-            let Some(note) = self.output.notes.numbered.get(number.index()) else {
+            let Some(note) = self.output.notes.get(*number) else {
                 continue;
             };
             let setup = self.section_layout(note.section).notes.footnotes;
@@ -701,7 +734,7 @@ impl<'a> Layout<'a> {
 
     /// The footnote `number` in the footnotes part.
     fn note_story(&self, number: NoteNumber) -> Option<Footnote<'a>> {
-        let note = self.output.notes.numbered.get(number.index())?;
+        let note = self.output.notes.get(number)?;
         let context = self.context;
         let blocks = context.notes.by_id.get(&note.id)?;
         Some(Footnote {

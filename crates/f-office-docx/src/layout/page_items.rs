@@ -236,6 +236,30 @@ impl PageItems {
         self.count == 0
     }
 
+    /// Number of page-level fills prepended ahead of `entries[0]` when this page is finalized.
+    pub(in crate::layout) const fn page_fills_len(&self) -> usize {
+        self.page_fills.len()
+    }
+
+    /// Flat item range inside `entries` for `range` when no clips precede it and every entry in
+    /// `range` is a single plain [`Item`].
+    pub(in crate::layout) fn flat_plain_range(&self, range: Range<usize>) -> Option<Range<usize>> {
+        if self.clips.count() != 0 {
+            return None;
+        }
+        let slice = self.entries.get(range.clone())?;
+        if !slice.iter().all(|entry| matches!(entry, Entry::Item(_))) {
+            return None;
+        }
+        let start: usize = self
+            .entries
+            .get(..range.start)?
+            .iter()
+            .map(|entry| entry.items().len())
+            .sum();
+        Some(start..(start + slice.len()))
+    }
+
     /// Whether every entry is a plain [`Item`] with no page-level fills or dashed groups.
     pub(in crate::layout) fn is_plain_only(&self) -> bool {
         self.page_fills.is_empty()
@@ -243,15 +267,6 @@ impl PageItems {
                 .entries
                 .iter()
                 .all(|entry| matches!(entry, Entry::Item(_)))
-    }
-
-    /// Whether `range` contains only plain [`Item`] entries and the page holds no page-level fills.
-    pub(in crate::layout) fn range_is_plain(&self, range: Range<usize>) -> bool {
-        self.page_fills.is_empty()
-            && self
-                .entries
-                .get(range)
-                .is_some_and(|slice| slice.iter().all(|entry| matches!(entry, Entry::Item(_))))
     }
 
     /// Consumes all plain [`Item`] entries in painting order.
