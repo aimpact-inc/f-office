@@ -9,7 +9,9 @@ use f_office_fonts::{
 use f_office_units::Length;
 
 use crate::character_class::{CharacterClass, in_code_page_1252};
-use crate::props::{BidiLanguageClass, EastAsianScript, FontRef, Highlight, RunProps};
+use crate::props::{
+    BidiLanguageClass, EastAsianScript, FontRef, Highlight, RunProps, Strike, Underline,
+};
 use crate::styles::{
     EastAsianCharset, EntryScript, EntrySet, FontClass, FontEntry, FontTable, SetSource,
     SpaceBalance, Theme,
@@ -37,6 +39,101 @@ fn apply_math_line_metrics(dst: &mut FaceMetrics, src: FaceMetrics) {
     dst.line_top = unsigned(src.line_top);
     dst.script_top = unsigned(src.script_top);
     dst.east_asian = false;
+}
+
+/// Run properties that bound cross-run pair kerning on Word for Windows
+/// (`KerningTableRead::KernTableBeforeMode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KernRun {
+    /// Resolved primary Latin language subtag (`w:lang w:val`, lowercase, default `"en"`).
+    latin_lang: [u8; 4],
+    /// Resolved OpenType run feature key (`w14:ligatures` class, `cntxtAlts`, `stylisticSets`,
+    /// `numSpacing`, `numForm`).
+    open_type: (
+        u16,
+        f_office_fonts::NumberSpacing,
+        f_office_fonts::NumberForm,
+    ),
+    /// Resolved character spacing (`w:spacing`, default `0`).
+    spacing: Length,
+    /// Resolved horizontal character scale (`w:w`, default 100%).
+    scale: i64,
+    /// Resolved underline (`w:u`, default `Underline::None`).
+    underline: Underline,
+    /// Resolved strikethrough (`w:strike` / `w:dstrike`, default `Strike::None`).
+    strike: Strike,
+    /// Resolved `w:noProof` flag (default `false`).
+    no_proof: bool,
+}
+
+impl KernRun {
+    /// Extracts the cross-run kerning boundary key of `props`.
+    #[must_use]
+    pub fn of(props: &RunProps) -> Self {
+        Self {
+            latin_lang: props.primary_latin_lang_key(),
+            open_type: (
+                props.open_type_flags.resolved_shaping_bits(),
+                props
+                    .num_spacing
+                    .unwrap_or(f_office_fonts::NumberSpacing::Default),
+                props
+                    .num_form
+                    .unwrap_or(f_office_fonts::NumberForm::Default),
+            ),
+            spacing: props.spacing.unwrap_or(Length::ZERO),
+            scale: props.scale.unwrap_or(f_office_units::scale::PERCENT),
+            underline: props.underline.unwrap_or(Underline::None),
+            strike: props.strike.unwrap_or(Strike::None),
+            no_proof: props.no_proof.unwrap_or(false),
+        }
+    }
+
+    /// Whether `self` and `other` belong to the same OpenType shaping run on Word for Windows.
+    #[must_use]
+    pub const fn same_open_type_run(self, other: Self) -> bool {
+        self.latin_lang[0] == other.latin_lang[0]
+            && self.latin_lang[1] == other.latin_lang[1]
+            && self.latin_lang[2] == other.latin_lang[2]
+            && self.latin_lang[3] == other.latin_lang[3]
+            && self.open_type.0 == other.open_type.0
+            && matches!(
+                (self.open_type.1, other.open_type.1),
+                (
+                    f_office_fonts::NumberSpacing::Default,
+                    f_office_fonts::NumberSpacing::Default
+                ) | (
+                    f_office_fonts::NumberSpacing::Proportional,
+                    f_office_fonts::NumberSpacing::Proportional
+                ) | (
+                    f_office_fonts::NumberSpacing::Tabular,
+                    f_office_fonts::NumberSpacing::Tabular
+                )
+            )
+            && matches!(
+                (self.open_type.2, other.open_type.2),
+                (
+                    f_office_fonts::NumberForm::Default,
+                    f_office_fonts::NumberForm::Default
+                ) | (
+                    f_office_fonts::NumberForm::Lining,
+                    f_office_fonts::NumberForm::Lining
+                ) | (
+                    f_office_fonts::NumberForm::OldStyle,
+                    f_office_fonts::NumberForm::OldStyle
+                )
+            )
+            && self.spacing.units() == other.spacing.units()
+            && self.scale == other.scale
+    }
+
+    /// Whether `self` and `other` share legacy Word for Windows decoration/proofing run flags.
+    #[must_use]
+    pub fn same_legacy_run(self, other: Self) -> bool {
+        self.underline == other.underline
+            && self.strike == other.strike
+            && self.no_proof == other.no_proof
+    }
 }
 
 /// The font that text falls back to when neither its font nor the theme font is available.
@@ -4024,15 +4121,24 @@ impl<'a> Shaper<'a> {
     }
 
     /// Kerns the last glyph of one run with the first glyph of the next run, when both runs
-    /// are kerned (font pair kerning when both draw the same font; East Asian punctuation
-    /// kerning also across fallback faces of the same drawn size).
-    pub fn kern_across(&self, left: &mut Glyph, right: &mut Glyph) {
+    /// are kerned (font pair kerning when both draw the same font and belong to the same
+    /// kerning run under `runs`; East Asian punctuation kerning also across fallback faces of
+    /// the same drawn size).
+    pub fn kern_across(
+        &self,
+        left: &mut Glyph,
+        right: &mut Glyph,
+        runs: Option<(KernRun, KernRun)>,
+    ) {
         let (Some(l), Some(r)) = (self.faces().get(left.face), self.faces().get(right.face)) else {
             return;
         };
         if l.kerned && r.kerned && !right.part {
             if l.font == r.font {
-                let units = self.kerning_units((l, r), left, right);
+                let same_runs = runs.map_or((true, true), |(a, b)| {
+                    (a.same_open_type_run(b), a.same_legacy_run(b))
+                });
+                let units = self.kerning_units((l, r), left, right, same_runs);
                 self.kern_pair(left, l.scale(i64::from(units)));
             }
             self.punctuation_kerning(left, right);
@@ -4153,6 +4259,7 @@ impl<'a> Shaper<'a> {
         (left_face, right_face): (&Face, &Face),
         left: &Glyph,
         right: &Glyph,
+        same_runs: (bool, bool),
     ) -> i32 {
         let suppress_open_type = (left_face.ligatures
             && self.fonts.kerning_source(left_face.font)
@@ -4164,7 +4271,7 @@ impl<'a> Shaper<'a> {
         );
         let Some(table) =
             self.settings
-                .kerning_table((left.ch, right.ch), sizes, suppress_open_type)
+                .kerning_table((left.ch, right.ch), sizes, same_runs, suppress_open_type)
         else {
             return 0;
         };
@@ -4185,7 +4292,7 @@ impl<'a> Shaper<'a> {
         {
             return Length::ZERO;
         }
-        let units = self.kerning_units((l, r), left, right);
+        let units = self.kerning_units((l, r), left, right, (true, true));
         l.scale(i64::from(units))
     }
 

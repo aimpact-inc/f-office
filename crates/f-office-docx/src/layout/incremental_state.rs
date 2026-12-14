@@ -284,6 +284,7 @@ impl<'a> Layout<'a> {
             y_rest: state.y_rest,
             y_twips: state.y_twips,
             table_twips: state.table_twips,
+            last_kern_run: None,
             previous: state.previous,
             tops: state.tops,
             bottoms: state.bottoms,

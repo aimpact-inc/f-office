@@ -1466,6 +1466,9 @@ pub struct Layout<'a> {
     y_twips: Option<TwipsRest>,
     /// The twips rests that a body table carries from row to row (`table::rows`).
     table_twips: TableTwips,
+    /// Cross-run kerning boundary key of the last measured non-part glyph in the active
+    /// `measure_with_off_grid` `pieces` vector, keyed by its index.
+    last_kern_run: Option<(usize, crate::text::KernRun)>,
     previous: Option<Previous>,
     /// Where the body starts on a page of each kind (first, even, default), and the twips rest
     /// that the cursor takes there.
@@ -1874,6 +1877,7 @@ impl<'a> Layout<'a> {
             y_rest: 0,
             y_twips: None,
             table_twips: TableTwips::default(),
+            last_kern_run: None,
             previous: None,
             tops: [BodyTop::Margin(section.top); 3],
             bottoms: [section.height - section.bottom; 3],

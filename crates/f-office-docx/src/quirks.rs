@@ -4479,9 +4479,12 @@ pub enum KerningTableRead {
     /// `ModeRules::open_type_kerning`): a face without a `kern` table kerns no pair in the legacy
     /// regime, pairs touching a no-break space do not kern in either OpenType regime, pairs
     /// touching a hyphen or dash (`-`, `–`, `—`) also do not kern before `KERNED_KERN_FEATURE_MODE`
-    /// with `enableOpenTypeFeatures` (`OpenTypeKerning::PreMode15`), and a run with OpenType
+    /// with `enableOpenTypeFeatures` (`OpenTypeKerning::PreMode15`), a run with OpenType
     /// shaping features (`w14:ligatures` or non-default figure forms) does not fall back to a
-    /// legacy `kern` table in either OpenType regime.
+    /// legacy `kern` table in either OpenType regime, and cross-run kerning stops at shaping-run
+    /// boundaries (`w:lang` primary subtag, `w14:*` OpenType features, `w:spacing`, `w:w`) in
+    /// OpenType regimes or at legacy decoration/proofing boundaries (`w:u`, `w:strike`/`w:dstrike`,
+    /// `w:noProof`) in the legacy regime.
     ///
     /// - class: undocumented
     /// - status: measured
@@ -4503,14 +4506,18 @@ impl KerningTableRead {
         rules: crate::mode::ModeRules,
         (left, right): (char, char),
         (same_drawn, same_nominal): (bool, bool),
+        (same_open_type_run, same_legacy_run): (bool, bool),
         open_type_legacy_face: bool,
     ) -> Option<crate::KerningTable> {
         use crate::mode::OpenTypeKerning;
         match self {
             Self::FaceSource => same_drawn.then_some(crate::KerningTable::FaceSource),
             Self::KernTableBeforeMode => match rules.open_type_kerning() {
-                OpenTypeKerning::Legacy => same_nominal.then_some(crate::KerningTable::KernTable),
+                OpenTypeKerning::Legacy => {
+                    (same_nominal && same_legacy_run).then_some(crate::KerningTable::KernTable)
+                }
                 regime => (same_drawn
+                    && same_open_type_run
                     && !open_type_legacy_face
                     && !regime.is_legacy_object(left)
                     && !regime.is_legacy_object(right))

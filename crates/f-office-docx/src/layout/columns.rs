@@ -1134,6 +1134,8 @@ impl Layout<'_> {
             break_numbers: _,
             // Body-wide property fixed at `begin_body`.
             east_asian_text: _,
+            // Transient per-`measure_with_off_grid` scratch state, saved and restored on exit.
+            last_kern_run: _,
         } = self;
         Mark {
             row: self.row_mark(),

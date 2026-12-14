@@ -189,6 +189,9 @@ pub struct RunProps {
     pub(crate) border: Option<Box<RunBorderSpec>>,
     /// Run fit-to-width (`w:rPr/w:fitText`), when explicitly set at this cascade level.
     pub(crate) fit_text: Option<FitText>,
+    /// Whether the run opts out of proofing (`w:noProof`). Breaks Legacy cross-run pair kerning
+    /// on Word for Windows when adjacent runs differ.
+    pub no_proof: Option<bool>,
     /// The properties that show a feature that F-Office does not draw, which the layout warns
     /// of where the run draws text.
     pub unsupported: UnsupportedProperties,
@@ -481,23 +484,27 @@ impl EastAsianLanguage {
     }
 }
 
-/// Packed tri-state (`None` / `Some(false)` / `Some(true)`) flags for `w14` OpenType run
-/// features that switch a run onto OpenType stepping (`w14:ligatures` != `none`, `w14:cntxtAlts`,
-/// `w14:stylisticSets`).
+/// Packed flags for `w14` OpenType run features (`w14:ligatures` 4-bit class mask, `w14:cntxtAlts`,
+/// `w14:stylisticSets`) that switch a run onto OpenType stepping and bound cross-run OpenType
+/// kerning.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct OpenTypeFlags(u8);
+pub struct OpenTypeFlags(u16);
 
 impl OpenTypeFlags {
-    const LIG_SET: u8 = 1;
-    const LIG_ON: u8 = Self::LIG_SET << 1;
-    const CALT_SET: u8 = Self::LIG_ON << 1;
-    const CALT_ON: u8 = Self::CALT_SET << 1;
-    const SSET_SET: u8 = Self::CALT_ON << 1;
-    const SSET_ON: u8 = Self::SSET_SET << 1;
-    const ANY_ON: u8 = Self::LIG_ON | Self::CALT_ON | Self::SSET_ON;
+    const LIG_SET: u16 = 1 << 0;
+    const LIG_STD: u16 = Self::LIG_SET << 1;
+    const LIG_CTX: u16 = Self::LIG_STD << 1;
+    const LIG_HIST: u16 = Self::LIG_CTX << 1;
+    const LIG_DISC: u16 = Self::LIG_HIST << 1;
+    const LIG_MASK: u16 = Self::LIG_STD | Self::LIG_CTX | Self::LIG_HIST | Self::LIG_DISC;
+    const CALT_SET: u16 = Self::LIG_DISC << 1;
+    const CALT_ON: u16 = Self::CALT_SET << 1;
+    const SSET_SET: u16 = Self::CALT_ON << 1;
+    const SSET_ON: u16 = Self::SSET_SET << 1;
+    const ANY_ON: u16 = Self::LIG_MASK | Self::CALT_ON | Self::SSET_ON;
 
     #[cfg(test)]
-    const fn get(self, set_bit: u8, on_bit: u8) -> Option<bool> {
+    const fn get(self, set_bit: u16, on_bit: u16) -> Option<bool> {
         if self.0 & set_bit == 0 {
             None
         } else {
@@ -505,7 +512,7 @@ impl OpenTypeFlags {
         }
     }
 
-    const fn set(&mut self, set_bit: u8, on_bit: u8, value: bool) {
+    const fn set(&mut self, set_bit: u16, on_bit: u16, value: bool) {
         self.0 |= set_bit;
         if value {
             self.0 |= on_bit;
@@ -514,17 +521,42 @@ impl OpenTypeFlags {
         }
     }
 
-    const fn overlay_bit(&mut self, other: Self, set_bit: u8, on_bit: u8) {
+    const fn overlay_bit(&mut self, other: Self, set_bit: u16, on_bit: u16) {
         if other.0 & set_bit != 0 {
             self.set(set_bit, on_bit, other.0 & on_bit != 0);
         }
+    }
+
+    /// Parses an ECMA-376 `w14:ligatures` attribute value into its 4-bit ligature class mask.
+    fn ligature_mask_of(val: &str) -> u16 {
+        if val == "all" {
+            return Self::LIG_MASK;
+        }
+        let mut mask = 0_u16;
+        if val.starts_with("standard") {
+            mask |= Self::LIG_STD;
+        }
+        if val.contains("contextual") || val.contains("Contextual") {
+            mask |= Self::LIG_CTX;
+        }
+        if val.contains("historical") || val.contains("Historical") {
+            mask |= Self::LIG_HIST;
+        }
+        if val.contains("discretional") || val.contains("Discretional") {
+            mask |= Self::LIG_DISC;
+        }
+        mask
     }
 
     /// Whether `w14:ligatures` explicitly set a non-`none` ligature class.
     #[cfg(test)]
     #[must_use]
     pub const fn open_type_ligatures(self) -> Option<bool> {
-        self.get(Self::LIG_SET, Self::LIG_ON)
+        if self.0 & Self::LIG_SET == 0 {
+            None
+        } else {
+            Some(self.0 & Self::LIG_MASK != 0)
+        }
     }
 
     /// Whether `w14:cntxtAlts` is enabled.
@@ -541,9 +573,16 @@ impl OpenTypeFlags {
         self.get(Self::SSET_SET, Self::SSET_ON)
     }
 
-    /// Records `w14:ligatures` != `none`.
+    /// Records `w14:ligatures` != `none` (or `none` when `false`).
+    #[cfg(test)]
     pub const fn set_open_type_ligatures(&mut self, value: bool) {
-        self.set(Self::LIG_SET, Self::LIG_ON, value);
+        self.0 = (self.0 & !Self::LIG_MASK) | Self::LIG_SET | if value { Self::LIG_STD } else { 0 };
+    }
+
+    /// Records the exact `w14:ligatures` class from its OOXML attribute value.
+    pub fn set_ligature_value(&mut self, val: &str) {
+        let mask = Self::ligature_mask_of(val);
+        self.0 = (self.0 & !Self::LIG_MASK) | Self::LIG_SET | mask;
     }
 
     /// Records `w14:cntxtAlts`.
@@ -562,9 +601,18 @@ impl OpenTypeFlags {
         self.0 & Self::ANY_ON != 0
     }
 
+    /// Resolved active OpenType feature bits (ignoring unset vs explicit-off differences),
+    /// for matching OpenType shaping runs across kerning boundaries.
+    #[must_use]
+    pub const fn resolved_shaping_bits(self) -> u16 {
+        self.0 & Self::ANY_ON
+    }
+
     /// Overlays each set flag of `other` onto `self`.
     pub const fn apply(&mut self, other: Self) {
-        self.overlay_bit(other, Self::LIG_SET, Self::LIG_ON);
+        if other.0 & Self::LIG_SET != 0 {
+            self.0 = (self.0 & !Self::LIG_MASK) | Self::LIG_SET | (other.0 & Self::LIG_MASK);
+        }
         self.overlay_bit(other, Self::CALT_SET, Self::CALT_ON);
         self.overlay_bit(other, Self::SSET_SET, Self::SSET_ON);
     }
@@ -1296,6 +1344,23 @@ impl CodeFormat {
 }
 
 impl RunProps {
+    /// Primary ASCII-lowercased BCP-47 language subtag (up to 4 bytes, defaulting to `"en"`) for
+    /// `w:lang w:val`, used to group adjacent Latin runs that share an OpenType shaping language.
+    #[must_use]
+    pub(crate) fn primary_latin_lang_key(&self) -> [u8; 4] {
+        let primary = self
+            .lang
+            .as_deref()
+            .and_then(|tag| tag.trim().split('-').next())
+            .filter(|subtag| !subtag.is_empty())
+            .unwrap_or("en");
+        let mut key = [0_u8; 4];
+        for (dst, &src) in key.iter_mut().zip(primary.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        key
+    }
+
     /// The font size in half-points at which the run draws: its size, or Word's default size
     /// ([`crate::params::DEFAULT_FONT_SIZE`]) when it has none, or one of 0 or below.
     #[must_use]
@@ -1414,6 +1479,7 @@ impl RunProps {
             snap_to_grid,
             border,
             fit_text,
+            no_proof,
         );
     }
 
@@ -1693,6 +1759,7 @@ impl RunProps {
                     .and_then(Length::from_half_points);
             }
             "vanish" => self.hidden = Some(off_also_for_none(doc, child)),
+            "noProof" => self.no_proof = Some(off_also_for_none(doc, child)),
             "snapToGrid" => self.snap_to_grid = Some(off_also_for_none(doc, child)),
             "kern" => self.kern = reader.half_points(child, "val"),
             "spacing" => self.spacing = reader.twips(child, "val"),
@@ -1775,7 +1842,7 @@ impl RunProps {
             "ligatures" => {
                 if let Some(v) = reader.doc.attribute(node, Some(W14), "val") {
                     self.ligatures = Some(v.starts_with("standard") || v == "all");
-                    self.open_type_flags.set_open_type_ligatures(v != "none");
+                    self.open_type_flags.set_ligature_value(v);
                 }
             }
             "numSpacing" | "numForm" => self.read_figure_option(reader, node, local),

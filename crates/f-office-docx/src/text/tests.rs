@@ -3412,7 +3412,7 @@ fn punctuation_kerning_closes_shortened_mark_half_across_sizes_and_spacing() {
     shaper.measure(&run(24, None), "）", &mut l1);
     shaper.measure(&run(28, None), "：", &mut r1);
     let before = l1[0].advance;
-    shaper.kern_across(&mut l1[0], &mut r1[0]);
+    shaper.kern_across(&mut l1[0], &mut r1[0], None);
     assert_eq!(before - l1[0].advance, Length::from_points(6).unwrap());
 
     // Mixed size KernedMark::Right (12 pt （ + 16 pt 「): closes right's half (8 pt).
@@ -3420,7 +3420,7 @@ fn punctuation_kerning_closes_shortened_mark_half_across_sizes_and_spacing() {
     shaper.measure(&run(24, None), "（", &mut l2);
     shaper.measure(&run(32, None), "「", &mut r2);
     let before = l2[0].advance;
-    shaper.kern_across(&mut l2[0], &mut r2[0]);
+    shaper.kern_across(&mut l2[0], &mut r2[0], None);
     assert_eq!(before - l2[0].advance, Length::from_points(8).unwrap());
 
     // Shortened punctuation with w:spacing (+1 pt) under FullWidthSpacing::Twice closes
@@ -3429,7 +3429,7 @@ fn punctuation_kerning_closes_shortened_mark_half_across_sizes_and_spacing() {
     shaper.measure(&run(24, Some(1)), "）", &mut l3);
     shaper.measure(&run(24, None), "。", &mut r3);
     let before = l3[0].advance;
-    shaper.kern_across(&mut l3[0], &mut r3[0]);
+    shaper.kern_across(&mut l3[0], &mut r3[0], None);
     assert_eq!(before - l3[0].advance, Length::from_points(7).unwrap());
 }
 
@@ -6622,7 +6622,7 @@ fn kerns_by_the_kern_table_before_mode_15_where_the_target_does() {
         let face = plain_face(metrics, Length::from_units(1000), LineHeight::TakesHheaLine);
         let left = kern_test_glyph('A', 1, super::FontSide::Other);
         let right = kern_test_glyph('V', 2, super::FontSide::Other);
-        shaper.kerning_units((&face, &face), &left, &right)
+        shaper.kerning_units((&face, &face), &left, &right, (true, true))
     };
     // Before mode 15, the target that reads the `kern` table there takes its value in a
     // document without the OpenType features setting, and the face's kerning source with it;
@@ -6664,7 +6664,7 @@ fn open_type_features_suppress_legacy_kern_fallback_in_open_type_regimes() {
         face.ligatures = ligatures;
         let left = kern_test_glyph('A', 1, super::FontSide::Other);
         let right = kern_test_glyph('V', 2, super::FontSide::Other);
-        shaper.kerning_units((&face, &face), &left, &right)
+        shaper.kerning_units((&face, &face), &left, &right, (true, true))
     };
     // In Mode 15 or Mode 14 + enableOpenTypeFeatures, active OpenType features suppress legacy
     // `kern`-table fallback under `KernTableBeforeMode`, while Mode 14 without it keeps kerning.
@@ -6723,7 +6723,7 @@ fn east_asian_full_width_and_side_boundary_kerning_rules() {
         };
         let mut face = plain_face(metrics, Length::from_units(1000), LineHeight::TakesHheaLine);
         face.ligatures = ligatures;
-        shaper.kerning_units((&face, &face), &left, &right)
+        shaper.kerning_units((&face, &face), &left, &right, (true, true))
     };
 
     let full_ea = kern_test_glyph('す', 10, super::FontSide::EastAsian);
@@ -6850,7 +6850,14 @@ fn kerns_across_runs_by_nominal_size_and_rise_in_legacy_regime() {
         shaper.measure(left_props, left_text, &mut left);
         shaper.measure(right_props, right_text, &mut right);
         if let (Some(l), Some(r)) = (left.last_mut(), right.first_mut()) {
-            shaper.kern_across(l, r);
+            shaper.kern_across(
+                l,
+                r,
+                Some((
+                    super::KernRun::of(left_props),
+                    super::KernRun::of(right_props),
+                )),
+            );
             l.kerning.units()
         } else {
             0
@@ -8421,4 +8428,221 @@ fn horizontal_scale_scales_balanced_space_and_punctuation_kerning() {
         (Length::from_units(12 * Length::UNITS_PER_POINT / 10) * 80).div_toward_zero(100);
     assert_eq!(punct[0].auto_space, -pt4_8);
     assert_eq!(punct[0].advance, scaled_base - pt4_8);
+}
+
+fn kern_cross_run_units(
+    rules: crate::mode::ModeRules,
+    left_props: &RunProps,
+    right_props: &RunProps,
+) -> i64 {
+    let (theme, table) = (
+        crate::styles::Theme::default(),
+        crate::styles::FontTable::default(),
+    );
+    let settings = super::ShaperSettings {
+        mode_rules: rules,
+        ..super::ShaperSettings::base_with(|p| {
+            p.with_variant(crate::quirks::KerningTableRead::KernTableBeforeMode)
+        })
+    };
+    let mut shaper = super::Shaper::new(&SmallCapsKern, &theme, &table, &settings);
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    shaper.measure(left_props, "r", &mut left);
+    shaper.measure(right_props, ",", &mut right);
+    shaper.kern_across(
+        &mut left[0],
+        &mut right[0],
+        Some((
+            super::KernRun::of(left_props),
+            super::KernRun::of(right_props),
+        )),
+    );
+    left[0].kerning.units()
+}
+
+fn kern_boundary_base() -> RunProps {
+    RunProps {
+        font_ascii: Some(crate::props::FontRef::Name("Cambria".into())),
+        size: Some(24),
+        kern: Some(2),
+        ..RunProps::default()
+    }
+}
+
+fn kern_boundary_with_lig(base: &RunProps, val: &str) -> RunProps {
+    let mut flags = crate::props::OpenTypeFlags::default();
+    flags.set_ligature_value(val);
+    RunProps {
+        ligatures: Some(val.starts_with("standard") || val == "all"),
+        open_type_flags: flags,
+        ..base.clone()
+    }
+}
+
+fn assert_kern_boundary_cases(
+    rules: crate::mode::ModeRules,
+    cases: &[(&str, RunProps, RunProps, bool)],
+) {
+    for (label, left, right, expect_kerned) in cases {
+        let units = kern_cross_run_units(rules, left, right);
+        assert_eq!(units < 0, *expect_kerned, "case {label}: units={units}");
+    }
+}
+
+#[test]
+fn open_type_cross_run_kerning_boundaries() {
+    use crate::mode::{CompatibilityMode, ModeRules};
+    use crate::props::{Strike, Underline};
+    use f_office_fonts::{NumberForm, NumberSpacing};
+
+    let base = kern_boundary_base();
+    let with = |f: fn(&mut RunProps)| {
+        let mut props = base.clone();
+        f(&mut props);
+        props
+    };
+    let lang = |tag: &str| RunProps {
+        lang: Some(Box::from(tag)),
+        ..base.clone()
+    };
+    let std_lig = kern_boundary_with_lig(&base, "standard");
+    let ctx_lig = kern_boundary_with_lig(&base, "standardContextual");
+    let mode15 = ModeRules::of(CompatibilityMode::read(Some(15)));
+    assert_kern_boundary_cases(
+        mode15,
+        &[
+            ("default vs en-US", base.clone(), lang("en-US"), true),
+            ("en-US vs en-GB", lang("en-US"), lang("en-GB"), true),
+            ("default vs id-ID", base.clone(), lang("id-ID"), false),
+            ("en-US vs fr-FR", lang("en-US"), lang("fr-FR"), false),
+            ("none vs standard lig", base.clone(), std_lig.clone(), false),
+            ("std vs stdCtx lig", std_lig, ctx_lig.clone(), false),
+            ("same stdCtx lig", ctx_lig.clone(), ctx_lig, true),
+        ],
+    );
+    assert_kern_boundary_cases(
+        mode15,
+        &[
+            (
+                "oldstyle numForm",
+                base.clone(),
+                with(|p| p.num_form = Some(NumberForm::OldStyle)),
+                false,
+            ),
+            (
+                "tabular numSpacing",
+                base.clone(),
+                with(|p| p.num_spacing = Some(NumberSpacing::Tabular)),
+                false,
+            ),
+            (
+                "spacing diff",
+                base.clone(),
+                with(|p| p.spacing = Length::from_points(1)),
+                false,
+            ),
+            (
+                "scale diff",
+                base.clone(),
+                with(|p| p.scale = Some(110)),
+                false,
+            ),
+            (
+                "underline holds",
+                base.clone(),
+                with(|p| p.underline = Some(Underline::Single)),
+                true,
+            ),
+            (
+                "strike holds",
+                base.clone(),
+                with(|p| p.strike = Some(Strike::Single)),
+                true,
+            ),
+            (
+                "noProof holds",
+                base.clone(),
+                with(|p| p.no_proof = Some(true)),
+                true,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn legacy_cross_run_kerning_boundaries() {
+    use crate::mode::{CompatibilityMode, ModeRules};
+    use crate::props::{Strike, Underline};
+    use f_office_fonts::NumberForm;
+
+    let base = kern_boundary_base();
+    let underline = RunProps {
+        underline: Some(Underline::Single),
+        ..base.clone()
+    };
+    let no_proof = RunProps {
+        no_proof: Some(true),
+        ..base.clone()
+    };
+    let legacy12 = ModeRules::of(CompatibilityMode::read(Some(12)));
+    assert_kern_boundary_cases(
+        legacy12,
+        &[
+            (
+                "lang holds",
+                base.clone(),
+                RunProps {
+                    lang: Some(Box::from("id-ID")),
+                    ..base.clone()
+                },
+                true,
+            ),
+            (
+                "ligature holds",
+                base.clone(),
+                kern_boundary_with_lig(&base, "standard"),
+                true,
+            ),
+            (
+                "oldstyle holds",
+                base.clone(),
+                RunProps {
+                    num_form: Some(NumberForm::OldStyle),
+                    ..base.clone()
+                },
+                true,
+            ),
+            (
+                "spacing holds",
+                base.clone(),
+                RunProps {
+                    spacing: Length::from_points(1),
+                    ..base.clone()
+                },
+                true,
+            ),
+            (
+                "scale holds",
+                base.clone(),
+                RunProps {
+                    scale: Some(110),
+                    ..base.clone()
+                },
+                true,
+            ),
+            ("underline breaks", base.clone(), underline.clone(), false),
+            ("same underline holds", underline.clone(), underline, true),
+            (
+                "strike breaks",
+                base.clone(),
+                RunProps {
+                    strike: Some(Strike::Single),
+                    ..base.clone()
+                },
+                false,
+            ),
+            ("noProof breaks", base, no_proof.clone(), false),
+            ("same noProof holds", no_proof.clone(), no_proof, true),
+        ],
+    );
 }

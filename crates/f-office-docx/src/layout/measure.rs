@@ -2881,14 +2881,12 @@ impl Layout<'_> {
         word_wrap_off_balance: bool,
         features: &mut RunFeatures,
     ) -> MeasuredRuns {
-        let mut out = MeasuredRuns::default();
-        let mut pending: Option<Pending> = None;
+        let (mut out, saved_kern_run) = (MeasuredRuns::default(), self.last_kern_run.take());
+        let (mut pending, mut equation_edges) = (None::<Pending>, EquationEdges::default());
         let (mut stacks, mut grown, mut structures) =
             (Vec::new(), Grown::default(), OpenStructures::default());
-        // The index of the next floating drawing, in the order of the paragraph's content.
         let (mut drawings, mut named, mut index) = (0, 0, 0);
         let (mut drop_down_start, mut tab_prefix, mut line_display_emitted) = (None, None, None);
-        let mut equation_edges = EquationEdges::default();
         for (place, run) in paragraph.runs.iter().enumerate() {
             index = u32::try_from(place).unwrap_or(u32::MAX);
             // The runs of a run-on lead start from the run properties of its paragraph style.
@@ -2984,6 +2982,7 @@ impl Layout<'_> {
             word_wrap_off_balance,
             &mut equation_edges,
         );
+        self.last_kern_run = saved_kern_run;
         out
     }
 
@@ -3984,7 +3983,7 @@ impl Layout<'_> {
     fn measure_text(&mut self, text: &str, props: &RunProps, pieces: &mut Vec<Piece>) {
         let mut glyphs = Vec::new();
         self.shaper.measure(props, text, &mut glyphs);
-        self.push_measured_glyphs(glyphs, pieces);
+        self.push_measured_glyphs(glyphs, crate::text::KernRun::of(props), pieces);
     }
 
     /// Measures text into `pieces` and returns, for each character index `0..=chars.len()`,
@@ -3999,13 +3998,18 @@ impl Layout<'_> {
         let offsets = self
             .shaper
             .measure_with_char_offsets(props, text, &mut glyphs);
-        self.push_measured_glyphs(glyphs, pieces);
+        self.push_measured_glyphs(glyphs, crate::text::KernRun::of(props), pieces);
         offsets
     }
 
     /// Appends shaped glyphs into `pieces`, joining a leading variation selector and kerning
     /// across the boundary with the preceding glyph.
-    fn push_measured_glyphs(&self, glyphs: Vec<crate::text::Glyph>, pieces: &mut Vec<Piece>) {
+    fn push_measured_glyphs(
+        &mut self,
+        glyphs: Vec<crate::text::Glyph>,
+        kern_run: crate::text::KernRun,
+        pieces: &mut Vec<Piece>,
+    ) {
         // A variation selector that opens its run joins the character before it in the
         // paragraph, where there is one: it takes no room and draws nothing, and its face
         // sizes the line.
@@ -4023,14 +4027,25 @@ impl Layout<'_> {
             .collect();
         let before = pieces
             .iter_mut()
+            .enumerate()
             .rev()
-            .find(|piece| !matches!(piece, Piece::Glyph(g) if g.part));
-        if let (Some(Piece::Glyph(left)), Some(right)) = (before, glyphs.first_mut()) {
-            self.shaper.kern_across(left, right);
+            .find(|(_, piece)| !matches!(piece, Piece::Glyph(g) if g.part));
+        if let (Some((left_idx, Piece::Glyph(left))), Some(right)) = (before, glyphs.first_mut()) {
+            let runs = self
+                .last_kern_run
+                .filter(|&(idx, _)| idx == left_idx)
+                .map(|(_, prev)| (prev, kern_run));
+            self.shaper.kern_across(left, right, runs);
             self.shaper.correct_italic(left, right);
         }
         pieces.extend(joined);
         pieces.extend(glyphs.into_iter().map(Piece::Glyph));
+        self.last_kern_run = pieces
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, piece)| matches!(piece, Piece::Glyph(g) if !g.part))
+            .map(|(idx, _)| (idx, kern_run));
     }
 
     /// Gives the glyph before each of `firsts`, the first glyphs of runs measured in one text
