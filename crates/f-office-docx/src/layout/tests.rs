@@ -5094,6 +5094,46 @@ fn at_least_line_spacing_pads_single_line_to_document_grid_pitch() {
 }
 
 #[test]
+fn a_line_on_a_document_grid_stays_on_its_page_while_its_text_ends_above_the_foot() {
+    use super::testing::{NORMAL, find, lay_out};
+    let doc = |grid: &str, height: i64| {
+        let mut lines = String::new();
+        for ch in "ABCDEFGHIJ".chars() {
+            lines.push_str(r#"<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t>"#);
+            lines.push(ch);
+            lines.push_str("</w:t></w:r></w:p>");
+        }
+        format!(
+            r#"{lines}<w:sectPr><w:pgSz w:w="12240" w:h="{height}"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="0" w:footer="0"/>{grid}</w:sectPr>"#
+        )
+    };
+    // Baselines come in device dots of 1/300 inch; a page height in twips is 300/1440 dots.
+    let top = 300;
+    // Off the grid, a single line reaches this far below its baseline.
+    let plain = lay_out(&doc("", 15840), NORMAL, Some(15));
+    let (a, b) = (find(&plain, 'A').2, find(&plain, 'B').2);
+    let below = (b - a) - (a - top);
+    // On the grid, the lowest page that keeps "J" has its foot that far below the baseline.
+    let grid = r#"<w:docGrid w:type="lines" w:linePitch="360"/>"#;
+    let keeps = |height: i64| find(&lay_out(&doc(grid, height), NORMAL, Some(15)), 'J').0 == 0;
+    let (mut fails, mut holds) = (2880, 15840);
+    while holds - fails > 1 {
+        let mid = i64::midpoint(fails, holds);
+        if keeps(mid) {
+            holds = mid;
+        } else {
+            fails = mid;
+        }
+    }
+    let baseline = find(&lay_out(&doc(grid, 15840), NORMAL, Some(15)), 'J').2;
+    let foot = (holds - 1440) * 300 / 1440;
+    assert!(
+        (foot - baseline - below).abs() <= 1,
+        "{foot} {baseline} {below}"
+    );
+}
+
+#[test]
 fn zero_at_least_line_spacing_leaves_paragraph_off_document_grid() {
     use super::testing::{NORMAL, find, lay_out};
     let make = |grid: &str, spacing: &str| {

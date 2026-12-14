@@ -1900,6 +1900,8 @@ impl Layout<'_> {
             baseline,
             (depth, Length::ZERO),
         ) + self.foot_border_room(last);
+        let text_bottom =
+            self.grid_text_bottom(text_bottom, (rule, excess), (baseline, descent), last);
         let dots = self.whole_dots_baseline(line, rule, (excess, spaced, depth), baseline);
         // The box of a line beside a taller object that holds its spaces holds its space after.
         let hold_after = !smartart_tall
@@ -1907,6 +1909,27 @@ impl Layout<'_> {
             && (excess <= Length::ZERO || matches!(dots, Some(WholeDots::Held(_))))
             && (drop <= Length::ZERO || !matches!(rule, LineSpacing::AtLeast(_)));
         (single, multiple, text_bottom, hold_after, dots)
+    }
+
+    /// Where the text of a line ends below its top, from `text_bottom` without a grid: on a
+    /// document grid, the grid places the baseline of a line of text of automatic spacing below
+    /// the text's ascent, and the text ends its descent below that baseline. A taller object's
+    /// line (`excess` above zero) ends where the object does.
+    fn grid_text_bottom(
+        &self,
+        text_bottom: Length,
+        (rule, excess): (LineSpacing, Length),
+        (baseline, descent): (Length, Length),
+        last: bool,
+    ) -> Length {
+        if self.grid_pitch.is_some()
+            && excess <= Length::ZERO
+            && matches!(rule, LineSpacing::Auto(_))
+        {
+            text_bottom.max(baseline + descent + self.foot_border_room(last))
+        } else {
+            text_bottom
+        }
     }
 
     /// The box of height `height` of a line of automatic spacing below single spacing off a
