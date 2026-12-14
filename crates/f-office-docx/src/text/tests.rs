@@ -7540,7 +7540,7 @@ fn keeps_neutrals_in_arabic_text_where_the_target_does() {
     let kept = |settings: super::ShaperSettings| {
         cases
             .iter()
-            .map(|&(ch, complex, named)| settings.keeps_arabic_neutral(ch, complex, named))
+            .map(|&(ch, complex, named)| settings.keeps_arabic_neutral(ch, complex, Some(named)))
             .collect::<Vec<_>>()
     };
     let (mode_14, mode_15) = (CompatibilityMode::Mode14, CompatibilityMode::Mode15);
@@ -7553,10 +7553,10 @@ fn keeps_neutrals_in_arabic_text_where_the_target_does() {
     let unnamed = ArabicStretchNeutrals::UnnamedEastAsianSlot;
     assert_eq!(kept(settings(unnamed, false, mode_14)), named);
     assert_eq!(kept(settings(unnamed, true, mode_15)), named);
-    // Template default leaving is checked via `template_leaves_arabic_neutrals`.
-    assert!(settings(unnamed, true, mode_14).template_leaves_arabic_neutrals());
-    assert!(!settings(unnamed, false, mode_14).template_leaves_arabic_neutrals());
-    assert!(!settings(unnamed, true, mode_15).template_leaves_arabic_neutrals());
+    // When no East Asian slot is named (`None`), template defaults below mode 15 leave neutrals.
+    assert!(!settings(unnamed, true, mode_14).keeps_arabic_neutral(' ', false, None));
+    assert!(settings(unnamed, false, mode_14).keeps_arabic_neutral(' ', false, None));
+    assert!(settings(unnamed, true, mode_15).keeps_arabic_neutral(' ', false, None));
 }
 
 #[test]
@@ -7587,55 +7587,50 @@ fn puts_the_arabic_text_of_a_plain_run_on_the_complex_script_side() {
         ))),
         ..RunProps::default()
     };
-    let arabic = [ComplexScript, ComplexScript];
-    // A space between the words of a run whose East Asian font is not Times New Roman leaves
-    // the complex script text, and the run's ASCII font draws it, as it draws two spaces.
-    assert_eq!(
-        sides(&settings, &named, "بب بب"),
-        [&arabic[..], &[Other], &arabic].concat()
-    );
-    assert_eq!(
-        sides(&settings, &named, "بب  بب"),
-        [&arabic[..], &[Other, Other], &arabic].concat()
-    );
-    // Hebrew text splits in the same runs.
-    assert_eq!(
-        sides(&settings, &named, "שש שש"),
-        [&arabic[..], &[Other], &arabic].concat()
-    );
-    // So does the space between Arabic and Latin words, on either side.
-    assert_eq!(
-        sides(&settings, &named, "بب ab"),
-        [&arabic[..], &[Other, Other, Other]].concat()
-    );
-    assert_eq!(
-        sides(&settings, &named, "ab بب"),
-        [&[Other, Other, Other][..], &arabic].concat()
-    );
-    // Where no level names the East Asian slot, or where it resolves to Times New Roman,
-    // complex script text and its spaces stay open (one text object).
-    assert_eq!(sides(&settings, &RunProps::default(), "بب بب"), [Open; 5]);
-    assert_eq!(sides(&settings, &RunProps::default(), "שש שש"), [Open; 5]);
-    assert_eq!(sides(&settings, &times, "بب بب"), [Open; 5]);
-    assert_eq!(sides(&settings, &times, "שש שש"), [Open; 5]);
-    // Without `w:rPrDefault` below mode 15, an unnamed East Asian slot splits via template
-    // defaults, while an explicit Times New Roman East Asian slot still stays open.
+    let split = vec![
+        ComplexScript,
+        ComplexScript,
+        Other,
+        ComplexScript,
+        ComplexScript,
+    ];
+    let split_two = vec![
+        ComplexScript,
+        ComplexScript,
+        Other,
+        Other,
+        ComplexScript,
+        ComplexScript,
+    ];
+    let ar_lat = vec![ComplexScript, ComplexScript, Other, Other, Other];
+    let lat_ar = vec![Other, Other, Other, ComplexScript, ComplexScript];
+    let open = vec![Open; 5];
     let mut bare_mode14 = settings.with_template_run_defaults(true);
     bare_mode14.mode_rules = ModeRules::of(CompatibilityMode::Mode14);
-    assert_eq!(
-        sides(&bare_mode14, &RunProps::default(), "بب بب"),
-        [&arabic[..], &[Other], &arabic].concat()
-    );
-    assert_eq!(sides(&bare_mode14, &times, "بب بب"), [Open; 5]);
-    // A run with `w:rtl` puts nothing on a side.
     let right_to_left = RunProps {
         rtl: Some(true),
         ..named.clone()
     };
-    assert_eq!(sides(&settings, &right_to_left, "بب بب"), [Open; 5]);
-    // Targets with ArabicStretchNeutrals::SameFace never assign ComplexScript.
     let base = super::ShaperSettings::base();
-    assert_eq!(sides(&base, &named, "بب بب"), [Open; 5]);
+    let default_props = RunProps::default();
+    let cases: &[(&super::ShaperSettings, &RunProps, &str, &[super::FontSide])] = &[
+        (&settings, &named, "بب بب", &split),
+        (&settings, &named, "بب  بب", &split_two),
+        (&settings, &named, "שש שש", &split),
+        (&settings, &named, "بب ab", &ar_lat),
+        (&settings, &named, "ab بب", &lat_ar),
+        (&settings, &default_props, "بب بب", &open),
+        (&settings, &default_props, "שש שש", &open),
+        (&settings, &times, "بب بب", &open),
+        (&settings, &times, "שש שש", &open),
+        (&bare_mode14, &default_props, "بب بب", &split),
+        (&bare_mode14, &times, "بب بب", &open),
+        (&settings, &right_to_left, "بب بب", &open),
+        (&base, &named, "بب بب", &open),
+    ];
+    for &(cfg, props, text, expected) in cases {
+        assert_eq!(sides(cfg, props, text), expected, "{text:?}");
+    }
 }
 
 #[test]

@@ -633,9 +633,11 @@ pub enum ArabicStretchNeutrals {
     SameFace,
     /// A no-break space never stays. A space, a full stop, a colon, an exclamation mark or a
     /// slash of a run without complex script formatting (`w:rtl`, `w:cs`) leaves where the run's
-    /// East Asian font slot is named at any level of its properties, or where the styles part has
-    /// no `w:rPrDefault` and the compatibility mode is below `ARABIC_NEUTRAL_MODE`; elsewhere it
-    /// stays. The Arabic punctuation marks always stay.
+    /// East Asian font slot resolves to a family other than Word's default `Times New Roman`, or
+    /// where the styles part has no `w:rPrDefault` and the compatibility mode is below
+    /// `ARABIC_NEUTRAL_MODE`; elsewhere it stays, and when neutrals leave, complex-script
+    /// characters and adjacent spaces split across `FontSide::ComplexScript` / `FontSide::Other`.
+    /// The Arabic punctuation marks always stay.
     ///
     /// - class: undocumented
     /// - status: measured

@@ -2854,7 +2854,7 @@ impl<'a> Shaper<'a> {
             small_caps || props.math == Some(true) || symbol_font.is_some(),
         );
         let allow_combining = !(caps || small_caps || symbol_font.is_some());
-        let non_default_east_asia = self.complex_neutrals_leave(props);
+        let east_asia_non_default = self.named_east_asia_non_default(props);
         let stretches = shaped_stretches(&chars, allow_combining, |ch| {
             let Some(face) = arabic_face else {
                 return false;
@@ -2862,7 +2862,7 @@ impl<'a> Shaper<'a> {
             !self.settings.leaves_out(ch, false)
                 && self
                     .settings
-                    .keeps_arabic_neutral(ch, all_complex, non_default_east_asia)
+                    .keeps_arabic_neutral(ch, all_complex, east_asia_non_default)
                 && self.char_face(&faces, (ch, false, all_complex, false), props) == Some(face)
                 && self.has_glyph(face, ch)
         });
@@ -2926,7 +2926,11 @@ impl<'a> Shaper<'a> {
             out.get_mut(start..).unwrap_or_default(),
         );
         format_characters.fit_marks(&faces, all_complex, out, start);
-        self.finish_run(props, out.get_mut(start..).unwrap_or_default(), non_default_east_asia);
+        self.finish_run(
+            props,
+            out.get_mut(start..).unwrap_or_default(),
+            east_asia_non_default,
+        );
     }
 
     /// Emits one unshaped character glyph into `out` when a face covers it.
@@ -2968,18 +2972,13 @@ impl<'a> Shaper<'a> {
             .is_some_and(|family| !LAST_RESORT.is(family))
     }
 
-    /// Whether a run without complex script formatting takes ASCII neutrals out of its complex
-    /// script text: when the run's East Asian font resolves to a family other than Word's
-    /// default (`Times New Roman`), or when no level names an East Asian font in a document
-    /// without `w:rPrDefault` below `ARABIC_NEUTRAL_MODE` (where Word's template supplies its
-    /// own non-default East Asian font).
-    fn complex_neutrals_leave(&self, props: &RunProps) -> bool {
-        match props.font_east_asia.as_deref() {
-            Some(slot) => self
-                .asked_family(Some(slot), props)
-                .is_some_and(|family| !LAST_RESORT.is(family)),
-            None => self.settings.template_leaves_arabic_neutrals(),
-        }
+    /// Whether a named East Asian font slot on `props` resolves to a family other than Word's
+    /// default (`Times New Roman`), or `None` when no level names an East Asian font.
+    fn named_east_asia_non_default(&self, props: &RunProps) -> Option<bool> {
+        props.font_east_asia.as_deref().map(|slot| {
+            self.asked_family(Some(slot), props)
+                .is_some_and(|family| !LAST_RESORT.is(family))
+        })
     }
 
     /// Whether the brackets of the text `chars` of a run without `w:rtl` take a mirrored glyph
@@ -3057,30 +3056,23 @@ impl<'a> Shaper<'a> {
         }
     }
 
-    /// Applies the run's direction, font sides, optional ligatures and spacing to its measured
-    /// glyphs, where `non_default_east_asia` holds when the run's East Asian font is not Word's
-    /// default `Times New Roman` (explicitly, via theme, or via Word's template defaults below
-    /// `ARABIC_NEUTRAL_MODE`).
-    fn finish_run(
+    /// Assigns direction, East Asian language, font side, and punctuation half status to each
+    /// measured glyph of a run, and places spaces beside split complex-script text on
+    /// [`FontSide::Other`].
+    fn assign_font_sides(
         &self,
         props: &RunProps,
         measured: &mut [Glyph],
-        non_default_east_asia: bool,
+        direction: RunDirection,
+        east_asia_non_default: Option<bool>,
     ) {
-        // A page number that Word computes has the direction that the reader of fields gives
-        // it, in place of that of its own run.
-        // Such a number keeps its UAX 9 classes with every bidi language.
-        let direction = match props.field_rtl {
-            Some(rtl) => RunDirection::of(rtl, Some(BidiLanguageClass::Unicode)),
-            None => RunDirection::of(props.rtl.unwrap_or(false), props.bidi_class),
-        };
         let all_complex = props.uses_complex_formatting();
         let hint = self.hinted_latin(props);
         let split_latin = ascii_hansi_differ(props);
-        let split_complex = !all_complex
-            && self
+        let split_complex =
+            !self
                 .settings
-                .splits_complex_script_side(non_default_east_asia);
+                .keeps_arabic_neutral(' ', all_complex, east_asia_non_default);
         // The font of the run's East Asian face, found when a character first asks for it.
         let mut east_asian: Option<Option<FontId>> = None;
         for glyph in measured.iter_mut() {
@@ -3118,6 +3110,25 @@ impl<'a> Shaper<'a> {
         if split_complex {
             side_spaces_by_complex_script(measured);
         }
+    }
+
+    /// Applies the run's direction, font sides, optional ligatures and spacing to its measured
+    /// glyphs, where `east_asia_non_default` reports whether a named East Asian font slot on
+    /// `props` resolves to a family other than Word's default `Times New Roman`.
+    fn finish_run(
+        &self,
+        props: &RunProps,
+        measured: &mut [Glyph],
+        east_asia_non_default: Option<bool>,
+    ) {
+        // A page number that Word computes has the direction that the reader of fields gives
+        // it, in place of that of its own run.
+        // Such a number keeps its UAX 9 classes with every bidi language.
+        let direction = match props.field_rtl {
+            Some(rtl) => RunDirection::of(rtl, Some(BidiLanguageClass::Unicode)),
+            None => RunDirection::of(props.rtl.unwrap_or(false), props.bidi_class),
+        };
+        self.assign_font_sides(props, measured, direction, east_asia_non_default);
         Self::mark_form_blanks(props.form_text, measured);
         self.finish_math_spaces(props.math, measured);
         // Character spacing keeps the letters apart.
