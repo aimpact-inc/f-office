@@ -422,7 +422,13 @@ impl StyleContext {
             .vertical_align
             .or_else(|| cascaded.vertical.map(map_main_vertical_align))
             .unwrap_or(VerticalAlign::Baseline);
-        let font_family = run.font_family.clone().or_else(|| {
+        // The run's own font, unless it is still the font of the file's `w:rFonts`, which the
+        // overlay above read with its theme attributes, which name the font before it.
+        let untouched_fonts = (run.preserved.as_deref())
+            .and_then(|preserved| preserved.rfonts.as_ref())
+            .is_some_and(|(saved, _)| *saved == run.font_family);
+        let own_font = run.font_family.clone().filter(|_| !untouched_fonts);
+        let font_family = own_font.or_else(|| {
             let font_ref = cascaded
                 .font_ascii
                 .as_ref()

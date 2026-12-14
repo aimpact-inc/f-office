@@ -801,3 +801,189 @@ fn definitions_revision_counts_the_edits_that_add_a_definition() {
     doc.apply_style(at(ids[0]), BuiltInStyle::Normal).unwrap();
     assert_eq!(doc.definitions_revision(), 2);
 }
+
+/// Applies the character formats that the font box, the size box, bold, italic and the text color
+/// set to `range`.
+fn format_characters(doc: &mut EditableDoc, range: DocRange) {
+    doc.apply_run_format(range, |p| {
+        p.font_family = Some("Georgia".to_owned());
+        p.font_size_half_pt = Some(36);
+        p.bold = Some(true);
+        p.italic = Some(true);
+        p.set_color_hex(Some("C00000".to_owned()));
+    })
+    .unwrap();
+}
+
+/// Asserts that the formatting of `range` is the one of [`format_characters`].
+#[track_caller]
+fn assert_formatted(doc: &EditableDoc, range: DocRange) {
+    let fmt = doc.selection_format(range).unwrap();
+    assert_eq!(fmt.font_family.as_deref(), Some("Georgia"), "{range:?}");
+    assert_eq!(fmt.font_size_half_pt, Some(36), "{range:?}");
+    assert_eq!(fmt.bold, TriState::On, "{range:?}");
+    assert_eq!(fmt.italic, TriState::On, "{range:?}");
+    assert_eq!(fmt.text_color_hex.as_deref(), Some("C00000"), "{range:?}");
+}
+
+/// A selection that crosses the end of a paragraph holds that paragraph's mark, as in Word: a
+/// character format of the selection applies to the mark too, and the formatting of the
+/// selection reads the mark and the selected characters, and nothing outside them. So the font
+/// box shows the font just chosen for each selection: one that ends at the start of the next
+/// paragraph, one that starts at the end of a paragraph's text, one that holds an empty
+/// paragraph, and one that holds only a paragraph mark. Before, a selection read the caret's
+/// formatting where it held no character of a paragraph, the font, the size and the color
+/// showed empty after the change, and the mark kept its formatting.
+#[test]
+fn a_character_format_over_paragraph_ends_shows_in_the_selection_format() {
+    let body = concat!(
+        r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr><w:t>One two</w:t></w:r></w:p>"#,
+        r#"<w:p/>"#,
+        r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr><w:t>Three four</w:t></w:r></w:p>"#,
+    );
+    let docx = make_minimal_docx(body);
+    let span = |doc: &EditableDoc, (a, from): (usize, usize), (b, to): (usize, usize)| {
+        let ids = body_ids(doc);
+        DocRange::new(
+            DocPosition::new(StoryId::Body, ids[a], from),
+            DocPosition::new(StoryId::Body, ids[b], to),
+        )
+    };
+    let cases = [
+        ((0, 4), (1, 0)),
+        ((0, 7), (2, 5)),
+        ((0, 4), (2, 5)),
+        ((0, 7), (1, 0)),
+        ((1, 0), (2, 0)),
+        ((2, 5), (0, 7)),
+    ];
+    for (from, to) in cases {
+        let mut doc = EditableDoc::from_docx_bytes(&docx).unwrap();
+        let range = span(&doc, from, to);
+        format_characters(&mut doc, range);
+        assert_formatted(&doc, range);
+        let reopened = EditableDoc::from_docx_bytes(&doc.to_docx_bytes().unwrap()).unwrap();
+        assert_formatted(&reopened, span(&reopened, from, to));
+    }
+}
+
+/// The marks that a selection crosses take its character format, and the mark of the paragraph
+/// where it ends, which it does not hold, keeps its own, as in Word.
+#[test]
+fn a_character_format_applies_to_the_marks_that_the_selection_holds() {
+    let docx = make_minimal_docx(concat!(
+        r#"<w:p><w:r><w:t>One</w:t></w:r></w:p>"#,
+        r#"<w:p/>"#,
+        r#"<w:p><w:r><w:t>Two</w:t></w:r></w:p>"#,
+    ));
+    let mut doc = EditableDoc::from_docx_bytes(&docx).unwrap();
+    let ids = body_ids(&doc);
+    format_characters(
+        &mut doc,
+        DocRange::new(
+            DocPosition::new(StoryId::Body, ids[0], 1),
+            DocPosition::new(StoryId::Body, ids[2], 2),
+        ),
+    );
+    let mark = |index: usize| {
+        let Some(BlockNode::Paragraph(para)) = doc.story(StoryId::Body).unwrap().blocks.get(index)
+        else {
+            panic!("paragraph {index}");
+        };
+        para.props
+            .mark_run_props
+            .as_deref()
+            .and_then(|props| props.font_family.clone())
+    };
+    assert_eq!(mark(0).as_deref(), Some("Georgia"));
+    assert_eq!(mark(1).as_deref(), Some("Georgia"));
+    assert_eq!(mark(2), None);
+    // The empty paragraph's next text takes its mark's format, as in Word.
+    let caret = DocRange::collapsed(DocPosition::new(StoryId::Body, ids[1], 0));
+    assert_formatted(&doc, caret);
+}
+
+/// A selection of part of a hyperlink or of a tracked insertion reads the runs that it holds:
+/// the first of two runs is not bold where the second is, and a character format of the first
+/// shows in the selection's formatting.
+#[test]
+fn a_selection_of_part_of_a_link_or_an_insertion_reads_only_its_runs() {
+    let docx = make_minimal_docx(concat!(
+        r#"<w:p><w:hyperlink w:anchor="here"><w:r><w:t>ab</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>cd</w:t></w:r></w:hyperlink></w:p>"#,
+        r#"<w:p><w:ins w:id="1" w:author="A" w:date="2026-12-14T00:00:00Z"><w:r><w:t>ef</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>gh</w:t></w:r></w:ins></w:p>"#,
+    ));
+    for index in 0..2 {
+        let mut doc = EditableDoc::from_docx_bytes(&docx).unwrap();
+        let id = body_ids(&doc)[index];
+        let range = DocRange::new(
+            DocPosition::new(StoryId::Body, id, 0),
+            DocPosition::new(StoryId::Body, id, 2),
+        );
+        assert_eq!(doc.selection_format(range).unwrap().bold, TriState::Off);
+        format_characters(&mut doc, range);
+        assert_formatted(&doc, range);
+    }
+}
+
+/// Under tracked changes, the marks that a selection crosses record their former formatting, as
+/// their runs do, and the file keeps it.
+#[test]
+fn a_tracked_character_format_records_the_marks_former_formatting() {
+    let docx = make_minimal_docx(concat!(
+        r#"<w:p><w:r><w:t>One</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>Two</w:t></w:r></w:p>"#,
+    ));
+    let mut doc = EditableDoc::from_docx_bytes(&docx).unwrap();
+    doc.set_track_changes(Some(TrackingAuthor {
+        author: "Alice".to_owned(),
+        date: "2026-12-14T01:00:00Z".to_owned(),
+    }));
+    let ids = body_ids(&doc);
+    let range = DocRange::new(
+        DocPosition::new(StoryId::Body, ids[0], 1),
+        DocPosition::new(StoryId::Body, ids[1], 2),
+    );
+    format_characters(&mut doc, range);
+    assert_formatted(&doc, range);
+    let out = doc.to_docx_bytes().unwrap();
+    let xml = read_part_utf8(&out, "word/document.xml");
+    let first = xml.split("</w:p>").next().unwrap();
+    let mark = first
+        .split("<w:pPr>")
+        .nth(1)
+        .and_then(|ppr| ppr.split("</w:pPr>").next())
+        .unwrap_or_else(|| panic!("the first paragraph has no w:pPr: {first}"));
+    assert!(
+        mark.contains("<w:rFonts") && mark.contains("<w:rPrChange"),
+        "{mark}"
+    );
+}
+
+/// A run that names a theme font as well as a font draws the theme's font, which the theme
+/// attribute names before the font, and the selection's formatting names that font too.
+#[test]
+fn the_selection_format_names_the_theme_font_that_a_run_draws() {
+    let docx = make_minimal_docx(
+        r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:asciiTheme="majorHAnsi" w:hAnsiTheme="majorHAnsi"/></w:rPr><w:t>One</w:t></w:r></w:p>"#,
+    );
+    let doc = EditableDoc::from_docx_bytes(&docx).unwrap();
+    let id = body_ids(&doc)[0];
+    let range = DocRange::new(
+        DocPosition::new(StoryId::Body, id, 0),
+        DocPosition::new(StoryId::Body, id, 3),
+    );
+    let context = &doc.style_context;
+    let theme_major = context
+        .theme
+        .latin_family(
+            &crate::props::FontRef::MajorLatin,
+            context.latin_theme_script,
+        )
+        .map(str::to_owned);
+    assert!(theme_major.is_some());
+    assert_ne!(theme_major.as_deref(), Some("Arial"));
+    assert_eq!(
+        doc.selection_format(range).unwrap().font_family,
+        theme_major
+    );
+}

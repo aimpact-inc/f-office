@@ -40,7 +40,16 @@ impl EditableDoc {
                 para.text_len()
             };
             let mut raw_samples = Vec::new();
-            collect_run_samples(para, from, to, &mut raw_samples, &mut active_link);
+            if range.is_collapsed() {
+                raw_samples.push(props_at_offset(para, from));
+                active_link = link_at_offset(para, from);
+            } else {
+                collect_run_samples(para, from, to, &mut raw_samples, &mut active_link);
+                // The selection holds the mark of each paragraph that it crosses, as in Word.
+                if idx < span.end_idx {
+                    raw_samples.push(mark_run_props(para));
+                }
+            }
             for sample in &raw_samples {
                 resolved_runs.push(self.style_context.resolve_run(&para.props, sample));
             }
@@ -250,7 +259,10 @@ impl EditableDoc {
     }
 }
 
-/// Collects run formatting samples and any active hyperlink `(url, tooltip)` over `[from, to]`.
+/// Collects the formatting of each run of `para` that holds a character of `[from, to)`, and the
+/// first hyperlink `(url, tooltip)` among them. A run outside the range, and an empty run, holds
+/// none of its characters, also inside a hyperlink or a tracked insertion that the range
+/// splits, as a character format of the range splits it.
 fn collect_run_samples(
     para: &ParagraphNode,
     from: usize,
@@ -258,47 +270,55 @@ fn collect_run_samples(
     samples: &mut Vec<RunProps>,
     active_link: &mut Option<(String, Option<String>)>,
 ) {
-    if from == to {
-        samples.push(props_at_offset(para, from));
-        if active_link.is_none() {
-            *active_link = link_at_offset(para, from);
-        }
-        return;
-    }
     let mut pos = 0usize;
     for node in &para.children {
-        let len = node.text_len();
-        if pos < to && pos + len > from {
-            push_node_run_samples(node, samples, active_link);
+        let start = pos;
+        pos += node.text_len();
+        if start >= to || pos <= from {
+            continue;
         }
-        pos += len;
+        match node {
+            InlineNode::Run(r) => samples.push(r.props.clone()),
+            InlineNode::Break { props, .. } => samples.push(props.clone()),
+            InlineNode::Hyperlink(h) => {
+                if active_link.is_none() {
+                    *active_link = Some((h.url.clone(), h.tooltip.clone()));
+                }
+                push_selected_runs(&h.runs, start, (from, to), samples);
+            }
+            InlineNode::TrackedInsert(tr) => {
+                push_selected_runs(&tr.runs, start, (from, to), samples);
+            }
+            InlineNode::TrackedDelete(_) | InlineNode::Opaque(_) => {}
+        }
     }
 }
 
-/// Pushes run property samples from a single inline node.
-fn push_node_run_samples(
-    node: &InlineNode,
+/// Pushes the formatting of each of `runs`, which start at `start` in their paragraph, that holds
+/// a character of `[from, to)`.
+fn push_selected_runs(
+    runs: &[RunNode],
+    start: usize,
+    (from, to): (usize, usize),
     samples: &mut Vec<RunProps>,
-    active_link: &mut Option<(String, Option<String>)>,
 ) {
-    match node {
-        InlineNode::Run(r) => samples.push(r.props.clone()),
-        InlineNode::Break { props, .. } => samples.push(props.clone()),
-        InlineNode::Hyperlink(h) => {
-            if active_link.is_none() {
-                *active_link = Some((h.url.clone(), h.tooltip.clone()));
-            }
-            for r in &h.runs {
-                samples.push(r.props.clone());
-            }
+    let mut pos = start;
+    for run in runs {
+        let run_start = pos;
+        pos += run.text.len();
+        if run_start < to && pos > from {
+            samples.push(run.props.clone());
         }
-        InlineNode::TrackedInsert(tr) => {
-            for r in &tr.runs {
-                samples.push(r.props.clone());
-            }
-        }
-        InlineNode::TrackedDelete(_) | InlineNode::Opaque(_) => {}
     }
+}
+
+/// The character formatting of the paragraph mark of `para` (`w:pPr/w:rPr`).
+fn mark_run_props(para: &ParagraphNode) -> RunProps {
+    para.props
+        .mark_run_props
+        .as_deref()
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// Returns the `(url, tooltip)` of a hyperlink covering `offset`, if any.

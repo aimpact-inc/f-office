@@ -239,7 +239,8 @@ impl EditableDoc {
         Ok(DocPosition::new(pos.story, new_id, 0))
     }
 
-    /// Applies a character formatting mutation to all runs covered by `range`.
+    /// Applies a character formatting mutation to all runs covered by `range`, and to the mark
+    /// of each paragraph that `range` crosses, which it holds as Word's selection does.
     ///
     /// # Errors
     ///
@@ -265,6 +266,9 @@ impl EditableDoc {
                 para.text_len()
             };
             format_para_runs(para, from, to, &mutate, tracking.as_ref())?;
+            if idx < span.end_idx {
+                format_paragraph_mark(para, &mutate, tracking.as_ref());
+            }
         }
         self.mark_story_dirty(span.story);
         Ok(())
@@ -565,17 +569,20 @@ impl EditableDoc {
         })
     }
 
-    /// Resets paragraph formatting on `range` back to `Normal`.
+    /// Resets paragraph formatting on `range` back to `Normal`. The character formatting of each
+    /// paragraph's mark stays, as character formatting does.
     ///
     /// # Errors
     ///
     /// Returns [`EditRefusal`] if `range` is invalid or covers an opaque block.
     pub fn reset_para_formatting(&mut self, range: DocRange) -> Result<(), EditRefusal> {
         self.apply_paragraph_format(range, |props| {
-            // A paragraph's section break is no formatting, so it stays.
+            // A paragraph's section break is no formatting, and its mark's character formatting
+            // is no paragraph formatting, so both stay.
             props.raw_extras.retain(|x| is_section_break(x));
             *props = ParagraphProps {
                 raw_extras: std::mem::take(&mut props.raw_extras),
+                mark_run_props: props.mark_run_props.take(),
                 ..ParagraphProps::default()
             };
         })
@@ -1039,19 +1046,43 @@ fn format_para_runs(
     Ok(())
 }
 
+/// Applies `mutate` to the character formatting of the paragraph mark of `para`
+/// (`w:pPr/w:rPr`), recording `w:rPrChange` when tracking.
+fn format_paragraph_mark(
+    para: &mut ParagraphNode,
+    mutate: &impl Fn(&mut RunProps),
+    tracking: Option<&TrackingAuthor>,
+) {
+    let mut props = para
+        .props
+        .mark_run_props
+        .take()
+        .map_or_else(RunProps::default, |props| *props);
+    mutate_run_props(&mut props, mutate, tracking);
+    para.props.mark_run_props = (!props.is_empty()).then(|| Box::new(props));
+    para.dirty = true;
+}
+
+/// Applies `mutate` to `props`, recording `w:rPrChange` when tracking.
+fn mutate_run_props(
+    props: &mut RunProps,
+    mutate: &impl Fn(&mut RunProps),
+    tracking: Option<&TrackingAuthor>,
+) {
+    let prior = tracking.map(|t| record_run_change(props, t));
+    mutate(props);
+    if let Some(change) = prior {
+        props.rpr_change = Some(Box::new(change));
+    }
+}
+
 /// Applies `mutate` to runs inside a single [`InlineNode`].
 fn apply_run_mutate_node(
     node: &mut InlineNode,
     mutate: &impl Fn(&mut RunProps),
     tracking: Option<&TrackingAuthor>,
 ) {
-    let apply_one = |props: &mut RunProps| {
-        let prior = tracking.map(|t| record_run_change(props, t));
-        mutate(props);
-        if let Some(change) = prior {
-            props.rpr_change = Some(Box::new(change));
-        }
-    };
+    let apply_one = |props: &mut RunProps| mutate_run_props(props, mutate, tracking);
     match node {
         InlineNode::Run(run) => apply_one(&mut run.props),
         InlineNode::Break { props, .. } => apply_one(props),

@@ -1782,3 +1782,118 @@ fn repeated_split_bounded_undo_redo() {
         (301, 256, 45, 256, 301),
     );
 }
+
+/// The character format commands of the font box, the size box, bold, italic and the text color,
+/// one after another on the session's selection.
+fn format_selection(session: &mut EditorSession) {
+    for command in [
+        EditorCommand::SetFontFamily("Georgia".to_owned()),
+        EditorCommand::SetFontSize(36),
+        EditorCommand::ToggleBold,
+        EditorCommand::ToggleItalic,
+        EditorCommand::SetTextColor(Some("#c00000".to_owned())),
+    ] {
+        session.dispatch(command).unwrap();
+    }
+}
+
+/// A document of three paragraphs, "One two", an empty one and "Three four", as saved.
+fn three_paragraphs_docx() -> Vec<u8> {
+    let mut built = EditorSession::blank().unwrap();
+    built
+        .dispatch(EditorCommand::InsertText("One two".to_owned()))
+        .unwrap();
+    built.dispatch(EditorCommand::SplitParagraph).unwrap();
+    built.dispatch(EditorCommand::SplitParagraph).unwrap();
+    built
+        .dispatch(EditorCommand::InsertText("Three four".to_owned()))
+        .unwrap();
+    built.to_docx_bytes().unwrap()
+}
+
+/// A session on `docx` whose selection goes from offset `from` of body paragraph `a` to offset
+/// `to` of body paragraph `b`.
+fn session_with_selection(
+    docx: &[u8],
+    (a, from): (usize, usize),
+    (b, to): (usize, usize),
+) -> (EditorSession, DocRange) {
+    let mut session = EditorSession::from_docx_bytes(docx).unwrap();
+    let ids: Vec<NodeId> = (session.doc().story(StoryId::Body).unwrap().blocks.iter())
+        .map(BlockNode::id)
+        .collect();
+    let range = DocRange::new(
+        DocPosition::new(StoryId::Body, ids[a], from),
+        DocPosition::new(StoryId::Body, ids[b], to),
+    );
+    session
+        .dispatch(EditorCommand::SetSelection(range))
+        .unwrap();
+    (session, range)
+}
+
+/// The selection still covers `range` and shows each format of [`format_selection`].
+fn assert_shows_the_format(session: &EditorSession, range: DocRange) {
+    let fmt = session.selection_format();
+    assert_eq!(
+        (
+            session.selection(),
+            fmt.font_family.as_deref(),
+            fmt.font_size_half_pt,
+            fmt.bold,
+            fmt.italic,
+            fmt.text_color_hex.as_deref(),
+        ),
+        (
+            range,
+            Some("Georgia"),
+            Some(36),
+            TriState::On,
+            TriState::On,
+            Some("C00000"),
+        ),
+    );
+}
+
+/// Formats the selection from `start` to `end` of the three paragraphs, checks that it shows
+/// the format, that Reset paragraph formatting keeps it, that bold toggles off, and that Undo
+/// brings back the former formatting.
+fn check_a_format_over_paragraph_ends(docx: &[u8], start: (usize, usize), end: (usize, usize)) {
+    let (mut session, range) = session_with_selection(docx, start, end);
+    let before = session.selection_format();
+    format_selection(&mut session);
+    assert_shows_the_format(&session, range);
+    let formatted = session.selection_format();
+    session
+        .dispatch(EditorCommand::ResetParagraphFormatting)
+        .unwrap();
+    assert_eq!(session.selection_format(), formatted, "{range:?}");
+    session.dispatch(EditorCommand::ToggleBold).unwrap();
+    assert_eq!(session.selection_format().bold, TriState::Off, "{range:?}");
+    for _ in 0..7 {
+        session.dispatch(EditorCommand::Undo).unwrap();
+    }
+    assert_eq!(session.selection_format(), before, "{range:?}");
+}
+
+/// Selecting a stretch of text over paragraph ends and choosing a font, a size, bold, italic and
+/// a color shows each in the toolbar's formatting afterward, for every selection, forward or
+/// backward: one that ends at the start of the next paragraph, one that starts at the end of a
+/// paragraph's text, one that holds an empty paragraph, and one that holds only a paragraph
+/// mark. Resetting the paragraphs' formatting keeps them, as it keeps character formatting, bold
+/// toggles off again over the whole selection, and Undo brings back the former formatting.
+/// Before, the font box, the size box and the color showed empty after the change.
+#[test]
+fn character_formats_over_paragraph_ends_show_in_the_selection_format() {
+    let docx = three_paragraphs_docx();
+    for (start, end) in [
+        ((0, 4), (1, 0)),
+        ((0, 7), (2, 5)),
+        ((0, 4), (2, 5)),
+        ((0, 7), (1, 0)),
+        ((2, 5), (0, 4)),
+        ((1, 0), (0, 7)),
+    ] {
+        check_a_format_over_paragraph_ends(&docx, start, end);
+    }
+}
