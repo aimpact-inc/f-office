@@ -1341,5 +1341,54 @@ fn sha256(bytes: &[u8]) -> String {
         })
 }
 
+/// Whether `name` ends with the Compatifont stand-in suffix `" CF"` (ASCII case-insensitively).
+fn has_cf_suffix(name: &str) -> bool {
+    const CF_SUFFIX: &str = " CF";
+    let Some(tail) = name
+        .len()
+        .checked_sub(CF_SUFFIX.len())
+        .and_then(|start| name.get(start..))
+    else {
+        return false;
+    };
+    FamilyName::from_static(CF_SUFFIX).is(tail)
+}
+
+/// Whether `family` is a Compatifont stand-in family (such as `Arimo CF`, `Tinos CF`, or
+/// `Gelasio CF`) rather than a user-facing Windows/Word font family.
+#[must_use]
+pub fn is_compatifont_stand_in(family: &str) -> bool {
+    let trimmed = family.trim();
+    if has_cf_suffix(trimmed) {
+        return true;
+    }
+    KNOWN.iter().any(|description| {
+        let name = description.family_name.trim();
+        has_cf_suffix(name) && FamilyName::new(name).is(trimmed)
+    })
+}
+
+/// Real Windows/Word font family names backed by a Compatifont `* CF` stand-in, derived directly
+/// from the Compatifont registry (`compatifont::known()`), sorted alphabetically and deduplicated
+/// case-insensitively.
+#[must_use]
+pub fn compatifont_word_families() -> Vec<String> {
+    let mut seen: BTreeSet<FamilyName> = BTreeSet::new();
+    for description in KNOWN.iter() {
+        if !is_compatifont_stand_in(&description.family_name) {
+            continue;
+        }
+        for entry in &description.compatible_with {
+            let name = entry.family_name.trim();
+            if !name.is_empty() {
+                seen.insert(FamilyName::new(name));
+            }
+        }
+    }
+    seen.into_iter()
+        .map(|name| name.as_str().to_owned())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests;

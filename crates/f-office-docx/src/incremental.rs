@@ -110,105 +110,105 @@ impl PreparedDocx {
         &self,
         fonts: &FontDb,
     ) -> Vec<(Option<String>, Vec<String>, Vec<FaceStyle>)> {
-        let merged = self
-            .parsed
-            .embedded_fonts
-            .as_ref()
-            .map(|embedded| fonts.with_embedded(embedded));
-        let db = merged.as_ref().unwrap_or(fonts);
-        let font_choice = FontChoice::of(db, &self.profile);
-        let shaper_settings = ShaperSettings::of(
-            &self.parsed.settings,
-            &self.parsed.quirks,
-            self.parsed.device.dot_size(),
-        )
-        .with_template_run_defaults(self.parsed.styles.template_run_defaults());
-        let shaper = Shaper::new(
-            &font_choice,
-            &self.parsed.theme,
-            &self.parsed.table,
-            &shaper_settings,
-        );
-        let scan = Scan {
-            styles: &self.parsed.styles,
-            shaper: &shaper,
-            quirks: &self.parsed.quirks,
-        };
-        let mut collected = CollectedNeeds::default();
-        let mut numbering = (*self.parsed.numbering).clone();
-        scan_blocks(
-            &self.parsed.body.blocks,
-            &scan,
-            None,
-            &mut numbering,
-            &mut collected,
-        );
-        for index in 0..self.parsed.sections.count() {
-            if let Some(section) = self.parsed.sections.get(index) {
-                for story in [
-                    section.headers.default.as_ref(),
-                    section.headers.first.as_ref(),
-                    section.headers.even.as_ref(),
-                    section.footers.default.as_ref(),
-                    section.footers.first.as_ref(),
-                    section.footers.even.as_ref(),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    scan_blocks(&story.blocks, &scan, None, &mut numbering, &mut collected);
-                }
-            }
-        }
-        for notes in [&self.parsed.notes, &self.parsed.endnotes] {
-            if notes.by_id.is_empty() {
-                continue;
-            }
-            scan_blocks(
-                &notes.separator,
-                &scan,
-                None,
-                &mut numbering,
-                &mut collected,
-            );
-            scan_blocks(
-                &notes.continuation,
-                &scan,
-                None,
-                &mut numbering,
-                &mut collected,
-            );
-            for blocks in notes.by_id.values() {
-                scan_blocks(blocks, &scan, None, &mut numbering, &mut collected);
-            }
-        }
-        for comment in self.parsed.comments.by_id.values() {
-            scan_blocks(&comment.blocks, &scan, None, &mut numbering, &mut collected);
-        }
-        self.collect_balloon_needs(&shaper, &mut collected.text);
-        collected.into_ordered()
-    }
-
-    /// Adds to `needs` the fonts, as `shaper` finds them, of the text that the layout writes
-    /// itself into the balloons that the document holds in any markup mode: the reader keeps the
-    /// record of the comments and of the tracked changes in every mode, and a deleted cell shows
-    /// only in the body that all markup reads.
-    fn collect_balloon_needs(&self, shaper: &Shaper<'_>, needs: &mut Vec<ScannedNeed>) {
-        let kinds = BalloonKinds {
-            labels: !self.parsed.raw_comments.is_empty()
-                || holds_deleted_cells(&self.parsed.body.blocks),
-            formats: (self.parsed.revisions.iter())
-                .any(|revision| revision.kind == RevisionKind::FormatChange),
-        };
-        for props in balloon_text_props(&self.parsed.styles, &self.parsed.quirks, kinds) {
-            shaper.collect_run_needs(&props, BALLOON_LABEL, needs);
-        }
+        scan_parsed_font_needs(&self.parsed, &self.profile, fonts)
     }
 
     /// Consumes the prepared document and starts an incremental Page-1-first layout.
     #[must_use]
     pub fn into_incremental(self) -> IncrementalLayout {
         IncrementalLayout::new(self)
+    }
+}
+
+/// Scans `parsed` under `profile` and `fonts` for all missing font faces (body, headers, footers,
+/// notes, comments, balloons, and character-fallback stand-ins).
+pub(crate) fn scan_parsed_font_needs(
+    parsed: &ParsedDocx,
+    profile: &profile::Profile,
+    fonts: &FontDb,
+) -> Vec<(Option<String>, Vec<String>, Vec<FaceStyle>)> {
+    let merged = parsed
+        .embedded_fonts
+        .as_ref()
+        .map(|embedded| fonts.with_embedded(embedded));
+    let db = merged.as_ref().unwrap_or(fonts);
+    let font_choice = FontChoice::of(db, profile);
+    let shaper_settings =
+        ShaperSettings::of(&parsed.settings, &parsed.quirks, parsed.device.dot_size())
+            .with_template_run_defaults(parsed.styles.template_run_defaults());
+    let shaper = Shaper::new(&font_choice, &parsed.theme, &parsed.table, &shaper_settings);
+    let scan = Scan {
+        styles: &parsed.styles,
+        shaper: &shaper,
+        quirks: &parsed.quirks,
+    };
+    let mut collected = CollectedNeeds::default();
+    let mut numbering = (*parsed.numbering).clone();
+    scan_blocks(
+        &parsed.body.blocks,
+        &scan,
+        None,
+        &mut numbering,
+        &mut collected,
+    );
+    for index in 0..parsed.sections.count() {
+        if let Some(section) = parsed.sections.get(index) {
+            for story in [
+                section.headers.default.as_ref(),
+                section.headers.first.as_ref(),
+                section.headers.even.as_ref(),
+                section.footers.default.as_ref(),
+                section.footers.first.as_ref(),
+                section.footers.even.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                scan_blocks(&story.blocks, &scan, None, &mut numbering, &mut collected);
+            }
+        }
+    }
+    for notes in [&parsed.notes, &parsed.endnotes] {
+        if notes.by_id.is_empty() {
+            continue;
+        }
+        scan_blocks(
+            &notes.separator,
+            &scan,
+            None,
+            &mut numbering,
+            &mut collected,
+        );
+        scan_blocks(
+            &notes.continuation,
+            &scan,
+            None,
+            &mut numbering,
+            &mut collected,
+        );
+        for blocks in notes.by_id.values() {
+            scan_blocks(blocks, &scan, None, &mut numbering, &mut collected);
+        }
+    }
+    for comment in parsed.comments.by_id.values() {
+        scan_blocks(&comment.blocks, &scan, None, &mut numbering, &mut collected);
+    }
+    collect_balloon_needs(parsed, &shaper, &mut collected.text);
+    collected.into_ordered()
+}
+
+/// Adds to `needs` the fonts, as `shaper` finds them, of the text that the layout writes
+/// itself into the balloons that the document holds in any markup mode: the reader keeps the
+/// record of the comments and of the tracked changes in every mode, and a deleted cell shows
+/// only in the body that all markup reads.
+fn collect_balloon_needs(parsed: &ParsedDocx, shaper: &Shaper<'_>, needs: &mut Vec<ScannedNeed>) {
+    let kinds = BalloonKinds {
+        labels: !parsed.raw_comments.is_empty() || holds_deleted_cells(&parsed.body.blocks),
+        formats: (parsed.revisions.iter())
+            .any(|revision| revision.kind == RevisionKind::FormatChange),
+    };
+    for props in balloon_text_props(&parsed.styles, &parsed.quirks, kinds) {
+        shaper.collect_run_needs(&props, BALLOON_LABEL, needs);
     }
 }
 

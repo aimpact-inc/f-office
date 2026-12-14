@@ -2255,3 +2255,43 @@ fn postscript_names_defer_to_alt_name_and_skip_symbol_fonts() {
         Some("Tinos CF")
     );
 }
+
+#[test]
+fn compatifont_word_families_lists_real_word_names_and_excludes_cf_stand_ins() {
+    let families = super::compatifont_word_families();
+    let expected = [
+        "Aptos",
+        "Aptos Display",
+        "Arial",
+        "Arial Black",
+        "Arial Narrow",
+        "Calibri",
+        "Cambria",
+        "Comic Sans MS",
+        "Courier New",
+        "Georgia",
+        "Leelawadee UI",
+        "Segoe UI",
+        "Tahoma",
+        "Times New Roman",
+        "Verdana",
+    ];
+    let missing: Vec<_> = expected
+        .iter()
+        .filter(|name| !families.iter().any(|f| f == **name))
+        .collect();
+    let cf_leaks: Vec<_> = families
+        .iter()
+        .filter(|name| super::is_compatifont_stand_in(name))
+        .collect();
+    assert_eq!(
+        (
+            missing.is_empty(),
+            cf_leaks.is_empty(),
+            super::is_compatifont_stand_in("Arimo CF"),
+            super::is_compatifont_stand_in("Gelasio CF"),
+            super::is_compatifont_stand_in("Georgia"),
+        ),
+        (true, true, true, true, false)
+    );
+}

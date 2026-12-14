@@ -171,6 +171,36 @@ impl EditableLayoutEngine {
         choice.family_name(face.font)
     }
 
+    /// Whether the current font database already holds either `family` itself or its direct
+    /// Compatifont/configured stand-in face (excluding loose family-substitute fallbacks).
+    #[must_use]
+    pub fn has_face_or_stand_in(&self, family: &str) -> bool {
+        let choice = FontChoice::of(&self.fonts, &self.profile);
+        choice
+            .face(&FamilyName::new(family), false, false)
+            .is_some()
+    }
+
+    /// Missing font family names needed by the current parsed document under the loaded fonts,
+    /// deduplicated case-insensitively in layout priority order.
+    #[must_use]
+    pub fn missing_font_families(&self) -> Vec<String> {
+        let needs =
+            crate::incremental::scan_parsed_font_needs(&self.parsed, &self.profile, &self.fonts);
+        let mut seen = std::collections::BTreeSet::new();
+        let mut families = Vec::new();
+        for (asked, tried, _) in needs {
+            let name = asked.or_else(|| tried.into_iter().next());
+            if let Some(name) = name
+                && !name.is_empty()
+                && seen.insert(FamilyName::new(&name))
+            {
+                families.push(name);
+            }
+        }
+        families
+    }
+
     /// Number of top-level blocks tracked by the layout cache.
     #[must_use]
     pub fn body_block_count(&self) -> usize {
@@ -301,6 +331,35 @@ impl EditableLayoutEngine {
         }
         let last_dirty = start_block.saturating_add(added.saturating_sub(1));
         Ok(self.reflow_dirty_range(start_block, last_dirty, block_delta, (fonts, art)))
+    }
+
+    /// Re-lays out the document after new fonts were added to `fonts`, marking any newly loaded
+    /// families as installed in the engine's configuration so custom open fonts resolve too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] if updating the resolved target profile fails.
+    pub fn relayout_with_fonts(
+        &mut self,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> Result<IncrementalEditUpdate, Error> {
+        let mut added_any = false;
+        for (_, info) in fonts.faces() {
+            if self
+                .options
+                .configuration
+                .fonts
+                .installed
+                .insert(info.family.clone(), true)
+                .is_none()
+            {
+                added_any = true;
+            }
+        }
+        if added_any {
+            self.profile = self.options.profile().map_err(Error::Configuration)?;
+        }
+        Ok(self.run_full_layout((fonts, art)))
     }
 
     /// Replaces the engine's package from fresh DOCX bytes (used for structural changes such as
@@ -1178,6 +1237,44 @@ mod tests {
         assert!(
             all_text.contains("SecondFloatRow"),
             "second continued floating table row missing: {all_text:?}"
+        );
+    }
+
+    #[test]
+    fn missing_font_families_and_relayout_with_fonts_update_drawing_family() {
+        let mut parts = BlankDocument::default().parts().unwrap();
+        let xml = concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+            r#"<w:body><w:p><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr><w:t>Hello</w:t></w:r></w:p>"#,
+            r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>"#,
+        );
+        if let Some(doc) = parts.iter_mut().find(|(n, _)| *n == "word/document.xml") {
+            doc.1 = xml.to_owned();
+        }
+        let refs: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (*n, d.as_bytes())).collect();
+        let bytes = write_new_package(&refs, &Limits::default()).unwrap();
+
+        let empty_fonts = FontDb::new();
+        let art = ArtPictures::default();
+        let mut engine =
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&empty_fonts, &art))
+                .unwrap();
+        let before = (
+            engine.has_face_or_stand_in("Arial"),
+            engine.missing_font_families().iter().any(|f| f == "Arial"),
+            engine.drawing_family("Arial"),
+        );
+        let full_fonts = test_fonts();
+        let update = engine.relayout_with_fonts((&full_fonts, &art)).unwrap();
+        assert_eq!(
+            (
+                before,
+                engine.has_face_or_stand_in("Arial"),
+                engine.drawing_family("Arial").is_some(),
+                update.dirty_pages.len(),
+            ),
+            ((false, true, None), true, true, 1)
         );
     }
 }
