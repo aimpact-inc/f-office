@@ -1016,6 +1016,7 @@ impl EditorSession {
             }
             EditorCommand::SetZoom(zoom) => self.view_state.zoom = zoom,
             EditorCommand::SetTheme(theme) => self.view_state.theme = theme,
+            EditorCommand::SetMeasurementUnit(unit) => self.view_state.unit = unit,
             EditorCommand::FocusTitle => self.view_state.active_dialog = Some(UiDialog::FocusTitle),
             EditorCommand::OpenPageSetup => {
                 self.view_state.active_dialog = Some(UiDialog::PageSetup);

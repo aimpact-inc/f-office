@@ -2005,3 +2005,80 @@ fn editor_session_insert_table_over_selection_rolls_back_on_refusal() {
         (true, "Hello".to_owned(), true, "A1".to_owned()),
     );
 }
+
+#[test]
+fn a_locale_measures_in_inches_only_in_the_regions_of_inches() {
+    let unit = MeasurementUnit::from_locale;
+    for locale in [
+        "en-US",
+        "en-LR",
+        "my-MM",
+        "en-us",
+        "en_US",
+        "en_US.UTF-8",
+        "es-US",
+    ] {
+        assert_eq!(unit(locale), MeasurementUnit::Inches, "{locale}");
+    }
+    for locale in [
+        "en-GB",
+        "de-DE",
+        "tr-TR",
+        "en-SG",
+        "fr-FR",
+        "en-gb",
+        "de_DE.UTF-8@euro",
+        "zh-Hant-TW",
+        "zh-yue-HK",
+        "es-419",
+        "en-001",
+    ] {
+        assert_eq!(unit(locale), MeasurementUnit::Centimeters, "{locale}");
+    }
+    // The three-digit codes of the United States, Liberia and Myanmar.
+    for locale in ["en-840", "en-430", "my-104"] {
+        assert_eq!(unit(locale), MeasurementUnit::Inches, "{locale}");
+    }
+}
+
+#[test]
+fn a_locale_without_a_region_measures_by_its_language() {
+    for (locale, unit) in [
+        ("en", MeasurementUnit::Inches),
+        ("my", MeasurementUnit::Inches),
+        ("de", MeasurementUnit::Centimeters),
+        ("tr", MeasurementUnit::Centimeters),
+        // A variant and a private use part name no region.
+        ("de-1996", MeasurementUnit::Centimeters),
+        ("en-x-private", MeasurementUnit::Inches),
+    ] {
+        assert_eq!(MeasurementUnit::from_locale(locale), unit, "{locale}");
+    }
+}
+
+#[test]
+fn a_locale_that_names_no_language_measures_in_inches() {
+    for locale in ["", "  ", "C", "C.UTF-8", "POSIX", "x-private", "1234", "e"] {
+        assert_eq!(
+            MeasurementUnit::from_locale(locale),
+            MeasurementUnit::Inches,
+            "{locale:?}"
+        );
+    }
+}
+
+#[test]
+fn the_measurement_unit_is_a_view_setting() {
+    let mut session = EditorSession::blank().unwrap();
+    assert_eq!(session.view_state().unit, MeasurementUnit::Inches);
+    let revision = session.revision();
+    let outcome = session
+        .dispatch(EditorCommand::SetMeasurementUnit(
+            MeasurementUnit::Millimeters,
+        ))
+        .unwrap();
+    assert_eq!(outcome, CommandOutcome::ViewUpdated);
+    assert_eq!(session.view_state().unit, MeasurementUnit::Millimeters);
+    assert_eq!(session.revision(), revision, "no edit of the document");
+    assert!(!session.can_undo(), "no undo step");
+}

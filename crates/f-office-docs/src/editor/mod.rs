@@ -12,8 +12,8 @@ pub mod session;
 mod tests;
 
 pub use commands::{
-    CommandOutcome, EditorCommand, EditorViewState, ImeComposition, LineSpacingPreset, ThemeMode,
-    UiDialog, ZoomLevel,
+    CommandOutcome, EditorCommand, EditorViewState, ImeComposition, LineSpacingPreset,
+    MeasurementUnit, ThemeMode, UiDialog, ZoomLevel,
 };
 pub use f_office::editable::{
     Alignment, BlockNode, BreakKind, BuiltInStyle, BulletChoice, ClipboardPayload, DocPosition,

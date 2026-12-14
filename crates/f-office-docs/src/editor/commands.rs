@@ -87,6 +87,74 @@ pub enum ThemeMode {
     Dark,
 }
 
+/// The unit in which the editor shows the lengths of its rulers and dialogs and reads the lengths
+/// typed there, as Word's "Show measurements in units of" does. The document keeps its lengths in
+/// twips; the unit changes only what the person sees and types.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MeasurementUnit {
+    /// Inches: the unit of the regions that measure in inches, and of a locale that names no
+    /// language.
+    #[default]
+    Inches,
+    /// Centimeters: the unit of the regions that measure in the metric system.
+    Centimeters,
+    /// Millimeters.
+    Millimeters,
+}
+
+/// The regions that measure in inches, by their two-letter and their three-digit codes: the
+/// United States, Liberia and Myanmar.
+const INCH_REGIONS: [&str; 6] = ["US", "LR", "MM", "840", "430", "104"];
+
+/// The languages whose likely region measures in inches, for a locale that names no region:
+/// English (the United States) and Burmese (Myanmar).
+const INCH_LANGUAGES: [&str; 2] = ["en", "my"];
+
+impl MeasurementUnit {
+    /// The unit of a locale: a BCP 47 language tag, such as `en-US` or `de`, or a POSIX locale,
+    /// such as `de_DE.UTF-8`. A locale whose region is the United States, Liberia or Myanmar
+    /// measures in inches, and one with another region in centimeters. A locale without a region
+    /// measures in inches for English and Burmese and in centimeters for every other language.
+    /// A locale that names no language, such as an empty one, `C` or `POSIX`, measures in
+    /// inches, the unit of Word's default setup.
+    #[must_use]
+    pub fn from_locale(locale: &str) -> Self {
+        let tag = locale.split(['.', '@']).next().unwrap_or_default().trim();
+        let mut subtags = tag.split(['-', '_']);
+        let language = subtags.next().unwrap_or_default();
+        let is_language = matches!(language.len(), 2 | 3 | 5..=8)
+            && language.bytes().all(|byte| byte.is_ascii_alphabetic())
+            && !language.eq_ignore_ascii_case("posix");
+        if !is_language {
+            return Self::Inches;
+        }
+        // An extended language subtag (three letters) and a script (four letters) may come
+        // before the region; a variant, an extension or a private use part ends the search.
+        let region = subtags
+            .find(|subtag| {
+                !(matches!(subtag.len(), 3 | 4) && subtag.bytes().all(|b| b.is_ascii_alphabetic()))
+            })
+            .filter(|subtag| {
+                (subtag.len() == 2 && subtag.bytes().all(|b| b.is_ascii_alphabetic()))
+                    || (subtag.len() == 3 && subtag.bytes().all(|b| b.is_ascii_digit()))
+            });
+        let inches = match region {
+            Some(region) => INCH_REGIONS
+                .iter()
+                .any(|code| code.eq_ignore_ascii_case(region)),
+            None => INCH_LANGUAGES
+                .iter()
+                .any(|code| code.eq_ignore_ascii_case(language)),
+        };
+        if inches {
+            Self::Inches
+        } else {
+            Self::Centimeters
+        }
+    }
+}
+
 /// Modal dialog or popover requested by a UI command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UiDialog {
@@ -144,6 +212,8 @@ pub struct EditorViewState {
     pub zoom: ZoomLevel,
     /// Active UI theme mode.
     pub theme: ThemeMode,
+    /// The unit of the rulers' marks and of the dialogs' lengths.
+    pub unit: MeasurementUnit,
     /// Currently open dialog or popover, if any.
     pub active_dialog: Option<UiDialog>,
 }
@@ -157,6 +227,7 @@ impl Default for EditorViewState {
             show_word_count_pill: true,
             zoom: ZoomLevel::Actual,
             theme: ThemeMode::System,
+            unit: MeasurementUnit::Inches,
             active_dialog: None,
         }
     }
@@ -444,6 +515,8 @@ pub enum EditorCommand {
     GoToPage(usize),
     /// Set editor theme mode.
     SetTheme(ThemeMode),
+    /// Set the unit of the rulers and the dialogs' lengths.
+    SetMeasurementUnit(MeasurementUnit),
     /// Focus the document title field.
     FocusTitle,
     /// Open the Page Setup dialog.
