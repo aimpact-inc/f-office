@@ -276,6 +276,7 @@ fn names_each_kind() {
         (Kind::NoSuchRelationship, "no-such-relationship"),
         (Kind::RelationshipTypeMismatch, "relationship-type-mismatch"),
         (Kind::NoSuchComment, "no-such-comment"),
+        (Kind::NoSuchNote, "no-such-note"),
         (Kind::CommentRangeUnpaired, "comment-range-unpaired"),
         (Kind::NoSuchNumbering, "no-such-numbering"),
         (Kind::NoSuchStyle, "no-such-style"),

@@ -6,7 +6,17 @@
 use std::fmt::Write as _;
 
 pub use f_office_opc::CONTENT_TYPES_PART;
-pub use f_office_opc::testing::{Builder, CONTENT_TYPES, RELATIONSHIPS, zip};
+pub use f_office_opc::testing::{Builder, RELATIONSHIPS, zip};
+
+/// Minimal valid WordprocessingML `[Content_Types].xml` declaring the main document override
+/// (Microsoft Word refuses a main document that falls back to generic `application/xml`).
+pub const CONTENT_TYPES: &str = concat!(
+    r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#,
+    r#"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#,
+    r#"<Default Extension="xml" ContentType="application/xml"/>"#,
+    r#"<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#,
+    "</Types>",
+);
 
 /// The source of paragraph IDs, for a test that builds a placed line
 /// ([`PlacedLine`](crate::PlacedLine)) without a layout.

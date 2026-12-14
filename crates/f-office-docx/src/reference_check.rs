@@ -61,6 +61,9 @@ pub enum ReferenceFindingKind {
     /// A comment range start, end or reference names a comment that the comments part does not
     /// hold.
     NoSuchComment,
+    /// A `w:footnoteReference` or `w:endnoteReference` names a note that the footnotes or
+    /// endnotes part does not hold.
+    NoSuchNote,
     /// A comment range has a start and no end, or an end and no start.
     CommentRangeUnpaired,
     /// A `w:numId` names a list that has no `w:num`.
@@ -84,6 +87,7 @@ impl ReferenceFindingKind {
             Self::NoSuchRelationship => "no-such-relationship",
             Self::RelationshipTypeMismatch => "relationship-type-mismatch",
             Self::NoSuchComment => "no-such-comment",
+            Self::NoSuchNote => "no-such-note",
             Self::CommentRangeUnpaired => "comment-range-unpaired",
             Self::NoSuchNumbering => "no-such-numbering",
             Self::NoSuchStyle => "no-such-style",
@@ -138,8 +142,16 @@ pub(crate) fn check_references(package: &Package) -> Result<Vec<ReferenceFinding
 /// The role of a part that the reference layer reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Role {
-    /// The main document, a header, a footer or a notes part.
-    Story,
+    /// The main document part.
+    Main,
+    /// A header part.
+    Header,
+    /// A footer part.
+    Footer,
+    /// The footnotes part, whose footnotes `w:footnoteReference` elements name.
+    Footnotes,
+    /// The endnotes part, whose endnotes `w:endnoteReference` elements name.
+    Endnotes,
     /// The comments part, whose comments the comment ranges name.
     Comments,
     /// The styles part, whose styles the style references name.
@@ -153,7 +165,10 @@ impl Role {
     /// targets, if the layer reads such a part.
     fn of(rel_type: &str) -> Option<Self> {
         match rel_type.rsplit('/').next()? {
-            "header" | "footer" | "footnotes" | "endnotes" => Some(Self::Story),
+            "header" => Some(Self::Header),
+            "footer" => Some(Self::Footer),
+            "footnotes" => Some(Self::Footnotes),
+            "endnotes" => Some(Self::Endnotes),
             "comments" => Some(Self::Comments),
             "styles" => Some(Self::Styles),
             "numbering" => Some(Self::Numbering),
@@ -205,7 +220,7 @@ fn read_parts<'p>(
     main: &str,
     findings: &mut Vec<ReferenceFinding>,
 ) -> Result<Vec<Read<'p>>, Error> {
-    let mut named = vec![(main.to_owned(), Role::Story)];
+    let mut named = vec![(main.to_owned(), Role::Main)];
     if let Some(read) = relationships_of(package, main)? {
         named.extend(read.relationships.iter().filter_map(|rel| {
             let role = Role::of(&rel.rel_type)?;
@@ -320,6 +335,20 @@ fn child_ids(doc: &Document, root: NodeId, (element, attribute): (&str, &str)) -
 /// The IDs of the comments of a comments part.
 fn comment_ids(doc: &Document, root: NodeId) -> HashSet<String> {
     child_ids(doc, root, ("comment", "id"))
+        .into_iter()
+        .collect()
+}
+
+/// The IDs of the footnotes of a footnotes part.
+fn footnote_ids(doc: &Document, root: NodeId) -> HashSet<String> {
+    child_ids(doc, root, ("footnote", "id"))
+        .into_iter()
+        .collect()
+}
+
+/// The IDs of the endnotes of an endnotes part.
+fn endnote_ids(doc: &Document, root: NodeId) -> HashSet<String> {
+    child_ids(doc, root, ("endnote", "id"))
         .into_iter()
         .collect()
 }
@@ -480,11 +509,38 @@ impl Mark {
     }
 }
 
+/// Whether a note reference targets `word/footnotes.xml` or `word/endnotes.xml`.
+#[derive(Clone, Copy, Debug)]
+enum NoteKind {
+    /// `w:footnoteReference`.
+    Footnote,
+    /// `w:endnoteReference`.
+    Endnote,
+}
+
+impl NoteKind {
+    const fn element(self) -> &'static str {
+        match self {
+            Self::Footnote => "w:footnoteReference",
+            Self::Endnote => "w:endnoteReference",
+        }
+    }
+
+    const fn part_label(self) -> &'static str {
+        match self {
+            Self::Footnote => "footnotes",
+            Self::Endnote => "endnotes",
+        }
+    }
+}
+
 /// What the layer checks of an element other than its relationships.
 #[derive(Clone, Copy, Debug)]
 enum Rule {
     /// An element of a comment range names a comment.
     Comment(Mark),
+    /// A `w:footnoteReference` or `w:endnoteReference` names a note.
+    Note(NoteKind),
     /// `w:numId` names a list.
     List,
     /// An element, named here, names a style.
@@ -504,6 +560,8 @@ impl Rule {
             (ns::W, "commentRangeStart") => Some(Self::Comment(Mark::Start)),
             (ns::W, "commentRangeEnd") => Some(Self::Comment(Mark::End)),
             (ns::W, "commentReference") => Some(Self::Comment(Mark::Reference)),
+            (ns::W, "footnoteReference") => Some(Self::Note(NoteKind::Footnote)),
+            (ns::W, "endnoteReference") => Some(Self::Note(NoteKind::Endnote)),
             (ns::W, "numId") => Some(Self::List),
             (ns::W, "pStyle") => Some(Self::Style("w:pStyle")),
             (ns::W, "rStyle") => Some(Self::Style("w:rStyle")),
@@ -522,6 +580,10 @@ struct Checker {
     findings: Vec<ReferenceFinding>,
     /// The comments of the comments part.
     comments: Defined<String>,
+    /// The footnotes of the footnotes part.
+    footnotes: Defined<String>,
+    /// The endnotes of the endnotes part.
+    endnotes: Defined<String>,
     /// The lists of the numbering part.
     lists: Defined<i64>,
     /// The styles of the styles part.
@@ -542,6 +604,8 @@ impl Checker {
         Self {
             findings: Vec::new(),
             comments: Defined::of(parts, Role::Comments, comment_ids),
+            footnotes: Defined::of(parts, Role::Footnotes, footnote_ids),
+            endnotes: Defined::of(parts, Role::Endnotes, endnote_ids),
             lists: Defined::of(parts, Role::Numbering, list_ids),
             styles: Defined::of(parts, Role::Styles, style_ids),
             drawings: HashSet::new(),
@@ -623,11 +687,43 @@ impl Checker {
         let w = |local| doc.attribute(node, Some(ns::W), local);
         match rule {
             Rule::Comment(mark) => self.comment(mark, here, w("id")),
+            Rule::Note(kind) => self.note(kind, here, w("id")),
             Rule::List => self.list(here, w("val")),
             Rule::Style(element) => self.style(element, here, w("val")),
             Rule::Drawing => self.drawing(here, doc.attribute(node, None, "id")),
             Rule::Bookmark => self.bookmark(here, w("id")),
         }
+    }
+
+    /// Checks that the footnote or endnote that `kind` names (`id`) exists in its notes part.
+    fn note(&mut self, kind: NoteKind, here: &Here<'_>, id: Option<&str>) {
+        let Some(id) = id else {
+            return;
+        };
+        let defined = match kind {
+            NoteKind::Footnote => &self.footnotes,
+            NoteKind::Endnote => &self.endnotes,
+        };
+        let Some(lack) = defined.lacks(id) else {
+            return;
+        };
+        let element = kind.element();
+        let part_label = kind.part_label();
+        let reason = match lack {
+            Lack::NoPart => format!("and the document has no {part_label} part"),
+            Lack::NotIn(part) => format!("which {part} does not hold"),
+        };
+        let finding = here.finding(
+            ReferenceFindingKind::NoSuchNote,
+            format!(
+                "{element} names the note {id}, {reason}: add it to the {part_label} part, or \
+                 remove the {element}"
+            ),
+        );
+        self.findings.push(ReferenceFinding {
+            subject: Some(element.to_owned()),
+            ..finding
+        });
     }
 
     /// Notes the element `mark` of the comment range `id`, and checks that the comment exists.

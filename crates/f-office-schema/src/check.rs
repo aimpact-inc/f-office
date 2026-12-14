@@ -28,6 +28,14 @@ const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const NOT_EMPTY: &[(&str, &[&str], &str)] =
     &[("tc", &["tcPr"], "p"), ("tr", &["tblPrEx", "trPr"], "tc")];
 
+/// Maximum page width/height in twips accepted without silent clamping by Microsoft Word for
+/// Windows (22 inches = 31,680 twips; 31,681 twips is clamped to 1584.00 pt).
+const MAX_WORD_PAGE_TWIPS: u64 = 31_680;
+
+/// Maximum nested `<w:tbl>` depth opened cleanly by Microsoft Word for Windows (depth 20 opens
+/// cleanly; depth 32+ hangs past 90 s).
+const MAX_WORD_TABLE_NESTING: usize = 20;
+
 /// The namespace of the attributes of XML Schema's instances, such as `xsi:type`.
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
@@ -53,7 +61,9 @@ pub fn check(doc: &Document) -> Vec<SchemaFinding> {
         findings: Vec::new(),
         known: HashMap::new(),
         stack: Vec::new(),
+        table_depth: 0,
     };
+    walk.scan_illegal_xml_chars(root);
     let outer = Scope::default();
     let own = walk.own_scope(root, &outer);
     let scope = own.as_ref().unwrap_or(&outer);
@@ -145,11 +155,109 @@ struct Walk<'d> {
     known: HashMap<NamespaceId, Option<Ns>>,
     /// The elements from below the root down to the element that the walk reads.
     stack: Vec<NodeId>,
+    /// Current nesting depth of `<w:tbl>` elements along `stack`.
+    table_depth: usize,
+}
+
+/// Whether `ch` is forbidden by XML 1.0 (Section 2.2 `Char` production): control characters
+/// `U+0000..=U+001F` other than TAB (`0x09`), LF (`0x0A`), and CR (`0x0D`).
+const fn is_illegal_xml_control_char(ch: char) -> bool {
+    let code = ch as u32;
+    code < 0x20 && !matches!(ch, '\t' | '\n' | '\r')
 }
 
 impl<'d> Walk<'d> {
+    /// Scans every element, attribute value, and text node under `node` for XML 1.0 illegal
+    /// control characters (which Microsoft Word rejects with Text Recovery).
+    fn scan_illegal_xml_chars(&mut self, node: NodeId) {
+        if let Some(element) = self.doc.element(node) {
+            for attr in &element.attributes {
+                if let Some(bad) = attr.value.chars().find(|&c| is_illegal_xml_control_char(c)) {
+                    self.finding(
+                        &[],
+                        SchemaFindingKind::ValueInvalid,
+                        "xml:control-char".to_owned(),
+                        format!(
+                            "attribute `{}` contains illegal XML 1.0 control character U+{:04X}, \
+                             which Microsoft Word rejects with Text Recovery: remove it",
+                            attr.name.local, bad as u32
+                        ),
+                    );
+                }
+            }
+        }
+        for &child in self.doc.children(node) {
+            match self.doc.kind(child) {
+                Some(NodeKind::Text(t)) => {
+                    if let Some(bad) = t.chars().find(|&c| is_illegal_xml_control_char(c)) {
+                        self.finding(
+                            &[],
+                            SchemaFindingKind::ValueInvalid,
+                            "xml:control-char".to_owned(),
+                            format!(
+                                "text contains illegal XML 1.0 control character U+{:04X}, \
+                                 which Microsoft Word rejects with Text Recovery: remove it",
+                                bad as u32
+                            ),
+                        );
+                    }
+                }
+                Some(NodeKind::Element(_)) => {
+                    self.stack.push(child);
+                    self.scan_illegal_xml_chars(child);
+                    self.stack.pop();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Checks Word-for-Windows page-size bounds (`w:pgSz/@w:w` and `@w:h` <= 31,680 twips = 22 in).
+    fn check_page_size_bounds(&mut self, node: NodeId) {
+        if !self.doc.is(node, W, "pgSz") {
+            return;
+        }
+        for attr in ["w", "h"] {
+            let Some(raw) = self.doc.attribute(node, Some(W), attr) else {
+                continue;
+            };
+            let Ok(twips) = raw.trim().parse::<u64>() else {
+                continue;
+            };
+            if twips > MAX_WORD_PAGE_TWIPS {
+                self.finding(
+                    &[],
+                    SchemaFindingKind::ValueInvalid,
+                    format!("w:pgSz/@w:{attr}"),
+                    format!(
+                        "`w:pgSz/@w:{attr}` is {twips} twips, above Microsoft Word's \
+                         {MAX_WORD_PAGE_TWIPS}-twip (22 in) ceiling: clamp it to at most \
+                         {MAX_WORD_PAGE_TWIPS}"
+                    ),
+                );
+            }
+        }
+    }
+
     /// Reads the element `node` as of the type `ty`.
     fn element(&mut self, node: NodeId, ty: TypeRef, scope: &Scope<'d>) {
+        self.check_page_size_bounds(node);
+        let is_table = self.doc.is(node, W, "tbl");
+        if is_table {
+            self.table_depth += 1;
+            if self.table_depth == MAX_WORD_TABLE_NESTING + 1 {
+                self.finding(
+                    &[],
+                    SchemaFindingKind::ChildUnexpected,
+                    "w:tbl/nesting".to_owned(),
+                    format!(
+                        "nested `w:tbl` depth exceeds Microsoft Word's safe ceiling of \
+                         {MAX_WORD_TABLE_NESTING} levels (deeper nesting hangs Word): flatten \
+                         nested tables"
+                    ),
+                );
+            }
+        }
         match ty {
             TypeRef::Unchecked => {}
             TypeRef::Simple(id) => {
@@ -157,17 +265,19 @@ impl<'d> Walk<'d> {
                 self.no_elements(node, Some(id), scope);
             }
             TypeRef::Complex(id) => {
-                let Some(complex) = COMPLEX.get(usize::from(id)) else {
-                    return;
-                };
-                self.attributes(node, Some(complex), scope);
-                match &complex.content {
-                    Content::Empty => self.no_elements(node, None, scope),
-                    Content::Text(text) => self.no_elements(node, Some(*text), scope),
-                    Content::Elements(_) => self.children(node, id, false, scope),
-                    Content::Mixed(_) => self.children(node, id, true, scope),
+                if let Some(complex) = COMPLEX.get(usize::from(id)) {
+                    self.attributes(node, Some(complex), scope);
+                    match &complex.content {
+                        Content::Empty => self.no_elements(node, None, scope),
+                        Content::Text(text) => self.no_elements(node, Some(*text), scope),
+                        Content::Elements(_) => self.children(node, id, false, scope),
+                        Content::Mixed(_) => self.children(node, id, true, scope),
+                    }
                 }
             }
+        }
+        if is_table {
+            self.table_depth = self.table_depth.saturating_sub(1);
         }
     }
 

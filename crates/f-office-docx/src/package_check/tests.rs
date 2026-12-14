@@ -244,3 +244,93 @@ fn fails_on_bytes_that_are_no_package() {
         assert!(failed.is_err(), "{target}: {failed:?}");
     }
 }
+
+fn nested_table_body(depth: usize) -> String {
+    let mut inner = "<w:p><w:r><w:t>leaf</w:t></w:r></w:p>".to_owned();
+    for _ in 0..depth {
+        inner = format!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{inner}<w:p/></w:tc></w:tr></w:tbl>"#
+        );
+    }
+    inner
+}
+
+#[test]
+fn catches_xml_control_chars_page_size_ceiling_and_deep_table_nesting() {
+    let target = Target::default();
+    let ctrl_text =
+        docx("<w:p><w:r><w:t>a&#x0B;b</w:t></w:r></w:p>").part(CONTENT_TYPES_PART, CONTENT_TYPES);
+    let found = findings(ctrl_text, target);
+    assert!(found.iter().any(|f| {
+        f.kind == FindingKind::Schema(SchemaFindingKind::ValueInvalid)
+            && f.subject.as_deref() == Some("xml:control-char")
+            && f.severity == Severity::Error
+    }));
+
+    let ctrl_attr = docx(
+        r#"<w:p><w:bookmarkStart w:id="1" w:name="bm&#x08;1"/><w:bookmarkEnd w:id="1"/></w:p>"#,
+    )
+    .part(CONTENT_TYPES_PART, CONTENT_TYPES);
+    assert!(findings(ctrl_attr, target).iter().any(|f| {
+        f.subject.as_deref() == Some("xml:control-char") && f.severity == Severity::Error
+    }));
+
+    let ok_size = docx(r#"<w:p/><w:sectPr><w:pgSz w:w="31680" w:h="31680"/></w:sectPr>"#)
+        .part(CONTENT_TYPES_PART, CONTENT_TYPES);
+    assert_eq!(findings(ok_size, target), []);
+
+    let over_size = docx(r#"<w:p/><w:sectPr><w:pgSz w:w="31681" w:h="31681"/></w:sectPr>"#)
+        .part(CONTENT_TYPES_PART, CONTENT_TYPES);
+    let size_found = findings(over_size, target);
+    assert_eq!(size_found.len(), 2);
+    assert!(
+        size_found
+            .iter()
+            .all(|f| f.kind == FindingKind::Schema(SchemaFindingKind::ValueInvalid))
+    );
+
+    let nest_ok = docx(&nested_table_body(20)).part(CONTENT_TYPES_PART, CONTENT_TYPES);
+    assert_eq!(findings(nest_ok, target), []);
+
+    let nest_over = docx(&nested_table_body(21)).part(CONTENT_TYPES_PART, CONTENT_TYPES);
+    assert!(findings(nest_over, target).iter().any(|f| {
+        f.kind == FindingKind::Schema(SchemaFindingKind::ChildUnexpected)
+            && f.subject.as_deref() == Some("w:tbl/nesting")
+            && f.severity == Severity::Error
+    }));
+}
+
+#[test]
+fn catches_missing_main_content_type_override_and_dangling_note_references() {
+    let target = Target::default();
+    let generic_ct = concat!(
+        r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#,
+        r#"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#,
+        r#"<Default Extension="xml" ContentType="application/xml"/>"#,
+        "</Types>",
+    );
+    let no_override = docx("<w:p/>").part(CONTENT_TYPES_PART, generic_ct);
+    assert!(findings(no_override, target).iter().any(|f| {
+        f.kind == FindingKind::Package(PackageFindingKind::TargetTypeMismatch)
+            && f.severity == Severity::Error
+    }));
+
+    let bad_fn = docx(r#"<w:p><w:r><w:footnoteReference w:id="99"/></w:r></w:p>"#)
+        .part(CONTENT_TYPES_PART, CONTENT_TYPES);
+    assert!(findings(bad_fn, target).iter().any(|f| {
+        f.kind == FindingKind::Reference(ReferenceFindingKind::NoSuchNote)
+            && f.subject.as_deref() == Some("w:footnoteReference")
+            && f.severity == Severity::Error
+    }));
+
+    let ok_fn = docx(r#"<w:p><w:r><w:footnoteReference w:id="1"/></w:r></w:p>"#)
+        .word_part(
+            "fn",
+            "footnotes",
+            "footnotes.xml",
+            "footnotes",
+            r#"<w:footnote w:id="1"><w:p><w:r><w:t>ok</w:t></w:r></w:p></w:footnote>"#,
+        )
+        .part(CONTENT_TYPES_PART, CONTENT_TYPES);
+    assert_eq!(findings(ok_fn, target), []);
+}

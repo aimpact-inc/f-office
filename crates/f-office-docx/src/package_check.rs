@@ -212,6 +212,7 @@ impl PackageCheck {
             .into_iter()
             .map(|finding| Finding::of_package(outcomes, finding))
             .collect();
+        check_main_content_type(outcomes, &package, &mut findings);
         findings.extend(schema_findings(outcomes, &package)?);
         let references = check_references(&package)?;
         findings.extend(
@@ -220,6 +221,40 @@ impl PackageCheck {
                 .map(|finding| Finding::of_reference(outcomes, finding)),
         );
         Ok(findings)
+    }
+}
+
+/// Checks that the main WordprocessingML document part does not fall back to generic
+/// `application/xml` in `[Content_Types].xml`, which Microsoft Word refuses as corrupted.
+fn check_main_content_type(
+    outcomes: &OpenOutcomes,
+    package: &Package,
+    findings: &mut Vec<Finding>,
+) {
+    let Ok(main) = package.main_document() else {
+        return;
+    };
+    let Ok(Some(types)) = package.content_types() else {
+        return;
+    };
+    if let Some(content_type) = types.of(&main)
+        && content_type.eq_ignore_ascii_case("application/xml")
+    {
+        let part = package.part_name(&main).unwrap_or(&main).to_owned();
+        findings.push(Finding::new(
+            outcomes,
+            (part.clone(), None),
+            (
+                FindingKind::Package(PackageFindingKind::TargetTypeMismatch),
+                None,
+            ),
+            format!(
+                "main document part {part} has generic content type {content_type}, which Word \
+                 refuses as corrupted: add <Override PartName=\"/{part}\" \
+                 ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/> \
+                 to [Content_Types].xml"
+            ),
+        ));
     }
 }
 

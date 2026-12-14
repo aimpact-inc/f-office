@@ -9,7 +9,13 @@ use f_office_docx::testing::{self, WordParts as _};
 use super::{ErrorKind, foffice, has, paragraph, text, two_pages, write_docx};
 
 /// The content types of a test document, which a comment and an image change.
-const CONTENT_TYPES: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>"#;
+const CONTENT_TYPES: &str = concat!(
+    r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#,
+    r#"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#,
+    r#"<Default Extension="xml" ContentType="application/xml"/>"#,
+    r#"<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#,
+    "</Types>",
+);
 
 /// The second page's paragraph of [`two_pages`], the third paragraph of the body.
 fn second_page() -> String {
