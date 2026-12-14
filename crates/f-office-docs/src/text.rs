@@ -11,7 +11,10 @@ mod reading;
 mod search;
 mod units;
 
-use f_office::{Address, LineTextEnd, LineTurn, StoryParagraph, TextLine, TextStory};
+use std::num::NonZeroUsize;
+use std::ops::Range;
+
+use f_office::{Address, AddressStep, LineTextEnd, LineTurn, StoryParagraph, TextLine, TextStory};
 use f_office_paint::Turn;
 
 pub use crate::text::links::PageLink;
@@ -298,23 +301,28 @@ impl Line {
 /// of inheriting the jump across the run boundary. When neither neighbor is byte-adjacent (for
 /// example across an omitted format character), order of start offsets breaks the tie.
 fn mark_right_to_left(clusters: &mut [Cluster]) {
-    let ranges: Vec<(u32, u32)> = clusters
-        .iter()
-        .map(|cluster| (cluster.start, cluster.end))
-        .collect();
-    for (index, cluster) in clusters.iter_mut().enumerate() {
-        let before = index.checked_sub(1).and_then(|at| ranges.get(at)).copied();
-        let next = ranges.get(index + 1).copied();
-        let rtl_link = before.is_some_and(|(s, _)| s == cluster.end)
-            || next.is_some_and(|(_, e)| e == cluster.start);
-        let ltr_link = before.is_some_and(|(_, e)| e == cluster.start)
-            || next.is_some_and(|(s, _)| s == cluster.end);
-        cluster.right_to_left = if rtl_link == ltr_link {
-            next.is_some_and(|(s, _)| s < cluster.start)
-                || before.is_some_and(|(s, _)| s > cluster.start)
+    for index in 0..clusters.len() {
+        let Some(current) = clusters.get(index) else {
+            continue;
+        };
+        let (start, end) = (current.start, current.end);
+        let before = index
+            .checked_sub(1)
+            .and_then(|at| clusters.get(at))
+            .map(|c| (c.start, c.end));
+        let next = clusters.get(index + 1).map(|c| (c.start, c.end));
+        let rtl_link =
+            before.is_some_and(|(s, _)| s == end) || next.is_some_and(|(_, e)| e == start);
+        let ltr_link =
+            before.is_some_and(|(_, e)| e == start) || next.is_some_and(|(s, _)| s == end);
+        let rtl = if rtl_link == ltr_link {
+            next.is_some_and(|(s, _)| s < start) || before.is_some_and(|(s, _)| s > start)
         } else {
             rtl_link
         };
+        if let Some(cluster) = clusters.get_mut(index) {
+            cluster.right_to_left = rtl;
+        }
     }
 }
 
@@ -328,6 +336,8 @@ pub(crate) struct Texts {
     stories: Vec<(TextStory, Vec<StoryParagraph>)>,
     /// The word segmenter of a double click.
     words: Words,
+    /// Number of stored paragraphs across all stories that hold a dictionary-segmented script.
+    dictionary_paragraphs: usize,
     /// Whether a story text holds a script whose words only a dictionary finds.
     dictionary_text: bool,
 }
@@ -370,9 +380,16 @@ impl Texts {
             }
         }
         if self.pages.iter().all(Option::is_none) {
-            self.stories
-                .retain(|(story, _)| TextStory::RUNNING.contains(story));
-            self.recompute_dictionary_text();
+            let mut dropped = 0;
+            self.stories.retain(|(story, paragraphs)| {
+                let keep = TextStory::RUNNING.contains(story);
+                if !keep {
+                    dropped += count_dictionary_paragraphs(paragraphs);
+                }
+                keep
+            });
+            self.dictionary_paragraphs = self.dictionary_paragraphs.saturating_sub(dropped);
+            self.dictionary_text = self.dictionary_paragraphs > 0;
         }
     }
 
@@ -381,21 +398,63 @@ impl Texts {
         self.pages.get(page).is_some_and(Option::is_some)
     }
 
-    /// Takes the story text of `story`, in place of any that it had.
-    pub(crate) fn set_story(&mut self, story: TextStory, paragraphs: Vec<StoryParagraph>) {
-        match self.stories.iter_mut().find(|(known, _)| *known == story) {
-            Some((_, slot)) => *slot = paragraphs,
-            None => self.stories.push((story, paragraphs)),
-        }
-        self.recompute_dictionary_text();
+    /// Number of stored paragraphs in `story`, or `0` if `story` has not been given.
+    pub(crate) fn story_len(&self, story: TextStory) -> usize {
+        self.paragraphs(story).len()
     }
 
-    fn recompute_dictionary_text(&mut self) {
-        self.dictionary_text = self.stories.iter().any(|(_, paragraphs)| {
-            paragraphs
-                .iter()
-                .any(|paragraph| needs_dictionaries(&paragraph.text))
-        });
+    /// Takes the story text of `story`, in place of any that it had.
+    pub(crate) fn set_story(&mut self, story: TextStory, paragraphs: Vec<StoryParagraph>) {
+        let added = count_dictionary_paragraphs(&paragraphs);
+        if let Some((_, slot)) = self.stories.iter_mut().find(|(known, _)| *known == story) {
+            let removed = count_dictionary_paragraphs(slot);
+            self.dictionary_paragraphs = self.dictionary_paragraphs.saturating_sub(removed) + added;
+            *slot = paragraphs;
+        } else {
+            self.dictionary_paragraphs += added;
+            self.stories.push((story, paragraphs));
+        }
+        self.dictionary_text = self.dictionary_paragraphs > 0;
+    }
+
+    /// Replaces `range` of `story`'s paragraphs in place with `replacement`, updating dictionary
+    /// tracking incrementally and shifting trailing top-level body paragraph addresses when the
+    /// paragraph count changes. Returns `false` if `story` is absent or `range` is out of bounds.
+    pub(crate) fn splice_story(
+        &mut self,
+        story: TextStory,
+        range: Range<usize>,
+        replacement: Vec<StoryParagraph>,
+    ) -> bool {
+        let Some((_, slot)) = self.stories.iter_mut().find(|(known, _)| *known == story) else {
+            return false;
+        };
+        if range.start > range.end || range.end > slot.len() {
+            return false;
+        }
+        let Some(removed_slice) = slot.get(range.clone()) else {
+            return false;
+        };
+        let removed_dict = count_dictionary_paragraphs(removed_slice);
+        let added_dict = count_dictionary_paragraphs(&replacement);
+        let delta = isize::try_from(replacement.len())
+            .ok()
+            .zip(isize::try_from(range.len()).ok())
+            .map_or(0, |(added, removed)| added - removed);
+        let tail_start = range.start + replacement.len();
+        slot.splice(range, replacement);
+        if story == TextStory::Body
+            && delta != 0
+            && let Some(tail) = slot.get_mut(tail_start..)
+        {
+            for paragraph in tail {
+                shift_top_paragraph_address(paragraph, delta);
+            }
+        }
+        self.dictionary_paragraphs =
+            self.dictionary_paragraphs.saturating_sub(removed_dict) + added_dict;
+        self.dictionary_text = self.dictionary_paragraphs > 0;
+        true
     }
 
     /// The lines of `page`'s text map, none for a page that the shell has not given.
@@ -496,6 +555,28 @@ fn separator(before: Option<&StoryParagraph>, after: &StoryParagraph) -> char {
     match (before.and_then(|paragraph| paragraph.cell), after.cell) {
         (Some(a), Some(b)) if a.table == b.table && a.row == b.row && a.column != b.column => '\t',
         _ => '\n',
+    }
+}
+
+/// Number of paragraphs in `paragraphs` that hold a script requiring word dictionaries.
+fn count_dictionary_paragraphs(paragraphs: &[StoryParagraph]) -> usize {
+    paragraphs
+        .iter()
+        .filter(|paragraph| needs_dictionaries(&paragraph.text))
+        .count()
+}
+
+/// Shifts a top-level body paragraph's `[AddressStep::Paragraph(n)]` address by `delta`, leaving
+/// nested table/text-box addresses unchanged.
+fn shift_top_paragraph_address(paragraph: &mut StoryParagraph, delta: isize) {
+    if let Some(addr) = &mut paragraph.address
+        && let [AddressStep::Paragraph(n)] = addr.steps()
+        && let Some(shifted) = n
+            .get()
+            .checked_add_signed(delta)
+            .and_then(NonZeroUsize::new)
+    {
+        *addr = Address::top(AddressStep::Paragraph(shifted));
     }
 }
 

@@ -18,6 +18,8 @@ mod places;
 mod text;
 mod zoom;
 
+use std::ops::Range;
+
 use f_office::{Address, StoryLink, StoryParagraph, TextLine, TextStory};
 
 /// A heading of the document's outline, as the engine gives it.
@@ -260,6 +262,15 @@ impl Viewer {
         {
             self.chosen_heading = None;
         }
+        self.clamp_scroll();
+    }
+
+    /// Synchronizes page sizes and invalidated page text/drawings while preserving the existing
+    /// heading outline (used after fast single-paragraph edits that cannot change outline entries).
+    pub fn sync_pages_keeping_outline(&mut self, sizes: Vec<(f64, f64)>, invalidated: &[usize]) {
+        self.drawings.sync_pages(&sizes, invalidated);
+        self.texts.sync_pages(sizes.len(), invalidated);
+        self.sizes = sizes;
         self.clamp_scroll();
     }
 
@@ -542,6 +553,24 @@ impl Viewer {
     /// selection's units, copy and search.
     pub fn set_story_text(&mut self, story: TextStory, paragraphs: Vec<StoryParagraph>) {
         self.texts.set_story(story, paragraphs);
+    }
+
+    /// Replaces `range` of `story`'s paragraphs in place with `replacement` in `O(changed)` time,
+    /// shifting trailing top-level body addresses when the paragraph count changes. Returns
+    /// `false` if `story` has not been set or `range` is out of bounds.
+    pub fn splice_story_text(
+        &mut self,
+        story: TextStory,
+        range: Range<usize>,
+        replacement: Vec<StoryParagraph>,
+    ) -> bool {
+        self.texts.splice_story(story, range, replacement)
+    }
+
+    /// Number of stored paragraphs in `story`, or `0` if `story` has not been given.
+    #[must_use]
+    pub fn story_paragraph_count(&self, story: TextStory) -> usize {
+        self.texts.story_len(story)
     }
 
     /// Takes the word segmenter of a double click, with or without dictionaries.

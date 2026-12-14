@@ -705,3 +705,120 @@ fn hits_embedded_ltr_run_boundaries_inside_rtl_paragraph_left_to_right() {
     let total_end = u32::try_from(text.len()).unwrap();
     assert_eq!(texts.text(range(at(0, 0), at(0, total_end))), text);
 }
+
+fn addressed_paragraph(text: &str, address: f_office::Address) -> StoryParagraph {
+    StoryParagraph {
+        address: Some(address),
+        text: text.to_owned(),
+        ..StoryParagraph::default()
+    }
+}
+
+fn top_para_address(n: usize) -> f_office::Address {
+    f_office::Address::top(f_office::AddressStep::Paragraph(
+        std::num::NonZeroUsize::new(n).unwrap(),
+    ))
+}
+
+fn table_cell_address() -> f_office::Address {
+    use std::num::NonZeroUsize;
+
+    use f_office::{Address, AddressStep};
+
+    let one = NonZeroUsize::new(1).unwrap();
+    Address::top(AddressStep::Table(one))
+        .then(AddressStep::Row(one))
+        .then(AddressStep::Cell(one))
+        .then(AddressStep::Paragraph(one))
+}
+
+#[test]
+fn splice_story_tracks_dictionaries_incrementally() {
+    let mut texts = Texts::new(2);
+    texts.set_story(
+        BODY,
+        vec![
+            addressed_paragraph("Heading", top_para_address(1)),
+            addressed_paragraph("Alpha Beta", top_para_address(2)),
+        ],
+    );
+    assert!(!texts.needs_dictionaries());
+
+    assert!(texts.splice_story(
+        BODY,
+        1..2,
+        vec![addressed_paragraph("Alpha 日本語", top_para_address(2))],
+    ));
+    assert!(texts.needs_dictionaries());
+
+    assert!(texts.splice_story(
+        BODY,
+        1..2,
+        vec![addressed_paragraph("Alpha edited", top_para_address(2))],
+    ));
+    assert!(!texts.needs_dictionaries());
+
+    let header = TextStory::Header { page: 0 };
+    texts.set_story(header, vec![paragraph("ภาษาไทย")]);
+    assert!(texts.needs_dictionaries());
+    texts.sync_pages(2, &[0, 1]);
+    assert!(!texts.needs_dictionaries());
+}
+
+fn assert_texts_body_parity(inc: &Texts, expected: Vec<StoryParagraph>) {
+    let mut cold = Texts::new(2);
+    cold.set_story(BODY, expected);
+    assert_eq!(inc.paragraphs(BODY), cold.paragraphs(BODY));
+    assert_eq!(
+        inc.text(inc.story_range(BODY)),
+        cold.text(cold.story_range(BODY))
+    );
+    assert_eq!(inc.find("link"), cold.find("link"));
+}
+
+#[test]
+fn splice_story_shifts_top_level_addresses_and_matches_full_set() {
+    let cell_addr = table_cell_address();
+    let mut inc = Texts::new(2);
+    inc.set_story(
+        BODY,
+        vec![
+            addressed_paragraph("Heading", top_para_address(1)),
+            addressed_paragraph("Alpha Beta", top_para_address(2)),
+            addressed_paragraph("Cell text", cell_addr.clone()),
+            addressed_paragraph("Link tail", top_para_address(4)),
+        ],
+    );
+
+    assert!(inc.splice_story(
+        BODY,
+        1..2,
+        vec![
+            addressed_paragraph("Alpha", top_para_address(2)),
+            addressed_paragraph("edited", top_para_address(3)),
+        ],
+    ));
+    assert_eq!(
+        (
+            inc.story_len(BODY),
+            inc.paragraphs(BODY)[3].address.as_ref(),
+            inc.paragraphs(BODY)[4].address.as_ref(),
+        ),
+        (5, Some(&cell_addr), Some(&top_para_address(5)))
+    );
+
+    assert!(inc.splice_story(
+        BODY,
+        1..3,
+        vec![addressed_paragraph("Alpha edited", top_para_address(2))],
+    ));
+    assert_texts_body_parity(
+        &inc,
+        vec![
+            addressed_paragraph("Heading", top_para_address(1)),
+            addressed_paragraph("Alpha edited", top_para_address(2)),
+            addressed_paragraph("Cell text", cell_addr),
+            addressed_paragraph("Link tail", top_para_address(4)),
+        ],
+    );
+}
