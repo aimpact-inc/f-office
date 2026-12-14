@@ -9500,7 +9500,7 @@ pub struct Quirks {
     /// See [`FrameTwips`].
     pub(crate) frame_twips: FrameTwips,
     /// See [`HeaderTwips`].
-    pub(crate) header_twips: HeaderTwips,
+    pub(crate) header_twips_rest: HeaderTwips,
     /// See [`BoxOutlineLeft`].
     pub(crate) box_outline_left: BoxOutlineLeft,
     /// See [`BoxTextTop`].
@@ -10634,7 +10634,7 @@ impl Quirks {
             frame_top: one(variant)?,
             frame_last_line: one(variant)?,
             frame_twips: one(variant)?,
-            header_twips: one(variant)?,
+            header_twips_rest: one(variant)?,
             box_outline_left: one(variant)?,
             box_text_top: one(variant)?,
             box_last_line: one(variant)?,
@@ -11040,7 +11040,7 @@ impl Quirks {
             chosen(self.frame_top),
             chosen(self.frame_last_line),
             chosen(self.frame_twips),
-            chosen(self.header_twips),
+            chosen(self.header_twips_rest),
             chosen(self.box_outline_left),
             chosen(self.box_text_top),
             chosen(self.box_last_line),

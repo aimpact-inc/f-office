@@ -3025,7 +3025,7 @@ pub(in crate::layout) fn frame_starts_twips(quirks: &Quirks) -> bool {
 /// rest at the header's end: under `HeaderTwips::FromDistance`; never under
 /// `HeaderTwips::Unstarted`.
 pub(in crate::layout) fn header_starts_twips(quirks: &Quirks) -> bool {
-    match quirks.header_twips {
+    match quirks.header_twips_rest {
         // quirk: HeaderTwips::FromDistance (src/quirks.rs)
         HeaderTwips::FromDistance => true,
         HeaderTwips::Unstarted => false,
