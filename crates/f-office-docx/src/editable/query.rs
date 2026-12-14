@@ -801,7 +801,7 @@ impl EditableDoc {
             return crate::numbering::Numbering::default();
         };
         let settings = profile.reader_settings();
-        let Some(bytes) = self.numbering_xml.as_deref() else {
+        let Some(bytes) = self.numbering_part.xml.as_deref() else {
             return crate::numbering::Numbering::without_part(settings);
         };
         let Ok(doc) = f_office_xml::Document::parse_with_aliases(

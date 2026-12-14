@@ -892,22 +892,24 @@ impl EditorSession {
     fn apply_list_or_tab_cmd(&mut self, cmd: &EditorCommand) -> Result<(), EditRefusal> {
         match *cmd {
             EditorCommand::ToggleBulletedList => {
-                let next =
-                    (self.selection_format().list_kind != Some(ListKind::Bulleted)).then_some(1);
-                self.doc.apply_list(self.selection, next, 0)
+                let choice = if self.selection_format().list_kind == Some(ListKind::Bulleted) {
+                    BulletChoice::None
+                } else {
+                    BulletChoice::Disc
+                };
+                self.doc.apply_bullets(self.selection, choice)
             }
             EditorCommand::ToggleNumberedList => {
-                let next =
-                    (self.selection_format().list_kind != Some(ListKind::Numbered)).then_some(2);
-                self.doc.apply_list(self.selection, next, 0)
+                let choice = if self.selection_format().list_kind == Some(ListKind::Numbered) {
+                    NumberingChoice::None
+                } else {
+                    NumberingChoice::Decimal
+                };
+                self.doc.apply_numbering(self.selection, choice)
             }
-            EditorCommand::ApplyBullets(choice) => {
-                let num = (choice == BulletChoice::Disc).then_some(1);
-                self.doc.apply_list(self.selection, num, 0)
-            }
+            EditorCommand::ApplyBullets(choice) => self.doc.apply_bullets(self.selection, choice),
             EditorCommand::ApplyNumbering(choice) => {
-                let num = (choice == NumberingChoice::Decimal).then_some(2);
-                self.doc.apply_list(self.selection, num, 0)
+                self.doc.apply_numbering(self.selection, choice)
             }
             EditorCommand::AddTabStop(kind, pos) => self.doc.add_tab_stop(
                 self.selection,

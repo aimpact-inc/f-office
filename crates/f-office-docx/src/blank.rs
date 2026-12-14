@@ -16,10 +16,10 @@ use crate::ns::{A, PIC, R, W, WP};
 const FONT: &str = "Arial";
 
 /// The XML declaration that starts each XML part.
-const DECLARATION: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
+pub(crate) const DECLARATION: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
 
 /// The start of the content type of each WordprocessingML part, before its kind.
-const WORD_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+pub(crate) const WORD_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
 
 /// The main document part.
 const DOCUMENT: &str = "word/document.xml";
@@ -51,7 +51,7 @@ const HEADINGS: [(&str, &str, &str); 3] = [("1", "0", "32"), ("2", "1", "26"), (
 /// The nine levels of the lists, from the first, each with the bullet of the bullet list, the
 /// number format of the numbered list, and the left indent in twips, half an inch more at each
 /// level. The first line of each level hangs out by [`LIST_HANGING`].
-const LIST_LEVELS: [(&str, &str, &str); 9] = [
+pub(crate) const LIST_LEVELS: [(&str, &str, &str); 9] = [
     ("\u{2022}", "decimal", "720"),
     ("\u{25E6}", "lowerLetter", "1440"),
     ("\u{25AA}", "lowerRoman", "2160"),
@@ -64,7 +64,7 @@ const LIST_LEVELS: [(&str, &str, &str); 9] = [
 ];
 
 /// How far the first line of each list level hangs out, in twips: a quarter of an inch.
-const LIST_HANGING: &str = "360";
+pub(crate) const LIST_HANGING: &str = "360";
 
 /// The size of the paper of a blank document, upright.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -236,6 +236,57 @@ fn relationships(relationships: &[(&str, &str, &str)]) -> String {
     )
 }
 
+/// Formats a `<w:style>` element with optional `w:default="1"` and optional extra attributes
+/// (such as ` xmlns:w="..."` when splicing into a part that uses a default namespace).
+pub(crate) fn format_style_element(
+    kind: &str,
+    id: &str,
+    name: &str,
+    default: bool,
+    ns_attr: &str,
+    content: &str,
+) -> String {
+    let default_attr = if default { r#" w:default="1""# } else { "" };
+    format!(
+        r#"<w:style{ns_attr} w:type="{kind}"{default_attr} w:styleId="{id}"><w:name w:val="{name}"/>{content}</w:style>"#
+    )
+}
+
+/// Inner XML of the built-in `Title` paragraph style.
+pub(crate) fn title_style_content() -> &'static str {
+    r#"<w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="10"/><w:qFormat/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:contextualSpacing/></w:pPr><w:rPr><w:kern w:val="28"/><w:sz w:val="56"/><w:szCs w:val="56"/></w:rPr>"#
+}
+
+/// Inner XML of a built-in `Heading{N}` paragraph style.
+pub(crate) fn heading_style_content(outline: &str, size: &str) -> String {
+    format!(
+        r#"<w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="9"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="{outline}"/></w:pPr><w:rPr><w:b/><w:bCs/><w:sz w:val="{size}"/><w:szCs w:val="{size}"/></w:rPr>"#
+    )
+}
+
+/// Formats a 9-level `<w:abstractNum>` element for either bullets (`bullet = true`) or decimal
+/// numbering (`bullet = false`).
+pub(crate) fn format_abstract_num(id: u32, bullet: bool, ns_attr: &str) -> String {
+    let mut levels = String::new();
+    for (at, (glyph, num_fmt, left)) in LIST_LEVELS.into_iter().enumerate() {
+        if bullet {
+            let _ = write!(
+                levels,
+                r#"<w:lvl w:ilvl="{at}"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="{glyph}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="{left}" w:hanging="{LIST_HANGING}"/></w:pPr></w:lvl>"#
+            );
+        } else {
+            let _ = write!(
+                levels,
+                r#"<w:lvl w:ilvl="{at}"><w:start w:val="1"/><w:numFmt w:val="{num_fmt}"/><w:lvlText w:val="%{}."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="{left}" w:hanging="{LIST_HANGING}"/></w:pPr></w:lvl>"#,
+                at + 1
+            );
+        }
+    }
+    format!(
+        r#"<w:abstractNum{ns_attr} w:abstractNumId="{id}"><w:multiLevelType w:val="hybridMultilevel"/>{levels}</w:abstractNum>"#
+    )
+}
+
 /// The styles part: the document defaults of 11 pt text in [`FONT`], and the styles `Normal`,
 /// `Title`, `Heading1` to `Heading3`, `Caption`, `ListParagraph` and `TableGrid`, with the
 /// default character, table and numbering styles. The first style of each type is the default
@@ -246,37 +297,25 @@ fn styles() -> String {
     );
     let mut types: Vec<&str> = Vec::new();
     let mut add = |kind: &'static str, id: &str, name: &str, content: &str| {
-        let default = if types.contains(&kind) {
-            ""
-        } else {
+        let is_default = !types.contains(&kind);
+        if is_default {
             types.push(kind);
-            r#" w:default="1""#
-        };
-        let _ = write!(
-            styles,
-            r#"<w:style w:type="{kind}"{default} w:styleId="{id}"><w:name w:val="{name}"/>{content}</w:style>"#
-        );
+        }
+        styles.push_str(&format_style_element(
+            kind, id, name, is_default, "", content,
+        ));
     };
     let after_normal = r#"<w:basedOn w:val="Normal"/><w:next w:val="Normal"/>"#;
     let single = r#"<w:spacing w:after="0" w:line="240" w:lineRule="auto"/>"#;
     let hidden = "<w:semiHidden/><w:unhideWhenUsed/>";
     add("paragraph", "Normal", "Normal", "<w:qFormat/>");
-    add(
-        "paragraph",
-        "Title",
-        "Title",
-        &format!(
-            r#"{after_normal}<w:uiPriority w:val="10"/><w:qFormat/><w:pPr>{single}<w:contextualSpacing/></w:pPr><w:rPr><w:kern w:val="28"/><w:sz w:val="56"/><w:szCs w:val="56"/></w:rPr>"#
-        ),
-    );
+    add("paragraph", "Title", "Title", title_style_content());
     for (level, outline, size) in HEADINGS {
         add(
             "paragraph",
             &format!("Heading{level}"),
             &format!("heading {level}"),
-            &format!(
-                r#"{after_normal}<w:uiPriority w:val="9"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="{outline}"/></w:pPr><w:rPr><w:b/><w:bCs/><w:sz w:val="{size}"/><w:szCs w:val="{size}"/></w:rPr>"#
-            ),
+            &heading_style_content(outline, size),
         );
     }
     add(
@@ -353,24 +392,9 @@ fn font_table() -> String {
 /// The numbering part: the bullet list, `w:numId` 1, and the numbered list, `w:numId` 2, each
 /// an abstract list of the levels of [`LIST_LEVELS`].
 fn numbering() -> String {
-    let level = |at: usize, format: &str, text: &str, left: &str| {
-        format!(
-            r#"<w:lvl w:ilvl="{at}"><w:start w:val="1"/><w:numFmt w:val="{format}"/><w:lvlText w:val="{text}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="{left}" w:hanging="{LIST_HANGING}"/></w:pPr></w:lvl>"#
-        )
-    };
-    let (mut bullets, mut numbers) = (String::new(), String::new());
-    for (at, (bullet, format, left)) in LIST_LEVELS.into_iter().enumerate() {
-        bullets.push_str(&level(at, "bullet", bullet, left));
-        numbers.push_str(&level(at, format, &format!("%{}.", at + 1), left));
-    }
-    let list = |id: usize, levels: &str| {
-        format!(
-            r#"<w:abstractNum w:abstractNumId="{id}"><w:multiLevelType w:val="hybridMultilevel"/>{levels}</w:abstractNum>"#
-        )
-    };
     format!(
         r#"{DECLARATION}<w:numbering xmlns:w="{W}">{}{}<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#,
-        list(0, &bullets),
-        list(1, &numbers)
+        format_abstract_num(0, true, ""),
+        format_abstract_num(1, false, "")
     )
 }

@@ -31,14 +31,17 @@ pub(super) fn parse_docx(bytes: &[u8]) -> Result<EditableDoc, EditableError> {
 
     parse_linked_stories(&package, &main_part, &mut stories, &mut next_id)?;
     let style_context = std::rc::Rc::new(parse_style_context(&package, &main_part));
-    let numbering_xml = numbering_part_bytes(&package, &main_part);
+    let styles_part = super::defs::AuxXmlPart::load(&package, &main_part, "/styles", "styles.xml");
+    let numbering_part =
+        super::defs::AuxXmlPart::load(&package, &main_part, "/numbering", "numbering.xml");
 
     Ok(EditableDoc {
         original_bytes: std::sync::Arc::<[u8]>::from(bytes),
         stories,
         page_setup,
         style_context,
-        numbering_xml,
+        styles_part,
+        numbering_part,
         section_dirty: false,
         next_node_id: next_id,
         revision: 0,
@@ -94,25 +97,8 @@ fn parse_style_context(package: &Package, main_part: &str) -> StyleContext {
         theme,
         numbering,
         latin_theme_script: settings.latin_theme_script,
+        template_styles: settings.template_styles,
     }
-}
-
-fn numbering_part_bytes(package: &Package, main_part: &str) -> Option<std::sync::Arc<[u8]>> {
-    let path = related_part_path(package, main_part, "/numbering", "word/numbering.xml");
-    package.part(&path).map(std::sync::Arc::<[u8]>::from)
-}
-
-fn related_part_path(package: &Package, main_part: &str, suffix: &str, fallback: &str) -> String {
-    package
-        .relationships(main_part)
-        .ok()
-        .and_then(|rels| {
-            rels.relationships
-                .iter()
-                .find(|rel| !rel.external && rel.rel_type.ends_with(suffix))
-                .map(|rel| rel.target.clone())
-        })
-        .unwrap_or_else(|| fallback.to_owned())
 }
 
 /// Parses an OOXML paragraph fragment (`<w:p>...</w:p>`) for internal clipboard import.

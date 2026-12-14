@@ -7,26 +7,45 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use f_office_opc::{Limits, PartChange, RELATIONSHIPS_NAMESPACE, write_package};
-use f_office_xml::escaped;
+use f_office_opc::{
+    CONTENT_TYPES_PART, Limits, Package, PartChange, RELATIONSHIPS_NAMESPACE, write_package,
+};
+use f_office_xml::{Document, Limits as XmlLimits, escaped};
 
+use super::defs::{
+    NUMBERING_CONTENT_TYPE, STYLES_CONTENT_TYPE, split_before_root_close, update_content_types_xml,
+};
 use super::nodes::{
     BlockNode, BreakKind, HyperlinkNode, IndentSnapshot, InlineNode, LineSpacing, NumPrSnapshot,
     PageOrientation, PageSetup, ParagraphNode, ParagraphProps, PropertyChange, RunNode, RunProps,
     SpacingSnapshot, TrackedRunNode, VerticalAlign,
 };
 use super::{EditableDoc, EditableError, StoryTree};
-use crate::ns::R;
+use crate::ns::{R, STRICT_ALIASES};
 
 /// Relationship type URI for external hyperlinks.
 const HYPERLINK_REL_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+/// Relationship type URI for `word/styles.xml`.
+const STYLES_REL_TYPE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
+/// Relationship type URI for `word/numbering.xml`.
+const NUMBERING_REL_TYPE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering";
 
-/// Export state for minting transient revision IDs and hyperlink relationship IDs on demand.
+/// One newly minted relationship to append to a story's `.rels` part.
+struct NewRel {
+    id: String,
+    rel_type: &'static str,
+    target: String,
+    external: bool,
+}
+
+/// Export state for minting transient revision IDs and relationship IDs on demand.
 struct ExportCtx {
     next_rev_id: u64,
     used_rel_ids: BTreeSet<String>,
-    new_rels: Vec<(String, String)>,
+    new_rels: Vec<NewRel>,
 }
 
 impl ExportCtx {
@@ -46,19 +65,30 @@ impl ExportCtx {
         id
     }
 
-    fn alloc_hyperlink_rel(&mut self, url: &str) -> String {
-        if let Some((existing_id, _)) = self.new_rels.iter().find(|(_, target)| target == url) {
-            return existing_id.clone();
+    fn alloc_rel(&mut self, rel_type: &'static str, target: &str, external: bool) -> String {
+        if let Some(existing) = self.new_rels.iter().find(|rel| {
+            rel.rel_type == rel_type && rel.target == target && rel.external == external
+        }) {
+            return existing.id.clone();
         }
         let mut n = 1_u64;
         loop {
             let candidate = format!("rId{n}");
             if self.used_rel_ids.insert(candidate.clone()) {
-                self.new_rels.push((candidate.clone(), url.to_owned()));
+                self.new_rels.push(NewRel {
+                    id: candidate.clone(),
+                    rel_type,
+                    target: target.to_owned(),
+                    external,
+                });
                 return candidate;
             }
             n += 1;
         }
+    }
+
+    fn alloc_hyperlink_rel(&mut self, url: &str) -> String {
+        self.alloc_rel(HYPERLINK_REL_TYPE, url, true)
     }
 }
 
@@ -105,19 +135,8 @@ pub(super) fn serialize_docx(doc: &EditableDoc) -> Result<Vec<u8>, EditableError
     }
 
     let mut owned_parts: Vec<(String, Vec<u8>, bool)> = Vec::new();
-    for story in doc.stories.values() {
-        let story_dirty = story.is_dirty() || (story.is_main_body && doc.section_dirty);
-        if !story_dirty {
-            continue;
-        }
-        let mut ctx = ExportCtx::for_story(story);
-        let xml = serialize_story(story, doc.section_dirty, &doc.page_setup, &mut ctx);
-        owned_parts.push((story.part_name.clone(), xml.into_bytes(), false));
-        if !ctx.new_rels.is_empty() {
-            let (rels_name, rels_bytes, is_new) = build_updated_rels(story, &ctx.new_rels);
-            owned_parts.push((rels_name, rels_bytes, is_new));
-        }
-    }
+    let added_new_rels = collect_story_parts(doc, &mut owned_parts);
+    collect_aux_and_content_type_parts(doc, added_new_rels, &mut owned_parts)?;
 
     if owned_parts.is_empty() {
         return Ok(doc.original_bytes.to_vec());
@@ -141,6 +160,76 @@ pub(super) fn serialize_docx(doc: &EditableDoc) -> Result<Vec<u8>, EditableError
         .collect();
 
     write_package(&doc.original_bytes, &changes, &Limits::default()).map_err(EditableError::Write)
+}
+
+/// Serializes every dirty story and any updated `.rels` parts, returning whether any brand-new
+/// `.rels` part was added to the package.
+fn collect_story_parts(doc: &EditableDoc, owned_parts: &mut Vec<(String, Vec<u8>, bool)>) -> bool {
+    let need_styles_rel = doc.styles_part.dirty && !doc.styles_part.has_rel_in_package;
+    let need_numbering_rel = doc.numbering_part.dirty && !doc.numbering_part.has_rel_in_package;
+    let mut added_new_rels = false;
+
+    for story in doc.stories.values() {
+        let story_dirty = story.is_dirty() || (story.is_main_body && doc.section_dirty);
+        let story_needs_aux_rels = story.is_main_body && (need_styles_rel || need_numbering_rel);
+        if !story_dirty && !story_needs_aux_rels {
+            continue;
+        }
+        let mut ctx = ExportCtx::for_story(story);
+        if story_dirty {
+            let xml = serialize_story(story, doc.section_dirty, &doc.page_setup, &mut ctx);
+            owned_parts.push((story.part_name.clone(), xml.into_bytes(), false));
+        }
+        if story.is_main_body {
+            if need_styles_rel {
+                ctx.alloc_rel(STYLES_REL_TYPE, &doc.styles_part.rel_target, false);
+            }
+            if need_numbering_rel {
+                ctx.alloc_rel(NUMBERING_REL_TYPE, &doc.numbering_part.rel_target, false);
+            }
+        }
+        if !ctx.new_rels.is_empty() {
+            let (rels_name, rels_bytes, is_new) = build_updated_rels(story, &ctx.new_rels);
+            added_new_rels |= is_new;
+            owned_parts.push((rels_name, rels_bytes, is_new));
+        }
+    }
+    added_new_rels
+}
+
+/// Emits dirty `word/styles.xml` / `word/numbering.xml` parts and updates `[Content_Types].xml`
+/// when any brand-new part or `.rels` part is added.
+fn collect_aux_and_content_type_parts(
+    doc: &EditableDoc,
+    added_new_rels: bool,
+    owned_parts: &mut Vec<(String, Vec<u8>, bool)>,
+) -> Result<(), EditableError> {
+    let mut ct_overrides: Vec<(&str, &str)> = Vec::new();
+    for (part, content_type) in [
+        (&doc.styles_part, STYLES_CONTENT_TYPE),
+        (&doc.numbering_part, NUMBERING_CONTENT_TYPE),
+    ] {
+        if part.dirty
+            && let Some(bytes) = part.xml.as_deref()
+        {
+            let is_new = !part.existed_in_package;
+            owned_parts.push((part.part_name.clone(), bytes.to_vec(), is_new));
+            if is_new {
+                ct_overrides.push((part.part_name.as_str(), content_type));
+            }
+        }
+    }
+
+    if !ct_overrides.is_empty() || added_new_rels {
+        let pkg = Package::open(&doc.original_bytes, &Limits::default())
+            .map_err(EditableError::Package)?;
+        if let Some((ct_bytes, is_new)) =
+            update_content_types_xml(pkg.part(CONTENT_TYPES_PART), &ct_overrides, added_new_rels)
+        {
+            owned_parts.push((CONTENT_TYPES_PART.to_owned(), ct_bytes, is_new));
+        }
+    }
+    Ok(())
 }
 
 /// Serializes a single paragraph node into `<w:p>...</w:p>` XML for incremental layout updates.
@@ -248,23 +337,41 @@ fn inject_rel_namespace(prefix: &str) -> String {
     prefix.to_owned()
 }
 
-/// Appends new external hyperlink `<Relationship>` entries to the story's `.rels` part.
-fn build_updated_rels(story: &StoryTree, new_rels: &[(String, String)]) -> (String, Vec<u8>, bool) {
+/// Appends new `<Relationship>` entries (hyperlinks, styles, numbering) to the story's `.rels`
+/// part.
+fn build_updated_rels(story: &StoryTree, new_rels: &[NewRel]) -> (String, Vec<u8>, bool) {
     let mut entries = String::new();
-    for (id, url) in new_rels {
-        let escaped_url = escaped(url);
+    for rel in new_rels {
+        let target = escaped(&rel.target);
+        let mode = if rel.external {
+            r#" TargetMode="External""#
+        } else {
+            ""
+        };
         let _ = write!(
             entries,
-            r#"<Relationship Id="{id}" Type="{HYPERLINK_REL_TYPE}" Target="{escaped_url}" TargetMode="External"/>"#
+            r#"<Relationship Id="{}" Type="{}" Target="{target}"{mode}/>"#,
+            rel.id, rel.rel_type
         );
     }
-    if let (Some(name), Some(raw)) = (&story.rels_part_name, &story.raw_rels_xml)
-        && let Some(close) = raw.rfind("</Relationships>")
-    {
-        let head = raw.get(..close).unwrap_or(raw);
-        let tail = raw.get(close..).unwrap_or("</Relationships>");
-        let updated = format!("{head}{entries}{tail}");
-        return (name.clone(), updated.into_bytes(), false);
+    if let (Some(name), Some(raw)) = (&story.rels_part_name, &story.raw_rels_xml) {
+        if let Ok(doc) =
+            Document::parse_with_aliases(raw.as_bytes(), &XmlLimits::default(), STRICT_ALIASES)
+            && let Ok(root) = doc.root()
+            && let Some((prefix, suffix)) = split_before_root_close(&doc, raw, root)
+        {
+            return (
+                name.clone(),
+                format!("{prefix}{entries}{suffix}").into_bytes(),
+                false,
+            );
+        }
+        if let Some(close) = raw.rfind("</Relationships>") {
+            let head = raw.get(..close).unwrap_or(raw);
+            let tail = raw.get(close..).unwrap_or("</Relationships>");
+            let updated = format!("{head}{entries}{tail}");
+            return (name.clone(), updated.into_bytes(), false);
+        }
     }
     let rels_name = default_rels_part_name(&story.part_name);
     let xml = format!(

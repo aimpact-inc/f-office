@@ -949,7 +949,7 @@ fn doc_position_text_place_mapping_accounts_for_list_label_prefix() {
 fn make_docx_with_body_xml(body_inner: &str) -> Vec<u8> {
     let blank = EditableDoc::blank().unwrap().to_docx_bytes().unwrap();
     let body_xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>{body_inner}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>"#
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>{body_inner}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#
     );
     let mut op = f_office::edit::Operation::new(f_office::edit::Verb::Replace);
     op.part = Some("word/document.xml".to_owned());
@@ -1468,4 +1468,254 @@ fn editable_doc_exposes_theme_fonts_and_theme_colors() {
             ],
         )
     );
+}
+
+fn edit_part_op(
+    verb: f_office::edit::Verb,
+    path: &str,
+    xml: Option<&str>,
+) -> f_office::edit::Operation {
+    let mut op = f_office::edit::Operation::new(verb);
+    op.part = Some(path.to_owned());
+    op.payload = xml.map(|s| f_office::edit::Payload::Value(s.to_owned()));
+    op
+}
+
+fn body_block_id(session: &EditorSession, index: usize) -> f_office::editable::NodeId {
+    session
+        .doc()
+        .block_at_story_index(StoryId::Body, index)
+        .unwrap()
+        .id()
+}
+
+fn select_body_para(session: &mut EditorSession, index: usize) {
+    let id = body_block_id(session, index);
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::collapsed(
+            DocPosition::new(StoryId::Body, id, 0),
+        )))
+        .unwrap();
+}
+
+fn assert_reopened_minimal_session(out: &[u8]) {
+    use f_office::{Document, FontDatabase, Limits, Options, Target};
+
+    let findings =
+        f_office::package_check::check(out, Target::default(), &Limits::default()).unwrap();
+    let laid = Document::open(out, &FontDatabase::new(), &Options::default())
+        .unwrap()
+        .value;
+    let outline = laid.outline();
+    let heading_texts: Vec<&str> = outline.iter().map(|h| h.text.as_str()).collect();
+    let md = laid.to_markdown();
+    let expected_md = [
+        "My Title",
+        "# Section One",
+        "## Subsection",
+        "### Sub-sub",
+        "Bullet item",
+        "Numbered item",
+    ];
+    let md_ok = expected_md.iter().all(|s| md.contains(s));
+
+    let mut reopened = EditorSession::from_docx_bytes(out).unwrap();
+    select_body_para(&mut reopened, 0);
+    let title_sz = reopened.selection_format().font_size_half_pt;
+    select_body_para(&mut reopened, 4);
+    let bullet_kind = reopened.selection_format().list_kind;
+    let bullet_prefix = reopened
+        .doc()
+        .list_label_prefix_bytes(StoryId::Body, body_block_id(&reopened, 4));
+    select_body_para(&mut reopened, 5);
+    let num_kind = reopened.selection_format().list_kind;
+    let num_prefix = reopened
+        .doc()
+        .list_label_prefix_bytes(StoryId::Body, body_block_id(&reopened, 5));
+
+    assert_eq!(
+        (
+            findings,
+            laid.page_count() >= 1,
+            heading_texts,
+            md_ok,
+            title_sz,
+            bullet_kind,
+            bullet_prefix,
+            num_kind,
+            num_prefix,
+        ),
+        (
+            Vec::new(),
+            true,
+            vec!["Section One", "Subsection", "Sub-sub"],
+            true,
+            Some(56),
+            Some(ListKind::Bulleted),
+            "\u{2022}\t".len(),
+            Some(ListKind::Numbered),
+            "1.\t".len(),
+        ),
+        "markdown:\n{md}"
+    );
+}
+
+#[test]
+fn editor_session_synthesizes_missing_styles_and_lists_and_lays_out_cleanly() {
+    let base = make_docx_with_body_xml(concat!(
+        "<w:p><w:r><w:t>My Title</w:t></w:r></w:p>",
+        "<w:p><w:r><w:t>Section One</w:t></w:r></w:p>",
+        "<w:p><w:r><w:t>Subsection</w:t></w:r></w:p>",
+        "<w:p><w:r><w:t>Sub-sub</w:t></w:r></w:p>",
+        "<w:p><w:r><w:t>Bullet item</w:t></w:r></w:p>",
+        "<w:p><w:r><w:t>Numbered item</w:t></w:r></w:p>",
+    ));
+    let ops = [
+        edit_part_op(f_office::edit::Verb::Remove, "word/styles.xml", None),
+        edit_part_op(f_office::edit::Verb::Remove, "word/numbering.xml", None),
+        edit_part_op(f_office::edit::Verb::Remove, "word/settings.xml", None),
+        edit_part_op(f_office::edit::Verb::Remove, "word/fontTable.xml", None),
+    ];
+    let minimal = f_office::edit::apply(
+        &base,
+        &[],
+        &ops,
+        f_office::Target::default(),
+        &f_office::edit::EditOptions::default(),
+    )
+    .unwrap()
+    .value
+    .docx;
+
+    let mut session = EditorSession::from_docx_bytes(&minimal).unwrap();
+    let cmds = [
+        EditorCommand::ApplyStyle(BuiltInStyle::Title),
+        EditorCommand::ApplyStyle(BuiltInStyle::Heading1),
+        EditorCommand::ApplyStyle(BuiltInStyle::Heading2),
+        EditorCommand::ApplyStyle(BuiltInStyle::Heading3),
+        EditorCommand::ApplyBullets(BulletChoice::Disc),
+        EditorCommand::ApplyNumbering(NumberingChoice::Decimal),
+    ];
+    for (idx, cmd) in cmds.into_iter().enumerate() {
+        select_body_para(&mut session, idx);
+        session.dispatch(cmd).unwrap();
+    }
+
+    let out = session.to_docx_bytes().unwrap();
+    assert_reopened_minimal_session(&out);
+
+    // Undoing all 6 commands restores the original minimal archive byte-for-byte.
+    for _ in 0..6 {
+        session.dispatch(EditorCommand::Undo).unwrap();
+    }
+    assert_eq!(session.to_docx_bytes().unwrap(), minimal);
+}
+
+fn assert_reopened_preserved_num_id_1(out: &[u8]) {
+    use f_office::{Document, FontDatabase, Limits, Options, Target};
+
+    let findings =
+        f_office::package_check::check(out, Target::default(), &Limits::default()).unwrap();
+    let laid = Document::open(out, &FontDatabase::new(), &Options::default())
+        .unwrap()
+        .value;
+    let md = laid.to_markdown();
+
+    let mut reopened = EditorSession::from_docx_bytes(out).unwrap();
+    let first_id = body_block_id(&reopened, 0);
+    let second_id = body_block_id(&reopened, 1);
+    let first_num = reopened
+        .doc()
+        .paragraph(StoryId::Body, first_id)
+        .unwrap()
+        .props
+        .num_id;
+    let second_num = reopened
+        .doc()
+        .paragraph(StoryId::Body, second_id)
+        .unwrap()
+        .props
+        .num_id;
+    select_body_para(&mut reopened, 0);
+    let first_kind = reopened.selection_format().list_kind;
+    select_body_para(&mut reopened, 1);
+    let second_kind = reopened.selection_format().list_kind;
+    let first_prefix = reopened
+        .doc()
+        .list_label_prefix_bytes(StoryId::Body, first_id);
+    let second_prefix = reopened
+        .doc()
+        .list_label_prefix_bytes(StoryId::Body, second_id);
+
+    assert_eq!(
+        (
+            findings,
+            laid.page_count() >= 1,
+            md.contains("Step one") && md.contains("Note"),
+            first_num,
+            second_num,
+            first_kind,
+            second_kind,
+            first_prefix,
+            second_prefix,
+        ),
+        (
+            Vec::new(),
+            true,
+            true,
+            Some(1),
+            Some(2),
+            Some(ListKind::Numbered),
+            Some(ListKind::Bulleted),
+            "1.\t".len(),
+            "\u{2022}\t".len(),
+        ),
+        "markdown:\n{md}"
+    );
+}
+
+#[test]
+fn editor_session_bullets_preserve_existing_num_id_1_numbered_list() {
+    let base = make_docx_with_body_xml(concat!(
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Step one</w:t></w:r></w:p>"#,
+        "<w:p><w:r><w:t>Note</w:t></w:r></w:p>",
+    ));
+    let decimal_on_id_1 = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+        r#"<w:abstractNum w:abstractNumId="5"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>"#,
+        r#"<w:num w:numId="1"><w:abstractNumId w:val="5"/></w:num>"#,
+        r#"</w:numbering>"#,
+    );
+    let ops = [
+        edit_part_op(f_office::edit::Verb::Remove, "word/styles.xml", None),
+        edit_part_op(f_office::edit::Verb::Remove, "word/settings.xml", None),
+        edit_part_op(f_office::edit::Verb::Remove, "word/fontTable.xml", None),
+        edit_part_op(
+            f_office::edit::Verb::Replace,
+            "word/numbering.xml",
+            Some(decimal_on_id_1),
+        ),
+    ];
+    let docx = f_office::edit::apply(
+        &base,
+        &[],
+        &ops,
+        f_office::Target::default(),
+        &f_office::edit::EditOptions::default(),
+    )
+    .unwrap()
+    .value
+    .docx;
+
+    let mut session = EditorSession::from_docx_bytes(&docx).unwrap();
+    select_body_para(&mut session, 1);
+    session.dispatch(EditorCommand::ToggleBulletedList).unwrap();
+    assert_eq!(
+        session.selection_format().list_kind,
+        Some(ListKind::Bulleted)
+    );
+
+    let out = session.to_docx_bytes().unwrap();
+    assert_reopened_preserved_num_id_1(&out);
 }

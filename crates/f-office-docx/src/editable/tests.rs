@@ -1,17 +1,23 @@
 //! Unit tests for [`super::EditableDoc`].
 
+use std::fmt::Write as _;
+
 use f_office_opc::{Limits, Package, write_new_package};
 
 use super::*;
 use crate::blank::BlankDocument;
 
+fn document_xml_with_body(body_inner: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body>{body_inner}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#
+    )
+}
+
 fn make_docx_with_body(body_inner: &str) -> Vec<u8> {
     let mut parts = BlankDocument::default().parts().unwrap();
     for (name, xml) in &mut parts {
         if *name == "word/document.xml" {
-            *xml = format!(
-                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body>{body_inner}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#
-            );
+            *xml = document_xml_with_body(body_inner);
         }
     }
     let slices: Vec<(&str, &[u8])> = parts
@@ -338,4 +344,258 @@ fn edited_paragraph_preserves_all_unmodeled_markup_and_properties() {
         before.len(),
         "editing added package/XSD findings: {after:?} (before: {before:?})",
     );
+}
+
+fn make_minimal_docx(body_inner: &str) -> Vec<u8> {
+    make_docx_with_custom_parts(body_inner, None, None)
+}
+
+fn body_ids(doc: &EditableDoc) -> Vec<NodeId> {
+    doc.story(StoryId::Body)
+        .unwrap()
+        .blocks
+        .iter()
+        .map(BlockNode::id)
+        .collect()
+}
+
+fn list_kind_at(doc: &EditableDoc, id: NodeId) -> Option<ListKind> {
+    doc.selection_format(DocRange::collapsed(DocPosition::new(StoryId::Body, id, 0)))
+        .unwrap()
+        .list_kind
+}
+
+fn assert_clean_package(docx: &[u8]) {
+    let check = crate::package_check::PackageCheck::of(crate::Target::default()).unwrap();
+    let findings = check.check(docx, &Limits::default()).unwrap();
+    assert_eq!(findings, [], "unexpected package_check findings");
+}
+
+fn make_docx_with_custom_parts(
+    body_inner: &str,
+    styles_xml: Option<&str>,
+    numbering_xml: Option<&str>,
+) -> Vec<u8> {
+    let mut ct = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#,
+    );
+    let mut doc_rels = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+    );
+    let mut parts: Vec<(&str, Vec<u8>)> = Vec::new();
+    let mut rid = 1_u32;
+    if let Some(styles) = styles_xml {
+        ct.push_str(r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#);
+        let _ = write!(
+            doc_rels,
+            r#"<Relationship Id="rId{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#
+        );
+        rid += 1;
+        parts.push(("word/styles.xml", styles.as_bytes().to_vec()));
+    }
+    if let Some(numbering) = numbering_xml {
+        ct.push_str(r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>"#);
+        let _ = write!(
+            doc_rels,
+            r#"<Relationship Id="rId{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>"#
+        );
+        parts.push(("word/numbering.xml", numbering.as_bytes().to_vec()));
+    }
+    ct.push_str("</Types>");
+    doc_rels.push_str("</Relationships>");
+    let root_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let doc = document_xml_with_body(body_inner);
+    parts.push(("[Content_Types].xml", ct.into_bytes()));
+    parts.push(("_rels/.rels", root_rels.as_bytes().to_vec()));
+    parts.push(("word/document.xml", doc.into_bytes()));
+    if styles_xml.is_some() || numbering_xml.is_some() {
+        parts.push(("word/_rels/document.xml.rels", doc_rels.into_bytes()));
+    }
+    let slices: Vec<(&str, &[u8])> = parts.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+    write_new_package(&slices, &Limits::default()).unwrap()
+}
+
+fn assert_reopened_minimal_styles_and_lists(out: &[u8], styles: &[BuiltInStyle]) {
+    let reopened = EditableDoc::from_docx_bytes(out).unwrap();
+    let rids = body_ids(&reopened);
+    for (idx, &style) in styles.iter().enumerate() {
+        let pos = DocRange::collapsed(DocPosition::new(StoryId::Body, rids[idx], 0));
+        assert_eq!(reopened.selection_format(pos).unwrap().style, Some(style));
+    }
+    assert_eq!(list_kind_at(&reopened, rids[9]), Some(ListKind::Bulleted));
+    assert_eq!(list_kind_at(&reopened, rids[10]), Some(ListKind::Numbered));
+    assert!(reopened.list_label_prefix_bytes(StoryId::Body, rids[9]) > 0);
+    assert!(reopened.list_label_prefix_bytes(StoryId::Body, rids[10]) > 0);
+}
+
+#[test]
+fn minimal_docx_synthesizes_builtin_styles_and_lists_passing_package_check() {
+    let mut body = String::new();
+    for i in 0..12 {
+        let _ = write!(body, "<w:p><w:r><w:t>Para {i}</w:t></w:r></w:p>");
+    }
+    let minimal = make_minimal_docx(&body);
+    assert_clean_package(&minimal);
+
+    let mut doc = EditableDoc::from_docx_bytes(&minimal).unwrap();
+    let ids = body_ids(&doc);
+    let at = |idx: usize| DocRange::collapsed(DocPosition::new(StoryId::Body, ids[idx], 0));
+
+    let styles = [
+        BuiltInStyle::Title,
+        BuiltInStyle::Subtitle,
+        BuiltInStyle::Heading1,
+        BuiltInStyle::Heading2,
+        BuiltInStyle::Heading3,
+        BuiltInStyle::Heading4,
+        BuiltInStyle::Heading5,
+        BuiltInStyle::Heading6,
+        BuiltInStyle::ListBullet,
+    ];
+    for (idx, style) in styles.into_iter().enumerate() {
+        doc.apply_style(at(idx), style).unwrap();
+    }
+    doc.apply_bullets(at(9), BulletChoice::Disc).unwrap();
+    doc.apply_numbering(at(10), NumberingChoice::Decimal)
+        .unwrap();
+    doc.apply_bullets(at(11), BulletChoice::Disc).unwrap();
+
+    assert_eq!(
+        doc.selection_format(at(0)).unwrap().font_size_half_pt,
+        Some(56)
+    );
+    assert_eq!(doc.selection_format(at(2)).unwrap().bold, TriState::On);
+    assert_eq!(list_kind_at(&doc, ids[9]), Some(ListKind::Bulleted));
+    assert_eq!(list_kind_at(&doc, ids[10]), Some(ListKind::Numbered));
+    assert_eq!(
+        doc.paragraph(StoryId::Body, ids[9]).unwrap().props.num_id,
+        doc.paragraph(StoryId::Body, ids[11]).unwrap().props.num_id,
+    );
+
+    let out = doc.to_docx_bytes().unwrap();
+    assert_clean_package(&out);
+    assert_reopened_minimal_styles_and_lists(&out, &styles);
+}
+
+fn assert_numbering_xsd_order_and_reopened_kinds(out: &[u8]) {
+    assert_clean_package(out);
+    let num_xml = read_part_utf8(out, "word/numbering.xml");
+    let last_abstract = num_xml.rfind("</w:abstractNum>").unwrap();
+    let first_num = num_xml.find("<w:num ").unwrap();
+    let mac_cleanup = num_xml.find("<w:numIdMacAtCleanup").unwrap();
+    assert!(
+        last_abstract < first_num && first_num < mac_cleanup,
+        "CT_Numbering order violated in {num_xml}"
+    );
+    let reopened = EditableDoc::from_docx_bytes(out).unwrap();
+    let rids = body_ids(&reopened);
+    assert_eq!(list_kind_at(&reopened, rids[0]), Some(ListKind::Numbered));
+    assert_eq!(list_kind_at(&reopened, rids[1]), Some(ListKind::Bulleted));
+}
+
+#[test]
+fn applying_bullets_preserves_existing_num_id_1_decimal_list() {
+    let existing_numbering = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:numIdMacAtCleanup w:val="1"/></w:numbering>"#;
+    let body = r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Existing numbered</w:t></w:r></w:p><w:p><w:r><w:t>New bullet</w:t></w:r></w:p>"#;
+    let docx = make_docx_with_custom_parts(body, None, Some(existing_numbering));
+    assert_clean_package(&docx);
+
+    let mut doc = EditableDoc::from_docx_bytes(&docx).unwrap();
+    let ids = body_ids(&doc);
+    assert_eq!(list_kind_at(&doc, ids[0]), Some(ListKind::Numbered));
+
+    doc.apply_bullets(
+        DocRange::collapsed(DocPosition::new(StoryId::Body, ids[1], 0)),
+        BulletChoice::Disc,
+    )
+    .unwrap();
+
+    let p0 = doc.paragraph(StoryId::Body, ids[0]).unwrap();
+    let p1 = doc.paragraph(StoryId::Body, ids[1]).unwrap();
+    assert_eq!(p0.props.num_id, Some(1));
+    assert!(p1.props.num_id.is_some_and(|id| id >= 2));
+    assert_eq!(list_kind_at(&doc, ids[0]), Some(ListKind::Numbered));
+    assert_eq!(list_kind_at(&doc, ids[1]), Some(ListKind::Bulleted));
+
+    let out = doc.to_docx_bytes().unwrap();
+    assert_numbering_xsd_order_and_reopened_kinds(&out);
+}
+
+#[test]
+fn existing_custom_heading1_is_preserved_untouched() {
+    let custom_styles = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:color w:val="C00000"/><w:sz w:val="44"/><w:szCs w:val="44"/></w:rPr></w:style></w:styles>"#;
+    let docx = make_docx_with_custom_parts(
+        "<w:p><w:r><w:t>Title</w:t></w:r></w:p>",
+        Some(custom_styles),
+        None,
+    );
+    let mut doc = EditableDoc::from_docx_bytes(&docx).unwrap();
+    let start = doc.start_position(StoryId::Body).unwrap();
+    doc.apply_style(DocRange::collapsed(start), BuiltInStyle::Heading1)
+        .unwrap();
+
+    let fmt = doc.selection_format(DocRange::collapsed(start)).unwrap();
+    assert_eq!(fmt.style, Some(BuiltInStyle::Heading1));
+    assert_eq!(fmt.font_size_half_pt, Some(44));
+    assert_eq!(fmt.text_color_hex.as_deref(), Some("C00000"));
+
+    let out = doc.to_docx_bytes().unwrap();
+    assert_clean_package(&out);
+    assert_eq!(read_part_utf8(&out, "word/styles.xml"), custom_styles);
+}
+
+#[test]
+fn combining_hyperlink_and_synthesized_styles_and_numbering_in_one_save() {
+    let minimal = make_minimal_docx("<w:p><w:r><w:t>Click here</w:t></w:r></w:p>");
+    let mut doc = EditableDoc::from_docx_bytes(&minimal).unwrap();
+    let start = doc.start_position(StoryId::Body).unwrap();
+    let end = DocPosition::new(StoryId::Body, start.node_id, 10);
+    doc.apply_style(DocRange::collapsed(start), BuiltInStyle::Heading1)
+        .unwrap();
+    doc.apply_bullets(DocRange::collapsed(start), BulletChoice::Disc)
+        .unwrap();
+    doc.set_hyperlink(DocRange::new(start, end), "https://example.com", None)
+        .unwrap();
+
+    let out = doc.to_docx_bytes().unwrap();
+    let check = crate::package_check::PackageCheck::of(crate::Target::default()).unwrap();
+    let findings = check.check(&out, &Limits::default()).unwrap();
+    assert!(
+        findings.is_empty(),
+        "combined hyperlink + styles + numbering save must pass package_check: {findings:?}"
+    );
+    let rels = read_part_utf8(&out, "word/_rels/document.xml.rels");
+    assert!(rels.contains("https://example.com"));
+    assert!(
+        rels.contains("http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles")
+    );
+    assert!(
+        rels.contains(
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering"
+        )
+    );
+}
+
+#[test]
+fn refused_style_or_list_edit_on_locked_sdt_leaves_doc_clean() {
+    let locked = r#"<w:sdt><w:sdtPr><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Locked</w:t></w:r></w:p></w:sdtContent></w:sdt>"#;
+    let minimal = make_minimal_docx(locked);
+    let mut doc = EditableDoc::from_docx_bytes(&minimal).unwrap();
+    let id = doc.story(StoryId::Body).unwrap().blocks[0].id();
+    let range = DocRange::collapsed(DocPosition::new(StoryId::Body, id, 0));
+
+    assert_eq!(
+        doc.apply_style(range, BuiltInStyle::Heading1),
+        Err(EditRefusal::LockedSdt)
+    );
+    assert_eq!(
+        doc.apply_bullets(range, BulletChoice::Disc),
+        Err(EditRefusal::LockedSdt)
+    );
+    assert_eq!(
+        doc.apply_numbering(range, NumberingChoice::Decimal),
+        Err(EditRefusal::LockedSdt)
+    );
+    assert!(!doc.is_dirty());
+    assert_eq!(doc.to_docx_bytes().unwrap(), minimal);
 }

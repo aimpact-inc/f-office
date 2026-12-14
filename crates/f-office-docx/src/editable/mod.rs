@@ -9,6 +9,7 @@
 //! byte-for-byte identical, and transient revision IDs (`w:id`) are minted only at serialization
 //! time.
 
+mod defs;
 pub mod nodes;
 mod ops;
 mod parse;
@@ -131,6 +132,7 @@ pub(crate) struct StyleContext {
     pub(crate) theme: crate::styles::Theme,
     pub(crate) numbering: crate::numbering::Numbering,
     pub(crate) latin_theme_script: Option<&'static str>,
+    pub(crate) template_styles: crate::styles::TemplateStyles,
 }
 
 impl Default for StyleContext {
@@ -140,6 +142,7 @@ impl Default for StyleContext {
             theme: crate::styles::Theme::default(),
             numbering: crate::numbering::Numbering::default(),
             latin_theme_script: None,
+            template_styles: crate::styles::TemplateStyles::default(),
         }
     }
 }
@@ -486,7 +489,8 @@ pub struct EditableDoc {
     pub(crate) stories: BTreeMap<StoryId, StoryTree>,
     pub(crate) page_setup: PageSetup,
     pub(crate) style_context: Rc<StyleContext>,
-    pub(crate) numbering_xml: Option<Arc<[u8]>>,
+    pub(crate) styles_part: defs::AuxXmlPart,
+    pub(crate) numbering_part: defs::AuxXmlPart,
     pub(crate) section_dirty: bool,
     pub(crate) next_node_id: u64,
     pub(crate) revision: u64,
@@ -537,10 +541,13 @@ impl EditableDoc {
         self.revision
     }
 
-    /// Whether any story or section setup has been mutated since opening.
+    /// Whether any story, auxiliary definition part, or section setup has been mutated since opening.
     #[must_use]
     pub fn is_dirty(&self) -> bool {
-        self.section_dirty || self.stories.values().any(StoryTree::is_dirty)
+        self.section_dirty
+            || self.styles_part.dirty
+            || self.numbering_part.dirty
+            || self.stories.values().any(StoryTree::is_dirty)
     }
 
     /// Returns the requested story tree, if present in the document.

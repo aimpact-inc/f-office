@@ -4,10 +4,11 @@
 //! before mutating any AST node. When tracked changes are enabled, insertions emit `w:ins`,
 //! deletions emit `w:del`, and formatting changes record `w:rPrChange` / `w:pPrChange`.
 
+use super::defs::{ListDefKind, ensure_builtin_style, ensure_list_definition};
 use super::nodes::{
-    BlockNode, BreakKind, BuiltInStyle, DocPosition, DocRange, EditRefusal, HyperlinkNode,
-    InlineNode, NodeId, OpaqueKind, PageSetup, ParagraphNode, ParagraphProps, PropertyChange,
-    RunNode, RunProps, StoryId, TabStop, TrackedRunNode,
+    BlockNode, BreakKind, BuiltInStyle, BulletChoice, DocPosition, DocRange, EditRefusal,
+    HyperlinkNode, InlineNode, NodeId, NumberingChoice, OpaqueKind, PageSetup, ParagraphNode,
+    ParagraphProps, PropertyChange, RunNode, RunProps, StoryId, TabStop, TrackedRunNode,
 };
 use super::serialize::{serialize_para_props_xml, serialize_run_props_xml};
 use super::{EditableDoc, TrackingAuthor};
@@ -301,23 +302,74 @@ impl EditableDoc {
         Ok(())
     }
 
-    /// Applies a built-in paragraph style to every paragraph touched by `range`.
+    /// Applies a built-in paragraph style to every paragraph touched by `range`, synthesizing the
+    /// missing `<w:style>` definition (and bullet list definition for [`BuiltInStyle::ListBullet`])
+    /// on demand if the document does not define it yet.
     ///
     /// # Errors
     ///
     /// Returns [`EditRefusal`] if `range` is invalid or covers an opaque block.
     pub fn apply_style(&mut self, range: DocRange, style: BuiltInStyle) -> Result<(), EditRefusal> {
+        let span = self.validate_ordered_span(range)?;
+        self.check_span_blocks_editable(span)?;
+        ensure_builtin_style(self, style);
+        let bullet_num_id = (style == BuiltInStyle::ListBullet)
+            .then(|| ensure_list_definition(self, ListDefKind::BulletDisc));
         self.apply_paragraph_format(range, |props| {
             props.style_id = if style == BuiltInStyle::Normal {
                 None
             } else {
                 Some(style.style_id().to_owned())
             };
-            if style == BuiltInStyle::ListBullet {
-                props.num_id = Some(1);
+            if let Some(num_id) = bullet_num_id {
+                props.num_id = Some(num_id);
                 props.num_level = Some(props.num_level.unwrap_or(0));
             }
         })
+    }
+
+    /// Applies or removes a bulleted list on every paragraph touched by `range`, reusing an
+    /// existing matching disc bullet definition or allocating a fresh non-colliding `w:numId` in
+    /// `word/numbering.xml`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditRefusal`] if `range` is invalid or covers an opaque block.
+    pub fn apply_bullets(
+        &mut self,
+        range: DocRange,
+        choice: BulletChoice,
+    ) -> Result<(), EditRefusal> {
+        let span = self.validate_ordered_span(range)?;
+        self.check_span_blocks_editable(span)?;
+        let num_id = match choice {
+            BulletChoice::Disc => Some(ensure_list_definition(self, ListDefKind::BulletDisc)),
+            BulletChoice::None => None,
+        };
+        self.apply_list(range, num_id, 0)
+    }
+
+    /// Applies or removes a numbered list on every paragraph touched by `range`, reusing an
+    /// existing matching decimal list definition or allocating a fresh non-colliding `w:numId` in
+    /// `word/numbering.xml`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditRefusal`] if `range` is invalid or covers an opaque block.
+    pub fn apply_numbering(
+        &mut self,
+        range: DocRange,
+        choice: NumberingChoice,
+    ) -> Result<(), EditRefusal> {
+        let span = self.validate_ordered_span(range)?;
+        self.check_span_blocks_editable(span)?;
+        let num_id = match choice {
+            NumberingChoice::Decimal => {
+                Some(ensure_list_definition(self, ListDefKind::NumberingDecimal))
+            }
+            NumberingChoice::None => None,
+        };
+        self.apply_list(range, num_id, 0)
     }
 
     /// Sets or removes list numbering on every paragraph touched by `range`.
