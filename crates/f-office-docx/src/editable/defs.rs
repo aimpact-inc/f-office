@@ -44,6 +44,8 @@ pub(crate) struct AuxXmlPart {
     pub(crate) has_rel_in_package: bool,
     /// Whether this part was created or mutated since opening.
     pub(crate) dirty: bool,
+    /// How many edits added a definition to this part since opening.
+    pub(crate) edits: u64,
 }
 
 impl AuxXmlPart {
@@ -80,7 +82,15 @@ impl AuxXmlPart {
             existed_in_package,
             has_rel_in_package,
             dirty: false,
+            edits: 0,
         }
+    }
+
+    /// Puts `xml` in place of the part's bytes, after an edit added a definition to them.
+    fn replace(&mut self, xml: String) {
+        self.xml = Some(Arc::<[u8]>::from(xml.into_bytes()));
+        self.dirty = true;
+        self.edits += 1;
     }
 }
 
@@ -110,8 +120,7 @@ pub(super) fn ensure_builtin_style(doc: &mut EditableDoc, style: BuiltInStyle) {
         }
         None => build_minimal_styles_xml(style),
     };
-    doc.styles_part.xml = Some(Arc::<[u8]>::from(updated.into_bytes()));
-    doc.styles_part.dirty = true;
+    doc.styles_part.replace(updated);
     refresh_styles_context(doc);
 }
 
@@ -127,14 +136,12 @@ pub(super) fn ensure_list_definition(doc: &mut EditableDoc, kind: ListDefKind) -
         let new_abstract_id = inspection.next_abstract;
         let new_num_id = inspection.next_num;
         let updated = splice_list_into_numbering_xml(bytes, new_abstract_id, new_num_id, kind);
-        doc.numbering_part.xml = Some(Arc::<[u8]>::from(updated.into_bytes()));
-        doc.numbering_part.dirty = true;
+        doc.numbering_part.replace(updated);
         refresh_numbering_context(doc);
         return new_num_id;
     }
     let new_xml = build_minimal_numbering_xml(0, 1, kind);
-    doc.numbering_part.xml = Some(Arc::<[u8]>::from(new_xml.into_bytes()));
-    doc.numbering_part.dirty = true;
+    doc.numbering_part.replace(new_xml);
     refresh_numbering_context(doc);
     1
 }

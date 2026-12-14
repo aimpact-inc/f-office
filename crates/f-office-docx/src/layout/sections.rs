@@ -338,11 +338,7 @@ impl Layout<'_> {
             self.output.line_count.0 = 0;
         }
         self.section = section;
-        self.device = self.device.with_page(
-            self.section.width,
-            self.section.height,
-            self.section.orientation,
-        );
+        self.take_section_device();
         self.section_index = SectionIndex(index);
         self.section_first_page = self.output.pages.len();
         self.section_title_page = Some(self.output.pages.len());
@@ -408,6 +404,15 @@ impl Layout<'_> {
             left,
             ..section
         }
+    }
+
+    /// Lays out on the printer's dots of the current section's page size and orientation.
+    pub(super) fn take_section_device(&mut self) {
+        self.device = self.device.with_page(
+            self.section.width,
+            self.section.height,
+            self.section.orientation,
+        );
     }
 
     /// Gives the page being filled the side margins of `section` for its side.

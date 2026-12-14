@@ -652,3 +652,152 @@ fn structural_undo_patches_restore_exact_state_and_id_index() {
     let _ = doc.apply_undo_patch(r4);
     assert_eq!(doc, final_doc);
 }
+
+/// A delete across paragraphs keeps the bookmark marks of all the text that it deletes, as a
+/// delete inside one paragraph keeps them, so that no bookmark loses its start or its end.
+#[test]
+fn delete_across_paragraphs_keeps_the_bookmark_marks_of_the_deleted_text() {
+    let bytes = make_docx_with_body(concat!(
+        r#"<w:p><w:r><w:t>One</w:t></w:r></w:p>"#,
+        r#"<w:p><w:bookmarkStart w:id="1" w:name="middle"/><w:r><w:t>Two</w:t></w:r></w:p>"#,
+        r#"<w:p><w:bookmarkStart w:id="2" w:name="last"/><w:r><w:t>Three</w:t></w:r>"#,
+        r#"<w:bookmarkEnd w:id="1"/><w:r><w:t>Four</w:t></w:r><w:bookmarkEnd w:id="2"/></w:p>"#,
+    ));
+    let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+    let ids = body_ids(&doc);
+    doc.delete_range(DocRange::new(
+        DocPosition::new(StoryId::Body, ids[0], 1),
+        DocPosition::new(StoryId::Body, ids[2], 2),
+    ))
+    .unwrap();
+
+    let xml = read_part_utf8(&doc.to_docx_bytes().unwrap(), "word/document.xml");
+    let body = &xml[xml.find("<w:body>").unwrap()..];
+    let order: Vec<usize> = [
+        r#"<w:bookmarkStart w:id="1" w:name="middle"/>"#,
+        r#"<w:bookmarkStart w:id="2" w:name="last"/>"#,
+        "ree",
+        r#"<w:bookmarkEnd w:id="1"/>"#,
+        "Four",
+        r#"<w:bookmarkEnd w:id="2"/>"#,
+    ]
+    .iter()
+    .map(|mark| {
+        body.find(mark)
+            .unwrap_or_else(|| panic!("missing `{mark}` in {body}"))
+    })
+    .collect();
+    assert!(order.is_sorted(), "marks out of order in {body}");
+    assert_eq!(
+        body.matches("<w:p>").count() + body.matches("<w:p ").count(),
+        1
+    );
+}
+
+/// The body of a document whose first section ends with a paragraph of its own, between two
+/// others.
+const SECTION_END_BODY: &str = concat!(
+    r#"<w:p><w:r><w:t>One</w:t></w:r></w:p>"#,
+    r#"<w:p><w:pPr><w:jc w:val="center"/><w:sectPr><w:type w:val="nextPage"/>"#,
+    r#"<w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr><w:r><w:t>Two</w:t></w:r></w:p>"#,
+    r#"<w:p><w:r><w:t>Three</w:t></w:r></w:p>"#,
+);
+
+/// The number of paragraphs of the saved body of `doc`, and the number of them that end a
+/// section.
+fn saved_section_ends(doc: &EditableDoc) -> (usize, usize) {
+    let xml = read_part_utf8(&doc.to_docx_bytes().unwrap(), "word/document.xml");
+    let body = &xml[xml.find("<w:body>").unwrap()..];
+    let paragraphs = body.matches("<w:p>").count() + body.matches("<w:p ").count();
+    let ends = body.matches("<w:sectPr>").count() + body.matches("<w:sectPr ").count();
+    (paragraphs, ends - 1)
+}
+
+/// Clearing the formatting of the paragraph that ends a section clears its formatting and keeps
+/// its section break, which is no formatting.
+#[test]
+fn clear_formatting_keeps_the_section_break() {
+    let mut doc = EditableDoc::from_docx_bytes(&make_docx_with_body(SECTION_END_BODY)).unwrap();
+    let id = doc.story(StoryId::Body).unwrap().blocks[1].id();
+    doc.clear_formatting(DocRange::collapsed(DocPosition::new(StoryId::Body, id, 1)))
+        .unwrap();
+    assert_eq!(
+        doc.paragraph(StoryId::Body, id).unwrap().props.alignment,
+        None
+    );
+    assert_eq!(saved_section_ends(&doc), (3, 1));
+}
+
+/// A merge of the paragraph before a section's last paragraph into it keeps the section break
+/// of the last paragraph, whose mark the merge keeps.
+#[test]
+fn merge_into_the_last_paragraph_of_a_section_keeps_its_section_break() {
+    let mut doc = EditableDoc::from_docx_bytes(&make_docx_with_body(SECTION_END_BODY)).unwrap();
+    let id = doc.story(StoryId::Body).unwrap().blocks[1].id();
+    doc.delete_backward(DocPosition::new(StoryId::Body, id, 0))
+        .unwrap();
+    assert_eq!(saved_section_ends(&doc), (2, 1));
+}
+
+/// A tracked change of paragraph formatting records the earlier paragraph properties without
+/// the paragraph mark's run properties and the section break, which the earlier properties of
+/// a paragraph cannot hold, so that the saved document stays valid.
+#[test]
+fn tracked_paragraph_change_records_only_paragraph_properties() {
+    let bytes = make_docx_with_body(concat!(
+        r#"<w:p><w:pPr><w:jc w:val="center"/><w:rPr><w:b/></w:rPr><w:sectPr>"#,
+        r#"<w:type w:val="nextPage"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr>"#,
+        r#"<w:r><w:t>One</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>Two</w:t></w:r></w:p>"#,
+    ));
+    let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+    let id = doc.story(StoryId::Body).unwrap().blocks[0].id();
+    doc.set_track_changes(Some(TrackingAuthor {
+        author: "Alice".to_owned(),
+        date: "2026-12-14T01:00:00Z".to_owned(),
+    }));
+    doc.indent_delta(
+        DocRange::collapsed(DocPosition::new(StoryId::Body, id, 1)),
+        360,
+    )
+    .unwrap();
+
+    let out = doc.to_docx_bytes().unwrap();
+    let xml = read_part_utf8(&out, "word/document.xml");
+    let change = &xml[xml.find("<w:pPrChange").unwrap()..xml.find("</w:pPrChange>").unwrap()];
+    assert!(change.contains(r#"<w:jc w:val="center"/>"#), "{change}");
+    assert!(
+        !change.contains("<w:rPr>") && !change.contains("<w:sectPr"),
+        "{change}"
+    );
+    let check = crate::package_check::PackageCheck::of(crate::Target::default()).unwrap();
+    let before = check.check(&bytes, &Limits::default()).unwrap();
+    let after = check.check(&out, &Limits::default()).unwrap();
+    assert_eq!(after.len(), before.len(), "{after:?} (before: {before:?})");
+}
+
+/// An edit that adds a style or list definition moves the definitions revision, and an edit that
+/// takes a definition that the document already holds leaves it, so that a layout that follows
+/// edits paragraph by paragraph knows when it must lay out the whole document again.
+#[test]
+fn definitions_revision_counts_the_edits_that_add_a_definition() {
+    let docx = make_minimal_docx(concat!(
+        r#"<w:p><w:r><w:t>One</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>Two</w:t></w:r></w:p>"#,
+    ));
+    let mut doc = EditableDoc::from_docx_bytes(&docx).unwrap();
+    let ids = body_ids(&doc);
+    let at = |id| DocRange::collapsed(DocPosition::new(StoryId::Body, id, 0));
+    assert_eq!(doc.definitions_revision(), 0);
+    doc.apply_numbering(at(ids[0]), NumberingChoice::Decimal)
+        .unwrap();
+    assert_eq!(doc.definitions_revision(), 1);
+    doc.apply_numbering(at(ids[1]), NumberingChoice::Decimal)
+        .unwrap();
+    assert_eq!(doc.definitions_revision(), 1);
+    doc.apply_style(at(ids[1]), BuiltInStyle::Heading1).unwrap();
+    assert_eq!(doc.definitions_revision(), 2);
+    doc.apply_style(at(ids[0]), BuiltInStyle::Heading1).unwrap();
+    doc.apply_style(at(ids[0]), BuiltInStyle::Normal).unwrap();
+    assert_eq!(doc.definitions_revision(), 2);
+}

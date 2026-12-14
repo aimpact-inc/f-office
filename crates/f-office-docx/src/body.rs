@@ -1382,7 +1382,8 @@ impl Body {
         out.sections = Sections::ending_with(before, last);
         warn_text_columns(reader, &out.sections, &text_columns);
         inherit_references(&mut out.sections);
-        keep_section_ends(&mut out.blocks, &out.sections, (settings, mode));
+        let ends = out.sections.iter().map(|p| (p.end, p.start, &p.section));
+        keep_section_ends(&mut out.blocks, ends, (settings, mode), 0..count);
         out.table_of_contents = toc::read(&out.blocks);
         resolve_fields(reader, &mut out.blocks, settings.body_updates());
         fields::keep_stored_properties(&mut out.blocks);
@@ -1471,7 +1472,9 @@ impl Body {
             |part_reader, _| {
                 warn_streamed_text_columns(part_reader, &out.sections, &text_columns);
                 inherit_references(&mut out.sections);
-                keep_section_ends(&mut out.blocks, &out.sections, (settings, mode));
+                let all = 0..out.blocks.len();
+                let ends = out.sections.iter().map(|p| (p.end, p.start, &p.section));
+                keep_section_ends(&mut out.blocks, ends, (settings, mode), all);
                 out.table_of_contents = toc::read(&out.blocks);
                 resolve_fields(part_reader, &mut out.blocks, settings.body_updates());
                 fields::keep_stored_properties(&mut out.blocks);
@@ -1715,26 +1718,33 @@ enum MetSection {
 /// `mode` says. An empty paragraph before a continuous section that keeps its line stays on its
 /// page where its line has no room, where `settings` say so
 /// (`ReaderSettings::keep_end_on_page`).
-fn keep_section_ends(
+///
+/// `sections` gives each section in order as the index after its last block, how it starts and
+/// its page settings. Only the paragraphs of `blocks` at the indices `touched` change.
+pub(crate) fn keep_section_ends<'a>(
     blocks: &mut [Block],
-    sections: &Sections<SectionPart>,
+    sections: impl Iterator<Item = (usize, SectionStart, &'a Section)> + Clone,
     (settings, mode): (ReaderSettings, ModeRules),
+    touched: std::ops::Range<usize>,
 ) {
     let mut start = 0;
-    for (part, next) in sections.iter().zip(sections.iter().skip(1)) {
-        let alone = part.end <= start + 1;
-        start = part.end;
-        let after_paragraph = part
-            .end
+    for ((end, _, section), (_, next_start, next_section)) in sections.clone().zip(sections.skip(1))
+    {
+        let alone = end <= start + 1;
+        start = end;
+        let after_paragraph = end
             .checked_sub(2)
             .and_then(|i| blocks.get(i))
             .is_some_and(|b| matches!(b, Block::Paragraph(_)));
-        let last = part.end.checked_sub(1).and_then(|i| blocks.get_mut(i));
+        let last = end
+            .checked_sub(1)
+            .filter(|i| touched.contains(i))
+            .and_then(|i| blocks.get_mut(i));
         let Some(Block::Paragraph(paragraph)) = last else {
             continue;
         };
         let keeps_after_table = mode.keeps_section_end_line_after_table();
-        if next.start != SectionStart::Continuous || !part.section.same_page_size(&next.section) {
+        if next_start != SectionStart::Continuous || !section.same_page_size(next_section) {
             if is_empty_paragraph(paragraph) {
                 let props = Rc::make_mut(&mut paragraph.props);
                 props.page_break_before = Some(false);
@@ -1745,7 +1755,7 @@ fn keep_section_ends(
             }
             continue;
         }
-        let columns = part.section.columns.count;
+        let columns = section.columns.count;
         keep_end_before_continuous(
             paragraph,
             (settings, columns, keeps_after_table),

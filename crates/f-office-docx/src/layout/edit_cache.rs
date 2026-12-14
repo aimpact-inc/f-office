@@ -9,6 +9,7 @@ use f_office_units::Length;
 use crate::body::{Block, Body, Content, Paragraph, Section};
 use crate::numbering::Numbering;
 
+use super::notes::NoteNumbers;
 use super::output::BodyArea;
 use super::paragraph::{HeldBorders, NewPageSpace, Previous};
 use super::sections::{SectionFlow, SectionIndex};
@@ -59,7 +60,13 @@ pub(crate) struct PageCheckpoint {
     /// Active section geometry on this page.
     section: Section,
     previous: Option<Previous>,
+    /// The last paragraph of the section before, when this page starts a section: the first
+    /// paragraph of the section takes only the part of its space before beyond that
+    /// paragraph's space after.
+    section_previous: Option<Previous>,
     numbering: Numbering,
+    /// The footnotes numbered on the pages before, from which the numbers go on.
+    notes: NoteNumbers,
     after_break: bool,
     new_page_space: NewPageSpace,
     started: bool,
@@ -92,11 +99,13 @@ impl PageCheckpoint {
             && live.section_index == self.section_index
             && live.section == self.section
             && live.previous == self.previous
+            && live.section_previous == self.section_previous
             && live.numbering.counters_eq(&self.numbering)
             && live.after_break == self.after_break
             && live.new_page_space == self.new_page_space
             && live.started == self.started
             && live.body_area == self.body_area
+            && live.notes.numbers_eq(&self.notes)
     }
 }
 
@@ -106,6 +115,9 @@ pub(crate) struct RecordedPass {
     pub(crate) slots: Vec<Option<ParagraphSlot>>,
     pub(crate) checkpoints: Vec<PageCheckpoint>,
     pub(crate) body_line_count: usize,
+    /// The lines placed when the body's flow ended (`Layout::end_body`): the body's lines, then
+    /// those of the endnotes at the document's end and of the footnotes of the last pages.
+    pub(crate) ended_line_count: usize,
     pub(crate) checkpoint_safe: bool,
 }
 
@@ -133,6 +145,9 @@ pub(crate) struct ReflowResult {
     pub(crate) converged_block_idx: Option<usize>,
     /// Whether any header/footer or page-number field may need a deferred full-document refresh.
     pub(crate) has_headers_or_footers: bool,
+    /// When the reflow ran to the end of the body without converging, how many of its `lines`
+    /// it placed before it ended the body's flow (`Layout::end_body`).
+    pub(crate) ended_from: Option<usize>,
 }
 
 /// Internal pre-block snapshot captured before stepping one body paragraph.
@@ -144,7 +159,10 @@ struct PreParagraphSnap {
     y_rest_start: i64,
     y_twips_start: Option<TwipsRest>,
     previous_before: Option<Previous>,
+    section_previous_before: Option<Previous>,
     numbering_before: Numbering,
+    /// How many footnotes were numbered before the paragraph.
+    notes_before: usize,
     after_break_before: bool,
     new_page_space_before: NewPageSpace,
     started_before: bool,
@@ -257,7 +275,9 @@ impl Layout<'_> {
         } else {
             usize::MAX
         });
-        let pass = self.finish_body_pass();
+        self.end_body();
+        let ended_line_count = self.output.placed.len();
+        let pass = self.finish_ended_pass();
         let final_pages = pass.list.pages();
         let header_prefixes = compute_header_prefixes(final_pages, &rec.raw_page_item_counts);
         apply_header_prefixes(
@@ -277,6 +297,7 @@ impl Layout<'_> {
             slots: rec.slots,
             checkpoints: rec.checkpoints,
             body_line_count,
+            ended_line_count,
             checkpoint_safe,
         }
     }
@@ -315,6 +336,12 @@ impl Layout<'_> {
 
         let group = [para];
         let mut pstate = self.begin_paragraph_chunk(&group, 0);
+        // A list label numbers the list items before the paragraph, which this layout of the
+        // paragraph alone does not count: a paragraph with one, such as one that its style puts
+        // in a list, takes the reflow.
+        if pstate.has_label(0) {
+            return None;
+        }
         let (done, _) = self.flow_step(&group, Rest(&[]), &mut pstate, None, 1);
         if !done || !self.output.pages.is_empty() {
             return None;
@@ -376,9 +403,11 @@ impl Layout<'_> {
         );
 
         let converged = rec.converged;
-        if converged.is_none() {
+        let ended_from = converged.is_none().then(|| {
+            let before_end = self.output.placed.len();
             self.flush_reflow_tail(&mut rec);
-        }
+            before_end
+        });
 
         let reflowed_count = self.output.pages.len();
         let new_total_pages = match converged {
@@ -412,6 +441,7 @@ impl Layout<'_> {
             converged_old_page: converged.map(|(old_p, _)| old_p),
             converged_block_idx: converged.map(|(_, blk)| blk),
             has_headers_or_footers,
+            ended_from,
         }
     }
 
@@ -419,12 +449,15 @@ impl Layout<'_> {
         self.body_part = std::rc::Rc::clone(&body.part);
         self.east_asian_text = ckpt.east_asian_text;
         self.section = ckpt.section;
+        self.take_section_device();
         self.section_index = SectionIndex::from_raw(ckpt.section_index);
         self.section_first_page = ckpt.section_first_page;
         self.section_title_page = ckpt.section_title_page;
         self.number_start = ckpt.number_start;
         self.numbering.clone_from(&ckpt.numbering);
+        self.output.notes.clone_from(&ckpt.notes);
         self.previous.clone_from(&ckpt.previous);
+        self.section_previous.clone_from(&ckpt.section_previous);
         self.after_break = ckpt.after_break;
         self.new_page_space = ckpt.new_page_space;
         self.started = ckpt.started;
@@ -438,6 +471,8 @@ impl Layout<'_> {
         self.first_column();
     }
 
+    /// Ends the body's flow at the end of a reflow as a full pass ends it
+    /// (`Layout::end_body`), after recording the raw items of the last page.
     fn flush_reflow_tail(&mut self, rec: &mut Recorder<'_>) {
         if !self.is_trailing_empty_page() {
             let raw_plain = self.items.is_plain_only()
@@ -449,9 +484,8 @@ impl Layout<'_> {
             } else {
                 usize::MAX
             });
-            self.pending = None;
-            self.new_page();
         }
+        self.end_body();
     }
 
     fn flow_sections_recording(
@@ -528,17 +562,20 @@ impl Layout<'_> {
         rest: Rest<'_>,
         rec: &mut Recorder<'_>,
     ) -> bool {
-        let mut pstate = self.begin_paragraph_chunk(group, 0);
+        let mut pstate = self.begin_recorded_paragraph_chunk(group);
         while pstate.index < group.len() {
             let local_i = pstate.index;
             let block_idx = chunk_base + local_i;
-            let Some(&para) = group.get(local_i) else {
+            let (Some(&para), Some(numbering)) = (
+                group.get(local_i),
+                pstate.numbering_before(local_i).cloned(),
+            ) else {
                 break;
             };
-            if self.record_clean_page_start(block_idx, section_index, rec) {
+            if self.record_clean_page_start(block_idx, (section_index, &numbering), rec) {
                 return false;
             }
-            let snap = self.capture_pre_paragraph();
+            let snap = self.capture_pre_paragraph(numbering);
             let pages_before = self.output.pages.len();
             let (_done, _) = self.flow_step(group, rest, &mut pstate, None, 1);
             let pages_after = self.output.pages.len();
@@ -577,10 +614,11 @@ impl Layout<'_> {
     }
 
     /// Records page 0 (or any fresh empty page after an explicit break) and checks convergence.
+    /// `numbering` is the numbering from before the resolve of paragraph `block_idx`.
     fn record_clean_page_start(
         &self,
         block_idx: usize,
-        section_index: usize,
+        (section_index, numbering): (usize, &Numbering),
         rec: &mut Recorder<'_>,
     ) -> bool {
         let local_page = self.output.pages.len();
@@ -595,7 +633,9 @@ impl Layout<'_> {
             section_index,
             section: self.section,
             previous: self.previous.clone(),
-            numbering: self.numbering.clone(),
+            section_previous: self.section_previous.clone(),
+            numbering: numbering.clone(),
+            notes: self.output.notes.clone(),
             after_break: self.after_break,
             new_page_space: self.new_page_space,
             started: self.started,
@@ -612,11 +652,37 @@ impl Layout<'_> {
             first_line_idx: rec.line_offset + self.output.placed.len(),
             resumable,
         };
+        self.fill_page_checkpoints(local_page, &ckpt, rec);
         if check_convergence(&ckpt, local_page, block_idx, rec) {
             return true;
         }
         rec.checkpoints.push(ckpt);
         false
+    }
+
+    /// Gives each page before `local_page` that has no checkpoint, because no paragraph starts on
+    /// it, a checkpoint that a reflow never resumes from or converges on, so that the checkpoint
+    /// of each page stays at the page's index. `next` is the checkpoint of `local_page`.
+    fn fill_page_checkpoints(
+        &self,
+        local_page: usize,
+        next: &PageCheckpoint,
+        rec: &mut Recorder<'_>,
+    ) {
+        while rec.checkpoints.len() < local_page {
+            let page = rec.checkpoints.len();
+            let first_line = self
+                .output
+                .placed
+                .iter()
+                .position(|line| line.page == page)
+                .unwrap_or(self.output.placed.len());
+            rec.checkpoints.push(PageCheckpoint {
+                first_line_idx: rec.line_offset + first_line,
+                resumable: false,
+                ..next.clone()
+            });
+        }
     }
 
     /// Detects when a paragraph jumped wholly to a new page during `flow_step`, records the true
@@ -649,12 +715,16 @@ impl Layout<'_> {
             .is_none_or(|p| p.next_space == NewPageSpace::Goes);
         let body_area = self.current_body_area(pages_after);
         let body_top = self.body_top_of(pages_after);
+        let mut notes = self.output.notes.clone();
+        notes.take_back(snap.notes_before);
         let ckpt = PageCheckpoint {
             first_block_idx: block_idx,
             section_index,
             section: snap.section_before,
             previous: None,
+            section_previous: snap.section_previous_before.clone(),
             numbering: snap.numbering_before.clone(),
+            notes,
             after_break: true,
             new_page_space: NewPageSpace::Goes,
             started: true,
@@ -701,7 +771,8 @@ impl Layout<'_> {
             && self.front.is_empty()
     }
 
-    fn capture_pre_paragraph(&self) -> PreParagraphSnap {
+    /// The state before a paragraph, whose numbering from before its resolve is `numbering`.
+    fn capture_pre_paragraph(&self, numbering: Numbering) -> PreParagraphSnap {
         PreParagraphSnap {
             page: self.output.pages.len(),
             items_start: self.items.len(),
@@ -710,7 +781,9 @@ impl Layout<'_> {
             y_rest_start: self.y_rest,
             y_twips_start: self.y_twips,
             previous_before: self.previous.clone(),
-            numbering_before: self.numbering.clone(),
+            section_previous_before: self.section_previous.clone(),
+            numbering_before: numbering,
+            notes_before: self.output.notes.count(),
             after_break_before: self.after_break,
             new_page_space_before: self.new_page_space,
             started_before: self.started,

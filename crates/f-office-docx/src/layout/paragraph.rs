@@ -866,10 +866,31 @@ pub(super) struct ParagraphChunkState {
     /// paragraphs there.
     joined: Vec<(usize, Paragraph)>,
     run_start: Option<(crate::numbering::Numbering, super::TableChain)>,
+    /// The numbering from before each paragraph's resolve, by the paragraph's index, which only
+    /// a recorded chunk keeps ([`Layout::begin_recorded_paragraph_chunk`]). The resolve of the
+    /// chunk counts the list items of all its paragraphs before the first is placed, so a
+    /// checkpoint at a paragraph of the chunk takes the counters from before that paragraph.
+    numbering_before: Vec<crate::numbering::Numbering>,
     after_kept_row: bool,
     framed_until: usize,
     with_frame: bool,
     pub(super) index: usize,
+}
+
+impl ParagraphChunkState {
+    /// The numbering from before the resolve of the chunk's paragraph `index`, which a recorded
+    /// chunk keeps.
+    pub(super) fn numbering_before(&self, index: usize) -> Option<&crate::numbering::Numbering> {
+        self.numbering_before.get(index)
+    }
+
+    /// Whether the chunk's paragraph `index` has a list label, which the list items before it
+    /// number.
+    pub(super) fn has_label(&self, index: usize) -> bool {
+        self.resolved
+            .get(index)
+            .is_some_and(|resolved| resolved.label.is_some())
+    }
 }
 
 impl Layout<'_> {
@@ -912,12 +933,37 @@ impl Layout<'_> {
         paragraphs: &[&Paragraph],
         first: usize,
     ) -> ParagraphChunkState {
+        self.begin_chunk(paragraphs, first, false)
+    }
+
+    /// Prepares a chunk as [`Self::begin_paragraph_chunk`] does, and keeps the numbering from
+    /// before each paragraph's resolve for the checkpoints of a recording layout.
+    pub(super) fn begin_recorded_paragraph_chunk(
+        &mut self,
+        paragraphs: &[&Paragraph],
+    ) -> ParagraphChunkState {
+        self.begin_chunk(paragraphs, 0, true)
+    }
+
+    fn begin_chunk(
+        &mut self,
+        paragraphs: &[&Paragraph],
+        first: usize,
+        keep_numbering: bool,
+    ) -> ParagraphChunkState {
         // Capture numbering and keep-chain state before `resolve` mutates list counters and
         // before `table_chain` is taken, matching synchronous `flow` rewind semantics.
         let run_start = self
             .keeps_page_marks()
             .then(|| (self.numbering.clone(), self.table_chain));
-        let mut resolved: Vec<Resolved> = paragraphs.iter().map(|p| self.resolve(p)).collect();
+        let mut numbering_before = Vec::new();
+        let mut resolved = Vec::with_capacity(paragraphs.len());
+        for paragraph in paragraphs {
+            if keep_numbering {
+                numbering_before.push(self.numbering.clone());
+            }
+            resolved.push(self.resolve(paragraph));
+        }
         self.apply_div_vertical_margins(&mut resolved);
         self.join_hidden_mark_borders(paragraphs, &mut resolved);
         let joined = self.join_run_ons(paragraphs, &mut resolved);
@@ -926,6 +972,7 @@ impl Layout<'_> {
             resolved,
             joined,
             run_start,
+            numbering_before,
             after_kept_row,
             framed_until: 0,
             with_frame: false,

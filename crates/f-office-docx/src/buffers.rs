@@ -38,6 +38,48 @@ pub fn mark(blocks: &mut [Block], counting: &Counting<'_>) {
     mark_text_boxes(blocks, counting);
 }
 
+/// Whether each run of `block` starts a text buffer, in order: the runs of its paragraphs and
+/// table cells, each followed by the runs of the text boxes that it anchors. A block whose
+/// marks an edit of the blocks before it changes is laid out again.
+pub fn starts(block: &Block) -> Vec<bool> {
+    let mut out = Vec::new();
+    push_starts(block, &mut out);
+    out
+}
+
+fn push_starts(block: &Block, out: &mut Vec<bool>) {
+    match block {
+        Block::Paragraph(paragraph) => {
+            for run in &paragraph.runs {
+                out.push(run.starts_buffer);
+                for content in &run.content {
+                    match content {
+                        Content::Floating(drawing) => push_box_starts(drawing, out),
+                        Content::Drawing(inline) => push_box_starts(&inline.shape, out),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Block::Table(table) => {
+            for cell in table.rows.iter().flat_map(|row| &row.cells) {
+                for block in &cell.blocks {
+                    push_starts(block, out);
+                }
+            }
+        }
+    }
+}
+
+fn push_box_starts(drawing: &Floating, out: &mut Vec<bool>) {
+    for block in &drawing.blocks {
+        push_starts(block, out);
+    }
+    for (_, _, part) in &drawing.parts {
+        push_box_starts(part, out);
+    }
+}
+
 /// Marks each run of the text boxes anchored in `blocks` that starts a text buffer. Word gathers
 /// all text boxes of a story (main body or header/footer) in a separate 512-character text-box
 /// story buffer starting at `TEXT_BUFFER_FIRST_FILL + TEXT_BOX_BUFFER_BOUNDARY_LENGTH` (6), with
@@ -95,15 +137,25 @@ fn mark_boxes_in_paragraph(paragraph: &mut Paragraph, filled: &mut usize, counti
         for content in &mut run.content {
             match content {
                 Content::Floating(drawing) => mark_drawing_boxes(drawing, filled, counting),
-                Content::Drawing(inline) => {
-                    if let Some(inline) = Rc::get_mut(inline) {
-                        mark_drawing_boxes(&mut inline.shape, filled, counting);
-                    }
+                // A layout that holds the drawing too keeps its own copy, with the marks
+                // that it was laid out with.
+                Content::Drawing(inline) if holds_box_text(&inline.shape) => {
+                    mark_drawing_boxes(&mut Rc::make_mut(inline).shape, filled, counting);
                 }
                 _ => {}
             }
         }
     }
+}
+
+/// Whether `drawing` or one of its parts holds a text box of paragraphs, whose runs
+/// [`mark_drawing_boxes`] marks.
+fn holds_box_text(drawing: &Floating) -> bool {
+    (drawing.box_text == BoxText::Paragraphs && !drawing.blocks.is_empty())
+        || drawing
+            .parts
+            .iter()
+            .any(|(_, _, part)| holds_box_text(part))
 }
 
 fn mark_drawing_boxes(drawing: &mut Floating, filled: &mut usize, counting: &Counting<'_>) {
@@ -139,14 +191,16 @@ fn mark_blocks(blocks: &mut [Block], filled: &mut usize, counting: &Counting<'_>
 fn mark_paragraph(paragraph: &mut Paragraph, filled: &mut usize, counting: &Counting<'_>) {
     // A buffer that a run without content starts starts a text object at the next text, and a
     // run longer than a buffer occupies a buffer of its own so the next text starts a new one.
+    // Each run's mark is set both ways, so that marking the blocks again after an edit clears
+    // the marks of the runs that no longer start a buffer.
     let mut carried = false;
     for run in &mut paragraph.runs {
         let text = run
             .content
             .iter()
             .any(|content| matches!(content, Content::Text(_)));
-        if carried && text {
-            run.starts_buffer = true;
+        let starts_carried = carried && text;
+        if starts_carried {
             carried = false;
         }
         let length = buffer_only(run, counting)
@@ -156,8 +210,9 @@ fn mark_paragraph(paragraph: &mut Paragraph, filled: &mut usize, counting: &Coun
                 .map(|content| length_of(content, counting))
                 .sum::<usize>();
         let (open, held) = open_marks(run, counting);
-        if *filled + length > TEXT_BUFFER_LENGTH + open {
-            run.starts_buffer = true;
+        let overflows = *filled + length > TEXT_BUFFER_LENGTH + open;
+        run.starts_buffer = starts_carried || overflows;
+        if overflows {
             carried |= run.content.is_empty() || length > TEXT_BUFFER_LENGTH;
             *filled = held
                 + if length > TEXT_BUFFER_LENGTH {

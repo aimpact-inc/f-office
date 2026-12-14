@@ -876,7 +876,7 @@ fn collect_on_off(
 }
 
 /// Extracts the local element name from a serialized XML element string (`<w:lang .../>` -> `"lang"`).
-fn xml_local_name(xml: &str) -> &str {
+pub(super) fn xml_local_name(xml: &str) -> &str {
     let rest = xml.trim_start().strip_prefix('<').unwrap_or("");
     let name_end = rest
         .find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'))

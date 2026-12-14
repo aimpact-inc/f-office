@@ -622,6 +622,16 @@ impl EditableDoc {
         self.revision
     }
 
+    /// How many of the edits since opening added a style definition to the styles part or a
+    /// list definition to the numbering part; an undone edit no longer counts. A new definition
+    /// can change paragraphs that the edit did not touch (those that already named its style or
+    /// list), so a layout that follows the edits paragraph by paragraph lays out the whole
+    /// document again when this count moves.
+    #[must_use]
+    pub const fn definitions_revision(&self) -> u64 {
+        self.styles_part.edits + self.numbering_part.edits
+    }
+
     /// Whether any story, auxiliary definition part, or section setup has been mutated since opening.
     #[must_use]
     pub fn is_dirty(&self) -> bool {

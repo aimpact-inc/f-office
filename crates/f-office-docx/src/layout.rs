@@ -2061,10 +2061,18 @@ impl<'a> Layout<'a> {
         (stamped, prefixes, has_headers_or_footers)
     }
 
-    /// Finalizes a body pass after all sections have flowed: lays out endnotes, flushes any
-    /// trailing page, stamps final headers/footers and page color, and builds [`Pass`].
+    /// Finalizes a body pass after all sections have flowed: ends the body's flow
+    /// ([`Self::end_body`]) and finishes the pass ([`Self::finish_ended_pass`]).
     #[must_use]
     pub(crate) fn finish_body_pass(mut self) -> Pass {
+        self.end_body();
+        self.finish_ended_pass()
+    }
+
+    /// Ends the body's flow after all sections have flowed: lays out the endnotes at the
+    /// document's end, finishes the last page, and gives the rest of a footnote that goes on
+    /// after it a page. A reflow that runs to the end of the body ends it in the same way.
+    fn end_body(&mut self) {
         self.endnotes_flow();
         // A page break at the end of the document starts no page when nothing, not even an
         // empty paragraph, comes after it.
@@ -2079,6 +2087,12 @@ impl<'a> Layout<'a> {
             self.pending = None;
             self.new_page();
         }
+    }
+
+    /// Finishes a body pass whose flow [`Self::end_body`] ended: stamps final headers/footers
+    /// and page color, prints the markup, and builds [`Pass`].
+    #[must_use]
+    fn finish_ended_pass(mut self) -> Pass {
         self.output.style_pages = self.output.styled.take().map(style_refs::Record::finish);
         let count = count_factor(self.output.pages.len());
         let (stamped, _, _) = self.stamp_pages_with_chrome(count, true);

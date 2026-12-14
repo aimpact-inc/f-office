@@ -64,6 +64,17 @@ impl NoteNumbers {
         self.numbered.len()
     }
 
+    /// Whether `other` numbered the same footnotes with the same labels and running numbers, in
+    /// the same sections, so that the footnotes after them take the same numbers.
+    pub(super) fn numbers_eq(&self, other: &Self) -> bool {
+        self.numbered.len() == other.numbered.len()
+            && self
+                .numbered
+                .iter()
+                .zip(&other.numbered)
+                .all(|(ours, theirs)| ours.numbers_as(theirs))
+    }
+
     /// Discards footnotes numbered after `count`, keeping cached sizes of earlier notes and
     /// separators.
     pub(super) fn take_back(&mut self, count: usize) {
@@ -99,6 +110,17 @@ pub(super) struct NumberedNote {
     /// counts from. It is its number, except in a section whose numbers start again on each
     /// page, where the running numbers go on through the pages.
     running: i64,
+}
+
+impl NumberedNote {
+    /// Whether `other` is the same note with the same number: its ID, section, label and
+    /// running number, wherever its reference was measured.
+    fn numbers_as(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.section == other.section
+            && self.label == other.label
+            && self.running == other.running
+    }
 }
 
 /// The place of each footnote among the footnotes whose references stand on its page, from 0,

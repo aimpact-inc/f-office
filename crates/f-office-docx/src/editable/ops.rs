@@ -10,7 +10,7 @@ use super::nodes::{
     HyperlinkNode, InlineNode, NodeId, NumberingChoice, OpaqueKind, PageSetup, ParagraphNode,
     ParagraphProps, PropertyChange, RunNode, RunProps, StoryId, TabStop, TrackedRunNode,
 };
-use super::serialize::{serialize_para_props_xml, serialize_run_props_xml};
+use super::serialize::{serialize_para_props_xml, serialize_run_props_xml, xml_local_name};
 use super::{EditableDoc, TrackingAuthor};
 
 /// Validated ordered span inside a single story (`start <= end` in document order).
@@ -216,9 +216,7 @@ impl EditableDoc {
             let para = self.paragraph_mut_by_idx(pos.story, block_idx)?;
             // A paragraph-level `<w:sectPr>` ends the section, so on split it stays on the
             // trailing paragraph rather than being duplicated onto both halves.
-            para.props
-                .raw_extras
-                .retain(|x| !x.trim_start().starts_with("<w:sectPr"));
+            para.props.raw_extras.retain(|x| !is_section_break(x));
             let (mut left, mut right) = split_inlines_at(&para.children, pos.offset)?;
             if at_end {
                 left.extend(std::mem::take(&mut right));
@@ -574,7 +572,12 @@ impl EditableDoc {
     /// Returns [`EditRefusal`] if `range` is invalid or covers an opaque block.
     pub fn reset_para_formatting(&mut self, range: DocRange) -> Result<(), EditRefusal> {
         self.apply_paragraph_format(range, |props| {
-            *props = ParagraphProps::default();
+            // A paragraph's section break is no formatting, so it stays.
+            props.raw_extras.retain(|x| is_section_break(x));
+            *props = ParagraphProps {
+                raw_extras: std::mem::take(&mut props.raw_extras),
+                ..ParagraphProps::default()
+            };
         })
     }
 
@@ -755,11 +758,13 @@ impl EditableDoc {
         span: OrderedSpan,
         tracking: Option<&TrackingAuthor>,
     ) -> Result<(), EditRefusal> {
-        let (trailing_children, end_props) = {
+        let (deleted_head, trailing_children, end_props) = {
             let end_para = self.paragraph_mut_by_idx(span.story, span.end_idx)?;
-            let (_, right) = split_inlines_at(&end_para.children, span.end_offset)?;
-            (right, end_para.props.clone())
+            let (left, right) = split_inlines_at(&end_para.children, span.end_offset)?;
+            (left, right, end_para.props.clone())
         };
+        let mut staying = self.markers_between(span.story, span.start_idx + 1, span.end_idx)?;
+        staying.extend(deleted_head.into_iter().filter(stays_after_delete));
         let first_len = self.paragraph_len_at(span.story, span.start_idx)?;
         {
             let start_para = self.paragraph_mut_by_idx(span.story, span.start_idx)?;
@@ -768,10 +773,8 @@ impl EditableDoc {
                 && (!trailing_children.is_empty()
                     || (start_para.props.is_empty() && !end_props.is_empty()));
             delete_in_para(start_para, span.start_offset, first_len, tracking)?;
-            if adopt_end_props {
-                start_para.props = end_props;
-                start_para.raw_xml = None;
-            }
+            merge_props(start_para, end_props, adopt_end_props);
+            start_para.children.extend(staying);
             start_para.children.extend(trailing_children);
             start_para.children = normalize_inlines(std::mem::take(&mut start_para.children));
             start_para.dirty = true;
@@ -780,6 +783,28 @@ impl EditableDoc {
             story.drain_blocks((span.start_idx + 1)..=span.end_idx);
         }
         Ok(())
+    }
+
+    /// The inline nodes of the paragraphs `first..end` of `story` that stay when a delete removes
+    /// those paragraphs whole, in their order.
+    fn markers_between(
+        &self,
+        story: StoryId,
+        first: usize,
+        end: usize,
+    ) -> Result<Vec<InlineNode>, EditRefusal> {
+        let mut staying = Vec::new();
+        for idx in first..end {
+            if let BlockNode::Paragraph(para) = self.block_at(story, idx)? {
+                staying.extend(
+                    para.children
+                        .iter()
+                        .filter(|n| stays_after_delete(n))
+                        .cloned(),
+                );
+            }
+        }
+        Ok(staying)
     }
 
     pub(super) fn mark_story_dirty(&mut self, story: StoryId) {
@@ -936,15 +961,44 @@ fn delete_in_para(
             }));
         }
     }
-    for node in mid {
-        if matches!(&node, InlineNode::Opaque(o) if o.zero_width) {
-            next.push(node);
-        }
-    }
+    next.extend(mid.into_iter().filter(stays_after_delete));
     next.extend(right);
     para.children = normalize_inlines(next);
     para.dirty = true;
     Ok(())
+}
+
+/// Whether a raw `w:pPr` child kept verbatim is the paragraph's section break (`w:sectPr`), which
+/// ends the section at the paragraph's mark.
+fn is_section_break(extra: &str) -> bool {
+    xml_local_name(extra) == "sectPr"
+}
+
+/// Gives the paragraph that a merge keeps the properties of the merged paragraphs: those of the
+/// last one, `end_props`, when `adopt` holds, else its own. Its mark is the last paragraph's
+/// mark, so it also ends the section that the last paragraph ended, unless it ends one itself.
+fn merge_props(para: &mut ParagraphNode, end_props: ParagraphProps, adopt: bool) {
+    if adopt {
+        para.props = end_props;
+        para.raw_xml = None;
+    } else if !para.props.raw_extras.iter().any(|x| is_section_break(x)) {
+        let breaks: Vec<String> = end_props
+            .raw_extras
+            .into_iter()
+            .filter(|x| is_section_break(x))
+            .collect();
+        if !breaks.is_empty() {
+            para.props.raw_extras.extend(breaks);
+            para.raw_xml = None;
+        }
+    }
+}
+
+/// Whether a deleted inline node stays at the delete's point: a zero-width marker, such as a
+/// bookmark's start or end, a comment range's start or end, or a proofing mark, stays, so that a
+/// delete leaves no bookmark or comment range without one of its ends.
+const fn stays_after_delete(node: &InlineNode) -> bool {
+    matches!(node, InlineNode::Opaque(o) if o.zero_width)
 }
 
 /// Collects runs from deleted inline nodes to preserve inside `<w:del>`.
@@ -1360,8 +1414,12 @@ fn record_run_change(props: &RunProps, author: &TrackingAuthor) -> PropertyChang
 }
 
 fn record_para_change(props: &ParagraphProps, author: &TrackingAuthor) -> PropertyChange {
+    // The earlier properties of a paragraph (`CT_PPrBase`) hold no change record, no run
+    // properties of the paragraph mark and no section break.
     let mut clean = props.clone();
     clean.ppr_change = None;
+    clean.mark_run_props = None;
+    clean.raw_extras.retain(|x| !is_section_break(x));
     PropertyChange {
         author: author.author.clone(),
         date: author.date.clone(),

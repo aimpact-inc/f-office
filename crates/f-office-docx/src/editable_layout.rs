@@ -72,6 +72,9 @@ pub struct EditableLayoutEngine {
     slots: Vec<Option<ParagraphSlot>>,
     checkpoints: Vec<PageCheckpoint>,
     body_line_count: usize,
+    /// The text map's lines through the end of the body's flow: the body's lines, then those
+    /// of the endnotes at the document's end and of the footnotes of the last pages.
+    ended_line_count: usize,
     checkpoint_safe: bool,
     deferred_fields_dirty: bool,
     has_page_count_fields: bool,
@@ -115,6 +118,7 @@ impl EditableLayoutEngine {
             slots: Vec::new(),
             checkpoints: Vec::new(),
             body_line_count: 0,
+            ended_line_count: 0,
             checkpoint_safe: false,
             deferred_fields_dirty: false,
             has_page_count_fields,
@@ -255,14 +259,20 @@ impl EditableLayoutEngine {
             )),
             new_marks,
         );
+        let later = self.buffer_starts_from(block_idx + 1);
         if let Some(slot_block) = self.parsed.body.blocks.get_mut(block_idx) {
             *slot_block = Block::Paragraph(new_para);
         }
+        self.keep_section_ends(block_idx..block_idx + 1);
+        let moved = self.mark_buffers_again(block_idx + 1, &later)?;
 
-        if let Some(update) = self.try_fast_update(block_idx, (fonts, art)) {
+        if moved.is_none()
+            && let Some(update) = self.try_fast_update(block_idx, (fonts, art))
+        {
             return Ok(update);
         }
-        Ok(self.reflow_dirty_range(block_idx, block_idx, 0, (fonts, art)))
+        let last_dirty = moved.unwrap_or(block_idx);
+        Ok(self.reflow_dirty_range(block_idx, last_dirty, 0, (fonts, art)))
     }
 
     /// Splices `removed_count` top-level body blocks starting at `start_block` with newly
@@ -307,7 +317,9 @@ impl EditableLayoutEngine {
         let removed = end - start_block;
         let block_delta =
             isize::try_from(added).unwrap_or(0) - isize::try_from(removed).unwrap_or(0);
+        let later = self.buffer_starts_from(end);
         self.parsed.body.blocks.splice(start_block..end, parsed_new);
+        let moved = self.mark_buffers_again(start_block + added, &later)?;
         if block_delta != 0 {
             self.parsed.sections.for_each_mut(|sec| {
                 if sec.end >= end {
@@ -315,6 +327,7 @@ impl EditableLayoutEngine {
                 }
             });
         }
+        self.keep_section_ends(start_block..start_block + added);
         let mut open_links = Vec::new();
         for (idx, block) in self.parsed.body.blocks.iter().enumerate().skip(start_block) {
             if let Block::Paragraph(para) = block {
@@ -329,7 +342,8 @@ impl EditableLayoutEngine {
                 );
             }
         }
-        let last_dirty = start_block.saturating_add(added.saturating_sub(1));
+        let last_spliced = start_block.saturating_add(added.saturating_sub(1));
+        let last_dirty = moved.map_or(last_spliced, |moved| moved.max(last_spliced));
         Ok(self.reflow_dirty_range(start_block, last_dirty, block_delta, (fonts, art)))
     }
 
@@ -360,6 +374,59 @@ impl EditableLayoutEngine {
             self.profile = self.options.profile().map_err(Error::Configuration)?;
         }
         Ok(self.run_full_layout((fonts, art)))
+    }
+
+    /// Gives the paragraphs of the body at the indices `touched`, read again from an edit, the
+    /// properties that a full read gives the paragraph that ends a section.
+    fn keep_section_ends(&mut self, touched: std::ops::Range<usize>) {
+        let ends = self
+            .parsed
+            .sections
+            .iter()
+            .map(|s| (s.end, s.start, &s.section));
+        crate::body::keep_section_ends(
+            &mut self.parsed.body.blocks,
+            ends,
+            (self.parsed.reader, self.parsed.settings.mode_rules),
+            touched,
+        );
+    }
+
+    /// Whether each run of each body block from `first` on starts a text buffer.
+    fn buffer_starts_from(&self, first: usize) -> Vec<Vec<bool>> {
+        self.parsed
+            .body
+            .blocks
+            .get(first..)
+            .unwrap_or_default()
+            .iter()
+            .map(crate::buffers::starts)
+            .collect()
+    }
+
+    /// Marks the runs of the body that start a text buffer again, as a full parse marks them,
+    /// after an edit changed the blocks before block `first`: the characters before a block
+    /// decide which of its runs starts a buffer. Returns the last block from `first` on whose
+    /// marks differ from `before`, the marks of the same blocks before the edit, which must be
+    /// laid out again.
+    fn mark_buffers_again(
+        &mut self,
+        first: usize,
+        before: &[Vec<bool>],
+    ) -> Result<Option<usize>, Error> {
+        let mut warnings = Warnings::new();
+        let relationships = parts::relationships(&self.package, &self.parsed.main, &mut warnings)?;
+        crate::mark_buffers(
+            &mut self.parsed.body.blocks,
+            self.parsed.reader,
+            relationships,
+        );
+        let after = self.parsed.body.blocks.get(first..).unwrap_or_default();
+        Ok(after
+            .iter()
+            .zip(before)
+            .rposition(|(block, old)| crate::buffers::starts(block) != *old)
+            .map(|moved| first + moved))
     }
 
     /// Replaces the engine's package from fresh DOCX bytes (used for structural changes such as
@@ -520,6 +587,7 @@ impl EditableLayoutEngine {
         self.text_map
             .splice_lines(slot.lines_range.clone(), fast.lines);
         self.body_line_count = self.body_line_count.saturating_add_signed(lines_delta);
+        self.ended_line_count = self.ended_line_count.saturating_add_signed(lines_delta);
         self.fonts = effective;
 
         // Compute dirty vertical strip with 2pt pad for anti-aliased glyph overhangs.
@@ -615,6 +683,7 @@ impl EditableLayoutEngine {
                 converged_old_page,
                 converged_block_idx,
                 has_headers_or_footers,
+                ended_from,
             ),
         ) = self.with_layout(
             (fonts, art),
@@ -639,6 +708,7 @@ impl EditableLayoutEngine {
                     reflow.converged_old_page,
                     reflow.converged_block_idx,
                     reflow.has_headers_or_footers,
+                    reflow.ended_from,
                 )
             },
         );
@@ -655,6 +725,7 @@ impl EditableLayoutEngine {
             reflow_ckpts,
             converged_old_page,
             converged_block_idx,
+            ended_from,
         );
         self.fonts = effective;
 
@@ -716,13 +787,20 @@ impl EditableLayoutEngine {
         new_checkpoints: Vec<PageCheckpoint>,
         converged_old_page: Option<usize>,
         converged_block_idx: Option<usize>,
+        ended_from: Option<usize>,
     ) {
         let reflowed_pages = drawn_pages.len();
         let new_lines_len = new_lines.len();
         let old_page_end = converged_old_page.unwrap_or(self.pages.len());
-        let old_line_end = converged_old_page
-            .and_then(|p| self.checkpoints.get(p).map(|c| c.first_line_idx))
-            .unwrap_or(self.body_line_count);
+        // A reflow that ran to the end of the body ended its flow again, so it replaces the
+        // lines that the old end of the body's flow placed too.
+        let old_line_end = match converged_old_page {
+            Some(page) => self
+                .checkpoints
+                .get(page)
+                .map_or(self.body_line_count, |c| c.first_line_idx),
+            None => self.ended_line_count,
+        };
         let old_lines_replaced = old_line_end.saturating_sub(start_ckpt.first_line_idx);
         let line_delta = isize::try_from(new_lines_len).unwrap_or(0)
             - isize::try_from(old_lines_replaced).unwrap_or(0);
@@ -732,7 +810,13 @@ impl EditableLayoutEngine {
         self.pages.splice(start_page..old_page_end, drawn_pages);
         self.text_map
             .splice_lines(start_ckpt.first_line_idx..old_line_end, new_lines);
-        self.body_line_count = self.body_line_count.saturating_add_signed(line_delta);
+        if let Some(before_end) = ended_from {
+            self.body_line_count = start_ckpt.first_line_idx + before_end;
+            self.ended_line_count = start_ckpt.first_line_idx + new_lines_len;
+        } else {
+            self.body_line_count = self.body_line_count.saturating_add_signed(line_delta);
+            self.ended_line_count = self.ended_line_count.saturating_add_signed(line_delta);
+        }
         let tail_line_start = start_ckpt.first_line_idx + new_lines_len;
         if page_delta != 0 {
             self.text_map.shift_pages_from(tail_line_start, page_delta);
@@ -821,7 +905,7 @@ impl EditableLayoutEngine {
     fn run_full_layout(&mut self, (fonts, art): (&FontDb, &ArtPictures)) -> IncrementalEditUpdate {
         let mut pass_loop = PassLoop::new();
         let mut earlier = EarlierPass::default();
-        let (effective, final_pass, slots, checkpoints, body_line_count, checkpoint_safe) = loop {
+        let (effective, final_pass, slots, checkpoints, line_counts, checkpoint_safe) = loop {
             let (effective, earlier_done, mut recorded) =
                 self.with_layout((fonts, art), earlier, |parsed, _, _, layout| {
                     layout.run_recording(&parsed.body)
@@ -842,7 +926,7 @@ impl EditableLayoutEngine {
                         recorded.pass,
                         recorded.slots,
                         recorded.checkpoints,
-                        recorded.body_line_count,
+                        (recorded.body_line_count, recorded.ended_line_count),
                         recorded.checkpoint_safe && single_pass,
                     );
                 }
@@ -867,7 +951,7 @@ impl EditableLayoutEngine {
         self.fonts = effective;
         self.slots = slots;
         self.checkpoints = checkpoints;
-        self.body_line_count = body_line_count;
+        (self.body_line_count, self.ended_line_count) = line_counts;
         self.checkpoint_safe = checkpoint_safe && turned_empty;
         if !turned_empty {
             for slot in self.slots.iter_mut().flatten() {
@@ -1007,6 +1091,7 @@ fn blocks_have_page_count(blocks: &[Block]) -> bool {
 mod tests {
     use super::*;
     use crate::blank::BlankDocument;
+    use crate::buffers;
     use crate::editable::{DocPosition, EditableDoc, StoryId};
     use f_office_opc::write_new_package;
 
@@ -1019,6 +1104,16 @@ mod tests {
                 "<w:p><w:r><w:t>Paragraph {i:03}: The quick brown fox jumps over the lazy dog across page boundaries.</w:t></w:r></w:p>"
             );
         }
+        docx_of_body(&body)
+    }
+
+    /// A document of the blank document's parts whose body holds `body` and a Letter section.
+    fn docx_of_body(body: &str) -> Vec<u8> {
+        docx_of_body_and_styles(body, "")
+    }
+
+    /// A document as [`docx_of_body`] makes it, whose styles part also holds `styles`.
+    fn docx_of_body_and_styles(body: &str, styles: &str) -> Vec<u8> {
         let xml = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
              <w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
@@ -1029,6 +1124,11 @@ mod tests {
         let mut parts = BlankDocument::default().parts().unwrap();
         if let Some(doc) = parts.iter_mut().find(|(n, _)| *n == "word/document.xml") {
             doc.1 = xml;
+        }
+        if let Some(part) = parts.iter_mut().find(|(n, _)| *n == "word/styles.xml") {
+            part.1 = part
+                .1
+                .replace("</w:styles>", &format!("{styles}</w:styles>"));
         }
         let refs: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (*n, d.as_bytes())).collect();
         write_new_package(&refs, &Limits::default()).unwrap()
@@ -1061,8 +1161,16 @@ mod tests {
         fonts: &FontDb,
         art: &ArtPictures,
     ) {
-        let full_bytes = doc.to_docx_bytes().unwrap();
-        let pkg = Package::open(&full_bytes, &Limits::default()).unwrap();
+        assert_matches_layout_of(engine, &doc.to_docx_bytes().unwrap(), fonts, art);
+    }
+
+    fn assert_matches_layout_of(
+        engine: &EditableLayoutEngine,
+        full_bytes: &[u8],
+        fonts: &FontDb,
+        art: &ArtPictures,
+    ) {
+        let pkg = Package::open(full_bytes, &Limits::default()).unwrap();
         let fresh = crate::layout_lines(&pkg, (fonts, art), &Options::default())
             .unwrap()
             .value;
@@ -1074,11 +1182,22 @@ mod tests {
                 fresh_page.items(),
                 "page {p} items differ"
             );
-            assert_eq!(
-                engine.text_map().page(p),
-                fresh.text_map.page(p),
-                "page {p} text_map differs"
-            );
+            let (ours, theirs) = (engine.text_map().page(p), fresh.text_map.page(p));
+            if ours != theirs {
+                let (a, b) = (format!("{ours:?}"), format!("{theirs:?}"));
+                let at = a
+                    .bytes()
+                    .zip(b.bytes())
+                    .position(|(x, y)| x != y)
+                    .unwrap_or(0);
+                panic!(
+                    "page {p} text_map differs at byte {at}: ...{} against ...{}",
+                    a.get(at.saturating_sub(200)..(at + 120).min(a.len()))
+                        .unwrap_or(""),
+                    b.get(at.saturating_sub(200)..(at + 120).min(b.len()))
+                        .unwrap_or("")
+                );
+            }
         }
     }
 
@@ -1169,6 +1288,290 @@ mod tests {
         assert!(!update.fast_path, "height-changing edit must reflow");
         assert!(update.reflowed_pages > 0);
         assert_matches_full_layout(&engine, &doc, &fonts, &art);
+    }
+
+    /// Whether each run of each body block starts a text buffer.
+    fn buffer_starts(engine: &EditableLayoutEngine) -> Vec<Vec<bool>> {
+        engine
+            .parsed
+            .body
+            .blocks
+            .iter()
+            .map(buffers::starts)
+            .collect()
+    }
+
+    /// An edit that changes the characters before a later paragraph moves the run that starts a
+    /// text buffer in it, as a full parse of the edited document marks it: a split adds a
+    /// paragraph mark, a merge takes it away, and typing adds the typed characters.
+    #[test]
+    fn edits_mark_the_runs_that_start_a_text_buffer_as_a_full_parse() {
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        let paragraph = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+        // Thirty runs of 20 characters: with a first paragraph of 7 characters, the buffer
+        // holds exactly 512 characters after the 25th run, so one more character before them
+        // moves the start of the next buffer one run earlier.
+        let runs: String = (0..30)
+            .map(|_| r#"<w:r><w:t xml:space="preserve">word word word word </w:t></w:r>"#)
+            .collect();
+        let long = format!("<w:p>{runs}</w:p>");
+        let body = |first: &[String]| format!("{}{long}", first.concat());
+        let bytes = docx_of_body(&body(&[paragraph("Opening")]));
+        let mut engine =
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        let fresh_starts = |first: &[String]| {
+            let bytes = docx_of_body(&body(first));
+            let fresh =
+                EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art))
+                    .unwrap();
+            (bytes, buffer_starts(&fresh))
+        };
+        let start_of =
+            |starts: &[Vec<bool>]| starts.last().and_then(|runs| runs.iter().position(|&s| s));
+        assert_eq!(start_of(&buffer_starts(&engine)), Some(25));
+
+        let split = [paragraph("Ope"), paragraph("ning")];
+        engine
+            .splice_body_paragraphs(0, 1, &split, (&fonts, &art))
+            .unwrap();
+        let (split_bytes, split_starts) = fresh_starts(&split);
+        assert_eq!(start_of(&split_starts), Some(24));
+        assert_eq!(buffer_starts(&engine), split_starts, "after a split");
+        assert_matches_layout_of(&engine, &split_bytes, &fonts, &art);
+
+        let merged = [paragraph("Opening")];
+        engine
+            .splice_body_paragraphs(0, 2, &merged, (&fonts, &art))
+            .unwrap();
+        let (merged_bytes, merged_starts) = fresh_starts(&merged);
+        assert_eq!(buffer_starts(&engine), merged_starts, "after a merge");
+        assert_matches_layout_of(&engine, &merged_bytes, &fonts, &art);
+
+        let typed = [paragraph("Opening and forty more characters of text")];
+        engine
+            .update_paragraph(0, &typed[0], (&fonts, &art))
+            .unwrap();
+        let (typed_bytes, typed_starts) = fresh_starts(&typed);
+        assert_ne!(start_of(&typed_starts), Some(25));
+        assert_eq!(buffer_starts(&engine), typed_starts, "after typing");
+        assert_matches_layout_of(&engine, &typed_bytes, &fonts, &art);
+    }
+
+    /// A document of the blank document's parts with a part of the notes `notes` (ID and text)
+    /// of the kind `kind` (`footnote` or `endnote`), whose body holds `body` and a Letter
+    /// section.
+    fn docx_with_notes(body: &str, kind: &str, notes: &[(u32, &str)]) -> Vec<u8> {
+        use std::fmt::Write;
+        let package = Package::open(&docx_of_body(body), &Limits::default()).unwrap();
+        let mut part = format!(
+            concat!(
+                r#"<w:{kind}s xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+                r#"<w:{kind} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:{kind}>"#,
+                r#"<w:{kind} w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:{kind}>"#,
+            ),
+            kind = kind
+        );
+        for (id, text) in notes {
+            let _ = write!(
+                part,
+                r#"<w:{kind} w:id="{id}"><w:p><w:r><w:{kind}Ref/></w:r><w:r><w:t xml:space="preserve"> {text}</w:t></w:r></w:p></w:{kind}>"#
+            );
+        }
+        let _ = write!(part, "</w:{kind}s>");
+        let mut parts: Vec<(String, Vec<u8>)> = package
+            .part_names()
+            .map(|name| (name.to_owned(), package.read_part(name).unwrap().unwrap()))
+            .collect();
+        for (name, bytes) in &mut parts {
+            let text = String::from_utf8(std::mem::take(bytes)).unwrap();
+            *bytes = match name.as_str() {
+                "[Content_Types].xml" => text.replace(
+                    "</Types>",
+                    &format!(r#"<Override PartName="/word/{kind}s.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}s+xml"/></Types>"#),
+                ),
+                "word/_rels/document.xml.rels" => text.replace(
+                    "</Relationships>",
+                    &format!(r#"<Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}s" Target="{kind}s.xml"/></Relationships>"#),
+                ),
+                _ => text,
+            }
+            .into_bytes();
+        }
+        parts.push((format!("word/{kind}s.xml"), part.into_bytes()));
+        let refs: Vec<(&str, &[u8])> = parts
+            .iter()
+            .map(|(n, d)| (n.as_str(), d.as_slice()))
+            .collect();
+        write_new_package(&refs, &Limits::default()).unwrap()
+    }
+
+    /// A reflow that resumes at the top of the page that a section starts on lays the page out
+    /// as a full layout does: the first paragraph of the section takes only the part of its
+    /// space before beyond the space after of the last paragraph of the section before, and the
+    /// footnotes go on numbering from those of the pages before.
+    #[test]
+    fn reflow_from_a_section_start_matches_full_layout() {
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        let note = |id: u32| {
+            format!(
+                r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="{id}"/></w:r>"#
+            )
+        };
+        let last = format!("<w:p><w:r><w:t>Next</w:t></w:r>{}</w:p>", note(2));
+        let body = format!(
+            concat!(
+                "<w:p><w:r><w:t>First</w:t></w:r>{first_note}</w:p>",
+                r#"<w:p><w:pPr><w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="12240" w:h="15840"/>"#,
+                r#"<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#,
+                "</w:sectPr></w:pPr><w:r><w:t>End</w:t></w:r></w:p>",
+                r#"<w:p><w:pPr><w:spacing w:before="240"/></w:pPr><w:r><w:t>Head</w:t></w:r></w:p>"#,
+                "{last}",
+            ),
+            first_note = note(1),
+            last = last,
+        );
+        let bytes = docx_with_notes(&body, "footnote", &[(1, "one"), (2, "two")]);
+        let mut engine =
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        assert_matches_layout_of(&engine, &bytes, &fonts, &art);
+        assert_eq!(engine.pages().len(), 2);
+
+        let update = engine.update_paragraph(3, &last, (&fonts, &art)).unwrap();
+        assert!(
+            !update.fast_path,
+            "the update must resume from the page's checkpoint"
+        );
+        assert_matches_layout_of(&engine, &bytes, &fonts, &art);
+    }
+
+    /// The body of a document of two sections, whose first section ends with a paragraph of
+    /// properties `properties` and runs `runs`.
+    fn section_end_body(properties: &str, runs: &str) -> String {
+        format!(
+            concat!(
+                "<w:p><w:r><w:t>Alpha</w:t></w:r></w:p>",
+                "<w:p><w:pPr>{properties}",
+                r#"<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="12240" w:h="15840"/>"#,
+                r#"<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#,
+                "</w:sectPr></w:pPr>{runs}</w:p>",
+                "<w:p><w:r><w:t>Next</w:t></w:r></w:p>",
+            ),
+            properties = properties,
+            runs = runs,
+        )
+    }
+
+    /// The second paragraph of `body`.
+    fn second_paragraph(body: &str) -> &str {
+        let from = body.find("</w:p>").unwrap() + "</w:p>".len();
+        let rest = &body[from..];
+        &rest[..rest.find("</w:p>").unwrap() + "</w:p>".len()]
+    }
+
+    /// Updates the second paragraph of `before`, the body of a document, to that of `after`,
+    /// and checks that the engine's layout equals that of a full layout before and after.
+    fn assert_section_end_update(before: &str, after: &str, total_pages: usize) {
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        let bytes = docx_of_body(before);
+        let mut engine =
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        assert_matches_layout_of(&engine, &bytes, &fonts, &art);
+        let update = engine
+            .update_paragraph(1, second_paragraph(after), (&fonts, &art))
+            .unwrap();
+        assert!(
+            !update.fast_path && update.total_pages == total_pages,
+            "the update must lay out {total_pages} pages: {update:?}"
+        );
+        assert_matches_layout_of(&engine, &docx_of_body(after), &fonts, &art);
+    }
+
+    /// A reflow that converges after a page on which no paragraph starts, here a page that holds
+    /// only the end of a paragraph after its page break, drops the pages that the edit removed,
+    /// as the checkpoint of each page stays at the page's index.
+    #[test]
+    fn reflow_converges_after_a_page_on_which_no_paragraph_starts() {
+        assert_section_end_update(
+            &section_end_body("", r#"<w:r><w:br w:type="page"/><w:t>End</w:t></w:r>"#),
+            &section_end_body("", "<w:r><w:t>End</w:t></w:r>"),
+            2,
+        );
+    }
+
+    /// A paragraph that an edit leaves empty at the end of a section, before a section that
+    /// starts on a new page, takes no page break before it, as in a full layout, so that it gets
+    /// no page of its own.
+    #[test]
+    fn emptied_last_paragraph_of_a_section_takes_no_page_break_before() {
+        let breaks = "<w:pageBreakBefore/>";
+        assert_section_end_update(
+            &section_end_body(breaks, "<w:r><w:t>End</w:t></w:r>"),
+            &section_end_body(breaks, ""),
+            2,
+        );
+    }
+
+    /// A reflow that resumes on a page of a section of another page size or orientation than the
+    /// first section places its text on the printer's dots of that page, as a full layout does.
+    #[test]
+    fn reflow_on_a_landscape_section_uses_its_page_device() {
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        let body = |edited: &str| {
+            format!(
+                concat!(
+                    r#"<w:p><w:pPr><w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="12240" w:h="15840"/>"#,
+                    r#"<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#,
+                    "</w:sectPr></w:pPr><w:r><w:t>Portrait</w:t></w:r></w:p>",
+                    "<w:p><w:r><w:t>Landscape</w:t></w:r></w:p>",
+                    "{edited}",
+                ),
+                edited = edited,
+            )
+        };
+        let landscape = |body: &str| {
+            let package = Package::open(&docx_of_body(body), &Limits::default()).unwrap();
+            let mut parts: Vec<(String, Vec<u8>)> = package
+                .part_names()
+                .map(|name| (name.to_owned(), package.read_part(name).unwrap().unwrap()))
+                .collect();
+            for (name, bytes) in &mut parts {
+                if name == "word/document.xml" {
+                    let text = String::from_utf8(std::mem::take(bytes)).unwrap();
+                    let last = text.rfind(r#"<w:pgSz w:w="12240" w:h="15840"/>"#).unwrap();
+                    *bytes = format!(
+                        r#"{}<w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/>{}"#,
+                        &text[..last],
+                        &text[last + r#"<w:pgSz w:w="12240" w:h="15840"/>"#.len()..]
+                    )
+                    .into_bytes();
+                }
+            }
+            let refs: Vec<(&str, &[u8])> = parts
+                .iter()
+                .map(|(n, d)| (n.as_str(), d.as_slice()))
+                .collect();
+            write_new_package(&refs, &Limits::default()).unwrap()
+        };
+        let short = "<w:p><w:r><w:t>Edited</w:t></w:r></w:p>".to_owned();
+        let long = format!(
+            "<w:p><w:r><w:t>{}</w:t></w:r></w:p>",
+            "Edited words that wrap onto more lines. ".repeat(12)
+        );
+        let bytes = landscape(&body(&short));
+        let mut engine =
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        assert_matches_layout_of(&engine, &bytes, &fonts, &art);
+
+        let update = engine.update_paragraph(2, &long, (&fonts, &art)).unwrap();
+        assert!(
+            !update.fast_path && update.reflowed_pages < update.total_pages,
+            "the update must resume from the page's checkpoint: {update:?}"
+        );
+        assert_matches_layout_of(&engine, &landscape(&body(&long)), &fonts, &art);
     }
 
     #[test]
@@ -1276,5 +1679,72 @@ mod tests {
             ),
             ((false, true, None), true, true, 1)
         );
+    }
+
+    /// The decimal list of the blank document's numbering part.
+    const DECIMAL_LIST: &str = r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr>"#;
+
+    /// Three paragraphs of one short line each, with the paragraph properties `properties`.
+    fn three_items(properties: &str) -> String {
+        use std::fmt::Write;
+        let mut body = String::new();
+        for i in 0..3 {
+            let _ = write!(
+                body,
+                "<w:p><w:pPr>{properties}</w:pPr><w:r><w:t>Item {i}</w:t></w:r></w:p>"
+            );
+        }
+        body
+    }
+
+    /// Inserts `text` at the start of body paragraph `block` of `doc`, gives the engine the new
+    /// paragraph, and checks the engine's pages against a full layout of the save.
+    fn type_into(
+        (doc, engine): (&mut EditableDoc, &mut EditableLayoutEngine),
+        block: usize,
+        text: &str,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) {
+        let node_id = doc.story(StoryId::Body).unwrap().blocks[block].id();
+        doc.insert_text(DocPosition::new(StoryId::Body, node_id, 0), text, None)
+            .unwrap();
+        let para_xml = doc.serialize_paragraph_xml(StoryId::Body, node_id).unwrap();
+        engine
+            .update_paragraph(block, &para_xml, (fonts, art))
+            .unwrap();
+        assert_matches_full_layout(engine, doc, fonts, art);
+    }
+
+    /// A reflow from a page's checkpoint counts the list items from the counters before the
+    /// page, also when the page starts inside a run of paragraphs whose list items the layout
+    /// counted together before it placed the first one.
+    #[test]
+    fn reflow_counts_list_items_from_the_counters_before_the_page() {
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        let bytes = docx_of_body(&three_items(DECIMAL_LIST));
+        let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+        let mut engine =
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        for text in ["X", "Y"] {
+            type_into((&mut doc, &mut engine), 1, text, (&fonts, &art));
+        }
+    }
+
+    /// An edit that keeps the height of a paragraph whose style puts it in a list gives the
+    /// paragraph the label that its place in the list gives it.
+    #[test]
+    fn edit_of_a_list_item_of_its_style_keeps_its_label() {
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        let style = format!(
+            r#"<w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/><w:basedOn w:val="Normal"/><w:pPr>{DECIMAL_LIST}</w:pPr></w:style>"#
+        );
+        let body = three_items(r#"<w:pStyle w:val="ListNumber"/>"#);
+        let bytes = docx_of_body_and_styles(&body, &style);
+        let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+        let mut engine =
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        type_into((&mut doc, &mut engine), 2, "X", (&fonts, &art));
     }
 }
