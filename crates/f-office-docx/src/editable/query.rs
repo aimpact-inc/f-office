@@ -327,7 +327,7 @@ fn build_selection_format(
         Some((url, tooltip)) => (Some(url), tooltip),
         None => (None, None),
     };
-    let first_para = paras.first().copied();
+    let first_para = paras.first();
     SelectionFormat {
         bold: tri_bool(runs, |r| r.bold),
         italic: tri_bool(runs, |r| r.italic),
@@ -351,6 +351,7 @@ fn build_selection_format(
         indent_left_twips: uniform_opt(paras, |p| Some(p.indent_left_twips)),
         indent_right_twips: uniform_opt(paras, |p| Some(p.indent_right_twips)),
         indent_first_line_twips: uniform_opt(paras, |p| Some(p.indent_first_line_twips)),
+        tab_stops: uniform_opt(paras, |p| Some(p.tab_stops.clone())).unwrap_or_default(),
         active_link_url,
         link_tooltip,
         keep_with_next: first_para.is_some_and(|p| p.keep_with_next),

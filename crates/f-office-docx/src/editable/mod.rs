@@ -154,7 +154,7 @@ impl PartialEq for StyleContext {
 impl Eq for StyleContext {}
 
 /// Resolved effective paragraph properties (direct -> list level -> style chain -> `docDefaults`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "mirrors independent OOXML paragraph pagination flags"
@@ -170,6 +170,7 @@ pub(crate) struct ResolvedParaFormat {
     pub(crate) indent_left_twips: i32,
     pub(crate) indent_right_twips: i32,
     pub(crate) indent_first_line_twips: i32,
+    pub(crate) tab_stops: Vec<TabStop>,
     pub(crate) keep_with_next: bool,
     pub(crate) keep_lines_together: bool,
     pub(crate) widow_control: bool,
@@ -292,6 +293,7 @@ impl StyleContext {
                 .indent_first_line_twips
                 .or_else(|| cascaded.indent_first.map(nodes::length_to_twips_i32))
                 .unwrap_or(0),
+            tab_stops: resolve_tab_stops(&cascaded, &para.tab_stops),
             keep_with_next: para.keep_with_next || cascaded.keep_next.unwrap_or(false),
             keep_lines_together: para.keep_lines_together || cascaded.keep_lines.unwrap_or(false),
             widow_control: para
@@ -448,6 +450,31 @@ const fn map_main_vertical_align(va: crate::props::VerticalAlign) -> VerticalAli
     }
 }
 
+const fn map_main_tab_kind(kind: crate::props::TabKind) -> TabKind {
+    match kind {
+        crate::props::TabKind::Left => TabKind::Left,
+        crate::props::TabKind::Center => TabKind::Center,
+        crate::props::TabKind::Right => TabKind::Right,
+        crate::props::TabKind::Decimal => TabKind::Decimal,
+    }
+}
+
+fn resolve_tab_stops(cascaded: &crate::props::ParaProps, direct: &[TabStop]) -> Vec<TabStop> {
+    let mut tabs: Vec<TabStop> = cascaded
+        .tab_stops()
+        .map(|stop| TabStop {
+            kind: map_main_tab_kind(stop.kind),
+            position_twips: nodes::length_to_twips_i32(stop.position),
+        })
+        .collect();
+    for &stop in direct {
+        tabs.retain(|existing| existing.position_twips != stop.position_twips);
+        tabs.push(stop);
+    }
+    tabs.sort_by_key(|stop| stop.position_twips);
+    tabs
+}
+
 fn length_to_twips_u32(len: f_office_units::Length) -> u32 {
     u32::try_from(nodes::length_to_twips_i32(len).max(0)).unwrap_or(0)
 }
@@ -532,6 +559,38 @@ impl EditableDoc {
     #[must_use]
     pub const fn page_setup(&self) -> &PageSetup {
         &self.page_setup
+    }
+
+    /// Document theme's `(headings, body)` Latin font families (`a:majorFont` / `a:minorFont`),
+    /// falling back to `None` when the document carries no theme font scheme.
+    #[must_use]
+    pub fn theme_fonts(&self) -> (Option<&str>, Option<&str>) {
+        let theme = &self.style_context.theme;
+        (
+            theme.family_for(&crate::props::FontRef::MajorLatin, None),
+            theme.family_for(&crate::props::FontRef::MinorLatin, None),
+        )
+    }
+
+    /// Document theme's 10 primary color scheme slots in Word's palette order:
+    /// `[bg1 (lt1), tx1 (dk1), bg2 (lt2), tx2 (dk2), accent1..accent6]`.
+    #[must_use]
+    pub fn theme_colors(&self) -> [Option<[u8; 3]>; 10] {
+        use f_office_drawingml::color::SchemeSlot as S;
+        let colors = &self.style_context.theme.shapes.colors;
+        [
+            S::Light1,
+            S::Dark1,
+            S::Light2,
+            S::Dark2,
+            S::Accent1,
+            S::Accent2,
+            S::Accent3,
+            S::Accent4,
+            S::Accent5,
+            S::Accent6,
+        ]
+        .map(|slot| colors.get(slot).map(|rgb| [rgb.r, rgb.g, rgb.b]))
     }
 
     /// Active tracked-changes author metadata, or `None` when tracking is off.

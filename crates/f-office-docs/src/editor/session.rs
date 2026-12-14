@@ -3,6 +3,8 @@
 //!
 //! Uses zero blocking locks (`Mutex`/`RwLock`/`Atomics.wait`) so it is safe on `wasm32`.
 
+use std::cell::Cell;
+
 use f_office::TextStory;
 use f_office::editable::{
     BreakKind, BulletChoice, ClipboardPayload, DocPosition, DocRange, EditRefusal, EditableDoc,
@@ -57,6 +59,7 @@ pub struct EditorSession {
     view_state: EditorViewState,
     last_refusal: Option<EditRefusal>,
     revision: u64,
+    cached_doc_word_count: Cell<Option<(u64, WordCount)>>,
 }
 
 impl EditorSession {
@@ -83,6 +86,7 @@ impl EditorSession {
             view_state: EditorViewState::default(),
             last_refusal: None,
             revision,
+            cached_doc_word_count: Cell::new(None),
         })
     }
 
@@ -196,14 +200,23 @@ impl EditorSession {
     /// Word and character counts for the active selection (if non-collapsed) or whole body.
     #[must_use]
     pub fn word_count(&self) -> WordCount {
-        let sel = (!self.selection.is_collapsed()).then_some(self.selection);
-        self.doc.word_count(sel)
+        if self.selection.is_collapsed() {
+            return self.document_word_count();
+        }
+        self.doc.word_count(Some(self.selection))
     }
 
-    /// Word and character counts for the entire document body.
+    /// Word and character counts for the entire document body (cached per revision).
     #[must_use]
     pub fn document_word_count(&self) -> WordCount {
-        self.doc.word_count(None)
+        if let Some((rev, count)) = self.cached_doc_word_count.get()
+            && rev == self.revision
+        {
+            return count;
+        }
+        let count = self.doc.word_count(None);
+        self.cached_doc_word_count.set(Some((self.revision, count)));
+        count
     }
 
     /// Initial display text for the Insert/Edit Link popover: the selected plain text when the

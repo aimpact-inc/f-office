@@ -1298,3 +1298,174 @@ fn selection_format_resolves_character_style_theme_font_and_custom_style() {
         (None, Some(Alignment::Right))
     );
 }
+
+#[test]
+fn document_word_count_caches_by_revision_and_tracks_edits_and_undo() {
+    let mut session = EditorSession::blank().unwrap();
+    let empty = session.document_word_count();
+    assert_eq!(
+        (
+            empty.words,
+            session.document_word_count(),
+            session.word_count()
+        ),
+        (0, empty, empty)
+    );
+
+    session
+        .dispatch(EditorCommand::InsertText("alpha beta gamma".to_owned()))
+        .unwrap();
+    let three = session.document_word_count();
+    assert_eq!(
+        (
+            three.words,
+            three.chars_no_spaces,
+            session.document_word_count()
+        ),
+        (3, 14, three)
+    );
+
+    // Non-empty selection reports selection count while document_word_count keeps full doc count.
+    let p0 = session.selection().focus.node_id;
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::new(
+            DocPosition::new(StoryId::Body, p0, 0),
+            DocPosition::new(StoryId::Body, p0, 5),
+        )))
+        .unwrap();
+    let sel_pair = (
+        session.word_count().words,
+        session.document_word_count().words,
+    );
+
+    session.dispatch(EditorCommand::Undo).unwrap();
+    let after_undo = session.document_word_count().words;
+    session.dispatch(EditorCommand::Redo).unwrap();
+    assert_eq!(
+        (sel_pair, after_undo, session.document_word_count().words),
+        ((1, 3), 0, 3)
+    );
+}
+
+#[test]
+fn selection_format_exposes_tab_stops_and_highlight_rgb_matches_table() {
+    let mut session = EditorSession::blank().unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("Tab line".to_owned()))
+        .unwrap();
+    let initial = session.selection_format().tab_stops;
+
+    let stop = TabStop {
+        kind: TabKind::Center,
+        position_twips: 1440,
+    };
+    session
+        .dispatch(EditorCommand::AddTabStop(stop.kind, stop.position_twips))
+        .unwrap();
+    let added = session.selection_format().tab_stops;
+
+    session
+        .dispatch(EditorCommand::MoveTabStop {
+            from_twips: 1440,
+            to_twips: 2880,
+        })
+        .unwrap();
+    let moved = session.selection_format().tab_stops;
+
+    session
+        .dispatch(EditorCommand::RemoveTabStop(2880))
+        .unwrap();
+    assert_eq!(
+        (initial, added, moved, session.selection_format().tab_stops),
+        (
+            Vec::new(),
+            vec![stop],
+            vec![TabStop {
+                kind: TabKind::Center,
+                position_twips: 2880,
+            }],
+            Vec::new(),
+        )
+    );
+    assert_eq!(
+        [
+            HighlightColor::Yellow.rgb(),
+            HighlightColor::Cyan.rgb(),
+            HighlightColor::DarkBlue.rgb(),
+            HighlightColor::Black.rgb(),
+            HighlightColor::LightGray.rgb(),
+        ],
+        [
+            [0xFF, 0xFF, 0x00],
+            [0x00, 0xFF, 0xFF],
+            [0x00, 0x00, 0x80],
+            [0x00, 0x00, 0x00],
+            [0xC0, 0xC0, 0xC0],
+        ]
+    );
+}
+
+#[test]
+fn editable_doc_exposes_theme_fonts_and_theme_colors() {
+    let bytes = build_themed_styles_docx();
+    let session = EditorSession::from_docx_bytes(&bytes).unwrap();
+    let base_fonts = session.doc().theme_fonts();
+    // Replace theme1.xml with distinct fontScheme and clrScheme values.
+    let custom_theme_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Custom">
+  <a:themeElements>
+    <a:clrScheme name="Custom">
+      <a:dk1><a:srgbClr val="111111"/></a:dk1>
+      <a:lt1><a:srgbClr val="FEFEFE"/></a:lt1>
+      <a:dk2><a:srgbClr val="223344"/></a:dk2>
+      <a:lt2><a:srgbClr val="DDEEFF"/></a:lt2>
+      <a:accent1><a:srgbClr val="123456"/></a:accent1>
+      <a:accent2><a:srgbClr val="654321"/></a:accent2>
+      <a:accent3><a:srgbClr val="AA00BB"/></a:accent3>
+      <a:accent4><a:srgbClr val="00CCDD"/></a:accent4>
+      <a:accent5><a:srgbClr val="EEFF00"/></a:accent5>
+      <a:accent6><a:srgbClr val="998877"/></a:accent6>
+    </a:clrScheme>
+    <a:fontScheme name="Custom">
+      <a:majorFont><a:latin typeface="Georgia"/></a:majorFont>
+      <a:minorFont><a:latin typeface="Verdana"/></a:minorFont>
+    </a:fontScheme>
+  </a:themeElements>
+</a:theme>"#;
+    let mut op = f_office::edit::Operation::new(f_office::edit::Verb::Replace);
+    op.part = Some("word/theme/theme1.xml".to_owned());
+    op.payload = Some(f_office::edit::Payload::Value(custom_theme_xml.to_owned()));
+    let themed = f_office::edit::apply(
+        &bytes,
+        &[],
+        &[op],
+        f_office::Target::default(),
+        &f_office::edit::EditOptions::default(),
+    )
+    .unwrap()
+    .value
+    .docx;
+    let custom = EditorSession::from_docx_bytes(&themed).unwrap();
+    let colors = custom.doc().theme_colors();
+    assert_eq!(
+        (
+            base_fonts,
+            custom.doc().theme_fonts(),
+            [
+                colors[0], colors[1], colors[2], colors[3], colors[4], colors[9]
+            ],
+        ),
+        (
+            (Some("Cambria"), Some("Calibri")),
+            (Some("Georgia"), Some("Verdana")),
+            [
+                Some([0xFE, 0xFE, 0xFE]),
+                Some([0x11, 0x11, 0x11]),
+                Some([0xDD, 0xEE, 0xFF]),
+                Some([0x22, 0x33, 0x44]),
+                Some([0x12, 0x34, 0x56]),
+                Some([0x99, 0x88, 0x77]),
+            ],
+        )
+    );
+}

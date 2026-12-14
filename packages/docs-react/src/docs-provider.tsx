@@ -185,6 +185,17 @@ export type DocsProviderProps = {
    * document is open, passes its own.
    */
   newDocument?: (call: NewDocumentCall) => void;
+  /**
+   * Whether `<DocsProvider>` registers global window keyboard shortcuts (`Ctrl+O`, `Ctrl+P`,
+   * zoom, find, etc.). Defaults to `true`; pass `false` when an embedded editor owns keyboard
+   * shortcuts.
+   */
+  shortcuts?: boolean;
+  /**
+   * Optional focus target called by `calls.focusPages()` when no `<DocsCanvas>` element is
+   * mounted (for example, to return keyboard focus to an embedded editor after a dialog closes).
+   */
+  onFocusPages?: () => void;
   className?: string;
 };
 
@@ -281,6 +292,8 @@ export function DocsProvider({
   review: reviewProp,
   rename: renameProp,
   newDocument: newDocumentProp,
+  shortcuts = true,
+  onFocusPages,
   className,
 }: DocsProviderProps) {
   defineFOfficeDocsElement();
@@ -677,6 +690,7 @@ export function DocsProvider({
         setRenaming(true);
       }
     },
+    shortcuts,
   });
 
   const setTarget = useCallback(
@@ -755,11 +769,15 @@ export function DocsProvider({
         );
       },
       focusPages: () => {
-        elementRef.current?.focus();
+        if (elementRef.current) {
+          elementRef.current.focus();
+        } else {
+          onFocusPages?.();
+        }
       },
       rename: renameFile,
     }),
-    [run, setTheme, readUrlParams, setNote, renameFile],
+    [run, setTheme, readUrlParams, setNote, renameFile, onFocusPages],
   );
 
   const state = useMemo<ChromeState>(

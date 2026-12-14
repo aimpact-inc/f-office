@@ -559,6 +559,13 @@ impl HighlightColor {
         let (hl, _, _) = crate::props::HIGHLIGHT.find(val)?;
         Self::from_main(hl.color()?)
     }
+
+    /// Standard Word sRGB color `[r, g, b]` for this highlight, from the canonical
+    /// `ST_HighlightColor` table.
+    #[must_use]
+    pub fn rgb(self) -> [u8; 3] {
+        self.to_main().in_table(&crate::params::HIGHLIGHT_COLORS)
+    }
 }
 
 /// Page orientation (`w:pgSz/@w:orient`).
@@ -1416,6 +1423,8 @@ pub struct SelectionFormat {
     pub indent_right_twips: Option<i32>,
     /// First-line indent in twips (`None` when mixed).
     pub indent_first_line_twips: Option<i32>,
+    /// Resolved paragraph tab stops (empty when none or mixed across paragraphs).
+    pub tab_stops: Vec<TabStop>,
     /// Active hyperlink URL if the caret or selection lies inside a hyperlink.
     pub active_link_url: Option<String>,
     /// Active hyperlink hover tooltip if the caret or selection lies inside a hyperlink.

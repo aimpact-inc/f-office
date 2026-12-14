@@ -209,6 +209,47 @@ export function fontCdnUrl(raw: unknown): string | null {
 }
 
 /**
+ * Returns the deduplicated `.ttf` URLs in `catalog` for every face of the requested family slugs
+ * (defaults to {@link WARM_FAMILIES}), respecting `catalog.baseUrl` when present.
+ */
+export function cdnFamilyFileUrls(
+  catalog: CdnCatalog,
+  slugs: readonly string[] = WARM_FAMILIES,
+  fallbackBase = DEFAULT_COMPATIFONT_CDN,
+): string[] {
+  const base = (catalog.baseUrl ?? fallbackBase).replace(/\/+$/, "");
+  const lookup = buildLookup(catalog);
+  const urls = new Set<string>();
+  for (const slug of slugs) {
+    const family = lookup.get(normalizeKey(slug));
+    if (!family) continue;
+    for (const file of family.files) {
+      urls.add(
+        `${base}/${encodeURIComponent(family.slug)}/files/${encodeURIComponent(file.filename)}`,
+      );
+    }
+  }
+  return [...urls];
+}
+
+/**
+ * Fetches `catalog.json` from `baseUrl`, validates it against {@link cdnCatalogSchema}, and
+ * returns the `.ttf` URLs for all faces of `slugs` (defaults to {@link WARM_FAMILIES}).
+ */
+export async function fetchCdnFamilyFileUrls(
+  slugs: readonly string[] = WARM_FAMILIES,
+  baseUrl = DEFAULT_COMPATIFONT_CDN,
+): Promise<string[]> {
+  const root = baseUrl.replace(/\/+$/, "");
+  const res = await fetch(`${root}/catalog.json`);
+  if (!res.ok) {
+    throw new Error(`${root}/catalog.json: HTTP ${String(res.status)}`);
+  }
+  const parsed = cdnCatalogSchema.parse(await (res.json() as Promise<unknown>));
+  return cdnFamilyFileUrls(parsed, slugs, root);
+}
+
+/**
  * On-demand `FontSource` backed by the immutable Compatifont CDN (`catalog.json` + verified
  * `.ttf` files). Fetches the catalog once and caches each downloaded face in memory, returning
  * fresh copies on every open because posting to the Web Worker transfers the buffers.

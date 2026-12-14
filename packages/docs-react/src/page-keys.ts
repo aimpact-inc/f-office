@@ -53,10 +53,12 @@ export type KeyCommands = {
 /**
  * Listens for page-level document shortcuts (Ctrl+O, Ctrl+P, zoom, find, etc.) and idle scroll
  * keys using React 19 `useEffectEvent` so the window listener stays stable across renders.
+ * Pass `enabled = false` when another surface (such as an embedded editor) owns keyboard handling.
  */
 export function useCommandKeys(
   commands: KeyCommands,
   docsRef: RefObject<FOfficeDocsElement | null>,
+  enabled = true,
 ): void {
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented) {
@@ -75,9 +77,12 @@ export function useCommandKeys(
   });
 
   useEffect(() => {
+    if (!enabled) {
+      return;
+    }
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, []);
+  }, [enabled]);
 }

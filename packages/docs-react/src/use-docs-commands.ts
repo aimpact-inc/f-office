@@ -17,6 +17,8 @@ export type UseDocsCommandsOptions = {
   setDialog: (dialog: ShownDialog | null) => void;
   /** Turns the title's name into a text field, where the rename is on. */
   startRename: () => void;
+  /** Whether to attach global window keyboard shortcuts (default `true`). */
+  shortcuts?: boolean;
 };
 
 /** Command dispatcher and keyboard shortcut binding for `<DocsProvider>`. */
@@ -30,6 +32,7 @@ export function useDocsCommands({
   closeFile,
   setDialog,
   startRename,
+  shortcuts = true,
 }: UseDocsCommandsOptions): (id: CommandId) => void {
   const run = useCallback(
     (id: CommandId) => {
@@ -109,7 +112,7 @@ export function useDocsCommands({
   );
 
   const takes = (id: CommandId) => available(id, hasFile, hasSelection);
-  useCommandKeys({ takes, run }, elementRef);
+  useCommandKeys({ takes, run }, elementRef, shortcuts);
 
   return run;
 }

@@ -33,9 +33,15 @@ export {
   fontFetcherToSource,
 } from "./element.js";
 export {
+  cdnCatalogSchema,
+  cdnFamilyFileUrls,
   compatifontCdnSource,
   DEFAULT_COMPATIFONT_CDN,
+  fetchCdnFamilyFileUrls,
   fontCdnUrl,
+  WARM_FAMILIES,
+  type CdnCatalog,
+  type CdnFamily,
 } from "./viewer/compatifont-cdn.js";
 export type { ViewerEvents as DocsEvents } from "./viewer/element.js";
 export {

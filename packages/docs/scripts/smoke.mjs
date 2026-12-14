@@ -32,6 +32,9 @@ const {
   fontFetcherToSource,
   compatifontCdnSource,
   DEFAULT_COMPATIFONT_CDN,
+  WARM_FAMILIES,
+  cdnFamilyFileUrls,
+  fetchCdnFamilyFileUrls,
 } = docsMod;
 
 assert.equal(DOCS_TAG_NAME, "f-office-docs");
@@ -42,6 +45,32 @@ assert.equal(typeof defineFOfficeDocsElement, "function");
 assert.equal(typeof fontFetcherToSource, "function");
 assert.equal(typeof compatifontCdnSource, "function");
 assert.equal(DEFAULT_COMPATIFONT_CDN, "https://cdn.compatifont.com/v0.3.0");
+assert.ok(Array.isArray(WARM_FAMILIES) && WARM_FAMILIES.includes("celeborn-cf"));
+assert.equal(typeof fetchCdnFamilyFileUrls, "function");
+assert.deepEqual(
+  cdnFamilyFileUrls(
+    {
+      baseUrl: "https://fonts.example/v1/",
+      families: [
+        {
+          slug: "celeborn-cf",
+          familyName: "Celeborn CF",
+          files: [
+            { filename: "CelebornCF-Regular.ttf", sha256: "aa", weight: 400, style: "normal" },
+            { filename: "CelebornCF-Bold.ttf", sha256: "bb", weight: 700, style: "normal" },
+          ],
+          compatibleWith: [],
+          standsInFor: [],
+        },
+      ],
+    },
+    ["celeborn-cf", "missing-cf", "celeborn-cf"],
+  ),
+  [
+    "https://fonts.example/v1/celeborn-cf/files/CelebornCF-Regular.ttf",
+    "https://fonts.example/v1/celeborn-cf/files/CelebornCF-Bold.ttf",
+  ],
+);
 assert.equal(typeof chromeMod.COMMANDS, "object");
 assert.equal(typeof chromeMod.readZoom, "function");
 assert.equal(typeof chromeMod.printTarget, "function");
