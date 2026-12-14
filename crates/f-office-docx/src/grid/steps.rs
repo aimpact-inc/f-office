@@ -290,6 +290,16 @@ enum NextPlace {
     RoundedStep(EquationRunStep),
 }
 
+/// Previous-glyph state passed into [`EdgeSteps::place_equation_run_step`].
+#[derive(Clone, Copy)]
+struct EquationPrevGlyph {
+    exact: Length,
+    drawn: Length,
+    out_scale: Option<(Length, Length)>,
+    before_measured: Option<Length>,
+    extra_dots: Length,
+}
+
 /// Parameters for stepping a glyph inside an equation's run ([`EdgeSteps::at_equation_run_step`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EquationRunStep {
@@ -1020,14 +1030,13 @@ impl EdgeSteps {
                 match next_place {
                     NextPlace::RoundedStep(step) => self.place_equation_run_step(
                         device,
-                        (
+                        EquationPrevGlyph {
                             exact,
                             drawn,
                             out_scale,
                             before_measured,
-                            justified,
-                            lead_dots,
-                        ),
+                            extra_dots: justified + lead_dots,
+                        },
                         (x_box, extra.length(), limit),
                         step,
                     ),
@@ -1261,28 +1270,22 @@ impl EdgeSteps {
     fn place_equation_run_step(
         &mut self,
         device: &Device,
-        (exact, drawn, out_scale, before_measured, justified, lead_dots): (
-            Length,
-            Length,
-            Option<(Length, Length)>,
-            Option<Length>,
-            Length,
-            Length,
-        ),
+        prev: EquationPrevGlyph,
         (x_box, extra_len, limit): (Length, Length, Length),
         step: EquationRunStep,
     ) -> Length {
-        let dist = x_box - exact - extra_len;
+        let dist = x_box - prev.exact - extra_len;
         let ic = step.prev_italic.clamp(Length::ZERO, dist.max(Length::ZERO));
         let dist_no_ic = dist - ic;
         let own_step = if step.prev_delimiter {
-            before_measured.unwrap_or_else(|| device.snap(drawn_distance(out_scale, dist_no_ic)))
+            prev.before_measured
+                .unwrap_or_else(|| device.snap(drawn_distance(prev.out_scale, dist_no_ic)))
         } else {
-            device.snap(drawn_distance(out_scale, dist_no_ic))
+            device.snap(drawn_distance(prev.out_scale, dist_no_ic))
         };
         let prev_end = self.run_checked_place(
             device,
-            drawn + own_step + justified + lead_dots,
+            prev.drawn + own_step + prev.extra_dots,
             (x_box - ic) + step.shift,
             limit,
         );
@@ -1301,7 +1304,7 @@ impl EdgeSteps {
             }
             at
         } else if ic != Length::ZERO {
-            let ic_step = device.snap(drawn_distance(out_scale, ic));
+            let ic_step = device.snap(drawn_distance(prev.out_scale, ic));
             self.run_checked_place(device, prev_end + ic_step, x_box + step.shift, limit)
         } else {
             prev_end
