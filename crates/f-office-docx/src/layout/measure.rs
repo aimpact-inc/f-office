@@ -175,6 +175,46 @@ pub(super) fn shrink(
     }
 }
 
+/// Maps UTF-8 byte offsets in a measured text batch to piece indices in `O(1)` (ASCII)
+/// or `O(log N)` (non-ASCII), matching `start + shaper.count(&props, text.get(..at).unwrap_or(""))`.
+struct ByteToGlyph {
+    start: usize,
+    len: usize,
+    char_bytes: Option<Vec<usize>>,
+    char_offsets: Vec<usize>,
+}
+
+impl ByteToGlyph {
+    fn new(start: usize, text: &str, char_offsets: Vec<usize>) -> Self {
+        let char_bytes = (!char_offsets.is_empty() && !text.is_ascii()).then(|| {
+            let mut bytes: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
+            bytes.push(text.len());
+            bytes
+        });
+        Self {
+            start,
+            len: text.len(),
+            char_bytes,
+            char_offsets,
+        }
+    }
+
+    fn at(&self, byte: usize) -> usize {
+        if self.char_offsets.is_empty() {
+            return self.start;
+        }
+        let char_index = match &self.char_bytes {
+            None if byte <= self.len => Some(byte),
+            None => None,
+            Some(bytes) => bytes.binary_search(&byte).ok(),
+        };
+        match char_index.and_then(|idx| self.char_offsets.get(idx)) {
+            Some(&offset) => self.start + offset,
+            None => self.start,
+        }
+    }
+}
+
 /// The text of runs that follow each other with the same properties, which waits for the runs
 /// after it.
 struct Pending {
@@ -3421,35 +3461,40 @@ impl Layout<'_> {
             return;
         };
         let start = pieces.len();
-        let glyph_at = |shaper: &mut crate::text::Shaper<'_>, at: usize| {
-            start + shaper.count(&props, text.get(..at).unwrap_or(""))
-        };
-        let mut firsts = vec![start];
-        for &at in &starts {
-            firsts.push(glyph_at(&mut self.shaper, at));
-        }
-        let buffer_firsts: Vec<usize> = buffer_starts
-            .iter()
-            .map(|&at| glyph_at(&mut self.shaper, at))
-            .collect();
-        let join_firsts: Vec<usize> = joins
-            .iter()
-            .map(|&at| glyph_at(&mut self.shaper, at))
-            .collect();
-        let run_firsts: Vec<(usize, u32)> = runs
-            .iter()
-            .map(|&(at, run)| (glyph_at(&mut self.shaper, at), run))
-            .collect();
-        let classes: Vec<(usize, Option<BidiLanguageClass>)> = classes
-            .into_iter()
-            .map(|(at, class)| (glyph_at(&mut self.shaper, at), class))
-            .collect();
         let is_fit_text = props.fit_text.is_some_and(|ft| ft.width > Length::ZERO);
         if is_fit_text {
             props.spacing = None;
             props.scale = None;
         }
-        self.measure_content(&Content::Text(text), &props, pieces);
+        let needs_offsets = starts
+            .iter()
+            .chain(&buffer_starts)
+            .chain(&joins)
+            .any(|&at| at > 0)
+            || runs.iter().any(|&(at, _)| at > 0)
+            || classes.iter().any(|&(at, _)| at > 0);
+        let char_offsets = if needs_offsets {
+            self.measure_text_with_offsets(&text, &props, pieces)
+        } else {
+            self.measure_text(&text, &props, pieces);
+            Vec::new()
+        };
+        let offsets = ByteToGlyph::new(start, &text, char_offsets);
+        let mut firsts = Vec::with_capacity(1 + starts.len());
+        firsts.push(start);
+        for &at in &starts {
+            firsts.push(offsets.at(at));
+        }
+        let buffer_firsts: Vec<usize> = buffer_starts.iter().map(|&at| offsets.at(at)).collect();
+        let join_firsts: Vec<usize> = joins.iter().map(|&at| offsets.at(at)).collect();
+        let run_firsts: Vec<(usize, u32)> = runs
+            .iter()
+            .map(|&(at, run)| (offsets.at(at), run))
+            .collect();
+        let classes: Vec<(usize, Option<BidiLanguageClass>)> = classes
+            .into_iter()
+            .map(|(at, class)| (offsets.at(at), class))
+            .collect();
         self.correct_italics_at_joins(pieces, &join_firsts);
         if !is_fit_text {
             self.keep_hyphen_run(&props, (start, pieces.len()));
@@ -3917,6 +3962,28 @@ impl Layout<'_> {
     fn measure_text(&mut self, text: &str, props: &RunProps, pieces: &mut Vec<Piece>) {
         let mut glyphs = Vec::new();
         self.shaper.measure(props, text, &mut glyphs);
+        self.push_measured_glyphs(glyphs, pieces);
+    }
+
+    /// Measures text into `pieces` and returns, for each character index `0..=chars.len()`,
+    /// the number of glyphs emitted before that character.
+    fn measure_text_with_offsets(
+        &mut self,
+        text: &str,
+        props: &RunProps,
+        pieces: &mut Vec<Piece>,
+    ) -> Vec<usize> {
+        let mut glyphs = Vec::new();
+        let offsets = self
+            .shaper
+            .measure_with_char_offsets(props, text, &mut glyphs);
+        self.push_measured_glyphs(glyphs, pieces);
+        offsets
+    }
+
+    /// Appends shaped glyphs into `pieces`, joining a leading variation selector and kerning
+    /// across the boundary with the preceding glyph.
+    fn push_measured_glyphs(&self, glyphs: Vec<crate::text::Glyph>, pieces: &mut Vec<Piece>) {
         // A variation selector that opens its run joins the character before it in the
         // paragraph, where there is one: it takes no room and draws nothing, and its face
         // sizes the line.
@@ -5464,11 +5531,11 @@ mod tests {
         );
     }
 
-    fn measure_run_places(
+    fn measure_test_glyphs(
         runs_xml: &str,
         starts_buffer: bool,
         font_side_change: crate::quirks::FontSideChange,
-    ) -> Vec<(u32, u32)> {
+    ) -> Vec<crate::text::Glyph> {
         let xml = format!(r#"<w:hdr xmlns:w="{W}"><w:p>{runs_xml}</w:p></w:hdr>"#);
         let doc = Document::parse(xml.as_bytes(), &Limits::default()).unwrap();
         let mut blocks = read_story(&mut PartReader::new(&doc), doc.root().unwrap());
@@ -5501,9 +5568,20 @@ mod tests {
             )
             .into_iter()
             .filter_map(|p| match p {
-                Piece::Glyph(g) => Some((g.place.in_run, g.place.in_side)),
+                Piece::Glyph(g) => Some(g),
                 _ => None,
             })
+            .collect()
+    }
+
+    fn measure_run_places(
+        runs_xml: &str,
+        starts_buffer: bool,
+        font_side_change: crate::quirks::FontSideChange,
+    ) -> Vec<(u32, u32)> {
+        measure_test_glyphs(runs_xml, starts_buffer, font_side_change)
+            .into_iter()
+            .map(|g| (g.place.in_run, g.place.in_side))
             .collect()
     }
 
@@ -5929,5 +6007,146 @@ mod tests {
             false,
         );
         assert_eq!(block_sdt_with_rpr.indent_first, Length::from_twips(600));
+    }
+
+    #[test]
+    fn byte_to_glyph_matches_shaper_count_across_scripts_ligatures_and_caps() {
+        let (styles, settings) = (Styles::default(), Settings::default());
+        let (theme, table) = (Theme::default(), FontTable::default());
+        let context = base_context(&styles, &settings);
+        let shaper_settings =
+            ShaperSettings::of(&settings, &context.quirks, context.device.dot_size());
+        let cases: [(&str, RunProps); 8] = [
+            ("hello world  test", RunProps::default()),
+            (
+                "stra\u{00DF}e gr\u{00FC}\u{00DF}e",
+                RunProps {
+                    caps: Some(true),
+                    ..RunProps::default()
+                },
+            ),
+            (
+                "office flag affine",
+                RunProps {
+                    ligatures: Some(true),
+                    ..RunProps::default()
+                },
+            ),
+            ("a\u{200B}b\u{200E}c\u{FE0F}d", RunProps::default()),
+            (
+                "\u{0645}\u{0631}\u{062D}\u{0628}\u{0627} \u{0644}\u{0627} \u{0639}\u{0627}\u{0644}\u{0645}",
+                RunProps {
+                    rtl: Some(true),
+                    ..RunProps::default()
+                },
+            ),
+            (
+                "\u{05E9}\u{05DC}\u{05D5}\u{05DD} \u{05E2}\u{05D5}\u{05DC}\u{05DD}",
+                RunProps {
+                    rtl: Some(true),
+                    ..RunProps::default()
+                },
+            ),
+            ("cafe\u{0301} \u{4E2D}\u{6587} ok", RunProps::default()),
+            (
+                "hidden text",
+                RunProps {
+                    hidden: Some(true),
+                    ..RunProps::default()
+                },
+            ),
+        ];
+
+        let mut shaper = Shaper::new(&Fake, &theme, &table, &shaper_settings);
+        for (text, props) in &cases {
+            let mut glyphs = Vec::new();
+            let char_offsets = shaper.measure_with_char_offsets(props, text, &mut glyphs);
+            let start = 7;
+            let map = super::ByteToGlyph::new(start, text, char_offsets);
+            for byte in 0..=text.len() + 2 {
+                let expected = start + shaper.count(props, text.get(..byte).unwrap_or(""));
+                assert_eq!(
+                    map.at(byte),
+                    expected,
+                    "mismatch for {text:?} at byte {byte}"
+                );
+            }
+        }
+    }
+
+    fn measure_pending_summary(inner: &str) -> Vec<(char, bool, Option<u32>, u32)> {
+        measure_test_glyphs(inner, false, crate::quirks::FontSideChange::Joins)
+            .into_iter()
+            .map(|g| (g.ch, g.starts_run, g.place.run, g.place.in_run))
+            .collect()
+    }
+
+    #[test]
+    fn measure_pending_preserves_fragmented_and_bookmarked_runs() {
+        let fragmented = measure_pending_summary(concat!(
+            r#"<w:r w:rsidR="00000001"><w:t>of</w:t></w:r>"#,
+            r#"<w:r w:rsidR="00000002"><w:t>fi</w:t></w:r>"#,
+            r#"<w:r w:rsidR="00000003"><w:t>ce</w:t></w:r>"#,
+        ));
+        assert_eq!(
+            fragmented,
+            [
+                ('o', true, Some(0), 0),
+                ('f', false, Some(0), 1),
+                ('f', true, Some(1), 0),
+                ('i', false, Some(1), 1),
+                ('c', true, Some(2), 0),
+                ('e', false, Some(2), 1),
+            ]
+        );
+
+        let bookmarked = measure_pending_summary(concat!(
+            r#"<w:bookmarkStart w:id="0" w:name="b0"/><w:r><w:t xml:space="preserve">  </w:t></w:r><w:bookmarkEnd w:id="0"/>"#,
+            r#"<w:bookmarkStart w:id="1" w:name="b1"/><w:r><w:t xml:space="preserve">  </w:t></w:r><w:bookmarkEnd w:id="1"/>"#,
+        ));
+        let runs: Vec<Option<u32>> = bookmarked.iter().map(|t| t.2).collect();
+        assert_eq!(runs.len(), 4);
+        assert!(runs[0] == runs[1] && runs[2] == runs[3] && runs[0] != runs[2]);
+    }
+
+    #[test]
+    fn measure_pending_preserves_hyperlink_and_rtl_runs() {
+        let linked = measure_pending_summary(concat!(
+            r#"<w:r><w:t>a</w:t></w:r>"#,
+            r#"<w:hyperlink><w:r><w:t>bc</w:t></w:r></w:hyperlink>"#,
+            r#"<w:r><w:t>d</w:t></w:r>"#,
+        ));
+        assert_eq!(
+            linked
+                .iter()
+                .map(|&(ch, starts, run, _)| (ch, starts, run))
+                .collect::<Vec<_>>(),
+            [
+                ('a', true, Some(0)),
+                ('b', true, Some(3)),
+                ('c', false, Some(3)),
+                ('d', true, Some(5)),
+            ]
+        );
+
+        let rtl = measure_pending_summary(concat!(
+            r#"<w:r w:rsidR="00000001"><w:rPr><w:rtl/></w:rPr><w:t>"#,
+            "\u{0645}\u{0631}",
+            r#"</w:t></w:r>"#,
+            r#"<w:r w:rsidR="00000002"><w:rPr><w:rtl/></w:rPr><w:t>"#,
+            "\u{062D}\u{0628}",
+            r#"</w:t></w:r>"#,
+        ));
+        assert_eq!(
+            rtl.iter()
+                .map(|&(_, starts, run, _)| (starts, run))
+                .collect::<Vec<_>>(),
+            [
+                (true, Some(0)),
+                (false, Some(0)),
+                (true, Some(1)),
+                (false, Some(1)),
+            ]
+        );
     }
 }

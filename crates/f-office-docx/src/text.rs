@@ -495,6 +495,59 @@ pub(crate) const fn public_text_char(ch: char) -> Option<char> {
     }
 }
 
+/// Records, for each character index `0..=chars.len()`, the glyph count emitted before it.
+struct CharOffsets<'a> {
+    start: usize,
+    offsets: &'a mut Vec<usize>,
+}
+
+impl<'a> CharOffsets<'a> {
+    fn new(start: usize, chars_len: usize, offsets: &'a mut Vec<usize>) -> Self {
+        offsets.clear();
+        offsets.resize(chars_len + 1, 0);
+        Self { start, offsets }
+    }
+
+    fn record_opt(opt: Option<&mut Self>, char_index: usize, out_len: usize) {
+        if let Some(map) = opt {
+            map.record(char_index, out_len);
+        }
+    }
+
+    fn record(&mut self, char_index: usize, out_len: usize) {
+        if let Some(slot) = self.offsets.get_mut(char_index) {
+            *slot = out_len.saturating_sub(self.start);
+        }
+    }
+
+    fn fill(&mut self, range: std::ops::Range<usize>, out_len: usize) {
+        if let Some(slice) = self.offsets.get_mut(range) {
+            slice.fill(out_len.saturating_sub(self.start));
+        }
+    }
+
+    fn record_cluster(
+        &mut self,
+        range: std::ops::Range<usize>,
+        glyph_before: usize,
+        emitted: usize,
+    ) {
+        let base = glyph_before.saturating_sub(self.start);
+        if let Some(slice) = self.offsets.get_mut(range) {
+            for (k, slot) in slice.iter_mut().enumerate() {
+                *slot = base + k.min(emitted);
+            }
+        }
+    }
+}
+
+/// Starting UTF-8 byte offset of each character in `text`, followed by `text.len()`.
+fn char_byte_starts(text: &str) -> Vec<usize> {
+    let mut bytes: Vec<usize> = text.char_indices().map(|(byte, _)| byte).collect();
+    bytes.push(text.len());
+    bytes
+}
+
 /// The glyphs of a run that come right after a format character (U+200B to U+200F, U+202A
 /// to U+202E, U+FEFF), which draws nothing and which the shaper leaves out: their indices in
 /// the glyphs that the shaper pushes. The zero width non-joiner among them stops the joining
@@ -2724,17 +2777,37 @@ impl<'a> Shaper<'a> {
 
     /// Measures text into glyphs. Hidden text has no glyphs.
     pub fn measure(&mut self, props: &RunProps, text: &str, out: &mut Vec<Glyph>) {
-        self.measure_as(props, text, out, Measure::Glyphs);
+        self.measure_as(props, text, out, Measure::Glyphs, None);
+    }
+
+    /// Measures text into glyphs and returns, for each character index `0..=chars.len()`,
+    /// how many glyphs were emitted before that character. Hidden text returns an empty table.
+    pub(crate) fn measure_with_char_offsets(
+        &mut self,
+        props: &RunProps,
+        text: &str,
+        out: &mut Vec<Glyph>,
+    ) -> Vec<usize> {
+        let mut offsets = Vec::new();
+        self.measure_as(props, text, out, Measure::Glyphs, Some(&mut offsets));
+        offsets
     }
 
     /// Chooses the faces of the characters of `text` in a run with `props` as [`Self::measure`]
     /// does, with its notes of the faces that it looks for, without measuring the glyphs.
     fn choose_faces(&mut self, props: &RunProps, text: &str) {
-        self.measure_as(props, text, &mut Vec::new(), Measure::Faces);
+        self.measure_as(props, text, &mut Vec::new(), Measure::Faces, None);
     }
 
     /// Measures text as `measure` says into `out`. Hidden text has no glyphs.
-    fn measure_as(&mut self, props: &RunProps, text: &str, out: &mut Vec<Glyph>, measure: Measure) {
+    fn measure_as(
+        &mut self,
+        props: &RunProps,
+        text: &str,
+        out: &mut Vec<Glyph>,
+        measure: Measure,
+        offsets: Option<&mut Vec<usize>>,
+    ) {
         if props.hidden.unwrap_or(false) {
             return;
         }
@@ -2748,6 +2821,7 @@ impl<'a> Shaper<'a> {
         let start = out.len();
         let symbol_font = self.any_symbol_font(props);
         let chars: Vec<char> = text.chars().collect();
+        let mut char_offsets = offsets.map(|buf| CharOffsets::new(start, chars.len(), buf));
         let unit_brackets = !right_to_left && self.mirrors_unit_brackets(props, &chars);
         // A stretch of characters of a shaped script takes its glyphs from the font's layout
         // tables; every other character takes the glyph of the font's character map. The
@@ -2787,19 +2861,21 @@ impl<'a> Shaper<'a> {
                     (stretch, measure),
                     &faces,
                     props,
-                    (out, &mut format_characters),
+                    (out, &mut format_characters, char_offsets.as_mut()),
                 );
                 shaped_end = stretch.range.end;
             }
-            if index < shaped_end
-                || self.push_invisible(
-                    &faces,
-                    original,
-                    props,
-                    start,
-                    (out, &mut format_characters),
-                )
-            {
+            if index < shaped_end {
+                continue;
+            }
+            CharOffsets::record_opt(char_offsets.as_mut(), index, out.len());
+            if self.push_invisible(
+                &faces,
+                original,
+                props,
+                start,
+                (out, &mut format_characters),
+            ) {
                 continue;
             }
             let numeric = numeric_at(&chars, index);
@@ -2807,22 +2883,23 @@ impl<'a> Shaper<'a> {
             // the full size.
             let small = small_caps && (original.is_lowercase() || original.is_whitespace());
             for ch in upper(original, caps || small) {
-                let (face, unsticky_ea_face) =
-                    self.char_face_resolved(&faces, (ch, small, all_complex, numeric), props, true);
-                let measured = face.filter(|_| measure == Measure::Glyphs || out.len() == start);
-                if let Some(mut glyph) = measured.and_then(|f| self.glyph(f, ch)) {
-                    glyph.unsticky_ea_face = unsticky_ea_face;
-                    glyph.sizing = self.line_sizing(&faces, (ch, small, all_complex), glyph.face);
-                    let mapped = self.settings.symbol_text(ch, symbol_font, glyph.id);
-                    if mapped != ch {
-                        glyph.symbol_source = Some(ch);
-                        glyph.ch = mapped;
-                    }
-                    self.mark_bracket(&mut glyph, right_to_left, unit_brackets);
-                    out.push(glyph);
-                }
+                self.emit_unshaped_char(
+                    &faces,
+                    props,
+                    (
+                        ch,
+                        small,
+                        all_complex,
+                        numeric,
+                        right_to_left,
+                        unit_brackets,
+                    ),
+                    (symbol_font, measure, start),
+                    out,
+                );
             }
         }
+        CharOffsets::record_opt(char_offsets.as_mut(), chars.len(), out.len());
         format_characters.mark(out);
         self.count_fit_differences(
             &faces,
@@ -2831,6 +2908,38 @@ impl<'a> Shaper<'a> {
         );
         format_characters.fit_marks(&faces, all_complex, out, start);
         self.finish_run(props, out.get_mut(start..).unwrap_or_default());
+    }
+
+    /// Emits one unshaped character glyph into `out` when a face covers it.
+    fn emit_unshaped_char(
+        &mut self,
+        faces: &RunFaces,
+        props: &RunProps,
+        (ch, small, all_complex, numeric, right_to_left, unit_brackets): (
+            char,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+        ),
+        (symbol_font, measure, start): (Option<f_office_fonts::SymbolFont>, Measure, usize),
+        out: &mut Vec<Glyph>,
+    ) {
+        let (face, unsticky_ea_face) =
+            self.char_face_resolved(faces, (ch, small, all_complex, numeric), props, true);
+        let measured = face.filter(|_| measure == Measure::Glyphs || out.len() == start);
+        if let Some(mut glyph) = measured.and_then(|f| self.glyph(f, ch)) {
+            glyph.unsticky_ea_face = unsticky_ea_face;
+            glyph.sizing = self.line_sizing(faces, (ch, small, all_complex), glyph.face);
+            let mapped = self.settings.symbol_text(ch, symbol_font, glyph.id);
+            if mapped != ch {
+                glyph.symbol_source = Some(ch);
+                glyph.ch = mapped;
+            }
+            self.mark_bracket(&mut glyph, right_to_left, unit_brackets);
+            out.push(glyph);
+        }
     }
 
     /// Whether the run's East Asian font resolves to a family other than Word's default
@@ -3119,7 +3228,11 @@ impl<'a> Shaper<'a> {
         (stretch, measure): (&Stretch, Measure),
         faces: &RunFaces,
         props: &RunProps,
-        (out, format_characters): (&mut Vec<Glyph>, &mut FormatCharacters),
+        (out, format_characters, mut char_offsets): (
+            &mut Vec<Glyph>,
+            &mut FormatCharacters,
+            Option<&mut CharOffsets<'_>>,
+        ),
     ) {
         let letters = chars.get(stretch.range.clone()).unwrap_or_default();
         let settings = self.settings;
@@ -3129,11 +3242,17 @@ impl<'a> Shaper<'a> {
                 || ShapedScript::of(ch) == Some(stretch.script))
                 && !settings.leaves_out(ch, math)
         }) else {
+            if let Some(map) = char_offsets {
+                map.fill(stretch.range.clone(), out.len());
+            }
             format_characters.note_all(letters, out.len());
             return;
         };
         let slot = face_slot(lead, false, (props.uses_complex_formatting(), faces.hinted));
         let Some(face) = faces.of(slot, lead) else {
+            if let Some(map) = char_offsets {
+                map.fill(stretch.range.clone(), out.len());
+            }
             self.note_slot_not_drawn(faces, props, slot);
             return;
         };
@@ -3143,6 +3262,9 @@ impl<'a> Shaper<'a> {
             return;
         }
         let Some(font) = self.faces().get(face).map(|f| f.font) else {
+            if let Some(map) = char_offsets {
+                map.fill(stretch.range.clone(), out.len());
+            }
             return;
         };
         let text: String = letters.iter().collect();
@@ -3156,13 +3278,16 @@ impl<'a> Shaper<'a> {
             Ok(glyphs) => self.push_shaped(
                 face,
                 stretch.script,
-                (&text, &glyphs),
+                (&text, &glyphs, stretch.range.start, letters.len()),
                 math,
-                (out, format_characters),
+                (out, format_characters, char_offsets),
             ),
             Err(cause) => {
                 self.notes.get_mut().unshaped.insert((font, cause));
-                for &ch in letters {
+                for (offset, &ch) in letters.iter().enumerate() {
+                    if let Some(map) = char_offsets.as_mut() {
+                        map.record(stretch.range.start + offset, out.len());
+                    }
                     format_characters.note(Some(ch), out.len());
                     if !settings.leaves_out(ch, math) {
                         out.extend(self.glyph(face, ch));
@@ -3241,12 +3366,18 @@ impl<'a> Shaper<'a> {
         &mut self,
         face: FaceIndex,
         script: ShapedScript,
-        (text, glyphs): (&str, &[ShapedGlyph]),
+        (text, glyphs, stretch_start, letters_len): (&str, &[ShapedGlyph], usize, usize),
         math: bool,
-        (out, format_characters): (&mut Vec<Glyph>, &mut FormatCharacters),
+        (out, format_characters, mut char_offsets): (
+            &mut Vec<Glyph>,
+            &mut FormatCharacters,
+            Option<&mut CharOffsets<'_>>,
+        ),
     ) {
         let settings = self.settings;
         let breaks = sea_line_breaks(script, settings.sea_line_break, text);
+        let stretch_bytes = char_offsets.is_some().then(|| char_byte_starts(text));
+        let mut prev_char = 0;
         let mut at = 0;
         while let Some(first) = glyphs.get(at) {
             let rest = glyphs.get(at..).unwrap_or_default();
@@ -3255,6 +3386,25 @@ impl<'a> Shaper<'a> {
                 .take_while(|g| g.cluster == first.cluster)
                 .count();
             let end = rest.get(len).map_or(text.len(), |g| g.cluster);
+            let cluster_span = stretch_bytes.as_deref().map(|bytes| {
+                let c_start = bytes
+                    .partition_point(|&b| b < first.cluster)
+                    .min(letters_len);
+                let c_end = bytes
+                    .partition_point(|&b| b < end)
+                    .min(letters_len)
+                    .max(c_start);
+                (c_start, c_end)
+            });
+            let glyph_before = out.len();
+            if let (Some(map), Some((c_start, _))) = (char_offsets.as_mut(), cluster_span)
+                && c_start > prev_char
+            {
+                map.fill(
+                    stretch_start + prev_char..stretch_start + c_start,
+                    glyph_before,
+                );
+            }
             let group: Vec<char> = text
                 .get(first.cluster..end)
                 .unwrap_or_default()
@@ -3276,7 +3426,24 @@ impl<'a> Shaper<'a> {
                     (out, format_characters),
                 );
             }
+            if let (Some(map), Some((c_start, c_end))) = (char_offsets.as_mut(), cluster_span) {
+                let emitted = out.len().saturating_sub(glyph_before);
+                map.record_cluster(
+                    stretch_start + c_start..stretch_start + c_end,
+                    glyph_before,
+                    emitted,
+                );
+                prev_char = prev_char.max(c_end);
+            }
             at += len.max(1);
+        }
+        if let Some(map) = char_offsets
+            && prev_char < letters_len
+        {
+            map.fill(
+                stretch_start + prev_char..stretch_start + letters_len,
+                out.len(),
+            );
         }
     }
 
@@ -5117,6 +5284,7 @@ impl<'a> Shaper<'a> {
     }
 
     /// How many glyphs [`Self::measure`] makes for `text` with `props`.
+    #[cfg(test)]
     pub fn count(&mut self, props: &RunProps, text: &str) -> usize {
         let mut glyphs = Vec::new();
         self.measure(props, text, &mut glyphs);
