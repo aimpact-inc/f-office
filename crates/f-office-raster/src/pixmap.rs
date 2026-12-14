@@ -4,15 +4,31 @@ use std::fmt;
 
 use vello_cpu::peniko::ImageAlphaType;
 
-/// An image in 8-bit RGBA, row by row from the top left corner. Its data holds four bytes for
-/// each pixel of its size, no more and no fewer ([`Pixmap::new`]).
+/// An image of 8-bit pixels, row by row from the top left corner. Its data holds four bytes for
+/// each pixel of its size, no more and no fewer ([`Pixmap::new`]), in its pixel order: red,
+/// green, blue and alpha, as the rasterizer draws it, unless [`Pixmap::in_order`] put them in
+/// another order.
 ///
 /// Every pixel is opaque, because pages are drawn on a white background with opaque colors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pixmap {
     width: u32,
     height: u32,
+    order: PixelOrder,
     data: Vec<u8>,
+}
+
+/// The order of the four bytes of each pixel of a [`Pixmap`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PixelOrder {
+    /// Red, green, blue, alpha: the order of a canvas's image data and of a PNG file, in which
+    /// the rasterizer draws.
+    #[default]
+    Rgba,
+    /// Blue, green, red, alpha: the order of the images that a GPU's BGRA textures take, such as
+    /// GPUI's.
+    Bgra,
 }
 
 /// Why pixel data does not make an image.
@@ -54,12 +70,36 @@ impl Pixmap {
     ///
     /// Returns [`PixmapError::Length`] when `data` holds more or fewer bytes.
     pub fn new(width: u32, height: u32, data: Vec<u8>) -> Result<Self, PixmapError> {
+        Self::of_order(width, height, PixelOrder::Rgba, data)
+    }
+
+    /// An image of `width` by `height` pixels whose `data` holds four bytes for each pixel in
+    /// `order`.
+    pub(crate) fn of_order(
+        width: u32,
+        height: u32,
+        order: PixelOrder,
+        data: Vec<u8>,
+    ) -> Result<Self, PixmapError> {
         fits(width, height, 4, &data)?;
         Ok(Self {
             width,
             height,
+            order,
             data,
         })
+    }
+
+    /// The same image with the bytes of each pixel in `order`.
+    #[must_use]
+    pub fn in_order(mut self, order: PixelOrder) -> Self {
+        if order != self.order {
+            for pixel in self.data.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+            self.order = order;
+        }
+        self
     }
 
     /// The page image that the renderer drew into `target`, with its alpha not multiplied
@@ -70,6 +110,7 @@ impl Pixmap {
         Self {
             width: target.width().into(),
             height: target.height().into(),
+            order: PixelOrder::Rgba,
             data: target.take_rgba8(ImageAlphaType::Alpha),
         }
     }
@@ -96,6 +137,7 @@ impl Pixmap {
         Self {
             width,
             height,
+            order: self.order,
             data,
         }
     }
@@ -112,10 +154,22 @@ impl Pixmap {
         self.height
     }
 
-    /// Four bytes per pixel, in the order red, green, blue, alpha.
+    /// The order of the four bytes of each pixel.
+    #[must_use]
+    pub const fn order(&self) -> PixelOrder {
+        self.order
+    }
+
+    /// Four bytes per pixel, in the image's order ([`Pixmap::order`]).
     #[must_use]
     pub fn data(&self) -> &[u8] {
         &self.data
+    }
+
+    /// The four bytes of each pixel, in the image's order ([`Pixmap::order`]), out of the image.
+    #[must_use]
+    pub fn into_data(self) -> Vec<u8> {
+        self.data
     }
 }
 

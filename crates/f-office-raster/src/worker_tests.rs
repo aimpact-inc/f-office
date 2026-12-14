@@ -12,8 +12,9 @@ use f_office_paint::{Glyph, GlyphRun, Image, ImageData, Item, Page, Rgb};
 
 use crate::protocol::{each_item_mut, image_of};
 use crate::{
-    FontKey, PixelRegion, Pixmap, RasterClient, RasterFailure, RasterRequest, RasterResponse,
-    RasterWorkerEngine, ResourceDigest, Stale, page_size, render_page, render_region,
+    FontKey, PixelOrder, PixelRegion, Pixmap, RasterClient, RasterFailure, RasterRequest,
+    RasterResponse, RasterWorkerEngine, ResourceDigest, Stale, page_size, render_page,
+    render_region,
 };
 
 const DPI: u32 = 96;
@@ -113,7 +114,7 @@ fn draw(
     fonts: &FontDb,
     (index, version): (u32, u64),
 ) -> RasterResponse {
-    let request = client.request(page, fonts, (index, version), whole(page));
+    let request = client.request(page, fonts, (index, version), whole(page), DPI);
     let response = engine.execute(request, &no_time);
     assert_eq!(client.receive(&response), Ok(()));
     response
@@ -154,7 +155,7 @@ fn worker_id(
 #[test]
 fn faces_that_the_worker_loads_in_reverse_order_draw_the_viewer_page() {
     let (viewer_fonts, chosen) = viewer_faces();
-    let mut client = RasterClient::new(1, DPI);
+    let mut client = RasterClient::new(1, PixelOrder::Rgba);
     let mut engine = RasterWorkerEngine::new();
     let mut keys = Vec::new();
     // Each page has one more face than the one before, from the viewer's last face, so that
@@ -162,7 +163,7 @@ fn faces_that_the_worker_loads_in_reverse_order_draw_the_viewer_page() {
     for count in 1..=chosen.len() {
         let fonts = &chosen[chosen.len() - count..];
         let page = lines_page(fonts);
-        let request = client.request(&page, &viewer_fonts, (0, 1), whole(&page));
+        let request = client.request(&page, &viewer_fonts, (0, 1), whole(&page), DPI);
         assert_eq!(
             request.font_files.len(),
             1,
@@ -194,7 +195,7 @@ fn an_image_on_fifty_pages_goes_to_the_worker_once() {
     let fonts = FontDb::new();
     let image = picture(200);
     let file_bytes = image.load_bytes().expect("the bytes").len();
-    let mut client = RasterClient::new(1, DPI);
+    let mut client = RasterClient::new(1, PixelOrder::Rgba);
     let mut engine = RasterWorkerEngine::new();
     let (mut files, mut sent) = (0, 0);
     for index in 0..50 {
@@ -206,7 +207,7 @@ fn an_image_on_fifty_pages_goes_to_the_worker_once() {
         };
         let x = 36 + 7 * i32::try_from(index).expect("a small index");
         let page = page(612, 792, vec![image_item(&shown, (x, 100, 200, 120), None)]);
-        let request = client.request(&page, &fonts, (index, 1), whole(&page));
+        let request = client.request(&page, &fonts, (index, 1), whole(&page), DPI);
         assert_eq!(image_bytes(&request), 0, "the page carries no image bytes");
         files += request.image_files.len();
         sent += request
@@ -242,7 +243,13 @@ impl Answers {
 
     /// The ID of the request that `client` makes of the page in `version`, and the response.
     fn answer(&mut self, client: &mut RasterClient, version: u64) -> (u64, RasterResponse) {
-        let request = client.request(&self.page, &self.fonts, (2, version), whole(&self.page));
+        let request = client.request(
+            &self.page,
+            &self.fonts,
+            (2, version),
+            whole(&self.page),
+            DPI,
+        );
         (
             request.identity.request_id,
             self.engine.execute(request, &no_time),
@@ -253,7 +260,7 @@ impl Answers {
 #[test]
 fn a_response_that_the_client_does_not_wait_for_is_stale() {
     let mut worker = Answers::new();
-    let mut client = RasterClient::new(7, DPI);
+    let mut client = RasterClient::new(7, PixelOrder::Rgba);
     let (_, current) = worker.answer(&mut client, 1);
     assert_eq!(client.receive(&current), Ok(()));
     // A response that the client took once, or of a request that it no longer waits for.
@@ -264,9 +271,9 @@ fn a_response_that_the_client_does_not_wait_for_is_stale() {
 }
 
 #[test]
-fn a_response_of_an_earlier_layout_resolution_or_document_is_stale() {
+fn a_response_of_an_earlier_layout_or_document_is_stale() {
     let mut worker = Answers::new();
-    let mut client = RasterClient::new(7, DPI);
+    let mut client = RasterClient::new(7, PixelOrder::Rgba);
     let mut answer = |client: &mut RasterClient, version| worker.answer(client, version);
     // The page's layout changed after the request.
     let (_, earlier) = answer(&mut client, 1);
@@ -275,10 +282,6 @@ fn a_response_of_an_earlier_layout_resolution_or_document_is_stale() {
     // A request of the page's current version is current again.
     let (_, again) = answer(&mut client, 2);
     assert_eq!(client.receive(&again), Ok(()));
-    // The viewer zoomed after the request.
-    let (_, zoomed) = answer(&mut client, 2);
-    client.set_dpi(2 * DPI);
-    assert_eq!(client.receive(&zoomed), Err(Stale::Dpi));
     // The viewer opened another document after the request.
     let (_, opened) = answer(&mut client, 2);
     client.set_document(8);
@@ -304,9 +307,9 @@ fn the_worker_drops_the_least_recently_used_files_beyond_its_budget() {
     });
     // Room for two of the pictures and not three.
     let mut engine = RasterWorkerEngine::with_budgets(largest * 5 / 2, 1 << 20);
-    let mut client = RasterClient::new(1, DPI);
+    let mut client = RasterClient::new(1, PixelOrder::Rgba);
     let send = |index: usize, client: &mut RasterClient, engine: &mut RasterWorkerEngine| {
-        let request = client.request(&pages[index], &fonts, (0, 1), whole(&pages[index]));
+        let request = client.request(&pages[index], &fonts, (0, 1), whole(&pages[index]), DPI);
         let sent = request.image_files.len();
         let response = engine.execute(request, &no_time);
         assert_eq!(client.receive(&response), Ok(()));
@@ -332,7 +335,7 @@ fn a_worker_that_lacks_a_file_asks_for_it_and_gets_it_with_the_next_request() {
     let mut items = vec![line(font, 72)];
     items.push(image_item(&image, (100, 200, 120, 80), None));
     let page = page(612, 792, items);
-    let mut client = RasterClient::new(1, DPI);
+    let mut client = RasterClient::new(1, PixelOrder::Rgba);
     draw(
         (&mut client, &mut RasterWorkerEngine::new()),
         &page,
@@ -341,7 +344,7 @@ fn a_worker_that_lacks_a_file_asks_for_it_and_gets_it_with_the_next_request() {
     );
     // A new worker, such as one that a browser started again, holds no file.
     let mut engine = RasterWorkerEngine::new();
-    let request = client.request(&page, &fonts, (0, 1), whole(&page));
+    let request = client.request(&page, &fonts, (0, 1), whole(&page), DPI);
     assert!(request.font_files.is_empty() && request.image_files.is_empty());
     let response = engine.execute(request, &no_time);
     assert_eq!(client.receive(&response), Ok(()));
@@ -373,7 +376,7 @@ fn fonts_that_the_worker_drops_load_again_with_new_ids() {
         .expect("three files");
     // Room for the largest font file, and so for one file only.
     let mut engine = RasterWorkerEngine::with_budgets(largest, 1 << 20);
-    let mut client = RasterClient::new(1, DPI);
+    let mut client = RasterClient::new(1, PixelOrder::Rgba);
     for (step, &face) in faces.iter().chain(&faces).enumerate() {
         let page = lines_page(&[face]);
         let response = draw((&mut client, &mut engine), &page, &viewer_fonts, (0, 1));
@@ -396,10 +399,40 @@ fn a_region_of_the_worker_is_the_region_of_the_viewer() {
         width: 300,
         height: 61,
     };
-    let mut client = RasterClient::new(1, DPI);
+    let mut client = RasterClient::new(1, PixelOrder::Rgba);
     let mut engine = RasterWorkerEngine::new();
-    let response = engine.execute(client.request(&page, &fonts, (0, 1), region), &no_time);
+    let response = engine.execute(client.request(&page, &fonts, (0, 1), region, DPI), &no_time);
     assert_eq!(client.receive(&response), Ok(()));
     let local = render_region(&page, &fonts, region, DPI).expect("the region");
     assert_eq!(pixels(&response), &local.value);
+}
+
+#[test]
+fn each_request_draws_at_its_own_resolution_in_the_client_order() {
+    let (fonts, font) = carlito().expect("Carlito");
+    let page = lines_page(&[font]);
+    let mut client = RasterClient::new(1, PixelOrder::Bgra);
+    let mut engine = RasterWorkerEngine::new();
+    let region = |dpi| {
+        let (width, height) = page_size(&page, dpi).expect("a page size");
+        PixelRegion {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }
+    };
+    let requests =
+        [DPI, 2 * DPI].map(|dpi| client.request(&page, &fonts, (0, 1), region(dpi), dpi));
+    for (request, dpi) in requests.into_iter().zip([DPI, 2 * DPI]) {
+        let response = engine.execute(request, &no_time);
+        assert_eq!(client.receive(&response), Ok(()), "{dpi} dpi");
+        let local = render_page(&page, &fonts, dpi).expect("the page").value;
+        assert_eq!(pixels(&response).order(), PixelOrder::Bgra);
+        assert_eq!(
+            pixels(&response),
+            &local.in_order(PixelOrder::Bgra),
+            "{dpi} dpi"
+        );
+    }
 }

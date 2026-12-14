@@ -10,8 +10,8 @@ use f_office_paint::{Image, ImageData, ImageKey, Item, Page};
 use crate::lru::ByteLru;
 use crate::protocol::{each_item_mut, image_of};
 use crate::{
-    FontKey, FontUse, ImageUse, PixelRegion, RasterFailure, RasterRequest, RasterResponse,
-    RequestIdentity, Resource, ResourceDigest, Stale,
+    FontKey, FontUse, ImageUse, PixelOrder, PixelRegion, RasterFailure, RasterRequest,
+    RasterResponse, RequestIdentity, Resource, ResourceDigest, Stale,
 };
 
 /// The default budget of the client's record of image digests: 64 MiB of image files that it
@@ -20,16 +20,17 @@ pub const DEFAULT_CLIENT_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 
 /// The viewer's side of one raster worker ([`crate::RasterWorkerEngine`]).
 ///
-/// It makes each request of the drawing of a region of a page at the client's resolution, with
-/// the identity of the request, the faces of the page's fonts and the bytes of the page's
-/// images, and the files that the worker does not hold by its record. A response that names
-/// files that the worker dropped, or does not hold, corrects the record, so that the next
-/// request sends them. A response is the drawing that the viewer wants when it answers a request
-/// of the client's current opening of a document, at the client's current resolution, of the
-/// page's current version, and the client still waits for it.
+/// It makes each request of the drawing of a region of a page at a resolution, in the client's
+/// pixel order, with the identity of the request, the faces of the page's fonts and the bytes
+/// of the page's images, and the files that the worker does not hold by its record. A response
+/// that names files that the worker dropped, or does not hold, corrects the record, so that the
+/// next request sends them. A response is the drawing that the viewer wants when it answers a
+/// request of the client's current opening of a document, of the page's current version, and
+/// the client still waits for it: a viewer that wants a page at another resolution, as after a
+/// zoom, stops waiting for the drawings at the earlier one ([`RasterClient::cancel`]).
 pub struct RasterClient {
     doc_gen: u64,
-    dpi: u32,
+    order: PixelOrder,
     last_request: u64,
     versions: HashMap<u32, u64>,
     waiting: HashMap<u64, RequestIdentity>,
@@ -57,12 +58,13 @@ struct Found {
 }
 
 impl RasterClient {
-    /// A client for the opening `doc_gen` of a document, which draws at `dpi` pixels per inch.
+    /// A client for the opening `doc_gen` of a document, whose responses hold their pixels in
+    /// `order`.
     #[must_use]
-    pub fn new(doc_gen: u64, dpi: u32) -> Self {
+    pub fn new(doc_gen: u64, order: PixelOrder) -> Self {
         Self {
             doc_gen,
-            dpi,
+            order,
             last_request: 0,
             versions: HashMap::new(),
             waiting: HashMap::new(),
@@ -73,15 +75,16 @@ impl RasterClient {
         }
     }
 
-    /// The request to draw `region` of `page`, the page `index` of the document in the
-    /// version `version` of its layout, whose fonts are faces of `fonts`. It makes the page's
-    /// version the current one, and the client waits for the response.
+    /// The request to draw `region` of `page` at `dpi` pixels per inch, the page `index` of the
+    /// document in the version `version` of its layout, whose fonts are faces of `fonts`. It
+    /// makes the page's version the current one, and the client waits for the response.
     pub fn request(
         &mut self,
         page: &Page,
         fonts: &FontDb,
         (index, version): (u32, u64),
         region: PixelRegion,
+        dpi: u32,
     ) -> RasterRequest {
         self.last_request += 1;
         let identity = RequestIdentity {
@@ -89,7 +92,7 @@ impl RasterClient {
             request_id: self.last_request,
             page_index: index,
             page_version: version,
-            dpi: self.dpi,
+            dpi,
         };
         self.versions.insert(index, version);
         self.waiting.insert(identity.request_id, identity);
@@ -108,6 +111,7 @@ impl RasterClient {
         RasterRequest {
             identity,
             region,
+            order: self.order,
             page,
             fonts: font_uses,
             images: found.images,
@@ -143,9 +147,6 @@ impl RasterClient {
         if self.versions.get(&identity.page_index) != Some(&identity.page_version) {
             return Err(Stale::PageVersion);
         }
-        if identity.dpi != self.dpi {
-            return Err(Stale::Dpi);
-        }
         Ok(())
     }
 
@@ -158,11 +159,6 @@ impl RasterClient {
     /// Makes `version` the current version of the layout of the page `index`.
     pub fn page_changed(&mut self, index: u32, version: u64) {
         self.versions.insert(index, version);
-    }
-
-    /// Draws at `dpi` pixels per inch from the next request.
-    pub fn set_dpi(&mut self, dpi: u32) {
-        self.dpi = dpi;
     }
 
     /// Serves the opening `doc_gen` of a document from the next request: the client waits for

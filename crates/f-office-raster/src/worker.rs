@@ -112,8 +112,8 @@ impl RasterWorkerEngine {
     }
 
     /// Draws the region of `request`, after it keeps the request's files, and answers with the
-    /// pixels, which are the pixels of the viewer's rasterizer for the same page, region and
-    /// resolution, and with the files that it dropped after the drawing. `now` gives the time
+    /// pixels in the request's order, which are the pixels of the viewer's rasterizer for the
+    /// same page, region and resolution, and with the files that it dropped after the drawing. `now` gives the time
     /// from any fixed start, by which the response says how long the parts took.
     pub fn execute(
         &mut self,
@@ -124,6 +124,7 @@ impl RasterWorkerEngine {
         let RasterRequest {
             identity,
             region,
+            order,
             page,
             fonts,
             images,
@@ -142,6 +143,7 @@ impl RasterWorkerEngine {
                 (&page, region, identity.dpi),
                 &names,
             )
+            .map(|drawn| drawn.map(|pixmap| pixmap.in_order(order)))
         });
         let drawn = now();
         let evicted = self.resources.trim();

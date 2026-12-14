@@ -27,11 +27,12 @@ mod pixmap;
 mod protocol;
 mod rect_clip;
 mod render;
+mod wire;
 mod worker;
 
 pub use crate::cache::DEFAULT_IMAGE_CACHE_BYTES;
 pub use crate::client::{DEFAULT_CLIENT_IMAGE_BYTES, RasterClient};
-pub use crate::pixmap::{Pixmap, PixmapError, luma};
+pub use crate::pixmap::{PixelOrder, Pixmap, PixmapError, luma};
 pub use crate::protocol::{
     FontKey, FontUse, ImageUse, RasterFailure, RasterRequest, RasterResponse, RasterTiming,
     RequestIdentity, Resource, ResourceDigest, Stale,
@@ -40,11 +41,14 @@ pub use crate::render::{
     MAX_PIXELS, PixelRegion, RasterError, Rasterizer, Warned, Warning, Warnings, page_size,
     render_page, render_region,
 };
+pub use crate::wire::{MAX_GROUP_DEPTH, WireError};
 pub use crate::worker::{DEFAULT_RESOURCE_BYTES, RasterWorkerEngine};
 
 #[cfg(test)]
 mod region_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wire_tests;
 #[cfg(test)]
 mod worker_tests;

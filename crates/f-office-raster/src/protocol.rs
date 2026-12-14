@@ -8,7 +8,9 @@
 //! of each such ID by its file and its index in the file; the worker draws each run with its own
 //! face of that file, and resolves no family name. The request's identity says which opening of
 //! a document, which page, which version of the page's layout and which resolution it draws, so
-//! that a viewer can tell a response that comes too late.
+//! that a viewer can tell a response that comes too late. A worker that shares no memory with the
+//! viewer, such as a Web Worker, takes the request in bytes and gives the response in bytes with
+//! its pixels apart ([`RasterRequest::to_bytes`], [`RasterResponse::to_bytes`]).
 
 use std::fmt;
 use std::sync::Arc;
@@ -18,7 +20,7 @@ use f_office_fonts::{FontError, FontId};
 use f_office_paint::{Image, ImageFormat, Item, Page};
 use sha2::{Digest as _, Sha256};
 
-use crate::{PixelRegion, Pixmap, RasterError, Warned};
+use crate::{PixelOrder, PixelRegion, Pixmap, RasterError, Warned};
 
 /// The SHA-256 of the bytes of a font file or an image file, by which a request names them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -35,6 +37,11 @@ impl ResourceDigest {
     #[must_use]
     pub const fn bytes(&self) -> &[u8; 32] {
         &self.0
+    }
+
+    /// The digest whose 32 bytes are `bytes`, which a message of a worker carries.
+    pub(crate) const fn from_array(bytes: [u8; 32]) -> Self {
+        Self(bytes)
     }
 }
 
@@ -153,13 +160,16 @@ pub struct RequestIdentity {
 /// The page's glyph runs hold no text, which drawing does not read, and its images no bytes:
 /// [`RasterRequest::images`] names each image's bytes, in the order in which a walk through the
 /// page's items meets the images, each group's items after the group.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RasterRequest {
     /// Which drawing the request asks for.
     pub identity: RequestIdentity,
     /// The region of the page in pixels at the identity's resolution.
     pub region: PixelRegion,
+    /// The order of the bytes of each pixel of the response, such as the order of the viewer's
+    /// textures, so that the viewer's thread puts the pixels on the screen as they come.
+    pub order: PixelOrder,
     /// The page, with its size and its drawing items.
     pub page: Page,
     /// The face of each font that the page's glyph runs name and the viewer has.
@@ -234,15 +244,15 @@ impl std::error::Error for RasterFailure {
 }
 
 /// The answer of the worker to a request ([`crate::RasterWorkerEngine::execute`]).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RasterResponse {
     /// The identity of the request.
     pub identity: RequestIdentity,
     /// The region of the request.
     pub region: PixelRegion,
-    /// The region's pixels, four bytes for each, red, green, blue and alpha, row by row, with
-    /// the warnings of the images and glyphs left out, whose fonts are the viewer's.
+    /// The region's pixels, four bytes for each in the request's order, row by row, with the
+    /// warnings of the images and glyphs left out, whose fonts are the viewer's.
     pub drawing: Result<Warned<Pixmap>, RasterFailure>,
     /// How long the worker took.
     pub timing: RasterTiming,
@@ -262,8 +272,6 @@ pub enum Stale {
     Request,
     /// The page's layout changed after the request.
     PageVersion,
-    /// The viewer draws at another resolution now.
-    Dpi,
 }
 
 impl fmt::Display for Stale {
@@ -272,7 +280,6 @@ impl fmt::Display for Stale {
             Self::Document => "the drawing is of another opening of a document",
             Self::Request => "the drawing is of a request that the viewer does not wait for",
             Self::PageVersion => "the page changed after the request",
-            Self::Dpi => "the viewer draws at another resolution now",
         })
     }
 }
