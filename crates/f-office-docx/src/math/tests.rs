@@ -9,7 +9,7 @@ use crate::body::{
 };
 use crate::enumerations::assert_names;
 use crate::ns::{M, W};
-use crate::props::{Alignment, FontRef, Limit, MathScript, MathStep, MathStyle};
+use crate::props::{Alignment, FontRef, Limit, MathDelimiter, MathScript, MathStep, MathStyle};
 use crate::reader::PartReader;
 use crate::warnings::ReadAs;
 use f_office_units::Length;
@@ -823,7 +823,14 @@ fn draws_the_characters_of_a_delimiter_at_the_size_of_the_outermost_structure() 
         [
             (None, None),
             (None, None),
-            (None, Some(MathScript::default().on_axis(')'))),
+            (
+                None,
+                Some(
+                    MathScript::default()
+                        .on_axis(')')
+                        .with_delimiter(MathDelimiter::Close),
+                ),
+            ),
         ]
     );
 }
@@ -869,8 +876,14 @@ fn grows_the_delimiters_around_a_fraction_at_their_control_size() {
     assert_eq!(
         ends(&around(r#"<m:grow m:val="0"/>"#)),
         [
-            Some((Some(28), Some(fixed.on_axis('(')))),
-            Some((Some(28), Some(fixed.on_axis(')')))),
+            Some((
+                Some(28),
+                Some(fixed.on_axis('(').with_delimiter(MathDelimiter::Open)),
+            )),
+            Some((
+                Some(28),
+                Some(fixed.on_axis(')').with_delimiter(MathDelimiter::Close)),
+            )),
         ]
     );
     // Parentheses around a superscript grow as well; around a run they keep the axis mark.
@@ -882,7 +895,10 @@ fn grows_the_delimiters_around_a_fraction_at_their_control_size() {
         Some(Content::Grown(GrownMark::Start))
     ));
     let letter = runs(r"<m:d><m:e><m:r><m:t>x</m:t></m:r></m:e></m:d>");
-    assert_eq!(letter[0].props.math_script, Some(fixed.on_axis('(')));
+    assert_eq!(
+        letter[0].props.math_script,
+        Some(fixed.on_axis('(').with_delimiter(MathDelimiter::Open))
+    );
 }
 
 #[test]
