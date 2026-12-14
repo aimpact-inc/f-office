@@ -2,6 +2,7 @@
 //! (**Comment fill**): which runs of a paragraph a comment's range holds, the part of each line
 //! that the range fills, and the fills with their brackets on a page.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use f_office_paint::stroke;
@@ -53,6 +54,46 @@ pub(super) struct LineFill {
     down: (Length, Length),
     /// The bar of the line's brackets, which the range's brackets take.
     bracket: BracketBar,
+}
+
+impl LineFill {
+    pub(super) fn key(&self) -> (String, ParagraphId, usize) {
+        (self.id.clone(), self.paragraph, self.line)
+    }
+}
+
+/// Pre-indexed comment-range fills grouped by page, with precomputed opening/closing bracket flags.
+pub(super) struct FillIndex {
+    by_page: Vec<Vec<usize>>,
+    ends: Vec<(bool, bool)>,
+}
+
+impl FillIndex {
+    pub(super) fn build(fills: &[LineFill], pages: usize) -> Self {
+        let mut by_page = vec![Vec::new(); pages];
+        let mut bounds: HashMap<&str, (usize, usize)> = HashMap::new();
+        for (place, record) in fills.iter().enumerate() {
+            if let Some(slot) = by_page.get_mut(record.page) {
+                slot.push(place);
+            }
+            bounds
+                .entry(record.id.as_str())
+                .and_modify(|(_, last)| *last = place)
+                .or_insert((place, place));
+        }
+        let ends = fills
+            .iter()
+            .enumerate()
+            .map(|(place, record)| {
+                let (first, last) = bounds
+                    .get(record.id.as_str())
+                    .copied()
+                    .unwrap_or((place, place));
+                (first == place, last == place)
+            })
+            .collect();
+        Self { by_page, ends }
+    }
 }
 
 impl CommentMarkup<'_> {
@@ -168,13 +209,17 @@ impl CommentMarkup<'_> {
     /// comes from laying the same line out again, as a table does after it measures its rows,
     /// and replaces the earlier one.
     fn line_fill(&mut self, record: LineFill) {
-        let same = |f: &&mut LineFill| {
-            (f.id.as_str(), f.paragraph, f.line)
-                == (record.id.as_str(), record.paragraph, record.line)
-        };
-        match self.fills.iter_mut().find(same) {
-            Some(old) => *old = record,
-            None => self.fills.push(record),
+        let key = record.key();
+        if let Some(old) = self
+            .fill_slots
+            .get(&key)
+            .copied()
+            .and_then(|slot| self.fills.get_mut(slot))
+        {
+            *old = record;
+        } else {
+            self.fill_slots.insert(key, self.fills.len());
+            self.fills.push(record);
         }
     }
 }
@@ -197,14 +242,22 @@ impl Layout<'_> {
     /// each fill, with a bracket at the left of a range's first fill and at the right of its
     /// last, whose bar its line gives. `t` lays the page on its paper, or is none where the page
     /// is printed at its own size.
-    pub(super) fn fill_items(&self, page: usize, t: Option<Transform>) -> Vec<Item> {
+    pub(super) fn fill_items(
+        &self,
+        index: &FillIndex,
+        page: usize,
+        t: Option<Transform>,
+    ) -> Vec<Item> {
         let fills = &self.comment_markup.fills;
+        let Some(places) = index.by_page.get(page) else {
+            return Vec::new();
+        };
         let line = t.map_or(BRACKET_LINE, |t| t.page_len(BRACKET_LINE));
         let mut items = Vec::new();
-        for (place, record) in fills.iter().enumerate() {
-            if record.page != page {
+        for &place in places {
+            let Some(record) = fills.get(place) else {
                 continue;
-            }
+            };
             let colors = self.context.authors.comment_markup(&record.id);
             let (left, right) = record.across;
             let (top, bottom) = record.down;
@@ -212,13 +265,13 @@ impl Layout<'_> {
                 (left, top, right - left, bottom - top),
                 rgb(colors.fill),
             ));
-            let same = |other: &LineFill| other.id == record.id;
             let color = rgb(colors.line);
-            if !fills.iter().take(place).any(same) {
+            let (is_first, is_last) = index.ends.get(place).copied().unwrap_or((false, false));
+            if is_first {
                 let edges = (left, left);
                 items.extend(bracket(record.bracket, (Side::Opening, edges), line, color));
             }
-            if !fills.iter().skip(place + 1).any(same) {
+            if is_last {
                 let edges = (right, record.range_end);
                 items.extend(bracket(record.bracket, (Side::Closing, edges), line, color));
             }

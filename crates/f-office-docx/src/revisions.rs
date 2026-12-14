@@ -326,6 +326,7 @@ pub(crate) fn resolve(
             }
         }
     }
+    let mut box_index = text_map.address_box_index();
     raw.into_iter()
         .map(|rev| {
             let address = rev
@@ -341,7 +342,7 @@ pub(crate) fn resolve(
             let boxes = if visible {
                 address.as_ref().map_or_else(Vec::new, |addr| {
                     let needle = (!rev.text.is_empty()).then_some(rev.text.as_str());
-                    text_map.address_boxes(addr, needle)
+                    box_index.boxes(addr, needle)
                 })
             } else {
                 Vec::new()

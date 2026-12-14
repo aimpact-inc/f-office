@@ -114,11 +114,20 @@ impl CommentMarkup<'_> {
     /// as a table does after it measures its rows, and replaces the earlier one; one whose text
     /// starts later is a later line of the same change, which keeps the earlier one.
     fn format_anchor(&mut self, anchor: FormatAnchor) {
-        let same = |a: &&mut FormatAnchor| (a.paragraph, a.slot) == (anchor.paragraph, anchor.slot);
-        match self.format_anchors.iter_mut().find(same) {
-            Some(old) if anchor.position <= old.position => *old = anchor,
-            Some(_) => {}
-            None => self.format_anchors.push(anchor),
+        let key = (anchor.paragraph, anchor.slot);
+        if let Some(old) = self
+            .format_anchor_slots
+            .get(&key)
+            .copied()
+            .and_then(|slot| self.format_anchors.get_mut(slot))
+        {
+            if anchor.position <= old.position {
+                *old = anchor;
+            }
+        } else {
+            self.format_anchor_slots
+                .insert(key, self.format_anchors.len());
+            self.format_anchors.push(anchor);
         }
     }
 }

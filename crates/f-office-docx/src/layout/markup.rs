@@ -54,18 +54,26 @@ pub(super) struct CommentMarkup<'a> {
     places: HashMap<String, CommentIndex>,
     /// The lines of the references, the last place that the body gave each one.
     anchors: Vec<Anchor>,
+    /// Index of each comment anchor in `anchors`, keyed by `CommentIndex::get()`.
+    anchor_slots: HashMap<usize, usize>,
     /// The places of the deleted table cells, the last place that the body gave each one.
     cells: Vec<CellAnchor>,
+    /// Index of each deleted-cell anchor in `cells`, keyed by deletion ID.
+    cell_slots: HashMap<String, usize>,
     /// The balloons of the changes of formatting of each body paragraph that has some.
     formats: HashMap<ParagraphId, Rc<[formats::FormatBalloon]>>,
     /// The lines of the changes of formatting, the first line of each in the last layout of
     /// its paragraph.
     format_anchors: Vec<formats::FormatAnchor>,
+    /// Index of each formatting anchor in `format_anchors`, keyed by `(paragraph, slot)`.
+    format_anchor_slots: HashMap<(ParagraphId, usize), usize>,
     /// The runs that comments' ranges hold, of each body paragraph that has some.
     ranges: HashMap<ParagraphId, fills::RangeRuns>,
     /// The fills of the comments' ranges on the body's lines, in the order of the lines, the
     /// last place that the body gave each one.
     fills: Vec<fills::LineFill>,
+    /// Index of each fill in `fills`, keyed by `(comment_id, paragraph, line)`.
+    fill_slots: HashMap<(String, ParagraphId, usize), usize>,
 }
 
 /// What the comments' record holds at a mark ([`super::columns::RowMark`]), which a rewind
@@ -86,11 +94,15 @@ pub(super) struct CommentMarkupState {
     numbers: Vec<String>,
     places: HashMap<String, CommentIndex>,
     anchors: Vec<Anchor>,
+    anchor_slots: HashMap<usize, usize>,
     cells: Vec<CellAnchor>,
+    cell_slots: HashMap<String, usize>,
     formats: HashMap<ParagraphId, Rc<[formats::FormatBalloon]>>,
     format_anchors: Vec<formats::FormatAnchor>,
+    format_anchor_slots: HashMap<(ParagraphId, usize), usize>,
     ranges: HashMap<ParagraphId, fills::RangeRuns>,
     fills: Vec<fills::LineFill>,
+    fill_slots: HashMap<(String, ParagraphId, usize), usize>,
 }
 
 impl<'a> CommentMarkup<'a> {
@@ -100,11 +112,15 @@ impl<'a> CommentMarkup<'a> {
             numbers: self.numbers,
             places: self.places,
             anchors: self.anchors,
+            anchor_slots: self.anchor_slots,
             cells: self.cells,
+            cell_slots: self.cell_slots,
             formats: self.formats,
             format_anchors: self.format_anchors,
+            format_anchor_slots: self.format_anchor_slots,
             ranges: self.ranges,
             fills: self.fills,
+            fill_slots: self.fill_slots,
         }
     }
 
@@ -115,11 +131,15 @@ impl<'a> CommentMarkup<'a> {
             numbers: state.numbers,
             places: state.places,
             anchors: state.anchors,
+            anchor_slots: state.anchor_slots,
             cells: state.cells,
+            cell_slots: state.cell_slots,
             formats: state.formats,
             format_anchors: state.format_anchors,
+            format_anchor_slots: state.format_anchor_slots,
             ranges: state.ranges,
             fills: state.fills,
+            fill_slots: state.fill_slots,
         }
     }
 }
@@ -152,6 +172,34 @@ impl CommentMarkup<'_> {
         self.cells.clone_from(&mark.cells);
         self.format_anchors.clone_from(&mark.format_anchors);
         self.fills.clone_from(&mark.fills);
+        self.rebuild_slots();
+    }
+
+    fn rebuild_slots(&mut self) {
+        self.anchor_slots = self
+            .anchors
+            .iter()
+            .enumerate()
+            .map(|(slot, a)| (a.index.get(), slot))
+            .collect();
+        self.cell_slots = self
+            .cells
+            .iter()
+            .enumerate()
+            .map(|(slot, a)| (a.id.clone(), slot))
+            .collect();
+        self.format_anchor_slots = self
+            .format_anchors
+            .iter()
+            .enumerate()
+            .map(|(slot, a)| ((a.paragraph, a.slot), slot))
+            .collect();
+        self.fill_slots = self
+            .fills
+            .iter()
+            .enumerate()
+            .map(|(slot, f)| (f.key(), slot))
+            .collect();
     }
 }
 
@@ -276,11 +324,15 @@ impl<'a> CommentMarkup<'a> {
             numbers: Vec::new(),
             places: HashMap::new(),
             anchors: Vec::new(),
+            anchor_slots: HashMap::new(),
             cells: Vec::new(),
+            cell_slots: HashMap::new(),
             formats: HashMap::new(),
             format_anchors: Vec::new(),
+            format_anchor_slots: HashMap::new(),
             ranges: HashMap::new(),
             fills: Vec::new(),
+            fill_slots: HashMap::new(),
         }
     }
 
@@ -348,18 +400,33 @@ impl<'a> CommentMarkup<'a> {
     /// record comes from laying the same line out again, as a table does after it measures
     /// its rows, and replaces the earlier one.
     fn anchor(&mut self, anchor: Anchor) {
-        match self.anchors.iter_mut().find(|a| a.index == anchor.index) {
-            Some(old) => *old = anchor,
-            None => self.anchors.push(anchor),
+        if let Some(old) = self
+            .anchor_slots
+            .get(&anchor.index.get())
+            .copied()
+            .and_then(|slot| self.anchors.get_mut(slot))
+        {
+            *old = anchor;
+        } else {
+            self.anchor_slots
+                .insert(anchor.index.get(), self.anchors.len());
+            self.anchors.push(anchor);
         }
     }
 
     /// Records the first line of a deleted cell. A later record of the same deletion replaces
     /// the earlier one, as for a comment's anchor.
     fn cell_anchor(&mut self, anchor: CellAnchor) {
-        match self.cells.iter_mut().find(|a| a.id == anchor.id) {
-            Some(old) => *old = anchor,
-            None => self.cells.push(anchor),
+        if let Some(old) = self
+            .cell_slots
+            .get(&anchor.id)
+            .copied()
+            .and_then(|slot| self.cells.get_mut(slot))
+        {
+            *old = anchor;
+        } else {
+            self.cell_slots.insert(anchor.id.clone(), self.cells.len());
+            self.cells.push(anchor);
         }
     }
 }
@@ -554,9 +621,14 @@ impl Layout<'_> {
         // quirk: CommentMarkup::PrintsMarkupArea (src/quirks.rs). A target that prints without markup
         // reads no comments and no deleted cells, so that no anchor shows a balloon.
         if !self.comment_markup.shows_a_balloon() {
+            if self.comment_markup.fills.is_empty() {
+                return;
+            }
             // Each page is printed at its own size, on the paper as it is.
+            let fill_index =
+                fills::FillIndex::build(&self.comment_markup.fills, self.output.pages.len());
             let fills: Vec<Vec<Item>> = (0..self.output.pages.len())
-                .map(|page| self.fill_items(page, None))
+                .map(|page| self.fill_items(&fill_index, page, None))
                 .collect();
             if fills.iter().any(|items| !items.is_empty()) {
                 let pages = std::mem::take(&mut self.output.pages);
@@ -575,6 +647,8 @@ impl Layout<'_> {
             .iter()
             .map(|page| (page.width(), page.height()))
             .collect();
+        let fill_index = fills::FillIndex::build(&self.comment_markup.fills, sizes.len());
+        let balloon_index = PageBalloonsIndex::build(&self.comment_markup, sizes.len());
         let mut fronts = Vec::with_capacity(sizes.len());
         let mut fills = Vec::with_capacity(sizes.len());
         for (index, (width, height)) in sizes.into_iter().enumerate() {
@@ -590,7 +664,7 @@ impl Layout<'_> {
                 self.device.dot_size().dots_per_inch(),
             );
             let t = Transform::of(&self.device, fit, (width, height), right);
-            fills.push(self.fill_items(index, Some(t)));
+            fills.push(self.fill_items(&fill_index, index, Some(t)));
             let gray = (
                 right + dots(GRAY_START),
                 Length::ZERO,
@@ -610,30 +684,13 @@ impl Layout<'_> {
             let mut items = vec![fill(gray, GRAY)];
             let page = (index, right, &section);
             items.extend(match round {
-                None => self.balloons(page, &labels),
-                Some(round) => self.round_balloons(page, &labels, (t, round)),
+                None => self.balloons(page, &balloon_index, &labels),
+                Some(round) => self.round_balloons(page, &balloon_index, &labels, (t, round)),
             });
             fronts.push((items, t));
-            // The records of the page's lines go with their glyphs.
-            for line in self
-                .output
-                .placed
-                .iter_mut()
-                .filter(|line| line.page == index)
-            {
-                line.markup_scale = Some(t.scale);
-                // A turned line keeps the places of its frame, and the frame lands on the paper.
-                if let Some(turn) = &mut line.text.turn {
-                    turn.to = (t.x(turn.to.0), t.y(turn.to.1));
-                    continue;
-                }
-                let top = t.y(line.top);
-                let base = t.y(line.top + line.baseline);
-                let bottom = t.y(line.top + line.height);
-                (line.top, line.baseline, line.height) = (top, base - top, bottom - top);
-                line.text.map_across(|x| t.x(x));
-            }
         }
+        // The records of each page's lines go with their glyphs, in one pass over all lines.
+        self.scale_placed_lines(&fronts);
         // Each page keeps its exact size, with the markup area and the balloons behind its own
         // items, and all of them on the paper.
         let pages = std::mem::take(&mut self.output.pages);
@@ -649,56 +706,73 @@ impl Layout<'_> {
             .collect();
     }
 
+    fn scale_placed_lines(&mut self, fronts: &[(Vec<Item>, Transform)]) {
+        for line in &mut self.output.placed {
+            let Some(&(_, t)) = fronts.get(line.page) else {
+                continue;
+            };
+            line.markup_scale = Some(t.scale);
+            // A turned line keeps the places of its frame, and the frame lands on the paper.
+            if let Some(turn) = &mut line.text.turn {
+                turn.to = (t.x(turn.to.0), t.y(turn.to.1));
+                continue;
+            }
+            let top = t.y(line.top);
+            let base = t.y(line.top + line.baseline);
+            let bottom = t.y(line.top + line.height);
+            (line.top, line.baseline, line.height) = (top, base - top, bottom - top);
+            line.text.map_across(|x| t.x(x));
+        }
+    }
+
     /// The balloons of the comments, the deleted cells and the changes of formatting whose
     /// anchors are on a page, with the line of each anchor, its text, its fill and its line's
     /// color, from the top down.
-    fn page_balloons(&mut self, page: usize, labels: &[String]) -> Vec<Balloon> {
+    fn page_balloons(
+        &mut self,
+        page: usize,
+        by_page: &PageBalloonsIndex,
+        labels: &[String],
+    ) -> Vec<Balloon> {
         // A deleted table cell's balloon is white with a line in its author's color, and
         // stacks with the comments' balloons.
-        let comments = self
-            .comment_markup
-            .anchors
-            .iter()
-            .filter(|a| a.page == page)
-            .filter_map(|a| {
-                let id = self.comment_markup.numbers.get(a.index.get())?;
-                let colors = self.context.authors.comment_markup(id);
-                Some(Balloon {
-                    anchor: a.line,
-                    kind: BalloonKind::Comment,
-                    blocks: self.balloon_text(a.index, labels)?,
-                    fill: rgb(colors.fill),
-                    line: rgb(colors.line),
-                })
-            });
-        let cells = self
-            .comment_markup
-            .cells
-            .iter()
-            .filter(|a| a.page == page)
-            .map(|a| Balloon {
+        let comment_slots = by_page.anchors.get(page).map_or(&[][..], Vec::as_slice);
+        let comments = comment_slots.iter().filter_map(|&slot| {
+            let a = self.comment_markup.anchors.get(slot)?;
+            let id = self.comment_markup.numbers.get(a.index.get())?;
+            let colors = self.context.authors.comment_markup(id);
+            Some(Balloon {
+                anchor: a.line,
+                kind: BalloonKind::Comment,
+                blocks: self.balloon_text(a.index, labels)?,
+                fill: rgb(colors.fill),
+                line: rgb(colors.line),
+            })
+        });
+        let cell_slots = by_page.cells.get(page).map_or(&[][..], Vec::as_slice);
+        let cells = cell_slots.iter().filter_map(|&slot| {
+            let a = self.comment_markup.cells.get(slot)?;
+            Some(Balloon {
                 anchor: a.line,
                 kind: BalloonKind::DeletedCell,
                 blocks: self.cell_balloon_text(),
                 fill: Rgb::WHITE,
                 line: a.color,
-            });
+            })
+        });
         // A change of formatting's balloon is white with a line in its author's color too.
-        let formats = self
-            .comment_markup
-            .format_anchors
-            .iter()
-            .filter(|a| a.page == page)
-            .filter_map(|a| {
-                let balloon = self.comment_markup.formats.get(&a.paragraph)?.get(a.slot)?;
-                Some(Balloon {
-                    anchor: a.line,
-                    kind: BalloonKind::Change,
-                    blocks: self.format_balloon_text(balloon),
-                    fill: Rgb::WHITE,
-                    line: balloon.color,
-                })
-            });
+        let format_slots = by_page.formats.get(page).map_or(&[][..], Vec::as_slice);
+        let formats = format_slots.iter().filter_map(|&slot| {
+            let a = self.comment_markup.format_anchors.get(slot)?;
+            let balloon = self.comment_markup.formats.get(&a.paragraph)?.get(a.slot)?;
+            Some(Balloon {
+                anchor: a.line,
+                kind: BalloonKind::Change,
+                blocks: self.format_balloon_text(balloon),
+                fill: Rgb::WHITE,
+                line: balloon.color,
+            })
+        });
         let mut balloons: Vec<_> = comments.chain(cells).chain(formats).collect();
         balloons.sort_by_key(|b| b.anchor.top);
         balloons
@@ -709,6 +783,7 @@ impl Layout<'_> {
     fn balloons(
         &mut self,
         (page, right, section): (usize, Length, &crate::body::Section),
+        by_page: &PageBalloonsIndex,
         labels: &[String],
     ) -> Vec<Item> {
         let mut items = Vec::new();
@@ -721,7 +796,7 @@ impl Layout<'_> {
             fill: color,
             line,
             ..
-        } in self.page_balloons(page, labels)
+        } in self.page_balloons(page, by_page, labels)
         {
             let anchor = anchor.top;
             let top = bottom.map_or(anchor, |bottom| anchor.max(bottom));
@@ -749,6 +824,7 @@ impl Layout<'_> {
     fn round_balloons(
         &mut self,
         (page, right, section): (usize, Length, &crate::body::Section),
+        by_page: &PageBalloonsIndex,
         labels: &[String],
         (t, round): (Transform, super::decisions::RoundPlaces),
     ) -> Vec<Item> {
@@ -757,7 +833,7 @@ impl Layout<'_> {
         let mut bottom: Option<Length> = None;
         let left = right + round.left;
         let draw_connectors = self.context.markup_mode == crate::revisions::MarkupMode::AllMarkup;
-        for balloon in self.page_balloons(page, labels) {
+        for balloon in self.page_balloons(page, by_page, labels) {
             let Balloon {
                 anchor,
                 kind,
@@ -984,6 +1060,41 @@ fn balloon_column(
         separator: false,
     };
     column
+}
+
+/// Balloon anchor indices grouped by page so per-page markup assembly runs in linear time.
+struct PageBalloonsIndex {
+    anchors: Vec<Vec<usize>>,
+    cells: Vec<Vec<usize>>,
+    formats: Vec<Vec<usize>>,
+}
+
+impl PageBalloonsIndex {
+    fn build(markup: &CommentMarkup<'_>, pages: usize) -> Self {
+        let mut anchors = vec![Vec::new(); pages];
+        for (slot, a) in markup.anchors.iter().enumerate() {
+            if let Some(bucket) = anchors.get_mut(a.page) {
+                bucket.push(slot);
+            }
+        }
+        let mut cells = vec![Vec::new(); pages];
+        for (slot, a) in markup.cells.iter().enumerate() {
+            if let Some(bucket) = cells.get_mut(a.page) {
+                bucket.push(slot);
+            }
+        }
+        let mut formats = vec![Vec::new(); pages];
+        for (slot, a) in markup.format_anchors.iter().enumerate() {
+            if let Some(bucket) = formats.get_mut(a.page) {
+                bucket.push(slot);
+            }
+        }
+        Self {
+            anchors,
+            cells,
+            formats,
+        }
+    }
 }
 
 /// A balloon of a page.

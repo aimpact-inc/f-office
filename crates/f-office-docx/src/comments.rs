@@ -508,6 +508,9 @@ pub(crate) fn resolve(
     blocks: &[TextBlock],
     text_map: &TextMap,
 ) -> Vec<CommentInfo> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
     // Only the blocks whose spans a comment anchors in, so that a document of many blocks and
     // few comments keeps few of them.
     let anchors: HashSet<&Range<usize>> = raw
@@ -520,6 +523,7 @@ pub(crate) fn resolve(
             by_span.insert(span.clone(), &block.address);
         }
     }
+    let mut box_index = text_map.address_box_index();
     raw.into_iter()
         .map(|item| {
             let anchor_address = item
@@ -528,7 +532,7 @@ pub(crate) fn resolve(
                 .and_then(|span| by_span.get(span).copied().cloned());
             let boxes = anchor_address
                 .as_ref()
-                .map_or_default(|addr| text_map.address_boxes(addr, item.anchor_text.as_deref()));
+                .map_or_default(|addr| box_index.boxes(addr, item.anchor_text.as_deref()));
             CommentInfo {
                 id: item.id,
                 parent_id: item.parent_id,

@@ -1011,60 +1011,172 @@ impl TextMap {
         read
     }
 
-    /// Bounding boxes on laid-out pages for the paragraph (or table row) at `address`, optionally
-    /// narrowed to the first occurrence of `needle` inside each matching paragraph's text.
-    pub(crate) fn address_boxes(
-        &self,
-        address: &Address,
-        needle: Option<&str>,
-    ) -> Vec<crate::revisions::PageBox> {
-        let mut boxes = Vec::new();
-        for lines in self.lines_matching_prefix(address.steps()) {
-            collect_paragraph_boxes(&lines, needle, &mut boxes);
-        }
-        boxes
-    }
-
-    fn lines_matching_prefix(
-        &self,
-        prefix: &[crate::text_blocks::AddressStep],
-    ) -> Vec<Vec<&CompactLine>> {
-        let mut by_para: Vec<(ParagraphId, Vec<&CompactLine>)> = Vec::new();
-        for line in &self.lines {
-            if !self
-                .addresses
-                .get(&line.paragraph)
-                .is_some_and(|addr| addr.steps().starts_with(prefix))
-            {
-                continue;
-            }
-            if let Some((_, list)) = by_para.iter_mut().find(|(id, _)| *id == line.paragraph) {
-                list.push(line);
-            } else {
-                by_para.push((line.paragraph, vec![line]));
-            }
-        }
-        by_para.into_iter().map(|(_, list)| list).collect()
+    /// Builds a pre-indexed lookup over this map so resolving many comment or revision box queries
+    /// runs in linear time instead of scanning every line per query.
+    pub(crate) fn address_box_index(&self) -> AddressBoxIndex<'_> {
+        AddressBoxIndex::build(self)
     }
 }
 
-fn collect_paragraph_boxes(
-    lines: &[&CompactLine],
+/// Pre-indexed view of a [`TextMap`] for resolving many `(address, needle)` box queries without
+/// rescanning all laid-out lines or rebuilding paragraph text per query.
+pub(crate) struct AddressBoxIndex<'a> {
+    paragraphs: Vec<IndexedParagraph<'a>>,
+    by_prefix: HashMap<&'a [crate::text_blocks::AddressStep], Vec<usize>>,
+    cache: HashMap<&'a [crate::text_blocks::AddressStep], CachedAddressBoxes>,
+}
+
+struct IndexedParagraph<'a> {
+    lines: Vec<&'a CompactLine>,
+    text: Option<(String, Vec<usize>)>,
+}
+
+#[derive(Default)]
+struct CachedAddressBoxes {
+    whole: Option<Vec<crate::revisions::PageBox>>,
+    by_needle: HashMap<Box<str>, Vec<crate::revisions::PageBox>>,
+}
+
+impl<'a> AddressBoxIndex<'a> {
+    fn build(map: &'a TextMap) -> Self {
+        let mut paragraphs: Vec<IndexedParagraph<'a>> = Vec::new();
+        let mut by_para_id: HashMap<ParagraphId, usize> = HashMap::new();
+        let mut para_ids: Vec<ParagraphId> = Vec::new();
+        for line in &map.lines {
+            if let Some(para) = by_para_id
+                .get(&line.paragraph)
+                .copied()
+                .and_then(|slot| paragraphs.get_mut(slot))
+            {
+                para.lines.push(line);
+            } else {
+                let slot = paragraphs.len();
+                by_para_id.insert(line.paragraph, slot);
+                para_ids.push(line.paragraph);
+                paragraphs.push(IndexedParagraph {
+                    lines: vec![line],
+                    text: None,
+                });
+            }
+        }
+        let mut by_prefix: HashMap<&'a [crate::text_blocks::AddressStep], Vec<usize>> =
+            HashMap::new();
+        for (slot, para_id) in para_ids.into_iter().enumerate() {
+            let Some(addr) = map.addresses.get(&para_id) else {
+                continue;
+            };
+            let steps = addr.steps();
+            for len in 1..=steps.len() {
+                if let Some(prefix) = steps.get(..len) {
+                    by_prefix.entry(prefix).or_default().push(slot);
+                }
+            }
+        }
+        Self {
+            paragraphs,
+            by_prefix,
+            cache: HashMap::new(),
+        }
+    }
+
+    /// Bounding boxes on laid-out pages for the paragraph (or table row) at `address`, optionally
+    /// narrowed to the first occurrence of `needle` inside each matching paragraph's text.
+    pub(crate) fn boxes(
+        &mut self,
+        address: &Address,
+        needle: Option<&str>,
+    ) -> Vec<crate::revisions::PageBox> {
+        let Some((&key, slots)) = self.by_prefix.get_key_value(address.steps()) else {
+            return Vec::new();
+        };
+        if let Some(cached) = self.cached_boxes(key, needle) {
+            return cached.to_vec();
+        }
+        let mut boxes = Vec::new();
+        for &slot in slots {
+            if let Some(para) = self.paragraphs.get_mut(slot) {
+                collect_indexed_paragraph_boxes(para, needle, &mut boxes);
+            }
+        }
+        self.store_boxes(key, needle, boxes.clone());
+        boxes
+    }
+
+    fn cached_boxes(
+        &self,
+        key: &'a [crate::text_blocks::AddressStep],
+        needle: Option<&str>,
+    ) -> Option<&[crate::revisions::PageBox]> {
+        let entry = self.cache.get(key)?;
+        match needle {
+            None => entry.whole.as_deref(),
+            Some(n) => entry.by_needle.get(n).map(Vec::as_slice),
+        }
+    }
+
+    fn store_boxes(
+        &mut self,
+        key: &'a [crate::text_blocks::AddressStep],
+        needle: Option<&str>,
+        boxes: Vec<crate::revisions::PageBox>,
+    ) {
+        let entry = self.cache.entry(key).or_default();
+        match needle {
+            None => entry.whole = Some(boxes),
+            Some(n) => {
+                entry.by_needle.insert(Box::from(n), boxes);
+            }
+        }
+    }
+}
+
+fn collect_indexed_paragraph_boxes(
+    para: &mut IndexedParagraph<'_>,
     needle: Option<&str>,
     boxes: &mut Vec<crate::revisions::PageBox>,
 ) {
-    let mut full = String::new();
-    let mut offsets = Vec::with_capacity(lines.len());
-    for line in lines {
-        offsets.push(full.len());
-        full.push_str(&line.text.text);
-    }
-    let match_range = needle.and_then(|n| {
-        let start = full.find(n)?;
-        Some(start..start + n.len())
+    let Some(n) = needle else {
+        push_whole_paragraph_boxes(&para.lines, boxes);
+        return;
+    };
+    let (full, offsets) = para.text.get_or_insert_with(|| {
+        let mut full = String::new();
+        let mut offsets = Vec::with_capacity(para.lines.len());
+        for line in &para.lines {
+            offsets.push(full.len());
+            full.push_str(&line.text.text);
+        }
+        (full, offsets)
     });
-    for (line, &line_start) in lines.iter().zip(&offsets) {
-        if let Some(found) = line_box_for_range(line, line_start, match_range.as_ref()) {
+    let Some(start) = full.find(n) else {
+        push_whole_paragraph_boxes(&para.lines, boxes);
+        return;
+    };
+    let range = start..start + n.len();
+    if range.is_empty() {
+        return;
+    }
+    let first = offsets
+        .partition_point(|&offset| offset <= range.start)
+        .saturating_sub(1);
+    for (line, &line_start) in para
+        .lines
+        .iter()
+        .skip(first)
+        .zip(offsets.iter().skip(first))
+    {
+        if line_start >= range.end {
+            break;
+        }
+        if let Some(found) = line_box_for_range(line, line_start, Some(&range)) {
+            boxes.push(found);
+        }
+    }
+}
+
+fn push_whole_paragraph_boxes(lines: &[&CompactLine], boxes: &mut Vec<crate::revisions::PageBox>) {
+    for line in lines {
+        if let Some(found) = line_box_for_range(line, 0, None) {
             boxes.push(found);
         }
     }
@@ -1622,5 +1734,94 @@ mod tests {
             .splice_body_paragraphs(10, 1, &split, (&fonts, &art))
             .unwrap();
         assert_text_map_indexed_parity(engine.text_map(), engine.pages().len());
+    }
+
+    fn naive_address_boxes(
+        tm: &super::TextMap,
+        address: &Address,
+        needle: Option<&str>,
+    ) -> Vec<crate::revisions::PageBox> {
+        let mut by_para: Vec<(crate::body::ParagraphId, Vec<&super::CompactLine>)> = Vec::new();
+        for line in &tm.lines {
+            if !tm
+                .addresses
+                .get(&line.paragraph)
+                .is_some_and(|addr| addr.steps().starts_with(address.steps()))
+            {
+                continue;
+            }
+            if let Some((_, list)) = by_para.iter_mut().find(|(id, _)| *id == line.paragraph) {
+                list.push(line);
+            } else {
+                by_para.push((line.paragraph, vec![line]));
+            }
+        }
+        let mut boxes = Vec::new();
+        for (_, lines) in by_para {
+            let mut full = String::new();
+            let mut offsets = Vec::with_capacity(lines.len());
+            for line in &lines {
+                offsets.push(full.len());
+                full.push_str(&line.text.text);
+            }
+            let match_range = needle.and_then(|n| {
+                let start = full.find(n)?;
+                Some(start..start + n.len())
+            });
+            for (line, &line_start) in lines.iter().zip(&offsets) {
+                if let Some(found) =
+                    super::line_box_for_range(line, line_start, match_range.as_ref())
+                {
+                    boxes.push(found);
+                }
+            }
+        }
+        boxes
+    }
+
+    #[test]
+    fn address_box_index_matches_naive_scan_across_page_breaks_and_table_rows() {
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        let body = concat!(
+            "<w:p>",
+            r#"<w:r><w:br w:type="page"/></w:r>"#,
+            "<w:r><w:t>alpha</w:t></w:r>",
+            r#"<w:r><w:br w:type="page"/></w:r>"#,
+            r#"<w:r><w:br w:type="page"/></w:r>"#,
+            "<w:r><w:t>alpha omega</w:t></w:r>",
+            "</w:p>",
+            "<w:tbl><w:tr>",
+            "<w:tc><w:p><w:r><w:t>cell one</w:t></w:r></w:p></w:tc>",
+            "<w:tc><w:p><w:r><w:t>cell two</w:t></w:r></w:p></w:tc>",
+            "</w:tr></w:tbl>",
+        );
+        let bytes = build_docx(body);
+        let engine =
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        let tm = engine.text_map();
+        let mut index = tm.address_box_index();
+        let p1 = Address::top(AddressStep::Paragraph(NonZeroUsize::new(1).unwrap()));
+        let row1 = Address::top(AddressStep::Table(NonZeroUsize::new(1).unwrap()))
+            .then(AddressStep::Row(NonZeroUsize::new(1).unwrap()));
+        let missing = Address::top(AddressStep::Paragraph(NonZeroUsize::new(99).unwrap()));
+
+        for (addr, needle) in [
+            (&p1, Some("alpha")),
+            (&p1, Some("alpha")),
+            (&p1, Some("omega")),
+            (&p1, Some("not-present")),
+            (&p1, Some("")),
+            (&p1, None),
+            (&row1, None),
+            (&row1, Some("cell")),
+            (&missing, Some("alpha")),
+        ] {
+            assert_eq!(
+                index.boxes(addr, needle),
+                naive_address_boxes(tm, addr, needle),
+                "mismatch for {addr:?} needle={needle:?}"
+            );
+        }
     }
 }
