@@ -782,8 +782,7 @@ pub(crate) enum SmallFractions {
     On,
 }
 
-/// Whether an equation is inline or a display (`m:oMathPara`), and whether a multi-element
-/// delimiter that holds the part has stepped the display's style down to [`MathStyle::Text`].
+/// Whether an equation is inline or a display (`m:oMathPara`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum EquationMode {
     /// Inline equation (`m:oMath` outside `m:oMathPara`).
@@ -791,11 +790,6 @@ enum EquationMode {
     Inline,
     /// Display equation (`m:oMathPara`) in [`MathStyle::Display`].
     Display,
-    /// Display equation whose part lies in the elements of a multi-element delimiter that
-    /// stands `from` steps deep: from that step inward, [`MathStyle::Display`] steps down to
-    /// [`MathStyle::Text`], while the structures around the delimiter keep their style, and
-    /// `m:smallFrac=off` keeps its full-size fraction sizing.
-    DisplayText { from: usize },
 }
 
 /// The parts of an equation that a run lies in, from the outermost: scripts (`m:sup` and
@@ -811,6 +805,11 @@ pub struct MathScript {
     /// size, if known.
     control_sizes: [Option<i64>; crate::params::MATH_SCRIPT_DEPTH],
     mode: EquationMode,
+    /// The depths at which the part enters the elements of a delimiter with more than one
+    /// element, one bit for each depth from 0, outside every step: there its style becomes
+    /// [`MathStyle::Text`], whatever it was, while the structures around the delimiter keep
+    /// theirs ([`Self::in_text_style`]).
+    text_steps: u16,
     /// Whether display fractions step down in size like inline fractions (`m:smallFrac`).
     small_frac: SmallFractions,
     large: bool,
@@ -1013,34 +1012,31 @@ impl MathScript {
     /// Whether the equation is a display (`m:oMathPara`).
     #[must_use]
     pub fn is_display(self) -> bool {
-        !matches!(self.mode, EquationMode::Inline)
+        matches!(self.mode, EquationMode::Display)
     }
 
-    /// The part inside the elements of a multi-element delimiter at this part's depth: in a
-    /// display, its style steps down from [`MathStyle::Display`] to [`MathStyle::Text`] from
-    /// here inward ([`Self::text_step`]), and the structures around the delimiter keep theirs,
-    /// while [`Self::is_display`] holds for `m:smallFrac` sizing. A delimiter further in keeps
-    /// the step of the outer one.
+    /// The part inside the elements of a delimiter with more than one element at this part's
+    /// depth: its style becomes [`MathStyle::Text`] here, from display style and from script
+    /// style alike, and the steps further in step from there ([`Self::text_step`]). The
+    /// structures around the delimiter keep their style, and [`Self::is_display`] still holds
+    /// for the sizing of `m:smallFrac`.
     #[must_use]
     pub(crate) fn in_text_style(mut self) -> Self {
-        if matches!(self.mode, EquationMode::Display) {
-            self.mode = EquationMode::DisplayText { from: self.depth() };
-        }
+        self.text_steps |= 1 << self.depth();
         self
     }
 
     /// The style `style` that the part has before its step `index` (counted from 0 at the
-    /// outermost), or after its last step when `index` is its depth: [`MathStyle::Text`] in
-    /// place of [`MathStyle::Display`] from the step of a multi-element delimiter that holds
-    /// it ([`Self::in_text_style`]) inward.
+    /// outermost), or after its last step when `index` is its depth: [`MathStyle::Text`] at the
+    /// depth of each delimiter with more than one element that holds it
+    /// ([`Self::in_text_style`]).
     #[must_use]
     pub(crate) fn text_step(self, index: usize, style: MathStyle) -> MathStyle {
-        match self.mode {
-            EquationMode::DisplayText { from } if index >= from && style == MathStyle::Display => {
-                MathStyle::Text
-            }
-            _ => style,
-        }
+        let entered = u32::try_from(index)
+            .ok()
+            .and_then(|index| 1_u16.checked_shl(index))
+            .is_some_and(|bit| self.text_steps & bit != 0);
+        if entered { MathStyle::Text } else { style }
     }
 
     /// The outermost style before any step of this script, reduced by any negative `m:argSz`.

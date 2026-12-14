@@ -117,10 +117,11 @@ pub(super) fn exact_ink(shaper: &Shaper, pieces: &[Piece]) -> Option<(Length, Le
     extent(shaper, Place::Exact, pieces, Clear::Never)
 }
 
-/// The lowest and the highest point of the content `pieces` of a delimiter above the line's
-/// baseline, as its growth measures it: their ink ([`ink`]), with the white space that the box
-/// of each bar structure among them holds above an overbar and below an underbar, a radical's
-/// bar by its ink; none when nothing among them has ink.
+/// The lowest and the highest point of `pieces` above the line's baseline as the growth of a
+/// delimiter around them and the place of a bar over or under them measure it: their ink
+/// ([`ink`]), with the white space that the box of each bar structure among them holds above an
+/// overbar and below an underbar, a radical's bar by its ink; none when nothing among them has
+/// ink.
 pub(super) fn with_bar_boxes(
     shaper: &Shaper,
     device: &Device,
@@ -181,7 +182,6 @@ impl Clear {
     ) -> (Length, Length) {
         let none = Length::ZERO;
         match self {
-            Self::Never => (none, none),
             Self::Every => (none, above),
             Self::InFraction(inside) => {
                 let on_side = shaper
@@ -191,7 +191,7 @@ impl Clear {
                 (none, if on_side { above } else { none })
             }
             Self::BarBoxes if of == VinculumOf::Bar => (below, above),
-            Self::BarBoxes => (none, none),
+            Self::Never | Self::BarBoxes => (none, none),
         }
     }
 }

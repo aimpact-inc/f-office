@@ -784,7 +784,10 @@ fn draws_the_characters_of_a_delimiter_at_the_size_of_the_outermost_structure() 
         r#"<m:sSup><m:sSupPr><m:ctrlPr><w:rPr><w:sz w:val="24"/></w:rPr></m:ctrlPr></m:sSupPr><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:d><m:dPr><m:begChr m:val="["/><m:endChr m:val="]"/><m:ctrlPr><w:rPr><w:sz w:val="28"/></w:rPr></m:ctrlPr></m:dPr><m:e><m:r><w:rPr><w:sz w:val="20"/></w:rPr><m:t>a</m:t></m:r></m:e><m:e><m:r><w:rPr><w:sz w:val="20"/></w:rPr><m:t>b</m:t></m:r></m:e></m:d></m:sup></m:sSup>"#,
     );
     assert_eq!(text(&read), "\u{1D465}[\u{1D44E}|\u{1D44F}]");
+    // The elements of a delimiter with more than one element take text style, also inside a
+    // superscript; the delimiter's characters keep the superscript's style.
     let superscript = MathScript::default().inside(MathStep::Superscript, Some(24));
+    let elements = superscript.in_text_style();
     let drawn: Vec<_> = read
         .iter()
         .map(|run| (run.props.size, run.props.math_script))
@@ -793,9 +796,9 @@ fn draws_the_characters_of_a_delimiter_at_the_size_of_the_outermost_structure() 
         drawn[1..],
         [
             (Some(24), Some(superscript.on_axis('['))),
-            (Some(20), Some(superscript)),
+            (Some(20), Some(elements)),
             (Some(24), Some(superscript.on_axis('|'))),
-            (Some(20), Some(superscript)),
+            (Some(20), Some(elements)),
             (Some(24), Some(superscript.on_axis(']'))),
         ]
     );
@@ -2597,6 +2600,69 @@ fn multi_element_delimiter_steps_display_elements_to_text_style() {
     );
 }
 
+/// A math run of the text `content`.
+fn letter(content: &str) -> String {
+    format!("<m:r><m:t>{content}</m:t></m:r>")
+}
+
+/// The style of the run that shows `ch` among `list`.
+fn style_of(list: &[Run], ch: char) -> Option<MathStyle> {
+    list.iter()
+        .find(|run| text(std::slice::from_ref(run)) == ch.to_string())
+        .and_then(|run| run.props.math_script)
+        .map(MathScript::style)
+}
+
+/// A fraction of `numerator` over x.
+fn over_x(numerator: &str) -> String {
+    format!(
+        "<m:f><m:num>{numerator}</m:num><m:den>{}</m:den></m:f>",
+        letter("x")
+    )
+}
+
+#[test]
+fn the_elements_of_a_delimiter_take_text_style_from_script_style() {
+    let two = format!(
+        "{}<m:d><m:e>{}</m:e><m:e>{}</m:e></m:d>",
+        letter("p"),
+        letter("a"),
+        letter("b")
+    );
+    let superscript = format!(
+        "<m:sSup><m:e>{}</m:e><m:sup>{two}</m:sup></m:sSup>",
+        letter("e")
+    );
+    // Inside a line, a fraction's numerator and a superscript are in script style. The
+    // elements of a delimiter of two elements in them take text style, and the `p` and the
+    // delimiter's characters keep the script style.
+    for math in [over_x(&two), superscript] {
+        let list = runs(&math);
+        let styles = ['\u{1D45D}', '|', '\u{1D44E}', '\u{1D44F}'].map(|ch| style_of(&list, ch));
+        let (script, in_text) = (Some(MathStyle::Script), Some(MathStyle::Text));
+        assert_eq!(styles, [script, script, in_text, in_text], "{math}");
+    }
+}
+
+#[test]
+fn a_script_in_an_element_steps_down_from_text_style() {
+    // The element of a delimiter of one element keeps the style of the part around it.
+    let one = format!("{}<m:d><m:e>{}</m:e></m:d>", letter("p"), letter("a"));
+    let list = runs(&over_x(&one));
+    assert_eq!(style_of(&list, '\u{1D44E}'), Some(MathStyle::Script));
+    // A subscript inside an element of a delimiter of two elements steps down from the
+    // element's text style.
+    let inner = format!(
+        "<m:d><m:e>{}</m:e><m:e><m:sSub><m:e>{}</m:e><m:sub>{}</m:sub></m:sSub></m:e></m:d>",
+        letter("a"),
+        letter("b"),
+        letter("k")
+    );
+    let list = runs(&over_x(&inner));
+    assert_eq!(style_of(&list, '\u{1D44F}'), Some(MathStyle::Text));
+    assert_eq!(style_of(&list, '\u{1D458}'), Some(MathStyle::Script));
+}
+
 #[test]
 fn delimiter_separator_spaces_fractions_and_keeps_punctuation_on_baseline() {
     let frac =
@@ -3199,6 +3265,41 @@ fn expands_comma_double_space_clause_space_by_math_style() {
     ];
     for (math, want) in display_cases {
         assert_eq!(display(math), want, "display case {math}");
+    }
+}
+
+#[test]
+fn keeps_the_spaces_that_start_a_script_base_out_of_a_comma_clause_space() {
+    let preserved = |t: &str| format!(r#"<m:r><m:t xml:space="preserve">{t}</m:t></m:r>"#);
+    let subscript = |base: &str| {
+        format!(
+            "{}<m:sSub><m:e>{}</m:e><m:sub>{}</m:sub></m:sSub>",
+            preserved("a,"),
+            preserved(base),
+            preserved("n")
+        )
+    };
+    let after_space = |base: &str| subscript(base).replacen("a,", "a, ", 1);
+    let shown = |list: Vec<Run>| {
+        let mut list = list;
+        list.retain(|r| !matches!(r.content.first(), Some(Content::Scripts(_))));
+        text(&list)
+    };
+    // The comma takes the thin space before the base, and the spaces at the base's start stay
+    // plain spaces of the base, in a display and inside a line, after no space or one.
+    for (math, want) in [
+        (subscript("  b"), ",\u{2009}  \u{1D44F}"),
+        (subscript(" b"), ",\u{2009} \u{1D44F}"),
+        (after_space(" b"), ",\u{2009} \u{1D44F}"),
+        (after_space("  b"), ",\u{2009}  \u{1D44F}"),
+    ] {
+        for got in [shown(runs(&math)), shown(display_runs(&math))] {
+            assert!(got.contains(want), "{math}: {got:?}");
+            assert!(
+                !got.contains([super::EN_QUAD, super::EM_QUAD]),
+                "{math}: {got:?}"
+            );
+        }
     }
 }
 

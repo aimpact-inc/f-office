@@ -2323,7 +2323,9 @@ fn trailing_punct_needs_thin(
     if !SPACED_MARKS.contains(&mark) {
         return false;
     }
-    if next == ' ' {
+    // A space that starts the base of a script is math of the structure: the mark takes the
+    // thin space that it takes before other math, and the space stays a plain space of the base.
+    if next == ' ' && !in_script_base {
         return matches!(mark, ';' | '?' | '!' | '\u{203C}' | '\u{00A1}' | '\u{00BF}');
     }
     let blocked = operator_class(next) == Some(OperatorClass::Binary)
