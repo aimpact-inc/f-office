@@ -238,7 +238,8 @@ fn collect_runs_with_autofit_deleted(
 ) {
     reader.with_xml_space(node, |reader| {
         let doc = reader.doc;
-        for child in doc.child_elements(node) {
+        let mut alone_segments = None;
+        for (child_index, child) in doc.child_elements(node).enumerate() {
             if doc
                 .attribute(child, Some(crate::ns::NOTE), "autofit_del")
                 .is_some()
@@ -287,11 +288,11 @@ fn collect_runs_with_autofit_deleted(
                 }
                 _ if read_math_child(
                     reader,
-                    node,
-                    child,
+                    (node, child, child_index),
                     local,
                     equations,
                     (false, None),
+                    &mut alone_segments,
                     runs,
                 ) => {}
                 _ => {}
@@ -302,14 +303,14 @@ fn collect_runs_with_autofit_deleted(
 
 fn read_math_child(
     reader: &mut PartReader,
-    parent: NodeId,
-    child: NodeId,
+    location: (NodeId, NodeId, usize),
     local: &str,
     equations: Equations,
     (after_equation, next_equation): (bool, Option<NodeId>),
+    alone_segments: &mut Option<Vec<bool>>,
     runs: &mut Vec<Run>,
 ) -> bool {
-    let Some(eq) = deferred_equation(reader, parent, child, local, equations) else {
+    let Some(eq) = deferred_equation(reader, location, local, equations, alone_segments) else {
         return false;
     };
     crate::math::read(
@@ -396,18 +397,23 @@ impl ParagraphSlots {
 /// Builds a [`DeferredEquation`] when `child` is `m:oMath` or `m:oMathPara`.
 fn deferred_equation(
     reader: &mut PartReader,
-    parent: NodeId,
-    child: NodeId,
+    (parent, child, child_index): (NodeId, NodeId, usize),
     local: &str,
     equations: Equations,
+    alone_segments: &mut Option<Vec<bool>>,
 ) -> Option<DeferredEquation> {
     let doc = reader.doc;
     if !matches!(local, "oMath" | "oMathPara") || !doc.is(child, crate::ns::M, local) {
         return None;
     }
-    let alone = doc.is(parent, W, "p")
-        && matches!(equations, Equations::AsWritten { .. })
-        && crate::math::alone_on_break_segment(doc, parent, child, equations.has_list());
+    let alone = if doc.is(parent, W, "p") && matches!(equations, Equations::AsWritten { .. }) {
+        let flags = alone_segments.get_or_insert_with(|| {
+            crate::math::alone_on_break_segments(doc, parent, equations.has_list())
+        });
+        flags.get(child_index).copied().unwrap_or(false)
+    } else {
+        false
+    };
     let display_align = alone.then(|| {
         DisplayLineAlign::from_justification(crate::math::math_para_justification(reader, child))
     });
@@ -709,9 +715,16 @@ fn collect_slots(
 ) {
     reader.with_xml_space(node, |reader| {
         let doc = reader.doc;
-        for child in doc.child_elements(node) {
+        let mut alone_segments = None;
+        for (child_index, child) in doc.child_elements(node).enumerate() {
             if !is_autofit_deleted(doc, child) && !is_indent_deleted(doc, child) {
-                collect_slot_child(reader, (node, child), equations, slots);
+                collect_slot_child(
+                    reader,
+                    (node, child, child_index),
+                    equations,
+                    &mut alone_segments,
+                    slots,
+                );
             }
         }
     });
@@ -719,8 +732,9 @@ fn collect_slots(
 
 fn collect_slot_child(
     reader: &mut PartReader,
-    (parent, child): (NodeId, NodeId),
+    (parent, child, child_index): (NodeId, NodeId, usize),
     equations: Equations,
+    alone_segments: &mut Option<Vec<bool>>,
     slots: &mut ParagraphSlots,
 ) {
     let doc = reader.doc;
@@ -729,7 +743,13 @@ fn collect_slot_child(
         collect_wrapped(reader, (child, local), wrapper, slots);
         return;
     }
-    if let Some(eq) = deferred_equation(reader, parent, child, local, equations) {
+    if let Some(eq) = deferred_equation(
+        reader,
+        (parent, child, child_index),
+        local,
+        equations,
+        alone_segments,
+    ) {
         slots.push_equation(eq);
         return;
     }

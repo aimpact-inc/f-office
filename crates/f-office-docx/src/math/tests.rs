@@ -4125,3 +4125,76 @@ fn completed_nary_func_box_and_open_delimiter_end_as_operands() {
         assert_eq!(texts(&xml).contains(&needle), expected, "{xml}");
     }
 }
+
+fn equation_alone_flags(para_inner: &str, has_list: bool) -> Vec<bool> {
+    let xml = format!(r#"<w:p xmlns:w="{W}" xmlns:m="{M}">{para_inner}</w:p>"#);
+    let doc = Document::parse(xml.as_bytes(), &Limits::default()).expect("parse w:p");
+    let para = doc.root().expect("w:p root");
+    let flags = super::alone_on_break_segments(&doc, para, has_list);
+    doc.child_elements(para)
+        .zip(flags)
+        .filter(|&(child, _)| doc.is(child, M, "oMath") || doc.is(child, M, "oMathPara"))
+        .map(|(_, alone)| alone)
+        .collect()
+}
+
+#[test]
+fn alone_on_break_segments_classifies_equations_across_breaks_and_siblings() {
+    let eq = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>";
+    let eq_para = format!("<m:oMathPara>{eq}</m:oMathPara>");
+    let eq_lead_br = "<m:oMath><m:r><w:br/></m:r><m:r><m:t>x</m:t></m:r></m:oMath>";
+    let eq_trail_br = "<m:oMath><m:r><m:t>x</m:t></m:r><m:r><w:br/></m:r></m:oMath>";
+
+    let cases: &[(String, bool, &[bool])] = &[
+        (eq.to_owned(), false, &[true]),
+        (eq.to_owned(), true, &[false]),
+        (format!("<w:r><w:br/></w:r>{eq}"), true, &[true]),
+        (format!("{eq}{eq}"), false, &[true, true]),
+        (
+            format!("<w:r><w:t>a</w:t></w:r>{eq}{eq}"),
+            false,
+            &[false, false],
+        ),
+        (
+            format!(r#"{eq}<w:r><w:t xml:space="preserve"> </w:t></w:r>{eq}"#),
+            false,
+            &[false, false],
+        ),
+        (
+            format!(
+                r#"<w:bookmarkStart w:id="1" w:name="b"/><w:r><w:t/></w:r>{eq}<w:proofErr w:type="spellStart"/><w:bookmarkEnd w:id="1"/>"#
+            ),
+            false,
+            &[true],
+        ),
+        (
+            format!("<w:r><w:t>pre</w:t><w:br/></w:r>{eq}<w:r><w:br/><w:t>post</w:t></w:r>"),
+            false,
+            &[true],
+        ),
+        (
+            format!("<w:r><w:br/><w:t>pre</w:t></w:r>{eq}<w:r><w:t>post</w:t><w:br/></w:r>"),
+            false,
+            &[false],
+        ),
+        (
+            format!(
+                "<w:r><w:t>lead</w:t></w:r>{eq_trail_br}{eq}<w:br/>{eq_para}<w:r><w:t>tail</w:t></w:r>"
+            ),
+            false,
+            &[false, true, false],
+        ),
+        (
+            format!("<w:r><w:t>lead</w:t></w:r>{eq_lead_br}<w:br/>{eq}"),
+            true,
+            &[true, true],
+        ),
+    ];
+    for (para_inner, has_list, expected) in cases {
+        assert_eq!(
+            equation_alone_flags(para_inner, *has_list).as_slice(),
+            *expected,
+            "has_list={has_list} xml={para_inner}"
+        );
+    }
+}

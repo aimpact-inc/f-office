@@ -148,51 +148,98 @@ pub fn holds_only_equations(doc: &Document, paragraph: NodeId) -> bool {
     equations > 0
 }
 
-/// Whether `display` (`m:oMathPara` or `m:oMath`), a direct child of `paragraph`, has no
-/// non-equation content sibling in its own `w:br`-delimited line segment of `paragraph`
-/// (including when `display` itself begins or ends with an internal `m:r/w:br`). When
-/// `has_list` is true, an explicit `w:br` is required before `display` so a list label on the
-/// paragraph's first line keeps an equation beside it inline.
-pub(crate) fn alone_on_break_segment(
-    doc: &Document,
-    paragraph: NodeId,
-    display: NodeId,
-    has_list: bool,
-) -> bool {
-    let children: Vec<_> = doc.child_elements(paragraph).collect();
-    let Some(pos) = children.iter().position(|&c| c == display) else {
-        return false;
-    };
-    let before = children.get(..pos).unwrap_or(&[]);
-    let after = children.get(pos + 1..).unwrap_or(&[]);
-    let clear_before = equation_edge_break(doc, display, false)
-        || segment_clear(doc, before.iter().rev().copied(), true, has_list);
-    let clear_after = equation_edge_break(doc, display, true)
-        || segment_clear(doc, after.iter().copied(), false, false);
-    clear_before && clear_after
+#[derive(Clone, Copy)]
+enum BreakChildKind {
+    Equation {
+        lead_br: bool,
+        trail_br: bool,
+    },
+    Other {
+        br_back: bool,
+        br_fwd: bool,
+        empty: bool,
+    },
 }
 
-fn segment_clear(
-    doc: &Document,
-    iter: impl Iterator<Item = NodeId>,
-    backward: bool,
-    require_break: bool,
-) -> bool {
-    for child in iter {
-        if has_edge_break(doc, child, backward) {
-            return true;
+fn classify_break_child(doc: &Document, child: NodeId) -> BreakChildKind {
+    if doc.is(child, M, "oMath") || doc.is(child, M, "oMathPara") {
+        BreakChildKind::Equation {
+            lead_br: equation_edge_break(doc, child, false),
+            trail_br: equation_edge_break(doc, child, true),
         }
-        if doc.is(child, M, "oMath") || doc.is(child, M, "oMathPara") {
-            if equation_edge_break(doc, child, backward) {
-                return true;
-            }
-            continue;
-        }
-        if !no_content(doc, child) {
-            return false;
+    } else {
+        BreakChildKind::Other {
+            br_back: has_edge_break(doc, child, true),
+            br_fwd: has_edge_break(doc, child, false),
+            empty: no_content(doc, child),
         }
     }
-    !require_break
+}
+
+fn mark_clear_before(kinds: &[BreakChildKind], alone: &mut [bool], has_list: bool) {
+    let mut state_before = !has_list;
+    for (&kind, slot) in kinds.iter().zip(alone) {
+        match kind {
+            BreakChildKind::Equation { lead_br, trail_br } => {
+                *slot = lead_br || state_before;
+                if trail_br {
+                    state_before = true;
+                }
+            }
+            BreakChildKind::Other { br_back, empty, .. } => {
+                if br_back {
+                    state_before = true;
+                } else if !empty {
+                    state_before = false;
+                }
+            }
+        }
+    }
+}
+
+fn mark_clear_after(kinds: &[BreakChildKind], alone: &mut [bool]) {
+    let mut state_after = true;
+    for (&kind, slot) in kinds.iter().zip(alone).rev() {
+        match kind {
+            BreakChildKind::Equation { lead_br, trail_br } => {
+                *slot = *slot && (trail_br || state_after);
+                if lead_br {
+                    state_after = true;
+                }
+            }
+            BreakChildKind::Other { br_fwd, empty, .. } => {
+                if br_fwd {
+                    state_after = true;
+                } else if !empty {
+                    state_after = false;
+                }
+            }
+        }
+    }
+}
+
+/// Computes, in O(N) time for every direct child element of `paragraph`, whether that child is
+/// an equation (`m:oMathPara` or `m:oMath`) with no non-equation content sibling in its own
+/// `w:br`-delimited line segment of `paragraph` (including when the equation itself begins or
+/// ends with an internal `m:r/w:br`). When `has_list` is true, an explicit `w:br` is required
+/// before the equation so a list label on the paragraph's first line keeps an equation beside it
+/// inline.
+///
+/// The returned `Vec<bool>` is indexed by direct child element position in
+/// `doc.child_elements(paragraph)` (`false` for non-equation children).
+pub(crate) fn alone_on_break_segments(
+    doc: &Document,
+    paragraph: NodeId,
+    has_list: bool,
+) -> Vec<bool> {
+    let kinds: Vec<BreakChildKind> = doc
+        .child_elements(paragraph)
+        .map(|child| classify_break_child(doc, child))
+        .collect();
+    let mut alone = vec![false; kinds.len()];
+    mark_clear_before(&kinds, &mut alone, has_list);
+    mark_clear_after(&kinds, &mut alone);
+    alone
 }
 
 fn has_edge_break(doc: &Document, child: NodeId, backward: bool) -> bool {
