@@ -1,7 +1,7 @@
 //! Per-paragraph placement slots, per-page layout checkpoints, fast single-paragraph relayout,
 //! and early-stopping checkpoint reflow for interactive editing.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use f_office_paint::{Item, Page};
 use f_office_units::Length;
@@ -233,6 +233,10 @@ pub(crate) struct ReflowResult {
     pub(crate) ended_from: Option<usize>,
     /// Updated document-wide footnote/endnote tables when the reflow ran to the end of the body.
     pub(crate) recorded_notes: Option<RecordedNotes>,
+    /// When the reflow paused past [`ConvergenceTarget::pause_after_page`], the checkpoint of the
+    /// page at which it paused, from which a later reflow resumes. `converged_old_page` then names
+    /// the cached page after which the old pages stay, and `converged_block_idx` its first block.
+    pub(crate) paused: Option<PageCheckpoint>,
 }
 
 /// Internal pre-block snapshot captured before stepping one body paragraph.
@@ -273,11 +277,24 @@ struct PreParagraphSnap {
 pub(crate) struct ConvergenceTarget<'a> {
     pub(crate) old_checkpoints: &'a [PageCheckpoint],
     pub(crate) old_notes: &'a RecordedNotes,
+    /// The last block whose layout may differ from the cached layout: the reflow converges only
+    /// after it.
     pub(crate) last_dirty_block: usize,
+    /// The last block that the edit replaced or added: a pause keeps only the cached pages that
+    /// start after it, whose blocks move by `block_delta` alone.
+    pub(crate) last_spliced_block: usize,
+    /// The blocks of cached pages whose layout waits for a later reflow, which hold blocks whose
+    /// layout earlier edits changed: the reflow converges inside none of them.
+    pub(crate) waiting_blocks: &'a [RangeInclusive<usize>],
     pub(crate) block_delta: isize,
     pub(crate) start_page: usize,
     pub(crate) old_total_pages: usize,
     pub(crate) has_bookmark_refs: bool,
+    /// The last page that the reflow must lay out: past it, the reflow pauses at the first page
+    /// that starts cleanly, and the cached pages from the first that starts at or after the same
+    /// block and after the spliced blocks stay in place. `None` lays out until convergence or the
+    /// end.
+    pub(crate) pause_after_page: Option<usize>,
 }
 
 /// Storage for slots recorded during a full pass (dense) or reflow pass (sparse).
@@ -309,6 +326,10 @@ struct Recorder<'a> {
     has_bookmark_refs: bool,
     convergence: Option<ConvergenceTarget<'a>>,
     converged: Option<(usize, usize)>,
+    /// The checkpoint of the page at which the reflow paused.
+    paused: Option<PageCheckpoint>,
+    /// Whether a pause found no cached page to keep after it, so that no later page tries again.
+    no_kept_tail: bool,
     simple_only: bool,
 }
 
@@ -323,6 +344,8 @@ impl<'a> Recorder<'a> {
             has_bookmark_refs,
             convergence: None,
             converged: None,
+            paused: None,
+            no_kept_tail: false,
             simple_only: true,
         }
     }
@@ -343,6 +366,8 @@ impl<'a> Recorder<'a> {
             has_bookmark_refs,
             convergence: Some(convergence),
             converged: None,
+            paused: None,
+            no_kept_tail: false,
             simple_only: true,
         }
     }
@@ -742,6 +767,7 @@ impl Layout<'_> {
         );
 
         let converged = rec.converged;
+        let paused = rec.paused.take();
         let ended_from = converged.is_none().then(|| {
             let before_end = self.output.placed.len();
             self.end_body();
@@ -791,6 +817,7 @@ impl Layout<'_> {
             has_headers_or_footers,
             ended_from,
             recorded_notes,
+            paused,
         }
     }
 
@@ -1503,8 +1530,15 @@ fn check_convergence(
     let Some(conv) = &rec.convergence else {
         return false;
     };
-    if local_page == 0 || block_idx <= conv.last_dirty_block {
+    if local_page == 0 {
         return false;
+    }
+    let waits = conv
+        .waiting_blocks
+        .iter()
+        .any(|blocks| blocks.contains(&block_idx));
+    if block_idx <= conv.last_dirty_block || waits {
+        return pause_at(ckpt, local_page, block_idx, live_notes, rec);
     }
     let start_counts = rec.start_notes_counts;
     let Some(old_page) = conv.old_checkpoints.iter().position(|old| {
@@ -1516,9 +1550,68 @@ fn check_convergence(
             start_counts,
         )
     }) else {
-        return false;
+        return pause_at(ckpt, local_page, block_idx, live_notes, rec);
     };
     rec.converged = Some((old_page, block_idx));
+    true
+}
+
+/// Pauses the reflow at the page that `ckpt` starts, a page past the reflow's last page to lay
+/// out on which paragraph `block_idx` starts cleanly, when the notes numbered so far are those of
+/// the cached notes and a cached page from the reflow's first on starts cleanly at or after the
+/// same block and after the spliced blocks: the cached pages from that page on stay in place, and
+/// the paragraphs before it wait for a later reflow from `ckpt`. The cached pages kept may hold
+/// blocks whose layout changed, through the last dirty block; they wait too, and the later
+/// reflows converge only after that block.
+fn pause_at(
+    ckpt: &PageCheckpoint,
+    local_page: usize,
+    block_idx: usize,
+    live_notes: (&[NumberedNote], &[NumberedNote]),
+    rec: &mut Recorder<'_>,
+) -> bool {
+    let Some(conv) = &rec.convergence else {
+        return false;
+    };
+    let past_last_page = conv
+        .pause_after_page
+        .is_some_and(|last| rec.page_offset + local_page > last);
+    if !past_last_page || rec.no_kept_tail || !ckpt.resumable {
+        return false;
+    }
+    let start = rec.start_notes_counts;
+    let notes_kept = notes_tail_matches(
+        live_notes.0,
+        &conv.old_notes.footnotes,
+        start.0,
+        ckpt.notes_count,
+    ) && notes_tail_matches(
+        live_notes.1,
+        &conv.old_notes.endnotes,
+        start.1,
+        ckpt.endnotes_count,
+    );
+    if !notes_kept {
+        return false;
+    }
+    let kept = conv
+        .old_checkpoints
+        .iter()
+        .enumerate()
+        .skip(conv.start_page)
+        .map(|(page, old)| {
+            let first = old.first_block_idx.saturating_add_signed(conv.block_delta);
+            (page, old.resumable, first)
+        })
+        .find(|&(_, resumable, first)| {
+            resumable && first >= block_idx && first > conv.last_spliced_block
+        });
+    let Some((old_page, _, first_block)) = kept else {
+        rec.no_kept_tail = true;
+        return false;
+    };
+    rec.converged = Some((old_page, first_block));
+    rec.paused = Some(ckpt.clone());
     true
 }
 

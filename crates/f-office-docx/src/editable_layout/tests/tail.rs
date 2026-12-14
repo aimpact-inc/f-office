@@ -1,0 +1,463 @@
+//! The tail reflow: a reflow that pauses past the viewport horizon, the steps that lay out the
+//! paragraphs that wait, edits between them, and the pages that the engine reports as changed.
+
+use std::fmt::Write as _;
+
+use super::*;
+use crate::editable::NodeId;
+
+/// An editable document, the engine that lays it out, and the copy of the engine's pages that a
+/// caller keeps from the changed pages that the engine reports, as an editor keeps them.
+struct Session {
+    doc: EditableDoc,
+    engine: EditableLayoutEngine,
+    fonts: FontDb,
+    art: ArtPictures,
+    told: Vec<Page>,
+}
+
+impl Session {
+    fn open(bytes: &[u8], horizon: Option<usize>) -> Self {
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        let doc = EditableDoc::from_docx_bytes(bytes).unwrap();
+        let mut engine =
+            EditableLayoutEngine::open_bytes(bytes, Options::default(), (&fonts, &art)).unwrap();
+        engine.set_viewport_horizon(horizon);
+        let told = engine.pages().to_vec();
+        Self {
+            doc,
+            engine,
+            fonts,
+            art,
+            told,
+        }
+    }
+
+    fn node(&self, block: usize) -> NodeId {
+        self.doc.story(StoryId::Body).unwrap().blocks[block].id()
+    }
+
+    fn xml(&self, block: usize) -> String {
+        self.doc
+            .serialize_paragraph_xml(StoryId::Body, self.node(block))
+            .unwrap()
+    }
+
+    /// Splits paragraph `block` after `offset` characters, as Enter does.
+    fn enter(&mut self, block: usize, offset: usize) -> IncrementalEditUpdate {
+        let at = DocPosition::new(StoryId::Body, self.node(block), offset);
+        self.doc.split_paragraph(at).unwrap();
+        let xmls = [self.xml(block), self.xml(block + 1)];
+        let update = self
+            .engine
+            .splice_body_paragraphs(block, 1, &xmls, (&self.fonts, &self.art))
+            .unwrap();
+        self.told(update)
+    }
+
+    /// Types `text` at the start of paragraph `block`.
+    fn type_at(&mut self, block: usize, text: &str) -> IncrementalEditUpdate {
+        let at = DocPosition::new(StoryId::Body, self.node(block), 0);
+        self.doc.insert_text(at, text, None).unwrap();
+        let xml = self.xml(block);
+        let update = self
+            .engine
+            .update_paragraph(block, &xml, (&self.fonts, &self.art))
+            .unwrap();
+        self.told(update)
+    }
+
+    /// Joins paragraph `block` to the paragraph before it, as Backspace at its start does.
+    fn join_to_previous(&mut self, block: usize) -> IncrementalEditUpdate {
+        let at = DocPosition::new(StoryId::Body, self.node(block), 0);
+        self.doc.delete_backward(at).unwrap();
+        let xml = self.xml(block - 1);
+        let update = self
+            .engine
+            .splice_body_paragraphs(block - 1, 2, &[xml], (&self.fonts, &self.art))
+            .unwrap();
+        self.told(update)
+    }
+
+    fn step(&mut self, pages: usize) -> Option<IncrementalEditUpdate> {
+        let update = self
+            .engine
+            .step_tail_reflow(pages, (&self.fonts, &self.art))?;
+        Some(self.told(update))
+    }
+
+    /// Steps `pages` pages at a time until no paragraph waits, checking the engine's state after
+    /// each step, and returns the number of steps.
+    fn steps_to_end(&mut self, pages: usize) -> usize {
+        let mut steps = 0;
+        while self.step(pages).is_some() {
+            steps += 1;
+            assert_coherent(&self.engine);
+        }
+        steps
+    }
+
+    fn flush(&mut self) -> IncrementalEditUpdate {
+        let update = self
+            .engine
+            .flush_deferred_fields((&self.fonts, &self.art))
+            .unwrap();
+        self.told(update)
+    }
+
+    /// Takes the pages that `update` reports as changed into the caller's copy, with the pages
+    /// past the copy's count, as the editor's viewport takes them.
+    fn told(&mut self, update: IncrementalEditUpdate) -> IncrementalEditUpdate {
+        let pages = self.engine.pages();
+        let known = self.told.len().min(pages.len());
+        self.told.truncate(known);
+        self.told.extend(pages.iter().skip(known).cloned());
+        for dirty in &update.dirty_pages {
+            self.told[dirty.page] = pages[dirty.page].clone();
+        }
+        update
+    }
+
+    /// Checks that the engine's state is coherent, that the caller's copy holds each page that
+    /// shows the document, and that each such page equals the page of a layout from scratch.
+    fn assert_shown(&self) {
+        assert_coherent(&self.engine);
+        let shown = self
+            .engine
+            .pending_tail_page()
+            .unwrap_or(self.engine.pages().len());
+        for page in 0..shown {
+            assert_eq!(
+                self.told[page].items(),
+                self.engine.pages()[page].items(),
+                "page {page} changed and the engine did not report it"
+            );
+        }
+        let fresh = cold_layout_of(&self.doc.to_docx_bytes().unwrap(), &self.fonts, &self.art);
+        assert!(shown <= fresh.list.pages().len());
+        assert_first_pages_match(&self.engine, &fresh, shown);
+    }
+
+    /// Checks that no paragraph waits, that the caller's copy holds every page, and that the
+    /// pages equal those of a layout from scratch.
+    fn assert_cold(&self) {
+        assert!(!self.engine.has_pending_tail_reflow());
+        assert_eq!(self.told.len(), self.engine.pages().len());
+        self.assert_shown();
+        assert_matches_full_layout(&self.engine, &self.doc, &self.fonts, &self.art);
+    }
+}
+
+/// Checks the engine's state while paragraphs may wait: a checkpoint for each page, a slot place
+/// for each block, every text map line and slot on a page that exists, and the first page that
+/// waits among the pages.
+fn assert_coherent(engine: &EditableLayoutEngine) {
+    let pages = engine.pages().len();
+    assert_eq!(
+        engine.checkpoints.len(),
+        pages,
+        "one checkpoint for each page"
+    );
+    assert_eq!(engine.slots.len(), engine.parsed.body.blocks.len());
+    let last_line_page = engine.text_map().line_pages().max();
+    assert!(
+        last_line_page.is_none_or(|page| page < pages),
+        "a text map line on page {last_line_page:?} of {pages}"
+    );
+    for slot in engine.slots.iter().flatten() {
+        assert!(slot.start_page <= slot.page && slot.page < pages);
+        let items = engine.pages()[slot.page].items().len();
+        assert!(!slot.fast_eligible || slot.items_range.end <= items);
+    }
+    assert!(engine.pending_tail_page().is_none_or(|page| page < pages));
+}
+
+/// The body of a document of `count` paragraphs of a few words, each of the paragraphs whose
+/// index `breaks` names starting with a page break before it.
+fn short_paragraphs(count: usize, breaks: impl Fn(usize) -> bool) -> String {
+    let mut body = String::new();
+    for i in 0..count {
+        let properties = if breaks(i) {
+            "<w:pPr><w:pageBreakBefore/></w:pPr>"
+        } else {
+            ""
+        };
+        let _ = write!(
+            body,
+            "<w:p>{properties}<w:r><w:t>Line {i}: words to fill the pages.</w:t></w:r></w:p>"
+        );
+    }
+    body
+}
+
+/// With the horizon on the second page, an Enter at the top of a long document lays out its
+/// first three pages and pauses, and steps of two pages lay out the rest, with each page before
+/// the first that waits equal to that of a layout from scratch after each step.
+#[test]
+fn a_paused_reflow_steps_to_the_layout_from_scratch() {
+    let mut session = Session::open(&make_multi_page_docx(400), Some(1));
+    assert!(session.engine.pages().len() >= 10);
+    let update = session.enter(0, 9);
+    assert_eq!(update.reflowed_pages, 3, "{update:?}");
+    assert_eq!(session.engine.pending_tail_page(), Some(3));
+    session.assert_shown();
+    let mut steps = 0;
+    while session.step(2).is_some() {
+        steps += 1;
+        session.assert_shown();
+    }
+    assert!(steps >= 3, "{steps} steps");
+    session.assert_cold();
+}
+
+/// Enters, typing and a join between the steps, on the pages that show the document and past
+/// them, give the pages of a layout from scratch once the paragraphs that wait are laid out.
+#[test]
+fn edits_between_steps_give_the_layout_from_scratch() {
+    let mut session = Session::open(&make_multi_page_docx(400), Some(1));
+    session.enter(0, 9);
+    session.step(2);
+    session.enter(3, 0);
+    session.assert_shown();
+    session.type_at(1, "x");
+    session.assert_shown();
+    session.type_at(10, &"Words that wrap onto more lines. ".repeat(6));
+    session.assert_shown();
+    session.join_to_previous(20);
+    session.assert_shown();
+    session.type_at(300, "Typed past the pages that show the document. ");
+    session.assert_shown();
+    session.enter(350, 4);
+    session.assert_shown();
+    session.steps_to_end(3);
+    session.assert_cold();
+}
+
+/// Laying out through a page past those that show the document, as before a scroll to it, makes
+/// each page through it show the document, and the flush of the deferred fields lays out the
+/// rest.
+#[test]
+fn a_jump_and_a_flush_lay_out_the_paragraphs_that_wait() {
+    let mut session = Session::open(&make_multi_page_docx(400), Some(0));
+    session.enter(0, 9);
+    let update = session
+        .engine
+        .reflow_through_page(6, (&session.fonts, &session.art))
+        .unwrap();
+    session.told(update);
+    assert!(
+        session
+            .engine
+            .pending_tail_page()
+            .is_none_or(|page| page > 6)
+    );
+    session.assert_shown();
+    session.flush();
+    session.assert_cold();
+}
+
+/// An edit that adds a page to a document whose footer shows the page count, with the horizon
+/// on the first page, leaves the count to the deferred fields once the paragraphs that wait are
+/// laid out, and their flush gives the layout from scratch.
+#[test]
+fn the_page_count_waits_for_the_paragraphs_that_wait() {
+    let body = short_paragraphs(150, |_| false);
+    let mut session = Session::open(&docx_with_footer_field(&body, "NUMPAGES"), Some(0));
+    let pages = session.engine.pages().len();
+    let update = session.type_at(0, &"Words that wrap onto many more lines. ".repeat(40));
+    assert!(session.engine.has_pending_tail_reflow(), "{update:?}");
+    assert!(session.steps_to_end(1) >= 2);
+    assert!(session.engine.pages().len() > pages);
+    assert!(session.engine.deferred_fields_dirty());
+    session.flush();
+    session.assert_cold();
+}
+
+/// A reflow without a horizon that adds a page and converges at a page break before reports
+/// the pages after the new pages too, which all moved by a page.
+#[test]
+fn a_converged_reflow_reports_the_pages_that_moved() {
+    let body = short_paragraphs(120, |i| i > 0 && i % 20 == 0);
+    let mut session = Session::open(&docx_of_body(&body), None);
+    let pages = session.engine.pages().len();
+    let update = session.type_at(1, &"Words that wrap onto many more lines. ".repeat(60));
+    assert!(update.converged_early, "{update:?}");
+    let total = session.engine.pages().len();
+    assert!(total > pages);
+    let reported: Vec<usize> = update.dirty_pages.iter().map(|dirty| dirty.page).collect();
+    assert_eq!(reported, (0..total).collect::<Vec<_>>());
+    session.assert_cold();
+}
+
+/// The body of a document of `count` paragraphs of three runs each, of the same properties: an
+/// edit that changes the length of the text moves the runs at which the text buffers start in
+/// the paragraphs after it, and each such run starts a text object of its own.
+fn three_run_paragraphs(count: usize) -> String {
+    let mut body = String::new();
+    for i in 0..count {
+        let _ = write!(
+            body,
+            "<w:p><w:r><w:t xml:space=\"preserve\">Line {i}: </w:t></w:r>\
+             <w:r><w:t xml:space=\"preserve\">more words </w:t></w:r>\
+             <w:r><w:t>to fill the pages.</w:t></w:r></w:p>"
+        );
+    }
+    body
+}
+
+/// The text buffer starts of each body block of `engine`.
+fn buffer_starts(engine: &EditableLayoutEngine) -> Vec<Vec<bool>> {
+    engine
+        .parsed
+        .body
+        .blocks
+        .iter()
+        .map(crate::buffers::starts)
+        .collect()
+}
+
+/// Text that moves the text buffer starts of the paragraphs after the one that it goes into.
+const BUFFER_SHIFT: &str = "Typed words that move the buffers. ";
+
+/// Typing near the start of a document of paragraphs of three runs moves the runs at which the
+/// text buffers start in the paragraphs after it, also on the cached pages that a reflow with a
+/// horizon keeps when it pauses; the steps after it converge with the cached pages only after
+/// the last such paragraph, and give the pages of a layout from scratch.
+#[test]
+fn a_reflow_pauses_before_the_paragraphs_whose_buffer_starts_moved() {
+    let mut session = Session::open(&docx_of_body(&three_run_paragraphs(400)), Some(1));
+    let before = buffer_starts(&session.engine);
+    let update = session.type_at(1, BUFFER_SHIFT);
+    let after = buffer_starts(&session.engine);
+    let last_moved = (0..before.len())
+        .rev()
+        .find(|&block| before[block] != after[block]);
+    let pending = session.engine.pending_tail_page();
+    let kept_first = pending.map(|page| session.engine.checkpoints[page].first_block_idx);
+    assert!(
+        last_moved
+            .zip(kept_first)
+            .is_some_and(|(moved, kept)| moved >= kept),
+        "moved {last_moved:?}, first block of the kept pages {kept_first:?}: {update:?}"
+    );
+    session.assert_shown();
+    session.steps_to_end(2);
+    session.assert_cold();
+}
+
+/// An edit above paragraphs that wait, whose cached pages hold paragraphs whose buffer starts
+/// moved, does not converge with those pages: the pages from scratch come once the paragraphs
+/// that wait are laid out.
+#[test]
+fn an_edit_above_moved_buffer_starts_keeps_them_waiting() {
+    let mut session = Session::open(&docx_of_body(&three_run_paragraphs(400)), Some(1));
+    session.type_at(200, BUFFER_SHIFT);
+    assert!(session.engine.has_pending_tail_reflow());
+    session.assert_shown();
+    session.type_at(1, "y");
+    session.assert_shown();
+    session.enter(2, 3);
+    session.assert_shown();
+    session.step(1);
+    session.assert_shown();
+    session.join_to_previous(3);
+    session.assert_shown();
+    session.steps_to_end(3);
+    session.assert_cold();
+}
+
+/// The last block whose text buffer starts differ between `before` and `after`.
+fn last_moved(before: &[Vec<bool>], after: &[Vec<bool>]) -> Option<usize> {
+    (0..before.len().min(after.len()))
+        .rev()
+        .find(|&block| before[block] != after[block])
+}
+
+/// The body of a document of `count` paragraphs as [`three_run_paragraphs`], with `words` more
+/// words in the first run of paragraph 1 and a page break before paragraph `page_break`.
+fn three_run_paragraphs_with_break(count: usize, words: usize, page_break: usize) -> String {
+    let mut body = String::new();
+    for i in 0..count {
+        let properties = if i == page_break {
+            "<w:pPr><w:pageBreakBefore/></w:pPr>"
+        } else {
+            ""
+        };
+        let more = if i == 1 {
+            "word ".repeat(words)
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            body,
+            "<w:p>{properties}<w:r><w:t xml:space=\"preserve\">Line {i}: {more}</w:t></w:r>\
+             <w:r><w:t xml:space=\"preserve\">more words </w:t></w:r>\
+             <w:r><w:t>to fill the pages.</w:t></w:r></w:p>"
+        );
+    }
+    body
+}
+
+/// Types `letters` letters at the start of paragraph 1 of a document of paragraphs of three runs
+/// whose paragraph 1 is `words` words longer, after typing that moved the buffer starts of the
+/// paragraphs on the cached pages that a paused reflow kept, from the page break before paragraph
+/// 75; checks that the typing moved buffer starts only before the kept pages, and returns the
+/// session and the update of the typing.
+fn type_above_waiting_paragraphs(words: usize, letters: usize) -> (Session, IncrementalEditUpdate) {
+    let bytes = docx_of_body(&three_run_paragraphs_with_break(200, words, 75));
+    let mut session = Session::open(&bytes, Some(1));
+    let third_page = session.engine.checkpoints[2].first_block_idx;
+    let before = buffer_starts(&session.engine);
+    session.type_at(third_page + 1, BUFFER_SHIFT);
+    let first_moved = last_moved(&before, &buffer_starts(&session.engine));
+    assert_eq!(session.engine.pending_tail_page(), Some(3));
+    let kept_first = session.engine.checkpoints[3].first_block_idx;
+    assert!(
+        first_moved.is_some_and(|moved| moved >= kept_first),
+        "the first edit moved buffer starts through {first_moved:?}, before {kept_first}"
+    );
+    let before = buffer_starts(&session.engine);
+    let update = session.type_at(1, &"x".repeat(letters));
+    let moved = last_moved(&before, &buffer_starts(&session.engine));
+    assert!(
+        moved.is_some_and(|moved| moved < kept_first),
+        "the second edit moved buffer starts through {moved:?}, from {kept_first}"
+    );
+    (session, update)
+}
+
+/// Typing near the start that moves the paragraphs at the end of the first page to the next, above
+/// cached pages that wait and hold paragraphs whose buffer starts an earlier edit moved, lays out
+/// the paragraphs that move through the page break before those pages, where its pages start as
+/// the cached pages do; it does not converge with them, and the steps give the pages of a layout
+/// from scratch. Each case gives the words that make paragraph 1 longer and the letters typed at
+/// its start.
+#[test]
+fn a_reflow_does_not_converge_inside_the_cached_pages_that_wait() {
+    for (words, letters) in [(45, 1), (45, 9), (60, 11)] {
+        let (mut session, update) = type_above_waiting_paragraphs(words, letters);
+        assert!(
+            update.reflowed_pages >= 3,
+            "the typing adds a line and lays out the pages through the page break: {update:?}"
+        );
+        session.assert_shown();
+        session.steps_to_end(2);
+        session.assert_cold();
+    }
+}
+
+/// Typing near the start that adds no line, above cached pages that wait, converges with the
+/// cached pages after its own changed blocks and before the pages that wait, which keep waiting.
+#[test]
+fn a_reflow_converges_before_the_cached_pages_that_wait() {
+    let (mut session, update) = type_above_waiting_paragraphs(8, 2);
+    assert!(
+        update.converged_early && update.reflowed_pages == 2,
+        "the typing converges on the third page: {update:?}"
+    );
+    assert_eq!(session.engine.pending_tail_page(), Some(3));
+    session.assert_shown();
+    session.steps_to_end(2);
+    session.assert_cold();
+}

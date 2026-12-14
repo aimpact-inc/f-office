@@ -479,6 +479,12 @@ impl TextMap {
         }
     }
 
+    /// The page of each line, in the map's order.
+    #[cfg(test)]
+    pub(crate) fn line_pages(&self) -> impl Iterator<Item = usize> + '_ {
+        self.lines.iter().map(|line| line.page)
+    }
+
     /// Updates only the document address of `id`, leaving its existing hyperlink/bookmark marks
     /// intact.
     pub(crate) fn set_paragraph_address(&mut self, id: ParagraphId, address: Address) {

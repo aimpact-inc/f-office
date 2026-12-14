@@ -30,6 +30,22 @@ use crate::{
     ArtPictures, Error, Fonts as _, Options, ParsedDocx, Warnings, profile, text_addresses,
 };
 
+mod tail;
+
+use tail::{PassOutcome, TailReflow};
+
+/// The blocks that an edit changed, for the reflow after it.
+#[derive(Clone, Copy, Debug)]
+struct DirtyBlocks {
+    /// The last block that the edit replaced or added.
+    last_spliced: usize,
+    /// The last block whose layout may differ from the cached layout, such as a block whose text
+    /// buffer start marks the edit moved; at or after `last_spliced`.
+    last_dirty: usize,
+    /// The blocks that the edit added, less those that it removed.
+    block_delta: isize,
+}
+
 /// Dirty region reported for one laid-out page after an incremental edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DirtyPage {
@@ -91,6 +107,10 @@ pub struct EditableLayoutEngine {
     rel_target_lens: HashMap<String, usize>,
     buffer_fills: Vec<usize>,
     html_divs_cache: HtmlDivsCache,
+    /// The last page that the caller shows, past which a reflow pauses after the page after it.
+    viewport_horizon: Option<usize>,
+    /// The paragraphs whose layout waits after paused reflows.
+    tail: TailReflow,
 }
 
 impl std::fmt::Debug for EditableLayoutEngine {
@@ -100,6 +120,8 @@ impl std::fmt::Debug for EditableLayoutEngine {
             .field("blocks", &self.parsed.body.blocks.len())
             .field("checkpoint_safe", &self.checkpoint_safe)
             .field("deferred_fields_dirty", &self.deferred_fields_dirty)
+            .field("viewport_horizon", &self.viewport_horizon)
+            .field("pending_tail_page", &self.pending_tail_page())
             .finish_non_exhaustive()
     }
 }
@@ -149,6 +171,8 @@ impl EditableLayoutEngine {
             rel_target_lens,
             buffer_fills,
             html_divs_cache: None,
+            viewport_horizon: None,
+            tail: TailReflow::default(),
         };
         engine.run_full_layout((fonts, art));
         Ok(engine)
@@ -269,6 +293,19 @@ impl EditableLayoutEngine {
         para_xml: &str,
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> Result<IncrementalEditUpdate, Error> {
+        let settled = self.reflow_through_block(block_idx, (fonts, art));
+        let update = self.update_paragraph_settled(block_idx, para_xml, (fonts, art))?;
+        Ok(tail::merge_updates(settled, update))
+    }
+
+    /// [`Self::update_paragraph`] once no paragraph waits for its layout before the paragraph
+    /// after `block_idx`.
+    fn update_paragraph_settled(
+        &mut self,
+        block_idx: usize,
+        para_xml: &str,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> Result<IncrementalEditUpdate, Error> {
         let keep_id = self
             .parsed
             .body
@@ -305,8 +342,12 @@ impl EditableLayoutEngine {
         {
             return Ok(update);
         }
-        let last_dirty = moved.unwrap_or(block_idx);
-        Ok(self.reflow_dirty_range(block_idx, last_dirty, 0, (fonts, art)))
+        let dirty = DirtyBlocks {
+            last_spliced: block_idx,
+            last_dirty: moved.map_or(block_idx, |moved| moved.max(block_idx)),
+            block_delta: 0,
+        };
+        Ok(self.reflow_dirty_range(block_idx, dirty, (fonts, art)))
     }
 
     /// Splices `removed_count` top-level body blocks starting at `start_block` with newly
@@ -317,6 +358,26 @@ impl EditableLayoutEngine {
     ///
     /// Returns [`Error`] if any paragraph XML is invalid or layout fails.
     pub fn splice_body_paragraphs(
+        &mut self,
+        start_block: usize,
+        removed_count: usize,
+        new_para_xmls: &[String],
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> Result<IncrementalEditUpdate, Error> {
+        let last_touched = start_block.saturating_add(removed_count.max(1) - 1);
+        let settled = self.reflow_through_block(last_touched, (fonts, art));
+        let update = self.splice_body_paragraphs_settled(
+            start_block,
+            removed_count,
+            new_para_xmls,
+            (fonts, art),
+        )?;
+        Ok(tail::merge_updates(settled, update))
+    }
+
+    /// [`Self::splice_body_paragraphs`] once no paragraph waits for its layout before the last
+    /// block that the splice removes.
+    fn splice_body_paragraphs_settled(
         &mut self,
         start_block: usize,
         removed_count: usize,
@@ -370,8 +431,12 @@ impl EditableLayoutEngine {
         self.keep_section_ends(start_block..start_block + added);
         self.update_spliced_paragraph_meta(start_block, added, block_delta, had_open_links);
         let last_spliced = start_block.saturating_add(added.saturating_sub(1));
-        let last_dirty = moved.map_or(last_spliced, |moved| moved.max(last_spliced));
-        Ok(self.reflow_dirty_range(start_block, last_dirty, block_delta, (fonts, art)))
+        let dirty = DirtyBlocks {
+            last_spliced,
+            last_dirty: moved.map_or(last_spliced, |moved| moved.max(last_spliced)),
+            block_delta,
+        };
+        Ok(self.reflow_dirty_range(start_block, dirty, (fonts, art)))
     }
 
     /// Re-lays out the document after new fonts were added to `fonts`, marking any newly loaded
@@ -617,15 +682,16 @@ impl EditableLayoutEngine {
         &mut self,
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> Result<IncrementalEditUpdate, Error> {
+        let finished = self.finish_pending_reflow((fonts, art));
         if !self.deferred_fields_dirty {
-            return Ok(IncrementalEditUpdate {
+            return Ok(finished.unwrap_or_else(|| IncrementalEditUpdate {
                 dirty_pages: Vec::new(),
                 fast_path: true,
                 reflowed_pages: 0,
                 converged_early: false,
                 deferred_fields_dirty: false,
                 total_pages: self.pages.len(),
-            });
+            }));
         }
         Ok(self.run_full_layout((fonts, art)))
     }
@@ -802,6 +868,7 @@ impl EditableLayoutEngine {
             for ckpt in self.checkpoints.iter_mut().skip(page_idx + 1) {
                 ckpt.first_line_idx = ckpt.first_line_idx.saturating_add_signed(lines_delta);
             }
+            self.tail.shift_lines_after(page_idx, lines_delta);
         }
     }
 
@@ -829,8 +896,7 @@ impl EditableLayoutEngine {
     fn reflow_dirty_range(
         &mut self,
         first_dirty_block: usize,
-        last_dirty_block: usize,
-        block_delta: isize,
+        dirty: DirtyBlocks,
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> IncrementalEditUpdate {
         if !self.checkpoint_safe || self.checkpoints.is_empty() {
@@ -845,80 +911,76 @@ impl EditableLayoutEngine {
         if !ckpt.resumable || ckpt.first_block_idx >= self.parsed.body.blocks.len() {
             return self.run_full_layout((fonts, art));
         }
+        let pause_after_page = self.viewport_horizon.map(|last| last.saturating_add(1));
+        self.reflow_pass(start_page, &ckpt, (dirty, pause_after_page), (fonts, art))
+    }
 
+    /// Lays out the body again from `ckpt`, the checkpoint of page `start_page`, after the
+    /// blocks of `dirty` changed, until the pages converge with those before after the changed
+    /// blocks and the changed blocks of the paragraphs that wait, the body ends, or the reflow
+    /// pauses past `pause_after_page`, and puts the new pages in place of the old.
+    fn reflow_pass(
+        &mut self,
+        start_page: usize,
+        ckpt: &PageCheckpoint,
+        (dirty, pause_after_page): (DirtyBlocks, Option<usize>),
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> IncrementalEditUpdate {
+        let waiting_blocks = self.tail.waiting_blocks(dirty.block_delta);
         let old_total_pages = self.pages.len();
         let has_bookmark_refs = self.doc_flags.bookmark_refs;
-        let (
-            effective,
-            _,
-            (
-                drawn_pages,
-                reflow_lines,
-                reflow_slots,
-                reflow_ckpts,
-                converged_old_page,
-                converged_block_idx,
-                has_headers_or_footers,
-                ended_from,
-                new_recorded_notes,
-            ),
-        ) = self.with_layout(
+        let (effective, _, (drawn_pages, reflow)) = self.with_layout(
             (fonts, art),
             EarlierPass::default(),
             |parsed, ckpts, recorded_notes, font_choice, layout| {
                 let convergence = ConvergenceTarget {
                     old_checkpoints: ckpts,
                     old_notes: recorded_notes,
-                    last_dirty_block,
-                    block_delta,
+                    last_dirty_block: dirty.last_dirty,
+                    last_spliced_block: dirty.last_spliced,
+                    waiting_blocks: &waiting_blocks,
+                    block_delta: dirty.block_delta,
                     start_page,
                     old_total_pages,
                     has_bookmark_refs,
+                    pause_after_page,
                 };
-                let reflow = layout.reflow_from_checkpoint(&parsed.body, &ckpt, convergence);
+                let mut reflow = layout.reflow_from_checkpoint(&parsed.body, ckpt, convergence);
                 let drawn_pages = font_choice
-                    .draw_symbol_stand_ins(DisplayList::new(reflow.pages))
+                    .draw_symbol_stand_ins(DisplayList::new(std::mem::take(&mut reflow.pages)))
                     .into_pages();
-                (
-                    drawn_pages,
-                    reflow.lines,
-                    reflow.slots,
-                    reflow.checkpoints,
-                    reflow.converged_old_page,
-                    reflow.converged_block_idx,
-                    reflow.has_headers_or_footers,
-                    reflow.ended_from,
-                    reflow.recorded_notes,
-                )
+                (drawn_pages, reflow)
             },
         );
         let reflowed_pages = drawn_pages.len();
-        let converged_early = converged_old_page.is_some();
+        let converged_early = reflow.converged_old_page.is_some() && reflow.paused.is_none();
 
-        self.apply_reflow_result(
+        let (page_delta, line_delta) = self.apply_reflow_result(
             start_page,
-            &ckpt,
-            block_delta,
+            ckpt,
+            dirty.block_delta,
             drawn_pages,
-            reflow_lines,
-            reflow_slots,
-            reflow_ckpts,
-            converged_old_page,
-            converged_block_idx,
-            ended_from,
+            reflow.lines,
+            reflow.slots,
+            reflow.checkpoints,
+            reflow.converged_old_page,
+            reflow.converged_block_idx,
+            reflow.ended_from,
         );
-        if let Some(notes) = new_recorded_notes {
+        if let Some(notes) = reflow.recorded_notes {
             self.recorded_notes = notes;
         }
         self.fonts = effective;
 
-        let page_count_changed = self.pages.len() != old_total_pages;
-        if page_count_changed && (has_headers_or_footers || self.doc_flags.page_count_fields) {
-            self.deferred_fields_dirty = true;
-        }
-        let dirty_pages = (start_page..start_page + reflowed_pages)
-            .map(|page| DirtyPage { page, strip: None })
-            .collect();
+        let dirty_pages = self.settle_pass(&PassOutcome {
+            span: start_page..start_page + reflowed_pages,
+            stop: reflow.converged_old_page,
+            paused: reflow.paused,
+            last_dirty_block: dirty.last_dirty,
+            deltas: (dirty.block_delta, page_delta, line_delta),
+            pages_before: old_total_pages,
+            chrome: reflow.has_headers_or_footers,
+        });
         IncrementalEditUpdate {
             dirty_pages,
             fast_path: false,
@@ -955,6 +1017,9 @@ impl EditableLayoutEngine {
         Some(page)
     }
 
+    /// Puts the pages, lines, checkpoints and slots of a reflow from `start_ckpt`, the checkpoint
+    /// of page `start_page`, in place of the old, and returns how many pages and text map lines
+    /// the pages after it moved by.
     #[expect(
         clippy::too_many_arguments,
         reason = "applies converged or full-tail reflow slices back into cached engine state"
@@ -971,7 +1036,7 @@ impl EditableLayoutEngine {
         converged_old_page: Option<usize>,
         converged_block_idx: Option<usize>,
         ended_from: Option<usize>,
-    ) {
+    ) -> (isize, isize) {
         let reflowed_pages = drawn_pages.len();
         let new_lines_len = new_lines.len();
         let old_page_end = converged_old_page.unwrap_or(self.pages.len());
@@ -1017,6 +1082,7 @@ impl EditableLayoutEngine {
             converged_block_idx,
             (block_delta, page_delta, line_delta),
         );
+        (page_delta, line_delta)
     }
 
     fn splice_checkpoints(
@@ -1145,6 +1211,7 @@ impl EditableLayoutEngine {
         self.recorded_notes = recorded_notes;
         (self.body_line_count, self.ended_line_count) = line_counts;
         self.checkpoint_safe = checkpoint_safe && turned_empty;
+        self.tail = TailReflow::default();
         if !turned_empty {
             for slot in self.slots.iter_mut().flatten() {
                 slot.fast_eligible = false;
@@ -1354,6 +1421,8 @@ mod tests {
     use crate::editable::{DocPosition, EditableDoc, StoryId};
     use f_office_opc::write_new_package;
 
+    mod tail;
+
     fn make_multi_page_docx(paragraph_count: usize) -> Vec<u8> {
         use std::fmt::Write;
         let mut body = String::new();
@@ -1429,13 +1498,28 @@ mod tests {
         fonts: &FontDb,
         art: &ArtPictures,
     ) {
-        let pkg = Package::open(full_bytes, &Limits::default()).unwrap();
-        let fresh = crate::layout_lines(&pkg, (fonts, art), &Options::default())
-            .unwrap()
-            .value;
+        let fresh = cold_layout_of(full_bytes, fonts, art);
         assert_eq!(engine.pages().len(), fresh.list.pages().len());
-        for (p, (inc_page, fresh_page)) in engine.pages().iter().zip(fresh.list.pages()).enumerate()
-        {
+        assert_first_pages_match(engine, &fresh, engine.pages().len());
+    }
+
+    /// The layout of the document `full_bytes` from scratch.
+    fn cold_layout_of(full_bytes: &[u8], fonts: &FontDb, art: &ArtPictures) -> crate::LaidOut {
+        let pkg = Package::open(full_bytes, &Limits::default()).unwrap();
+        crate::layout_lines(&pkg, (fonts, art), &Options::default())
+            .unwrap()
+            .value
+    }
+
+    /// Checks that the first `count` pages of `engine` and their text map lines equal those of
+    /// `fresh`.
+    fn assert_first_pages_match(
+        engine: &EditableLayoutEngine,
+        fresh: &crate::LaidOut,
+        count: usize,
+    ) {
+        let pairs = engine.pages().iter().zip(fresh.list.pages()).take(count);
+        for (p, (inc_page, fresh_page)) in pairs.enumerate() {
             assert_eq!(
                 inc_page.items(),
                 fresh_page.items(),
@@ -2191,6 +2275,53 @@ mod tests {
         }
     }
 
+    /// A document of the blank document's parts whose body holds `body_xml` and a Letter section
+    /// whose footer shows the word "page" and the field `field`, such as `PAGE` or `NUMPAGES`.
+    fn docx_with_footer_field(body_xml: &str, field: &str) -> Vec<u8> {
+        let mut parts = BlankDocument::default().parts().unwrap();
+        let doc_xml = format!(
+            concat!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+                r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+                r#"<w:body>{body_xml}<w:sectPr><w:footerReference w:type="default" r:id="rIdFtr"/>"#,
+                r#"<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#,
+                r#"</w:sectPr></w:body></w:document>"#,
+            ),
+            body_xml = body_xml,
+        );
+        let footer_xml = format!(
+            concat!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+                r#"<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+                r#"<w:p><w:r><w:t xml:space="preserve">page </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+                r#"<w:r><w:instrText> {field} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+                r#"<w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:ftr>"#,
+            ),
+            field = field,
+        );
+        for (name, xml) in &mut parts {
+            match *name {
+                "word/document.xml" => xml.clone_from(&doc_xml),
+                "[Content_Types].xml" => {
+                    *xml = xml.replace(
+                        "</Types>",
+                        r#"<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>"#,
+                    );
+                }
+                "word/_rels/document.xml.rels" => {
+                    *xml = xml.replace(
+                        "</Relationships>",
+                        r#"<Relationship Id="rIdFtr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/></Relationships>"#,
+                    );
+                }
+                _ => {}
+            }
+        }
+        parts.push(("word/footer1.xml", footer_xml));
+        let refs: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (*n, d.as_bytes())).collect();
+        write_new_package(&refs, &Limits::default()).unwrap()
+    }
+
     #[test]
     fn checkpoint_reflow_preserves_page_number_field_in_footer() {
         let fonts = test_fonts();
@@ -2203,47 +2334,7 @@ mod tests {
                 "<w:p><w:r><w:t>Line {i}: repeated filler words to ensure two pages in this test document.</w:t></w:r></w:p>"
             );
         }
-        let build = |body_xml: &str| {
-            let mut parts = BlankDocument::default().parts().unwrap();
-            let doc_xml = format!(
-                concat!(
-                    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
-                    r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
-                    r#"<w:body>{body_xml}<w:sectPr><w:footerReference w:type="default" r:id="rIdFtr"/>"#,
-                    r#"<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#,
-                    r#"</w:sectPr></w:body></w:document>"#,
-                ),
-                body_xml = body_xml,
-            );
-            let footer_xml = concat!(
-                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
-                r#"<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
-                r#"<w:p><w:r><w:t xml:space="preserve">page </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
-                r#"<w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
-                r#"<w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:ftr>"#,
-            );
-            for (name, xml) in &mut parts {
-                match *name {
-                    "word/document.xml" => *xml = doc_xml.clone(),
-                    "[Content_Types].xml" => {
-                        *xml = xml.replace(
-                            "</Types>",
-                            r#"<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>"#,
-                        );
-                    }
-                    "word/_rels/document.xml.rels" => {
-                        *xml = xml.replace(
-                            "</Relationships>",
-                            r#"<Relationship Id="rIdFtr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/></Relationships>"#,
-                        );
-                    }
-                    _ => {}
-                }
-            }
-            parts.push(("word/footer1.xml", footer_xml.to_owned()));
-            let refs: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (*n, d.as_bytes())).collect();
-            write_new_package(&refs, &Limits::default()).unwrap()
-        };
+        let build = |body_xml: &str| docx_with_footer_field(body_xml, "PAGE");
         let bytes = build(&body);
         let mut engine =
             EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();

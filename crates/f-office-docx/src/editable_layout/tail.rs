@@ -1,0 +1,379 @@
+//! The tail reflow of [`EditableLayoutEngine`]: with a viewport horizon set, a reflow lays out
+//! the pages through the page after the last page that the caller shows and pauses at the next
+//! page that starts cleanly; the cached pages from the first that starts at or after the same
+//! paragraph stay in place, and the paragraphs between wait for later reflows that resume from
+//! the checkpoint of the page at which the reflow paused.
+//!
+//! While paragraphs wait, the engine's pages are those of the last layout of each part of the
+//! document: the pages before the first resume point show the document, and the pages from it
+//! on show the cached layout of the paragraphs after a gap. The page and line indices stay
+//! consistent, so every page can be drawn and read; only its content waits.
+
+use std::collections::BTreeMap;
+use std::ops::{Range, RangeInclusive};
+
+use f_office_fonts::FontDb;
+use f_office_units::Length;
+
+use super::{DirtyBlocks, DirtyPage, EditableLayoutEngine, IncrementalEditUpdate};
+use crate::ArtPictures;
+use crate::layout::PageCheckpoint;
+
+/// How many pages each reflow lays out that lays out the waiting paragraphs before an edit of a
+/// later paragraph.
+const SETTLE_PAGES: usize = 2;
+
+/// A page at which a reflow paused: the checkpoint of the page, from which the layout of the
+/// paragraphs that wait goes on, and the last block whose layout the edits changed, before which
+/// the layout from it cannot converge with the cached pages.
+#[derive(Clone, Debug)]
+struct TailResume {
+    page: usize,
+    checkpoint: PageCheckpoint,
+    dirty_through: usize,
+}
+
+impl TailResume {
+    /// Moves the resume point with the pages after `stop`, the first cached page that a reflow
+    /// kept, by the blocks, pages and text map lines that the reflow added before them.
+    fn shift(&mut self, stop: usize, (block_delta, page_delta, line_delta): (isize, isize, isize)) {
+        self.page = self.page.saturating_add_signed(page_delta);
+        self.dirty_through = self.dirty_through.saturating_add_signed(block_delta);
+        let checkpoint = &mut self.checkpoint;
+        checkpoint.first_block_idx = checkpoint
+            .first_block_idx
+            .saturating_add_signed(block_delta);
+        checkpoint.first_line_idx = checkpoint.first_line_idx.saturating_add_signed(line_delta);
+        checkpoint.shift_section_pages(stop, page_delta);
+    }
+}
+
+/// The page counts of the reflows since the last time that no paragraph waited: the count
+/// before the first, and the least and the most after each.
+#[derive(Clone, Copy, Debug)]
+struct PassCounts {
+    before: usize,
+    least: usize,
+    most: usize,
+    /// Whether a reflow drew headers, footers or page numbers.
+    chrome: bool,
+}
+
+/// The paragraphs whose layout waits after paused reflows.
+#[derive(Clone, Debug, Default)]
+pub(super) struct TailReflow {
+    /// The pages at which reflows paused, in page order, each before the cached pages that
+    /// follow its gap.
+    resumes: Vec<TailResume>,
+    /// The page counts since the last time that no paragraph waited.
+    counts: Option<PassCounts>,
+    /// The first page from which the pages may differ from what the caller was told, which the
+    /// engine tells once the pages before the first resume point reach it.
+    untold_from: Option<usize>,
+}
+
+impl TailReflow {
+    /// The blocks of the cached pages after each resume point whose layout the edits before the
+    /// paused reflows changed, from the first block of the resume point's page through the last
+    /// changed block, moved by `block_delta` blocks: a reflow that converged inside them would
+    /// keep their cached layout and leave the paragraphs that wait, so no reflow converges there.
+    pub(super) fn waiting_blocks(&self, block_delta: isize) -> Vec<RangeInclusive<usize>> {
+        self.resumes
+            .iter()
+            .filter(|resume| resume.dirty_through >= resume.checkpoint.first_block_idx)
+            .map(|resume| {
+                resume
+                    .checkpoint
+                    .first_block_idx
+                    .saturating_add_signed(block_delta)
+                    ..=resume.dirty_through.saturating_add_signed(block_delta)
+            })
+            .collect()
+    }
+
+    /// Moves the resume points after page `page` by `lines_delta` text map lines, after an edit
+    /// that changed the lines of that page alone.
+    pub(super) fn shift_lines_after(&mut self, page: usize, lines_delta: isize) {
+        for resume in self.resumes.iter_mut().filter(|resume| resume.page > page) {
+            let checkpoint = &mut resume.checkpoint;
+            checkpoint.first_line_idx =
+                checkpoint.first_line_idx.saturating_add_signed(lines_delta);
+        }
+    }
+}
+
+/// What one reflow did, for the bookkeeping of the tail.
+pub(super) struct PassOutcome {
+    /// The new pages that the reflow laid out.
+    pub(super) span: Range<usize>,
+    /// The index before the reflow of the first cached page that stays after the new pages, or
+    /// `None` when the reflow ran to the end of the body.
+    pub(super) stop: Option<usize>,
+    /// The checkpoint of the page at which the reflow paused.
+    pub(super) paused: Option<PageCheckpoint>,
+    /// The last block whose layout the edit changed.
+    pub(super) last_dirty_block: usize,
+    /// The blocks, pages and text map lines that the reflow added before the pages that stay.
+    pub(super) deltas: (isize, isize, isize),
+    /// The page count before the reflow.
+    pub(super) pages_before: usize,
+    /// Whether the reflow drew headers, footers or page numbers.
+    pub(super) chrome: bool,
+}
+
+impl EditableLayoutEngine {
+    /// Sets the last page that the caller shows, from 0, or `None` to lay out every edit to its
+    /// end. While it is set, a reflow after an edit lays out the pages through the page after it
+    /// and pauses at the next page that starts cleanly with a paragraph: the pages after keep
+    /// their cached layout until [`Self::step_tail_reflow`], [`Self::reflow_through_page`] or
+    /// [`Self::finish_pending_reflow`] lays out the paragraphs that wait.
+    pub const fn set_viewport_horizon(&mut self, last_visible_page: Option<usize>) {
+        self.viewport_horizon = last_visible_page;
+    }
+
+    /// Whether paragraphs wait for their layout after a reflow that paused.
+    #[must_use]
+    pub const fn has_pending_tail_reflow(&self) -> bool {
+        !self.tail.resumes.is_empty()
+    }
+
+    /// The first page whose layout waits, if any: the pages before it show the document, and the
+    /// pages from it on show a cached layout of the paragraphs after those that wait.
+    #[must_use]
+    pub fn pending_tail_page(&self) -> Option<usize> {
+        self.tail.resumes.first().map(|resume| resume.page)
+    }
+
+    /// Lays out at most `max_pages` pages (at least one) of the paragraphs that wait, from the
+    /// first page whose layout waits; `None` when no paragraph waits. An edit made between two
+    /// steps needs no step first: the engine lays out the paragraphs that wait before an edited
+    /// paragraph itself.
+    pub fn step_tail_reflow(
+        &mut self,
+        max_pages: usize,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> Option<IncrementalEditUpdate> {
+        let first = self.tail.resumes.first()?.clone();
+        let last_page = first.page.saturating_add(max_pages.max(1) - 1);
+        Some(self.resume_tail(&first, Some(last_page), (fonts, art)))
+    }
+
+    /// Lays out the paragraphs that wait until every page through `page` shows the document,
+    /// such as before the caller shows a page past the pages whose layout is done; `None` when
+    /// no page through `page` waits.
+    pub fn reflow_through_page(
+        &mut self,
+        page: usize,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> Option<IncrementalEditUpdate> {
+        let mut merged = None;
+        while let Some(first) = self
+            .tail
+            .resumes
+            .first()
+            .filter(|resume| resume.page <= page)
+            .cloned()
+        {
+            let update = self.resume_tail(&first, Some(page), (fonts, art));
+            merged = Some(merge_updates(merged, update));
+        }
+        merged
+    }
+
+    /// Lays out every paragraph that waits, such as before the whole document is read, written
+    /// or its fields updated; `None` when no paragraph waits.
+    pub fn finish_pending_reflow(
+        &mut self,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> Option<IncrementalEditUpdate> {
+        let mut merged = None;
+        while let Some(first) = self.tail.resumes.first().cloned() {
+            let update = self.resume_tail(&first, None, (fonts, art));
+            merged = Some(merge_updates(merged, update));
+        }
+        merged
+    }
+
+    /// Lays out the paragraphs that wait through body block `block`, a few pages at a time, so
+    /// that the pages that hold the block show the document, such as before an edit of it or a
+    /// caret that moves to it; `None` when no paragraph through it waits.
+    pub fn reflow_through_block(
+        &mut self,
+        block: usize,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> Option<IncrementalEditUpdate> {
+        let mut merged = None;
+        while let Some(first) = self
+            .tail
+            .resumes
+            .first()
+            .filter(|resume| resume.checkpoint.first_block_idx <= block)
+            .cloned()
+        {
+            let last_page = first.page + SETTLE_PAGES - 1;
+            let update = self.resume_tail(&first, Some(last_page), (fonts, art));
+            merged = Some(merge_updates(merged, update));
+        }
+        merged
+    }
+
+    /// Resumes the layout of the paragraphs that wait at `resume`, until the pages converge with
+    /// the cached pages after the last block whose layout the edits changed, the body ends, or
+    /// the reflow pauses past `last_page`.
+    fn resume_tail(
+        &mut self,
+        resume: &TailResume,
+        last_page: Option<usize>,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> IncrementalEditUpdate {
+        let first_block = resume.checkpoint.first_block_idx;
+        let dirty = DirtyBlocks {
+            last_spliced: first_block,
+            last_dirty: resume.dirty_through.max(first_block),
+            block_delta: 0,
+        };
+        self.reflow_pass(
+            resume.page,
+            &resume.checkpoint,
+            (dirty, last_page),
+            (fonts, art),
+        )
+    }
+
+    /// Takes the outcome of one reflow into the tail and returns the pages that it changed for
+    /// the caller: the new pages, and the pages that moved, as far as the pages that show the
+    /// document reach.
+    pub(super) fn settle_pass(&mut self, outcome: &PassOutcome) -> Vec<DirtyPage> {
+        let waited = self.has_pending_tail_reflow();
+        self.carry_resumes(outcome);
+        self.count_pages(outcome, waited);
+        self.changed_pages(outcome)
+    }
+
+    /// Keeps the resume points after the reflow's stop, moved with the pages after it, and adds
+    /// the page at which the reflow paused, the first, which takes over the changed blocks of the
+    /// resume points that the reflow overtook; a reflow that ran to the end of the body laid out
+    /// every paragraph that waited.
+    fn carry_resumes(&mut self, outcome: &PassOutcome) {
+        let Some(stop) = outcome.stop else {
+            self.tail.resumes.clear();
+            return;
+        };
+        let (kept, overtaken): (Vec<_>, Vec<_>) = std::mem::take(&mut self.tail.resumes)
+            .into_iter()
+            .partition(|resume| resume.page > stop);
+        let block_delta = outcome.deltas.0;
+        let paused = outcome.paused.clone().map(|checkpoint| TailResume {
+            page: outcome.span.end,
+            checkpoint,
+            dirty_through: overtaken
+                .iter()
+                .map(|resume| resume.dirty_through.saturating_add_signed(block_delta))
+                .fold(outcome.last_dirty_block, usize::max),
+        });
+        let kept = kept.into_iter().map(|mut resume| {
+            resume.shift(stop, outcome.deltas);
+            resume
+        });
+        self.tail.resumes = paused.into_iter().chain(kept).collect();
+    }
+
+    /// Counts the pages of the reflow, and once no paragraph waits, marks the document-wide
+    /// fields for their deferred refresh when the page count that a reflow drew in headers,
+    /// footers or fields may differ from the final count.
+    fn count_pages(&mut self, outcome: &PassOutcome, waited: bool) {
+        let after = self.pages.len();
+        let counts = match self.tail.counts.filter(|_| waited) {
+            Some(counts) => PassCounts {
+                least: counts.least.min(after),
+                most: counts.most.max(after),
+                chrome: counts.chrome || outcome.chrome,
+                ..counts
+            },
+            None => PassCounts {
+                before: outcome.pages_before,
+                least: after,
+                most: after,
+                chrome: outcome.chrome,
+            },
+        };
+        if self.has_pending_tail_reflow() {
+            self.tail.counts = Some(counts);
+            return;
+        }
+        self.tail.counts = None;
+        let moved = counts.before != after || counts.least != after || counts.most != after;
+        if moved && (counts.chrome || self.doc_flags.page_count_fields) {
+            self.deferred_fields_dirty = true;
+        }
+    }
+
+    /// The pages that the reflow changed for the caller: its new pages, and the pages that moved
+    /// after them as far as the pages that show the document reach; the engine tells the moved
+    /// pages after the first resume point once the pages before it reach them.
+    fn changed_pages(&mut self, outcome: &PassOutcome) -> Vec<DirtyPage> {
+        let span = outcome.span.clone();
+        let carried = self
+            .tail
+            .untold_from
+            .map(|from| if from < span.start { from } else { span.end });
+        let untold = if outcome.deltas.1 == 0 {
+            carried
+        } else {
+            Some(carried.map_or(span.end, |from| from.min(span.end)))
+        };
+        let shown_end = self.pending_tail_page().unwrap_or(self.pages.len());
+        let waits = self.has_pending_tail_reflow();
+        let mut pages: Vec<usize> = span.collect();
+        self.tail.untold_from = match untold {
+            Some(from) if from < shown_end => {
+                pages.extend(from..shown_end);
+                waits.then_some(shown_end)
+            }
+            Some(from) if waits => Some(from),
+            _ => None,
+        };
+        pages.sort_unstable();
+        pages.dedup();
+        pages
+            .into_iter()
+            .map(|page| DirtyPage { page, strip: None })
+            .collect()
+    }
+}
+
+/// The update of `earlier`, if any, and `later` together: the pages that either changed, with
+/// the band that holds both bands of a page or else the whole page, and the rest of `later`.
+pub(super) fn merge_updates(
+    earlier: Option<IncrementalEditUpdate>,
+    later: IncrementalEditUpdate,
+) -> IncrementalEditUpdate {
+    let Some(earlier) = earlier else {
+        return later;
+    };
+    let mut strips: BTreeMap<usize, Option<(Length, Length)>> = BTreeMap::new();
+    for dirty in earlier.dirty_pages.into_iter().chain(later.dirty_pages) {
+        strips
+            .entry(dirty.page)
+            .and_modify(|strip| *strip = band_of_both(*strip, dirty.strip))
+            .or_insert(dirty.strip);
+    }
+    IncrementalEditUpdate {
+        dirty_pages: strips
+            .into_iter()
+            .map(|(page, strip)| DirtyPage { page, strip })
+            .collect(),
+        reflowed_pages: earlier.reflowed_pages + later.reflowed_pages,
+        ..later
+    }
+}
+
+/// The band that holds the bands `a` and `b` of one page, or `None` (the whole page) when
+/// either is the whole page.
+fn band_of_both(
+    a: Option<(Length, Length)>,
+    b: Option<(Length, Length)>,
+) -> Option<(Length, Length)> {
+    let ((a_top, a_bottom), (b_top, b_bottom)) = (a?, b?);
+    Some((a_top.min(b_top), a_bottom.max(b_bottom)))
+}
