@@ -13,6 +13,7 @@
 //! corner of the top left pixel.
 
 mod cache;
+mod canvas;
 mod picture;
 mod pixmap;
 mod rect_clip;
@@ -25,5 +26,7 @@ pub use crate::render::{
     render_page, render_region,
 };
 
+#[cfg(test)]
+mod region_tests;
 #[cfg(test)]
 mod tests;

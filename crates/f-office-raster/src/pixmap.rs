@@ -74,6 +74,32 @@ impl Pixmap {
         }
     }
 
+    /// The part of the image of `size` pixels from the pixel `from`, which lies inside it.
+    pub(crate) fn crop(self, from: (u32, u32), size: (u16, u16)) -> Self {
+        let (width, height) = (u32::from(size.0), u32::from(size.1));
+        if from == (0, 0) && (width, height) == (self.width, self.height) {
+            return self;
+        }
+        let stride = self.width as usize * 4;
+        let left = from.0 as usize * 4;
+        let row_bytes = width as usize * 4;
+        let data: Vec<u8> = self
+            .data
+            .chunks_exact(stride)
+            .skip(from.1 as usize)
+            .take(height as usize)
+            .filter_map(|row| row.get(left..left + row_bytes))
+            .flatten()
+            .copied()
+            .collect();
+        debug_assert_eq!(data.len(), row_bytes * height as usize);
+        Self {
+            width,
+            height,
+            data,
+        }
+    }
+
     /// Width in pixels.
     #[must_use]
     pub const fn width(&self) -> u32 {
