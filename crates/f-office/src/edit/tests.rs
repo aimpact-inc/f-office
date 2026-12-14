@@ -1720,3 +1720,80 @@ fn refresh_fields_and_toc_rebuild_work_on_strict_ooxml_package() {
     assert!(texts.iter().any(|t| t == "Strict Heading\t1"), "{texts:?}");
     assert!(texts.iter().any(|t| t == "1"), "{texts:?}");
 }
+
+#[test]
+fn edit_apply_preserves_unmodeled_paragraph_and_run_markup() {
+    let body = concat!(
+        r#"<w:p>"#,
+        r#"<w:bookmarkStart w:id="0" w:name="_Toc9"/>"#,
+        r#"<w:commentRangeStart w:id="3"/>"#,
+        r#"<w:r><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:cs="Tahoma"/><w:vanish/><w:highlight w:val="white"/><w:lang w:val="en-US"/></w:rPr><w:t>OldTitle</w:t></w:r>"#,
+        r#"<w:commentRangeEnd w:id="3"/>"#,
+        r#"<w:r><w:commentReference w:id="3"/></w:r>"#,
+        r#"<w:bookmarkEnd w:id="0"/>"#,
+        r#"</w:p>"#,
+        r#"<w:p>"#,
+        r#"<w:pPr>"#,
+        r#"<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9000"/></w:tabs>"#,
+        r#"<w:ind w:firstLine="240" w:hanging="480"/>"#,
+        r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>"#,
+        r#"</w:pPr>"#,
+        r#"<w:r><w:rPr><w:highlight w:val="none"/></w:rPr><w:t>OldSec</w:t></w:r>"#,
+        r#"</w:p>"#,
+        r#"<w:p>"#,
+        r#"<w:r><w:t>OldNote</w:t></w:r>"#,
+        r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#,
+        r#"<w:r><w:br w:type="column"/></w:r>"#,
+        r#"</w:p>"#,
+    );
+    let original = testing::docx(body).plain_styles().zip().unwrap();
+
+    let mut op1 = Operation::new(Verb::Replace);
+    op1.at = Some(target("p1"));
+    op1.text = Some("OldTitle".to_owned());
+    op1.payload = Some(Payload::Value("NewTitle".to_owned()));
+
+    let mut op2 = Operation::new(Verb::Replace);
+    op2.at = Some(target("p2"));
+    op2.text = Some("OldSec".to_owned());
+    op2.payload = Some(Payload::Value("NewSec".to_owned()));
+
+    let mut op3 = Operation::new(Verb::Replace);
+    op3.at = Some(target("p3"));
+    op3.text = Some("OldNote".to_owned());
+    op3.payload = Some(Payload::Value("NewNote".to_owned()));
+
+    let edited = super::apply(
+        &original,
+        &blocks_of(&original),
+        &[op1, op2, op3],
+        Target::default(),
+        &super::EditOptions::default(),
+    )
+    .unwrap()
+    .value;
+    let xml = String::from_utf8(part(&edited.docx, "word/document.xml")).unwrap();
+
+    for expected in [
+        "NewTitle",
+        "NewSec",
+        "NewNote",
+        r#"<w:bookmarkStart w:id="0" w:name="_Toc9"/>"#,
+        r#"<w:bookmarkEnd w:id="0"/>"#,
+        r#"<w:commentRangeStart w:id="3"/>"#,
+        r#"<w:commentRangeEnd w:id="3"/>"#,
+        r#"<w:commentReference w:id="3"/>"#,
+        r#"<w:rFonts w:asciiTheme="minorHAnsi" w:cs="Tahoma"/>"#,
+        "<w:vanish/>",
+        r#"<w:lang w:val="en-US"/>"#,
+        r#"<w:highlight w:val="white"/>"#,
+        r#"<w:highlight w:val="none"/>"#,
+        r#"<w:tab w:val="right" w:leader="dot" w:pos="9000"/>"#,
+        r#"<w:ind w:firstLine="240" w:hanging="480"/>"#,
+        r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>"#,
+        r#"<w:footnoteReference w:id="1"/>"#,
+        r#"<w:br w:type="column"/>"#,
+    ] {
+        assert!(xml.contains(expected), "missing `{expected}` in {xml}");
+    }
+}

@@ -1102,3 +1102,187 @@ fn selection_format_resolves_blank_doc_default_font_and_size() {
         .unwrap();
     assert_eq!(session.selection_format().font_size_half_pt, Some(56));
 }
+
+fn build_themed_styles_docx() -> Vec<u8> {
+    let blank = EditableDoc::blank().unwrap().to_docx_bytes().unwrap();
+    let doc_rels = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+        r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#,
+        r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>"#,
+        r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/>"#,
+        r#"<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>"#,
+        r#"<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>"#,
+        r#"</Relationships>"#,
+    );
+    let theme_xml = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office">"#,
+        r#"<a:themeElements>"#,
+        r#"<a:clrScheme name="Office">"#,
+        r#"<a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>"#,
+        r#"<a:dk2><a:srgbClr val="1F497D"/></a:dk2><a:lt2><a:srgbClr val="EEECE1"/></a:lt2>"#,
+        r#"<a:accent1><a:srgbClr val="4F81BD"/></a:accent1><a:accent2><a:srgbClr val="C0504D"/></a:accent2>"#,
+        r#"<a:accent3><a:srgbClr val="9BBB59"/></a:accent3><a:accent4><a:srgbClr val="8064A2"/></a:accent4>"#,
+        r#"<a:accent5><a:srgbClr val="4BACC6"/></a:accent5><a:accent6><a:srgbClr val="F79646"/></a:accent6>"#,
+        r#"<a:hlink><a:srgbClr val="0000FF"/></a:hlink><a:folHlink><a:srgbClr val="800080"/></a:folHlink>"#,
+        r#"</a:clrScheme>"#,
+        r#"<a:fontScheme name="Office">"#,
+        r#"<a:majorFont><a:latin typeface="Cambria"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>"#,
+        r#"<a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>"#,
+        r#"</a:fontScheme>"#,
+        r#"<a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>"#,
+        r#"</a:themeElements>"#,
+        r#"</a:theme>"#,
+    );
+    let styles_xml = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+        r#"<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>"#,
+        r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#,
+        r#"<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:jc w:val="center"/><w:ind w:left="720"/></w:pPr><w:rPr><w:rFonts w:asciiTheme="majorHAnsi" w:hAnsiTheme="majorHAnsi"/><w:b/><w:sz w:val="32"/></w:rPr></w:style>"#,
+        r#"<w:style w:type="paragraph" w:styleId="CustomNote"><w:name w:val="Custom Note"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="right"/></w:pPr></w:style>"#,
+        r#"<w:style w:type="character" w:styleId="Emphasis"><w:name w:val="Emphasis"/><w:rPr><w:i/><w:u w:val="single"/><w:strike/></w:rPr></w:style>"#,
+        r#"</w:styles>"#,
+    );
+    let doc_xml = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Chapter</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:rPr><w:rStyle w:val="Emphasis"/></w:rPr><w:t>Italicized</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="CustomNote"/></w:pPr><w:r><w:t>Note</w:t></w:r></w:p>"#,
+        r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>"#,
+        r#"</w:body></w:document>"#,
+    );
+    let part_op = |verb, path: &str, xml: &str| {
+        let mut op = f_office::edit::Operation::new(verb);
+        op.part = Some(path.to_owned());
+        op.payload = Some(f_office::edit::Payload::Value(xml.to_owned()));
+        op
+    };
+    let ops = [
+        part_op(
+            f_office::edit::Verb::Add,
+            "word/theme/theme1.xml",
+            theme_xml,
+        ),
+        part_op(
+            f_office::edit::Verb::Replace,
+            "word/_rels/document.xml.rels",
+            doc_rels,
+        ),
+        part_op(f_office::edit::Verb::Replace, "word/styles.xml", styles_xml),
+        part_op(f_office::edit::Verb::Replace, "word/document.xml", doc_xml),
+    ];
+    f_office::edit::apply(
+        &blank,
+        &[],
+        &ops,
+        f_office::Target::default(),
+        &f_office::edit::EditOptions::default(),
+    )
+    .unwrap()
+    .value
+    .docx
+}
+
+#[test]
+fn selection_format_resolves_heading_style_and_toggle_bold_turns_off() {
+    let bytes = build_themed_styles_docx();
+    let mut session = EditorSession::from_docx_bytes(&bytes).unwrap();
+    let h1_id = session.doc().story(StoryId::Body).unwrap().blocks[0].id();
+
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::new(
+            DocPosition::new(StoryId::Body, h1_id, 0),
+            DocPosition::new(StoryId::Body, h1_id, 7),
+        )))
+        .unwrap();
+    let h1_fmt = session.selection_format();
+    assert_eq!(
+        (
+            h1_fmt.style,
+            h1_fmt.bold,
+            h1_fmt.font_family.as_deref(),
+            h1_fmt.font_size_half_pt,
+            h1_fmt.alignment,
+            h1_fmt.indent_left_twips,
+            h1_fmt.keep_with_next,
+        ),
+        (
+            Some(BuiltInStyle::Heading1),
+            TriState::On,
+            Some("Cambria"),
+            Some(32),
+            Some(Alignment::Center),
+            Some(720),
+            true,
+        )
+    );
+
+    // Ctrl+B on style-bold Heading 1 toggles bold OFF with explicit <w:b w:val="0"/>.
+    session.dispatch(EditorCommand::ToggleBold).unwrap();
+    assert_eq!(session.selection_format().bold, TriState::Off);
+    let p0_xml = session
+        .doc()
+        .serialize_paragraph_xml(StoryId::Body, h1_id)
+        .unwrap();
+    assert!(p0_xml.contains(r#"<w:b w:val="0"/>"#), "{p0_xml}");
+
+    // Second Ctrl+B toggles bold back ON.
+    session.dispatch(EditorCommand::ToggleBold).unwrap();
+    assert_eq!(session.selection_format().bold, TriState::On);
+}
+
+#[test]
+fn selection_format_resolves_character_style_theme_font_and_custom_style() {
+    let bytes = build_themed_styles_docx();
+    let mut session = EditorSession::from_docx_bytes(&bytes).unwrap();
+    let blocks: Vec<_> = session
+        .doc()
+        .story(StoryId::Body)
+        .unwrap()
+        .blocks
+        .iter()
+        .map(f_office::editable::BlockNode::id)
+        .collect();
+
+    // Character style Emphasis: italic, underline, strike all On; minor theme font -> Calibri.
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::new(
+            DocPosition::new(StoryId::Body, blocks[1], 0),
+            DocPosition::new(StoryId::Body, blocks[1], 10),
+        )))
+        .unwrap();
+    let em_fmt = session.selection_format();
+    assert_eq!(
+        (
+            em_fmt.italic,
+            em_fmt.underline,
+            em_fmt.strike,
+            em_fmt.font_family.as_deref(),
+        ),
+        (TriState::On, TriState::On, TriState::On, Some("Calibri"))
+    );
+
+    // Ctrl+I on style-italic run toggles italic OFF with <w:i w:val="0"/>.
+    session.dispatch(EditorCommand::ToggleItalic).unwrap();
+    assert_eq!(session.selection_format().italic, TriState::Off);
+    let p1_xml = session
+        .doc()
+        .serialize_paragraph_xml(StoryId::Body, blocks[1])
+        .unwrap();
+    assert!(p1_xml.contains(r#"<w:i w:val="0"/>"#), "{p1_xml}");
+
+    // Custom non-built-in style reports style == None (not falsely Normal) and Right alignment.
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::collapsed(
+            DocPosition::new(StoryId::Body, blocks[2], 0),
+        )))
+        .unwrap();
+    let custom_fmt = session.selection_format();
+    assert_eq!(
+        (custom_fmt.style, custom_fmt.alignment),
+        (None, Some(Alignment::Right))
+    );
+}

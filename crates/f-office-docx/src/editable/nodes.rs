@@ -504,49 +504,60 @@ pub enum HighlightColor {
 }
 
 impl HighlightColor {
-    /// WordprocessingML `w:highlight/@w:val` value.
-    #[must_use]
-    pub const fn xml_val(self) -> &'static str {
-        match self {
-            Self::Yellow => "yellow",
-            Self::Green => "green",
-            Self::Cyan => "cyan",
-            Self::Magenta => "magenta",
-            Self::Blue => "blue",
-            Self::Red => "red",
-            Self::DarkBlue => "darkBlue",
-            Self::DarkCyan => "darkCyan",
-            Self::DarkGreen => "darkGreen",
-            Self::DarkMagenta => "darkMagenta",
-            Self::DarkRed => "darkRed",
-            Self::DarkYellow => "darkYellow",
-            Self::DarkGray => "darkGray",
-            Self::LightGray => "lightGray",
-            Self::Black => "black",
+    /// Converts from the main reader's [`crate::props::HighlightColor`].
+    pub(crate) const fn from_main(color: crate::props::HighlightColor) -> Option<Self> {
+        match color {
+            crate::props::HighlightColor::Yellow => Some(Self::Yellow),
+            crate::props::HighlightColor::Green => Some(Self::Green),
+            crate::props::HighlightColor::Cyan => Some(Self::Cyan),
+            crate::props::HighlightColor::Magenta => Some(Self::Magenta),
+            crate::props::HighlightColor::Blue => Some(Self::Blue),
+            crate::props::HighlightColor::Red => Some(Self::Red),
+            crate::props::HighlightColor::DarkBlue => Some(Self::DarkBlue),
+            crate::props::HighlightColor::DarkCyan => Some(Self::DarkCyan),
+            crate::props::HighlightColor::DarkGreen => Some(Self::DarkGreen),
+            crate::props::HighlightColor::DarkMagenta => Some(Self::DarkMagenta),
+            crate::props::HighlightColor::DarkRed => Some(Self::DarkRed),
+            crate::props::HighlightColor::DarkYellow => Some(Self::DarkYellow),
+            crate::props::HighlightColor::DarkGray => Some(Self::DarkGray),
+            crate::props::HighlightColor::LightGray => Some(Self::LightGray),
+            crate::props::HighlightColor::Black => Some(Self::Black),
+            crate::props::HighlightColor::White => None,
         }
     }
 
-    /// Parses a `w:highlight/@w:val` value.
+    /// Converts to the main reader's [`crate::props::HighlightColor`].
+    const fn to_main(self) -> crate::props::HighlightColor {
+        match self {
+            Self::Yellow => crate::props::HighlightColor::Yellow,
+            Self::Green => crate::props::HighlightColor::Green,
+            Self::Cyan => crate::props::HighlightColor::Cyan,
+            Self::Magenta => crate::props::HighlightColor::Magenta,
+            Self::Blue => crate::props::HighlightColor::Blue,
+            Self::Red => crate::props::HighlightColor::Red,
+            Self::DarkBlue => crate::props::HighlightColor::DarkBlue,
+            Self::DarkCyan => crate::props::HighlightColor::DarkCyan,
+            Self::DarkGreen => crate::props::HighlightColor::DarkGreen,
+            Self::DarkMagenta => crate::props::HighlightColor::DarkMagenta,
+            Self::DarkRed => crate::props::HighlightColor::DarkRed,
+            Self::DarkYellow => crate::props::HighlightColor::DarkYellow,
+            Self::DarkGray => crate::props::HighlightColor::DarkGray,
+            Self::LightGray => crate::props::HighlightColor::LightGray,
+            Self::Black => crate::props::HighlightColor::Black,
+        }
+    }
+
+    /// WordprocessingML `w:highlight/@w:val` value.
+    #[must_use]
+    pub fn xml_val(self) -> &'static str {
+        self.to_main().name()
+    }
+
+    /// Parses a `w:highlight/@w:val` value using the main reader's `ST_HighlightColor` table.
     #[must_use]
     pub fn from_xml(val: &str) -> Option<Self> {
-        match val {
-            "yellow" => Some(Self::Yellow),
-            "green" => Some(Self::Green),
-            "cyan" => Some(Self::Cyan),
-            "magenta" => Some(Self::Magenta),
-            "blue" => Some(Self::Blue),
-            "red" => Some(Self::Red),
-            "darkBlue" => Some(Self::DarkBlue),
-            "darkCyan" => Some(Self::DarkCyan),
-            "darkGreen" => Some(Self::DarkGreen),
-            "darkMagenta" => Some(Self::DarkMagenta),
-            "darkRed" => Some(Self::DarkRed),
-            "darkYellow" => Some(Self::DarkYellow),
-            "darkGray" => Some(Self::DarkGray),
-            "lightGray" => Some(Self::LightGray),
-            "black" => Some(Self::Black),
-            _ => None,
-        }
+        let (hl, _, _) = crate::props::HIGHLIGHT.find(val)?;
+        Self::from_main(hl.color()?)
     }
 }
 
@@ -658,6 +669,34 @@ pub struct PropertyChange {
     pub prior_xml: String,
 }
 
+/// Verbatim source XML snapshots of modeled `<w:rPr>` children so editing text never loses
+/// attributes like theme fonts, East Asian/complex-script faces, theme colors, underline styles,
+/// or `white`/`none` highlights when the corresponding typed field is not modified.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PreservedRunXml {
+    pub(crate) rfonts: Option<(Option<String>, String)>,
+    pub(crate) bold: Option<(Option<bool>, String)>,
+    pub(crate) italic: Option<(Option<bool>, String)>,
+    pub(crate) strike: Option<(Option<bool>, String)>,
+    pub(crate) sz: Option<(Option<u32>, String)>,
+    pub(crate) color: Option<(Option<String>, String)>,
+    pub(crate) underline: Option<(Option<bool>, String)>,
+    pub(crate) highlight: Option<(Option<HighlightColor>, String)>,
+}
+
+impl PreservedRunXml {
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.rfonts.is_none()
+            && self.bold.is_none()
+            && self.italic.is_none()
+            && self.strike.is_none()
+            && self.sz.is_none()
+            && self.color.is_none()
+            && self.underline.is_none()
+            && self.highlight.is_none()
+    }
+}
+
 /// Character formatting properties (`w:rPr`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunProps {
@@ -685,6 +724,8 @@ pub struct RunProps {
     pub rpr_change: Option<Box<PropertyChange>>,
     /// Unknown `<w:rPr>` child elements preserved verbatim.
     pub raw_extras: Vec<String>,
+    /// Source XML snapshots for modeled `<w:rPr>` children kept intact while untouched.
+    pub(crate) preserved: Option<Box<PreservedRunXml>>,
 }
 
 impl RunProps {
@@ -703,6 +744,71 @@ impl RunProps {
             && self.highlight.is_none()
             && self.rpr_change.is_none()
             && self.raw_extras.is_empty()
+            && self
+                .preserved
+                .as_deref()
+                .is_none_or(PreservedRunXml::is_empty)
+    }
+
+    /// Sets or clears highlight formatting, dropping any preserved raw `<w:highlight>` snapshot.
+    pub fn set_highlight(&mut self, hl: Option<HighlightColor>) {
+        self.highlight = hl;
+        if let Some(preserved) = self.preserved.as_deref_mut() {
+            preserved.highlight = None;
+        }
+    }
+
+    /// Sets or clears text color, dropping any preserved raw `<w:color>` snapshot.
+    pub fn set_color_hex(&mut self, color: Option<String>) {
+        self.color_hex = color;
+        if let Some(preserved) = self.preserved.as_deref_mut() {
+            preserved.color = None;
+        }
+    }
+}
+
+/// Parsed `<w:spacing>` field values captured alongside raw XML for untouched round-tripping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SpacingSnapshot {
+    pub(crate) before: Option<u32>,
+    pub(crate) after: Option<u32>,
+    pub(crate) line: Option<LineSpacing>,
+}
+
+/// Parsed `<w:ind>` field values captured alongside raw XML for untouched round-tripping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct IndentSnapshot {
+    pub(crate) left: Option<i32>,
+    pub(crate) right: Option<i32>,
+    pub(crate) first_line: Option<i32>,
+}
+
+/// Parsed `<w:numPr>` field values captured alongside raw XML for untouched round-tripping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NumPrSnapshot {
+    pub(crate) num_id: Option<u32>,
+    pub(crate) num_level: Option<u8>,
+}
+
+/// Verbatim source XML snapshots of modeled `<w:pPr>` children so editing text never loses
+/// attributes like `*Chars` indents, tab dot leaders, `beforeLines`/`afterLines`, `distribute`
+/// or `start`/`end` alignment, or extra `<w:numPr>` children while untouched.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PreservedParaXml {
+    pub(crate) jc: Option<(Option<Alignment>, String)>,
+    pub(crate) spacing: Option<(SpacingSnapshot, String)>,
+    pub(crate) ind: Option<(IndentSnapshot, String)>,
+    pub(crate) tabs: Option<(Vec<TabStop>, String)>,
+    pub(crate) num_pr: Option<(NumPrSnapshot, String)>,
+}
+
+impl PreservedParaXml {
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.jc.is_none()
+            && self.spacing.is_none()
+            && self.ind.is_none()
+            && self.tabs.is_none()
+            && self.num_pr.is_none()
     }
 }
 
@@ -746,6 +852,8 @@ pub struct ParagraphProps {
     pub ppr_change: Option<Box<PropertyChange>>,
     /// Unknown `<w:pPr>` child elements preserved verbatim.
     pub raw_extras: Vec<String>,
+    /// Source XML snapshots for modeled `<w:pPr>` children kept intact while untouched.
+    pub(crate) preserved: Option<Box<PreservedParaXml>>,
 }
 
 impl ParagraphProps {
@@ -773,6 +881,10 @@ impl ParagraphProps {
                 .is_none_or(RunProps::is_empty)
             && self.ppr_change.is_none()
             && self.raw_extras.is_empty()
+            && self
+                .preserved
+                .as_deref()
+                .is_none_or(PreservedParaXml::is_empty)
     }
 
     /// Infers the list kind when `num_id` is set.
@@ -844,23 +956,43 @@ pub struct TrackedRunNode {
     pub runs: Vec<RunNode>,
 }
 
-/// Opaque inline element preserved verbatim (equation, drawing, field, locked inline SDT).
+/// Opaque inline element preserved verbatim (equation, drawing, field, locked inline SDT,
+/// bookmark, comment anchor, footnote/comment reference, or unmodeled run child).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpaqueInlineNode {
     /// Construct kind for refusal diagnostics.
     pub kind: OpaqueKind,
     /// Exact original XML bytes of the inline element.
     pub raw_xml: String,
+    /// True for zero-width editorial markers and preserved unmodeled run items (bookmarks,
+    /// comment anchors, footnote/comment references, soft hyphens, column breaks) that occupy
+    /// 0 bytes in paragraph plain text and stay intact in place across surrounding text edits.
+    pub zero_width: bool,
 }
 
 impl OpaqueInlineNode {
+    /// Whether this zero-width marker closes a range (`w:bookmarkEnd`, `w:commentRangeEnd`) so
+    /// boundary splits keep inserted text inside the range.
+    #[must_use]
+    pub(crate) fn is_closing_marker(&self) -> bool {
+        if !self.zero_width {
+            return false;
+        }
+        let trimmed = self.raw_xml.trim_start();
+        trimmed.starts_with("<w:bookmarkEnd") || trimmed.starts_with("<w:commentRangeEnd")
+    }
+
     /// Rendered UTF-8 text emitted by `Document::story_text` for this opaque inline construct:
+    /// - Zero-width preserved markers emit 0 bytes (`""`).
     /// - Locked/unlocked `<w:sdt>` and `<w:fldSimple>` emit their inner `<w:t>` text.
     /// - `<m:oMath>` equations emit 0 bytes (`""`).
     /// - Inline `<w:drawing>` / `<w:pict>` / `<w:object>` emit `U+FFFC` (3 bytes).
     /// - Floating `<wp:anchor>` drawings and field control runs (`w:fldChar`, `w:instrText`) emit 0 bytes.
     #[must_use]
     pub fn rendered_text(&self) -> String {
+        if self.zero_width {
+            return String::new();
+        }
         match self.kind {
             OpaqueKind::LockedSdt | OpaqueKind::Sdt => extract_opaque_w_text(&self.raw_xml, true),
             OpaqueKind::ComplexField => extract_opaque_w_text(&self.raw_xml, false),
@@ -977,7 +1109,13 @@ impl InlineNode {
             Self::Hyperlink(link) => link.runs.iter().map(|r| r.text.len()).sum(),
             Self::TrackedInsert(tr) => tr.runs.iter().map(|r| r.text.len()).sum(),
             Self::TrackedDelete(_) => 0,
-            Self::Opaque(_) => '\u{FFFC}'.len_utf8(),
+            Self::Opaque(o) => {
+                if o.zero_width {
+                    0
+                } else {
+                    '\u{FFFC}'.len_utf8()
+                }
+            }
         }
     }
 
@@ -997,7 +1135,11 @@ impl InlineNode {
                 }
             }
             Self::TrackedDelete(_) => {}
-            Self::Opaque(_) => out.push('\u{FFFC}'),
+            Self::Opaque(o) => {
+                if !o.zero_width {
+                    out.push('\u{FFFC}');
+                }
+            }
         }
     }
 }

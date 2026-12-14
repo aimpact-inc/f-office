@@ -1067,4 +1067,73 @@ mod tests {
         assert!(update.reflowed_pages > 0);
         assert_matches_full_layout(&engine, &doc, &fonts, &art);
     }
+
+    #[test]
+    fn recording_pass_matches_full_layout_for_continued_floating_tables() {
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        let float_tbl = |cell_text: &str| {
+            format!(
+                concat!(
+                    r#"<w:tbl>"#,
+                    r#"<w:tblPr>"#,
+                    r#"<w:tblpPr w:leftFromText="180" w:rightFromText="180" w:vertAnchor="text" w:horzAnchor="margin" w:tblpX="0" w:tblpY="0"/>"#,
+                    r#"<w:tblW w:w="4000" w:type="dxa"/>"#,
+                    r#"</w:tblPr>"#,
+                    r#"<w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>"#,
+                    r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>"#,
+                    r#"<w:p><w:r><w:t>{cell_text}</w:t></w:r></w:p></w:tc></w:tr>"#,
+                    r#"</w:tbl>"#,
+                ),
+                cell_text = cell_text,
+            )
+        };
+        let mut parts = BlankDocument::default().parts().unwrap();
+        for (name, xml) in &mut parts {
+            if *name == "word/document.xml" {
+                *xml = format!(
+                    concat!(
+                        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+                        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+                        r#"<w:body>{t1}{t2}<w:p><w:r><w:t>After</w:t></w:r></w:p>"#,
+                        r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/>"#,
+                        r#"<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#,
+                        r#"</w:sectPr></w:body></w:document>"#,
+                    ),
+                    t1 = float_tbl("FirstFloatRow"),
+                    t2 = float_tbl("SecondFloatRow"),
+                );
+            }
+        }
+        let slices: Vec<(&str, &[u8])> = parts
+            .iter()
+            .map(|(name, xml)| (*name, xml.as_bytes()))
+            .collect();
+        let bytes = write_new_package(&slices, &Limits::default()).unwrap();
+
+        let doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+        let engine =
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        assert_matches_full_layout(&engine, &doc, &fonts, &art);
+
+        let body_paras = engine.text_map().story(crate::text_map::TextStory::Body);
+        let all_text: String = engine
+            .text_map()
+            .page(0)
+            .iter()
+            .filter_map(|line| {
+                let p = body_paras.get(line.paragraph)?;
+                p.text.get(line.start as usize..line.end as usize)
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            all_text.contains("FirstFloatRow"),
+            "first continued floating table row was dropped: {all_text:?}"
+        );
+        assert!(
+            all_text.contains("SecondFloatRow"),
+            "second continued floating table row missing: {all_text:?}"
+        );
+    }
 }

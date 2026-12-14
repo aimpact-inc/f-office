@@ -2234,7 +2234,7 @@ fn read_main_parts(
 /// the styles to the template and the target follows that, the styles take the default
 /// paragraph style of Word's own template. A styles or theme part that does not read is
 /// skipped with a warning, as `parts` says, and counts as missing.
-fn read_styles_and_theme(
+pub(crate) fn read_styles_and_theme(
     package: &Package,
     related: &dyn Fn(&str) -> Option<String>,
     settings: &Settings,

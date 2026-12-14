@@ -10,15 +10,13 @@ use f_office_opc::{Limits, Package, Relationship};
 use f_office_xml::{Document, NodeId as XmlNodeId};
 
 use super::nodes::{
-    Alignment, BlockNode, BreakKind, HighlightColor, HyperlinkNode, InlineNode, LineSpacing,
-    NodeId, OpaqueBlockNode, OpaqueInlineNode, OpaqueKind, PageOrientation, PageSetup,
-    ParagraphNode, ParagraphProps, PropertyChange, RunNode, RunProps, StoryId, TabKind, TabStop,
-    TrackedRunNode, VerticalAlign,
+    Alignment, BlockNode, BreakKind, HighlightColor, HyperlinkNode, IndentSnapshot, InlineNode,
+    LineSpacing, NodeId, NumPrSnapshot, OpaqueBlockNode, OpaqueInlineNode, OpaqueKind,
+    PageOrientation, PageSetup, ParagraphNode, ParagraphProps, PreservedParaXml, PreservedRunXml,
+    PropertyChange, RunNode, RunProps, SpacingSnapshot, StoryId, TabKind, TabStop, TrackedRunNode,
+    VerticalAlign,
 };
-use super::{
-    EditableDoc, EditableError, ParagraphSpacing, StoryTree, StyleRunDefaults, StyleSpacingEntry,
-    StyleSpacingTable,
-};
+use super::{EditableDoc, EditableError, StoryTree, StyleContext};
 use crate::ns::{C, DGM, M, R, STRICT_ALIASES, W};
 
 /// Parses a DOCX package byte slice into an [`EditableDoc`].
@@ -32,14 +30,14 @@ pub(super) fn parse_docx(bytes: &[u8]) -> Result<EditableDoc, EditableError> {
     stories.insert(StoryId::Body, body_story);
 
     parse_linked_stories(&package, &main_part, &mut stories, &mut next_id)?;
-    let style_spacing = std::sync::Arc::new(parse_style_spacing(&package, &main_part));
+    let style_context = std::rc::Rc::new(parse_style_context(&package, &main_part));
     let numbering_xml = numbering_part_bytes(&package, &main_part);
 
     Ok(EditableDoc {
         original_bytes: std::sync::Arc::<[u8]>::from(bytes),
         stories,
         page_setup,
-        style_spacing,
+        style_context,
         numbering_xml,
         section_dirty: false,
         next_node_id: next_id,
@@ -48,39 +46,54 @@ pub(super) fn parse_docx(bytes: &[u8]) -> Result<EditableDoc, EditableError> {
     })
 }
 
-/// Parses paragraph-spacing inheritance chains from `word/styles.xml` (if present).
-fn parse_style_spacing(package: &Package, main_part: &str) -> StyleSpacingTable {
-    let mut table = StyleSpacingTable::default();
-    let styles_part = related_part_path(package, main_part, "/styles", "word/styles.xml");
-    let Some(bytes) = package.part(&styles_part) else {
-        return table;
+/// Parses styles, theme, settings, and numbering through the main reader so [`EditableDoc`]
+/// resolves every formatting property identically to layout.
+fn parse_style_context(package: &Package, main_part: &str) -> StyleContext {
+    let Ok(profile) = crate::Options::default().profile() else {
+        return StyleContext::default();
     };
-    let Ok(doc) = Document::parse_with_aliases(bytes, &package.limits().xml, STRICT_ALIASES) else {
-        return table;
+    let reader_settings = profile.reader_settings();
+    let mut warnings = crate::Warnings::new();
+    let ids = crate::body::ParagraphIds::default();
+    let mut reading = crate::parts::Reading::new(&mut warnings, &ids, reader_settings);
+    let rels = package
+        .relationships(main_part)
+        .map_or_default(|r| r.relationships.as_slice());
+    let related = |rel_type: &str| -> Option<String> {
+        Relationship::by_type(rels, rel_type).map(|rel| rel.target.clone())
     };
-    let Ok(root) = doc.root() else {
-        return table;
+    let settings = crate::parts::read(
+        package,
+        (
+            crate::parts::Role::Settings,
+            related(crate::ns::REL_SETTINGS),
+        ),
+        &mut reading,
+        crate::styles::Settings::read,
+    )
+    .unwrap_or_default();
+    let (styles, theme) = crate::read_styles_and_theme(package, &related, &settings, &mut reading)
+        .unwrap_or_else(|_| {
+            (
+                crate::styles::Styles::without_part(),
+                reader_settings.template_theme(),
+            )
+        });
+    let numbering = match related(crate::ns::REL_NUMBERING) {
+        Some(name) => crate::parts::read(
+            package,
+            (crate::parts::Role::Numbering, Some(name)),
+            &mut reading,
+            |reader, root| crate::numbering::Numbering::read(reader, root, reader_settings),
+        )
+        .unwrap_or_else(|_| crate::numbering::Numbering::without_part(reader_settings)),
+        None => crate::numbering::Numbering::without_part(reader_settings),
     };
-    table.doc_defaults = read_doc_defaults_spacing(&doc, root);
-    table.doc_defaults_run = read_doc_defaults_run(&doc, root);
-    for style in doc.child_elements(root) {
-        insert_paragraph_style_spacing(&doc, style, &mut table);
-    }
-    table
-}
-
-fn read_doc_defaults_run(doc: &Document, root: XmlNodeId) -> StyleRunDefaults {
-    doc.child(root, W, "docDefaults")
-        .and_then(|defaults| doc.child(defaults, W, "rPrDefault"))
-        .and_then(|rpr_def| doc.child(rpr_def, W, "rPr"))
-        .map_or_default(|rpr| read_style_run_defaults(doc, rpr))
-}
-
-fn read_style_run_defaults(doc: &Document, rpr: XmlNodeId) -> StyleRunDefaults {
-    let parsed = parse_run_props(doc, "", rpr);
-    StyleRunDefaults {
-        font_family: parsed.font_family,
-        font_size_half_pt: parsed.font_size_half_pt,
+    StyleContext {
+        styles,
+        theme,
+        numbering,
+        latin_theme_script: settings.latin_theme_script,
     }
 }
 
@@ -100,48 +113,6 @@ fn related_part_path(package: &Package, main_part: &str, suffix: &str, fallback:
                 .map(|rel| rel.target.clone())
         })
         .unwrap_or_else(|| fallback.to_owned())
-}
-
-fn read_doc_defaults_spacing(doc: &Document, root: XmlNodeId) -> ParagraphSpacing {
-    doc.child(root, W, "docDefaults")
-        .and_then(|defaults| doc.child(defaults, W, "pPrDefault"))
-        .and_then(|ppr_def| doc.child(ppr_def, W, "pPr"))
-        .and_then(|ppr| doc.child(ppr, W, "spacing"))
-        .map_or_default(|spacing| read_spacing_element(doc, spacing))
-}
-
-fn insert_paragraph_style_spacing(doc: &Document, style: XmlNodeId, table: &mut StyleSpacingTable) {
-    if !doc.is(style, W, "style") || doc.attribute(style, Some(W), "type") != Some("paragraph") {
-        return;
-    }
-    let Some(style_id) = doc.attribute(style, Some(W), "styleId") else {
-        return;
-    };
-    if doc
-        .attribute(style, Some(W), "default")
-        .is_some_and(crate::on_off::on_only_for_1_or_true)
-    {
-        table.default_para_style = Some(style_id.to_owned());
-    }
-    let based_on = doc
-        .child(style, W, "basedOn")
-        .and_then(|el| doc.attribute(el, Some(W), "val"))
-        .map(str::to_owned);
-    let spacing = doc
-        .child(style, W, "pPr")
-        .and_then(|ppr| doc.child(ppr, W, "spacing"))
-        .map_or_default(|el| read_spacing_element(doc, el));
-    let run_defaults = doc
-        .child(style, W, "rPr")
-        .map_or_default(|el| read_style_run_defaults(doc, el));
-    table.styles.insert(
-        style_id.to_owned(),
-        StyleSpacingEntry {
-            based_on,
-            spacing,
-            run_defaults,
-        },
-    );
 }
 
 /// Parses an OOXML paragraph fragment (`<w:p>...</w:p>`) for internal clipboard import.
@@ -446,9 +417,7 @@ fn parse_paragraph_child(
         parse_run_element(doc, raw, child, out);
         return;
     }
-    if let Some(node) = parse_non_run_inline(doc, raw, child, rels) {
-        out.push(node);
-    }
+    out.push(parse_non_run_inline(doc, raw, child, rels));
 }
 
 /// Parses a non-`<w:r>` inline child of `<w:p>`.
@@ -457,32 +426,28 @@ fn parse_non_run_inline(
     raw: &str,
     child: XmlNodeId,
     rels: &[Relationship],
-) -> Option<InlineNode> {
+) -> InlineNode {
     if doc.is(child, W, "hyperlink") {
-        Some(InlineNode::Hyperlink(parse_hyperlink(doc, child, rels)))
+        parse_hyperlink(doc, raw, child, rels)
     } else if doc.is(child, W, "ins") {
-        Some(InlineNode::TrackedInsert(parse_tracked_runs(
-            doc, child, false,
-        )))
+        parse_tracked_runs(doc, raw, child, false)
     } else if doc.is(child, W, "del") {
-        Some(InlineNode::TrackedDelete(parse_tracked_runs(
-            doc, child, true,
-        )))
+        parse_tracked_runs(doc, raw, child, true)
     } else if doc.is(child, W, "fldSimple") {
-        Some(opaque_inline(doc, raw, child, OpaqueKind::ComplexField))
+        opaque_inline(doc, raw, child, OpaqueKind::ComplexField)
     } else if doc.is(child, W, "sdt") {
-        Some(opaque_inline(doc, raw, child, classify_sdt(doc, child)))
+        opaque_inline(doc, raw, child, classify_sdt(doc, child))
     } else if doc.is(child, M, "oMath") || doc.is(child, M, "oMathPara") {
-        Some(opaque_inline(doc, raw, child, OpaqueKind::Equation))
-    } else if is_ignorable_paragraph_marker(doc, child) {
-        None
+        opaque_inline(doc, raw, child, OpaqueKind::Equation)
+    } else if is_zero_width_paragraph_marker(doc, child) {
+        opaque_inline_zero_width(doc, raw, child, OpaqueKind::Other)
     } else {
-        Some(opaque_inline(doc, raw, child, OpaqueKind::Other))
+        opaque_inline(doc, raw, child, OpaqueKind::Other)
     }
 }
 
-/// Returns true for zero-width editorial markers that do not block text editing.
-fn is_ignorable_paragraph_marker(doc: &Document, node: XmlNodeId) -> bool {
+/// Returns true for zero-width editorial markers kept verbatim in place without blocking edits.
+fn is_zero_width_paragraph_marker(doc: &Document, node: XmlNodeId) -> bool {
     doc.is(node, W, "proofErr")
         || doc.is(node, W, "bookmarkStart")
         || doc.is(node, W, "bookmarkEnd")
@@ -495,7 +460,35 @@ fn opaque_inline(doc: &Document, raw: &str, node: XmlNodeId, kind: OpaqueKind) -
     InlineNode::Opaque(OpaqueInlineNode {
         kind,
         raw_xml: node_raw_xml(doc, raw, node),
+        zero_width: false,
     })
+}
+
+/// Builds a zero-width [`InlineNode::Opaque`] preserved verbatim in place across edits.
+fn opaque_inline_zero_width(
+    doc: &Document,
+    raw: &str,
+    node: XmlNodeId,
+    kind: OpaqueKind,
+) -> InlineNode {
+    InlineNode::Opaque(OpaqueInlineNode {
+        kind,
+        raw_xml: node_raw_xml(doc, raw, node),
+        zero_width: true,
+    })
+}
+
+/// Returns true if a child element of `<w:r>` is modeled as a typed text/break/tab inline node.
+fn is_modeled_run_child(doc: &Document, child: XmlNodeId) -> bool {
+    if doc.is(child, W, "t") || doc.is(child, W, "cr") || doc.is(child, W, "tab") {
+        return true;
+    }
+    if doc.is(child, W, "br") {
+        let br_type = doc.attribute(child, Some(W), "type");
+        let clear = doc.attribute(child, Some(W), "clear");
+        return clear.is_none() && matches!(br_type, None | Some("textWrapping" | "page"));
+    }
+    false
 }
 
 /// Parses a `<w:r>` element into runs, breaks, or opaque inline constructs.
@@ -504,12 +497,30 @@ fn parse_run_element(doc: &Document, raw: &str, run_el: XmlNodeId, out: &mut Vec
         out.push(opaque_inline(doc, raw, run_el, kind));
         return;
     }
-    let props = doc
-        .child(run_el, W, "rPr")
-        .map_or_default(|el| parse_run_props(doc, raw, el));
+    let rpr_node = doc.child(run_el, W, "rPr");
+    let has_modeled = doc
+        .child_elements(run_el)
+        .any(|c| is_modeled_run_child(doc, c));
+    let has_unmodeled = doc
+        .child_elements(run_el)
+        .any(|c| !doc.is(c, W, "rPr") && !is_modeled_run_child(doc, c));
+    if !has_modeled && has_unmodeled {
+        out.push(opaque_inline_zero_width(
+            doc,
+            raw,
+            run_el,
+            OpaqueKind::Other,
+        ));
+        return;
+    }
+    let props = rpr_node.map_or_default(|el| parse_run_props(doc, raw, el));
+    let raw_rpr = rpr_node.map_or_default(|el| node_raw_xml(doc, raw, el));
     let before_len = out.len();
     for child in doc.child_elements(run_el) {
-        if let Some(node) = parse_run_child(doc, child, &props) {
+        if doc.is(child, W, "rPr") {
+            continue;
+        }
+        if let Some(node) = parse_run_child(doc, raw, &raw_rpr, child, &props) {
             out.push(node);
         }
     }
@@ -521,8 +532,14 @@ fn parse_run_element(doc: &Document, raw: &str, run_el: XmlNodeId, out: &mut Vec
     }
 }
 
-/// Parses one child element (`w:t`, `w:br`, `w:cr`, `w:tab`) inside `<w:r>`.
-fn parse_run_child(doc: &Document, child: XmlNodeId, props: &RunProps) -> Option<InlineNode> {
+/// Parses one child element inside `<w:r>`, preserving any unmodeled child verbatim in place.
+fn parse_run_child(
+    doc: &Document,
+    raw: &str,
+    raw_rpr: &str,
+    child: XmlNodeId,
+    props: &RunProps,
+) -> Option<InlineNode> {
     if doc.is(child, W, "t") {
         let text = doc.text_content(child);
         return (!text.is_empty()).then(|| {
@@ -532,7 +549,13 @@ fn parse_run_child(doc: &Document, child: XmlNodeId, props: &RunProps) -> Option
             })
         });
     }
-    if doc.is(child, W, "br") || doc.is(child, W, "cr") {
+    if is_modeled_run_child(doc, child) {
+        if doc.is(child, W, "tab") {
+            return Some(InlineNode::Break {
+                kind: BreakKind::Tab,
+                props: props.clone(),
+            });
+        }
         let kind = if doc.attribute(child, Some(W), "type") == Some("page") {
             BreakKind::Page
         } else {
@@ -543,13 +566,15 @@ fn parse_run_child(doc: &Document, child: XmlNodeId, props: &RunProps) -> Option
             props: props.clone(),
         });
     }
-    if doc.is(child, W, "tab") {
-        return Some(InlineNode::Break {
-            kind: BreakKind::Tab,
-            props: props.clone(),
-        });
+    let child_xml = node_raw_xml(doc, raw, child);
+    if child_xml.is_empty() {
+        return None;
     }
-    None
+    Some(InlineNode::Opaque(OpaqueInlineNode {
+        kind: OpaqueKind::Other,
+        raw_xml: format!("<w:r>{raw_rpr}{child_xml}</w:r>"),
+        zero_width: true,
+    }))
 }
 
 /// Detects whether a `<w:r>` carries an opaque construct (field, drawing, chart, SmartArt).
@@ -582,8 +607,17 @@ fn classify_drawing_descendants(doc: &Document, root: XmlNodeId) -> OpaqueKind {
     OpaqueKind::Drawing
 }
 
-/// Parses `<w:hyperlink>` into a [`HyperlinkNode`].
-fn parse_hyperlink(doc: &Document, node: XmlNodeId, rels: &[Relationship]) -> HyperlinkNode {
+/// Parses `<w:hyperlink>` into a [`HyperlinkNode`], falling back to an opaque inline node when
+/// the hyperlink holds tabs, breaks, fields, bookmarks, or other unmodeled children.
+fn parse_hyperlink(
+    doc: &Document,
+    raw: &str,
+    node: XmlNodeId,
+    rels: &[Relationship],
+) -> InlineNode {
+    let Some(runs) = collect_plain_runs(doc, raw, node, false) else {
+        return opaque_inline(doc, raw, node, OpaqueKind::Other);
+    };
     let rel_id = doc.attribute(node, Some(R), "id").map(str::to_owned);
     let url = rel_id
         .as_deref()
@@ -595,91 +629,160 @@ fn parse_hyperlink(doc: &Document, node: XmlNodeId, rels: &[Relationship]) -> Hy
         })
         .unwrap_or_default();
     let tooltip = doc.attribute(node, Some(W), "tooltip").map(str::to_owned);
-    let runs = collect_plain_runs(doc, node, false);
-    HyperlinkNode {
+    InlineNode::Hyperlink(HyperlinkNode {
         rel_id,
         url,
         tooltip,
         runs,
-    }
+    })
 }
 
-/// Parses `<w:ins>` or `<w:del>` into a [`TrackedRunNode`].
-fn parse_tracked_runs(doc: &Document, node: XmlNodeId, is_delete: bool) -> TrackedRunNode {
+/// Parses `<w:ins>` or `<w:del>` into a [`TrackedRunNode`], falling back to an opaque inline
+/// node when the revision holds tabs, breaks, fields, or other unmodeled children.
+fn parse_tracked_runs(doc: &Document, raw: &str, node: XmlNodeId, is_delete: bool) -> InlineNode {
+    let Some(runs) = collect_plain_runs(doc, raw, node, is_delete) else {
+        return InlineNode::Opaque(OpaqueInlineNode {
+            kind: OpaqueKind::Other,
+            raw_xml: node_raw_xml(doc, raw, node),
+            zero_width: is_delete,
+        });
+    };
     let author = doc
         .attribute(node, Some(W), "author")
-        .unwrap_or("Author")
+        .unwrap_or("")
         .to_owned();
     let date = doc
         .attribute(node, Some(W), "date")
-        .unwrap_or("2026-01-01T00:00:00Z")
+        .unwrap_or("")
         .to_owned();
-    let runs = collect_plain_runs(doc, node, is_delete);
-    TrackedRunNode { author, date, runs }
+    let tracked = TrackedRunNode { author, date, runs };
+    if is_delete {
+        InlineNode::TrackedDelete(tracked)
+    } else {
+        InlineNode::TrackedInsert(tracked)
+    }
 }
 
-/// Collects `<w:r>` children inside a hyperlink or tracked revision wrapper.
-fn collect_plain_runs(doc: &Document, parent: XmlNodeId, is_delete: bool) -> Vec<RunNode> {
+/// Collects plain-text `<w:r>` children inside a hyperlink or tracked revision wrapper.
+///
+/// Returns `None` if any child element cannot be represented losslessly as plain text runs.
+fn collect_plain_runs(
+    doc: &Document,
+    raw: &str,
+    parent: XmlNodeId,
+    is_delete: bool,
+) -> Option<Vec<RunNode>> {
     let text_tag = if is_delete { "delText" } else { "t" };
     let mut runs = Vec::new();
     for child in doc.child_elements(parent) {
         if !doc.is(child, W, "r") {
-            continue;
+            return None;
         }
         let props = doc
             .child(child, W, "rPr")
-            .map_or_default(|el| parse_run_props(doc, "", el));
+            .map_or_default(|el| parse_run_props(doc, raw, el));
         let mut text = String::new();
         for inner in doc.child_elements(child) {
+            if doc.is(inner, W, "rPr") {
+                continue;
+            }
             if doc.is(inner, W, text_tag) {
                 text.push_str(&doc.text_content(inner));
+            } else {
+                return None;
             }
         }
         if !text.is_empty() {
             runs.push(RunNode { text, props });
         }
     }
-    runs
+    Some(runs)
 }
 
-/// Parses `<w:rPr>` into [`RunProps`].
+/// Parses `<w:rPr>` into [`RunProps`], preserving unknown children and raw modeled-element XML.
 fn parse_run_props(doc: &Document, raw: &str, rpr: XmlNodeId) -> RunProps {
     let mut props = RunProps::default();
+    let mut preserved = PreservedRunXml::default();
     for child in doc.child_elements(rpr) {
-        apply_rpr_child(doc, raw, child, &mut props);
+        apply_rpr_child(doc, raw, child, &mut props, &mut preserved);
+    }
+    if !preserved.is_empty() {
+        props.preserved = Some(Box::new(preserved));
     }
     props
 }
 
-/// Applies one child element of `<w:rPr>` to [`RunProps`].
-fn apply_rpr_child(doc: &Document, raw: &str, child: XmlNodeId, props: &mut RunProps) {
+/// Stores `(snapshot, raw_child)` into `slot` when `raw_child` is non-empty.
+fn save_preserved<T>(slot: &mut Option<(T, String)>, value: T, raw_child: String) {
+    if !raw_child.is_empty() {
+        *slot = Some((value, raw_child));
+    }
+}
+
+/// Appends `raw_child` to `extras` when non-empty.
+fn push_extra(extras: &mut Vec<String>, raw_child: String) {
+    if !raw_child.is_empty() {
+        extras.push(raw_child);
+    }
+}
+
+/// Applies one child element of `<w:rPr>` to [`RunProps`], preserving unmodeled markup verbatim.
+fn apply_rpr_child(
+    doc: &Document,
+    raw: &str,
+    child: XmlNodeId,
+    props: &mut RunProps,
+    preserved: &mut PreservedRunXml,
+) {
     let Some(el) = doc.element(child) else {
         return;
     };
+    let raw_child = node_raw_xml(doc, raw, child);
     if !doc.is(child, W, el.name.local) {
+        push_extra(&mut props.raw_extras, raw_child);
         return;
     }
     match el.name.local {
         "rStyle" => props.style_id = doc.attribute(child, Some(W), "val").map(str::to_owned),
-        "rFonts" => props.font_family = parse_rfonts(doc, child),
+        "rFonts" => {
+            props.font_family = parse_rfonts(doc, child);
+            save_preserved(&mut preserved.rfonts, props.font_family.clone(), raw_child);
+        }
         "sz" => {
             props.font_size_half_pt = doc
                 .attribute(child, Some(W), "val")
                 .and_then(|v| v.parse::<u32>().ok());
+            save_preserved(&mut preserved.sz, props.font_size_half_pt, raw_child);
         }
-        "b" => props.bold = Some(parse_on_off(doc, child)),
-        "i" => props.italic = Some(parse_on_off(doc, child)),
-        "strike" => props.strike = Some(parse_on_off(doc, child)),
-        "u" => props.underline = Some(doc.attribute(child, Some(W), "val") != Some("none")),
+        "b" => {
+            props.bold = Some(parse_on_off(doc, child));
+            save_preserved(&mut preserved.bold, props.bold, raw_child);
+        }
+        "i" => {
+            props.italic = Some(parse_on_off(doc, child));
+            save_preserved(&mut preserved.italic, props.italic, raw_child);
+        }
+        "strike" => {
+            props.strike = Some(parse_on_off(doc, child));
+            save_preserved(&mut preserved.strike, props.strike, raw_child);
+        }
+        "u" => {
+            props.underline = Some(doc.attribute(child, Some(W), "val") != Some("none"));
+            save_preserved(&mut preserved.underline, props.underline, raw_child);
+        }
         "vertAlign" => props.vertical_align = parse_vert_align(doc, child),
-        "color" => props.color_hex = parse_color_val(doc, child),
+        "color" => {
+            props.color_hex = parse_color_val(doc, child);
+            save_preserved(&mut preserved.color, props.color_hex.clone(), raw_child);
+        }
         "highlight" => {
             props.highlight = doc
                 .attribute(child, Some(W), "val")
                 .and_then(HighlightColor::from_xml);
+            save_preserved(&mut preserved.highlight, props.highlight, raw_child);
         }
-        "rPrChange" => props.rpr_change = parse_prop_change(doc, raw, child, "rPr"),
-        _ => {}
+        "rPrChange" => props.rpr_change = Some(Box::new(parse_prop_change(doc, raw, child, "rPr"))),
+        _ => push_extra(&mut props.raw_extras, raw_child),
     }
 }
 
@@ -711,44 +814,73 @@ fn parse_color_val(doc: &Document, node: XmlNodeId) -> Option<String> {
     }
 }
 
-/// Parses `<w:rPrChange>` or `<w:pPrChange>`.
+/// Parses `<w:rPrChange>` or `<w:pPrChange>`, keeping absent `w:author`/`w:date` empty.
 fn parse_prop_change(
     doc: &Document,
     raw: &str,
     node: XmlNodeId,
     inner_local: &str,
-) -> Option<Box<PropertyChange>> {
-    let author = doc.attribute(node, Some(W), "author")?.to_owned();
+) -> PropertyChange {
+    let author = doc
+        .attribute(node, Some(W), "author")
+        .unwrap_or("")
+        .to_owned();
     let date = doc
         .attribute(node, Some(W), "date")
-        .unwrap_or("2026-01-01T00:00:00Z")
+        .unwrap_or("")
         .to_owned();
     let prior_xml = doc.child(node, W, inner_local).map_or_else(
         || format!("<w:{inner_local}/>"),
         |inner| node_raw_xml(doc, raw, inner),
     );
-    Some(Box::new(PropertyChange {
+    PropertyChange {
         author,
         date,
         prior_xml,
-    }))
+    }
 }
 
-/// Parses `<w:pPr>` into [`ParagraphProps`].
+/// Parses `<w:pPr>` into [`ParagraphProps`], preserving unknown children and raw element XML.
 fn parse_paragraph_props(doc: &Document, raw: &str, ppr: XmlNodeId) -> ParagraphProps {
     let mut props = ParagraphProps::default();
+    let mut preserved = PreservedParaXml::default();
     for child in doc.child_elements(ppr) {
-        apply_ppr_child(doc, raw, child, &mut props);
+        apply_ppr_child(doc, raw, child, &mut props, &mut preserved);
+    }
+    if !preserved.is_empty() {
+        props.preserved = Some(Box::new(preserved));
     }
     props
 }
 
-/// Applies one child element of `<w:pPr>` to [`ParagraphProps`].
-fn apply_ppr_child(doc: &Document, raw: &str, child: XmlNodeId, props: &mut ParagraphProps) {
+/// Sets a boolean paragraph flag and preserves an explicit off element (`w:val="0"`) in `extras`.
+fn parse_ppr_flag(
+    doc: &Document,
+    child: XmlNodeId,
+    flag: &mut bool,
+    extras: &mut Vec<String>,
+    raw_child: String,
+) {
+    *flag = parse_on_off(doc, child);
+    if !*flag {
+        push_extra(extras, raw_child);
+    }
+}
+
+/// Applies one child element of `<w:pPr>` to [`ParagraphProps`], preserving unmodeled children.
+fn apply_ppr_child(
+    doc: &Document,
+    raw: &str,
+    child: XmlNodeId,
+    props: &mut ParagraphProps,
+    preserved: &mut PreservedParaXml,
+) {
     let Some(el) = doc.element(child) else {
         return;
     };
+    let raw_child = node_raw_xml(doc, raw, child);
     if !doc.is(child, W, el.name.local) {
+        push_extra(&mut props.raw_extras, raw_child);
         return;
     }
     match el.name.local {
@@ -757,35 +889,84 @@ fn apply_ppr_child(doc: &Document, raw: &str, child: XmlNodeId, props: &mut Para
             props.alignment = doc
                 .attribute(child, Some(W), "val")
                 .and_then(Alignment::from_xml);
+            save_preserved(&mut preserved.jc, props.alignment, raw_child);
         }
-        "spacing" => parse_spacing(doc, child, props),
-        "ind" => parse_indents(doc, child, props),
-        "tabs" => props.tab_stops = parse_tab_stops(doc, child),
-        "numPr" => parse_num_pr(doc, child, props),
-        "keepNext" => props.keep_with_next = parse_on_off(doc, child),
-        "keepLines" => props.keep_lines_together = parse_on_off(doc, child),
+        "spacing" => {
+            parse_spacing(doc, child, props);
+            let snap = SpacingSnapshot {
+                before: props.space_before_twips,
+                after: props.space_after_twips,
+                line: props.line_spacing,
+            };
+            save_preserved(&mut preserved.spacing, snap, raw_child);
+        }
+        "ind" => {
+            parse_indents(doc, child, props);
+            let snap = IndentSnapshot {
+                left: props.indent_left_twips,
+                right: props.indent_right_twips,
+                first_line: props.indent_first_line_twips,
+            };
+            save_preserved(&mut preserved.ind, snap, raw_child);
+        }
+        "tabs" => {
+            props.tab_stops = parse_tab_stops(doc, child);
+            save_preserved(&mut preserved.tabs, props.tab_stops.clone(), raw_child);
+        }
+        "numPr" => {
+            parse_num_pr(doc, child, props);
+            let snap = NumPrSnapshot {
+                num_id: props.num_id,
+                num_level: props.num_level,
+            };
+            save_preserved(&mut preserved.num_pr, snap, raw_child);
+        }
+        "keepNext" => {
+            parse_ppr_flag(
+                doc,
+                child,
+                &mut props.keep_with_next,
+                &mut props.raw_extras,
+                raw_child,
+            );
+        }
+        "keepLines" => {
+            parse_ppr_flag(
+                doc,
+                child,
+                &mut props.keep_lines_together,
+                &mut props.raw_extras,
+                raw_child,
+            );
+        }
         "widowControl" => props.widow_control = Some(parse_on_off(doc, child)),
-        "pageBreakBefore" => props.page_break_before = parse_on_off(doc, child),
+        "pageBreakBefore" => {
+            parse_ppr_flag(
+                doc,
+                child,
+                &mut props.page_break_before,
+                &mut props.raw_extras,
+                raw_child,
+            );
+        }
         "rPr" => {
             let run_props = parse_run_props(doc, raw, child);
-            if !run_props.is_empty() {
-                props.mark_run_props = Some(Box::new(run_props));
-            }
+            props.mark_run_props = (!run_props.is_empty()).then(|| Box::new(run_props));
         }
-        "pPrChange" => props.ppr_change = parse_prop_change(doc, raw, child, "pPr"),
-        _ => {}
+        "pPrChange" => props.ppr_change = Some(Box::new(parse_prop_change(doc, raw, child, "pPr"))),
+        _ => push_extra(&mut props.raw_extras, raw_child),
     }
 }
 
-/// Parses `<w:spacing>` attributes into a [`ParagraphSpacing`] record.
-fn read_spacing_element(doc: &Document, node: XmlNodeId) -> ParagraphSpacing {
-    let space_before_twips = doc
+/// Parses `<w:spacing>` attributes into `props`.
+fn parse_spacing(doc: &Document, node: XmlNodeId, props: &mut ParagraphProps) {
+    props.space_before_twips = doc
         .attribute(node, Some(W), "before")
         .and_then(|v| v.parse::<u32>().ok());
-    let space_after_twips = doc
+    props.space_after_twips = doc
         .attribute(node, Some(W), "after")
         .and_then(|v| v.parse::<u32>().ok());
-    let line_spacing = doc
+    props.line_spacing = doc
         .attribute(node, Some(W), "line")
         .and_then(|v| v.parse::<u32>().ok())
         .map(|line| match doc.attribute(node, Some(W), "lineRule") {
@@ -793,22 +974,10 @@ fn read_spacing_element(doc: &Document, node: XmlNodeId) -> ParagraphSpacing {
             Some("atLeast") => LineSpacing::AtLeast { twips: line },
             _ => LineSpacing::Auto { lines_240: line },
         });
-    ParagraphSpacing {
-        line_spacing,
-        space_before_twips,
-        space_after_twips,
-    }
 }
 
-/// Parses `<w:spacing>` attributes.
-fn parse_spacing(doc: &Document, node: XmlNodeId, props: &mut ParagraphProps) {
-    let parsed = read_spacing_element(doc, node);
-    props.space_before_twips = parsed.space_before_twips;
-    props.space_after_twips = parsed.space_after_twips;
-    props.line_spacing = parsed.line_spacing;
-}
-
-/// Parses `<w:ind>` attributes.
+/// Parses `<w:ind>` attributes, giving `hanging` precedence over `firstLine` (matching
+/// `crate::props::ParaProps::read_indent`).
 fn parse_indents(doc: &Document, node: XmlNodeId, props: &mut ParagraphProps) {
     props.indent_left_twips = doc
         .attribute(node, Some(W), "left")
@@ -823,7 +992,8 @@ fn parse_indents(doc: &Document, node: XmlNodeId, props: &mut ParagraphProps) {
         .and_then(|v| v.parse::<i32>().ok())
     {
         props.indent_first_line_twips = Some(first);
-    } else if let Some(hanging) = doc
+    }
+    if let Some(hanging) = doc
         .attribute(node, Some(W), "hanging")
         .and_then(|v| v.parse::<i32>().ok())
     {

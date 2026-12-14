@@ -11,9 +11,9 @@ use f_office_opc::{Limits, PartChange, RELATIONSHIPS_NAMESPACE, write_package};
 use f_office_xml::escaped;
 
 use super::nodes::{
-    BlockNode, BreakKind, HyperlinkNode, InlineNode, LineSpacing, PageOrientation, PageSetup,
-    ParagraphNode, ParagraphProps, PropertyChange, RunNode, RunProps, TrackedRunNode,
-    VerticalAlign,
+    BlockNode, BreakKind, HyperlinkNode, IndentSnapshot, InlineNode, LineSpacing, NumPrSnapshot,
+    PageOrientation, PageSetup, ParagraphNode, ParagraphProps, PropertyChange, RunNode, RunProps,
+    SpacingSnapshot, TrackedRunNode, VerticalAlign,
 };
 use super::{EditableDoc, EditableError, StoryTree};
 use crate::ns::R;
@@ -296,97 +296,185 @@ fn write_paragraph(para: &ParagraphNode, ctx: &mut ExportCtx, out: &mut String) 
     out.push_str("</w:p>");
 }
 
-/// Serializes `<w:pPr>` in strict `CT_PPr` XSD element sequence.
+/// Serializes `<w:pPr>` in strict `CT_PPr` XSD element sequence, interleaving preserved
+/// unmodeled child elements in schema order.
 fn write_para_props(props: &ParagraphProps, ctx: &mut ExportCtx, out: &mut String) {
     if props.is_empty() {
         return;
     }
-    out.push_str("<w:pPr>");
+    let preserved = props.preserved.as_deref();
+    let mut items: Vec<(usize, String)> = Vec::new();
     if let Some(style) = &props.style_id {
-        let _ = write!(out, r#"<w:pStyle w:val="{}"/>"#, escaped(style));
+        items.push((
+            ct_ppr_rank("pStyle"),
+            format!(r#"<w:pStyle w:val="{}"/>"#, escaped(style)),
+        ));
     }
-    write_para_pagination(props, out);
-    write_para_num_pr(props, out);
-    write_para_tabs(props, out);
-    write_para_spacing(props, out);
-    write_para_indents(props, out);
-    if let Some(align) = props.alignment {
-        let _ = write!(out, r#"<w:jc w:val="{}"/>"#, align.xml_val());
+    collect_para_pagination(props, &mut items);
+    collect_para_num_pr(props, preserved, &mut items);
+    collect_para_tabs(props, preserved, &mut items);
+    collect_para_spacing(props, preserved, &mut items);
+    collect_para_indents(props, preserved, &mut items);
+    collect_para_alignment_and_tail(props, preserved, ctx, &mut items);
+    for extra in &props.raw_extras {
+        items.push((ct_ppr_rank(xml_local_name(extra)), extra.clone()));
+    }
+    write_ranked_block("w:pPr", items, out);
+}
+
+/// Emits `<tag>...</tag>` sorted by ECMA-376 XSD child rank when `items` is non-empty.
+fn write_ranked_block(tag: &str, mut items: Vec<(usize, String)>, out: &mut String) {
+    if items.is_empty() {
+        return;
+    }
+    items.sort_by_key(|(rank, _)| *rank);
+    let _ = write!(out, "<{tag}>");
+    for (_, xml) in items {
+        out.push_str(&xml);
+    }
+    let _ = write!(out, "</{tag}>");
+}
+
+/// Collects `<w:jc>`, paragraph-mark `<w:rPr>`, and `<w:pPrChange>` inside `<w:pPr>`.
+fn collect_para_alignment_and_tail(
+    props: &ParagraphProps,
+    preserved: Option<&super::nodes::PreservedParaXml>,
+    ctx: &mut ExportCtx,
+    items: &mut Vec<(usize, String)>,
+) {
+    if let Some((saved, raw_xml)) = preserved.and_then(|p| p.jc.as_ref())
+        && *saved == props.alignment
+    {
+        items.push((ct_ppr_rank("jc"), raw_xml.clone()));
+    } else if let Some(align) = props.alignment {
+        items.push((
+            ct_ppr_rank("jc"),
+            format!(r#"<w:jc w:val="{}"/>"#, align.xml_val()),
+        ));
     }
     if let Some(mark_rpr) = &props.mark_run_props {
-        write_run_props(mark_rpr, ctx, out);
-    }
-    if let Some(change) = &props.ppr_change {
-        write_prop_change("w:pPrChange", change, ctx, out);
-    }
-    out.push_str("</w:pPr>");
-}
-
-/// Writes pagination control flags inside `<w:pPr>`.
-fn write_para_pagination(props: &ParagraphProps, out: &mut String) {
-    if props.keep_with_next {
-        out.push_str("<w:keepNext/>");
-    }
-    if props.keep_lines_together {
-        out.push_str("<w:keepLines/>");
-    }
-    if props.page_break_before {
-        out.push_str("<w:pageBreakBefore/>");
-    }
-    if let Some(widow) = props.widow_control {
-        if widow {
-            out.push_str("<w:widowControl/>");
-        } else {
-            out.push_str(r#"<w:widowControl w:val="0"/>"#);
+        let mut buf = String::new();
+        write_run_props(mark_rpr, ctx, &mut buf);
+        if !buf.is_empty() {
+            items.push((ct_ppr_rank("rPr"), buf));
         }
     }
+    if let Some(change) = &props.ppr_change {
+        let mut buf = String::new();
+        write_prop_change("w:pPrChange", change, ctx, &mut buf);
+        items.push((ct_ppr_rank("pPrChange"), buf));
+    }
 }
 
-/// Writes `<w:numPr>` inside `<w:pPr>`.
-fn write_para_num_pr(props: &ParagraphProps, out: &mut String) {
+/// Collects pagination control elements inside `<w:pPr>`.
+fn collect_para_pagination(props: &ParagraphProps, items: &mut Vec<(usize, String)>) {
+    if props.keep_with_next {
+        items.push((ct_ppr_rank("keepNext"), "<w:keepNext/>".to_owned()));
+    }
+    if props.keep_lines_together {
+        items.push((ct_ppr_rank("keepLines"), "<w:keepLines/>".to_owned()));
+    }
+    if props.page_break_before {
+        items.push((
+            ct_ppr_rank("pageBreakBefore"),
+            "<w:pageBreakBefore/>".to_owned(),
+        ));
+    }
+    if let Some(widow) = props.widow_control {
+        let xml = if widow {
+            "<w:widowControl/>"
+        } else {
+            r#"<w:widowControl w:val="0"/>"#
+        };
+        items.push((ct_ppr_rank("widowControl"), xml.to_owned()));
+    }
+}
+
+/// Collects `<w:numPr>` inside `<w:pPr>`, reusing raw XML when untouched.
+fn collect_para_num_pr(
+    props: &ParagraphProps,
+    preserved: Option<&super::nodes::PreservedParaXml>,
+    items: &mut Vec<(usize, String)>,
+) {
+    let cur = NumPrSnapshot {
+        num_id: props.num_id,
+        num_level: props.num_level,
+    };
+    if let Some((saved, raw_xml)) = preserved.and_then(|p| p.num_pr.as_ref())
+        && *saved == cur
+    {
+        items.push((ct_ppr_rank("numPr"), raw_xml.clone()));
+        return;
+    }
     if let Some(num_id) = props.num_id {
         let level = props
             .num_level
             .unwrap_or(0)
             .min(super::nodes::max_list_level());
-        let _ = write!(
-            out,
-            r#"<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num_id}"/></w:numPr>"#
-        );
+        items.push((
+            ct_ppr_rank("numPr"),
+            format!(r#"<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num_id}"/></w:numPr>"#),
+        ));
     }
 }
 
-/// Writes `<w:tabs>` inside `<w:pPr>`.
-fn write_para_tabs(props: &ParagraphProps, out: &mut String) {
+/// Collects `<w:tabs>` inside `<w:pPr>`, reusing raw XML when untouched.
+fn collect_para_tabs(
+    props: &ParagraphProps,
+    preserved: Option<&super::nodes::PreservedParaXml>,
+    items: &mut Vec<(usize, String)>,
+) {
+    if let Some((saved, raw_xml)) = preserved.and_then(|p| p.tabs.as_ref())
+        && *saved == props.tab_stops
+    {
+        items.push((ct_ppr_rank("tabs"), raw_xml.clone()));
+        return;
+    }
     if props.tab_stops.is_empty() {
         return;
     }
-    out.push_str("<w:tabs>");
+    let mut buf = String::from("<w:tabs>");
     for tab in &props.tab_stops {
         let _ = write!(
-            out,
+            buf,
             r#"<w:tab w:val="{}" w:pos="{}"/>"#,
             tab.kind.xml_val(),
             tab.position_twips
         );
     }
-    out.push_str("</w:tabs>");
+    buf.push_str("</w:tabs>");
+    items.push((ct_ppr_rank("tabs"), buf));
 }
 
-/// Writes `<w:spacing>` inside `<w:pPr>`.
-fn write_para_spacing(props: &ParagraphProps, out: &mut String) {
+/// Collects `<w:spacing>` inside `<w:pPr>`, reusing raw XML when untouched.
+fn collect_para_spacing(
+    props: &ParagraphProps,
+    preserved: Option<&super::nodes::PreservedParaXml>,
+    items: &mut Vec<(usize, String)>,
+) {
+    let cur = SpacingSnapshot {
+        before: props.space_before_twips,
+        after: props.space_after_twips,
+        line: props.line_spacing,
+    };
+    if let Some((saved, raw_xml)) = preserved.and_then(|p| p.spacing.as_ref())
+        && *saved == cur
+    {
+        items.push((ct_ppr_rank("spacing"), raw_xml.clone()));
+        return;
+    }
     if props.space_before_twips.is_none()
         && props.space_after_twips.is_none()
         && props.line_spacing.is_none()
     {
         return;
     }
-    out.push_str("<w:spacing");
+    let mut buf = String::from("<w:spacing");
     if let Some(before) = props.space_before_twips {
-        let _ = write!(out, r#" w:before="{before}""#);
+        let _ = write!(buf, r#" w:before="{before}""#);
     }
     if let Some(after) = props.space_after_twips {
-        let _ = write!(out, r#" w:after="{after}""#);
+        let _ = write!(buf, r#" w:after="{after}""#);
     }
     if let Some(spacing) = props.line_spacing {
         let (line, rule) = match spacing {
@@ -394,34 +482,51 @@ fn write_para_spacing(props: &ParagraphProps, out: &mut String) {
             LineSpacing::AtLeast { twips } => (twips, "atLeast"),
             LineSpacing::Exact { twips } => (twips, "exact"),
         };
-        let _ = write!(out, r#" w:line="{line}" w:lineRule="{rule}""#);
+        let _ = write!(buf, r#" w:line="{line}" w:lineRule="{rule}""#);
     }
-    out.push_str("/>");
+    buf.push_str("/>");
+    items.push((ct_ppr_rank("spacing"), buf));
 }
 
-/// Writes `<w:ind>` inside `<w:pPr>`.
-fn write_para_indents(props: &ParagraphProps, out: &mut String) {
+/// Collects `<w:ind>` inside `<w:pPr>`, reusing raw XML when untouched.
+fn collect_para_indents(
+    props: &ParagraphProps,
+    preserved: Option<&super::nodes::PreservedParaXml>,
+    items: &mut Vec<(usize, String)>,
+) {
+    let cur = IndentSnapshot {
+        left: props.indent_left_twips,
+        right: props.indent_right_twips,
+        first_line: props.indent_first_line_twips,
+    };
+    if let Some((saved, raw_xml)) = preserved.and_then(|p| p.ind.as_ref())
+        && *saved == cur
+    {
+        items.push((ct_ppr_rank("ind"), raw_xml.clone()));
+        return;
+    }
     if props.indent_left_twips.is_none()
         && props.indent_right_twips.is_none()
         && props.indent_first_line_twips.is_none()
     {
         return;
     }
-    out.push_str("<w:ind");
+    let mut buf = String::from("<w:ind");
     if let Some(left) = props.indent_left_twips {
-        let _ = write!(out, r#" w:left="{left}""#);
+        let _ = write!(buf, r#" w:left="{left}""#);
     }
     if let Some(right) = props.indent_right_twips {
-        let _ = write!(out, r#" w:right="{right}""#);
+        let _ = write!(buf, r#" w:right="{right}""#);
     }
     if let Some(first) = props.indent_first_line_twips {
         if first >= 0 {
-            let _ = write!(out, r#" w:firstLine="{first}""#);
+            let _ = write!(buf, r#" w:firstLine="{first}""#);
         } else {
-            let _ = write!(out, r#" w:hanging="{}""#, first.unsigned_abs());
+            let _ = write!(buf, r#" w:hanging="{}""#, first.unsigned_abs());
         }
     }
-    out.push_str("/>");
+    buf.push_str("/>");
+    items.push((ct_ppr_rank("ind"), buf));
 }
 
 /// Serializes one [`InlineNode`].
@@ -485,7 +590,8 @@ fn write_hyperlink(link: &HyperlinkNode, ctx: &mut ExportCtx, out: &mut String) 
     out.push_str("</w:hyperlink>");
 }
 
-/// Serializes `<w:ins>` or `<w:del>`, minting a transient sequential `w:id`.
+/// Serializes `<w:ins>` or `<w:del>`, minting a transient sequential `w:id` and omitting
+/// absent `w:author`/`w:date` attributes.
 fn write_tracked(
     tag: &str,
     tr: &TrackedRunNode,
@@ -494,60 +600,136 @@ fn write_tracked(
     out: &mut String,
 ) {
     let id = ctx.mint_rev_id();
-    let _ = write!(
-        out,
-        r#"<{tag} w:id="{id}" w:author="{}" w:date="{}">"#,
-        escaped(&tr.author),
-        escaped(&tr.date)
-    );
+    let _ = write!(out, r#"<{tag} w:id="{id}""#);
+    if !tr.author.is_empty() {
+        let _ = write!(out, r#" w:author="{}""#, escaped(&tr.author));
+    }
+    if !tr.date.is_empty() {
+        let _ = write!(out, r#" w:date="{}""#, escaped(&tr.date));
+    }
+    out.push('>');
     for run in &tr.runs {
         write_run(run, is_delete, ctx, out);
     }
     let _ = write!(out, "</{tag}>");
 }
 
-/// Serializes `<w:rPr>` in strict `CT_RPr` XSD element sequence.
+/// Serializes `<w:rPr>` in strict `CT_RPr` XSD element sequence, interleaving preserved
+/// unmodeled child elements in schema order.
 fn write_run_props(props: &RunProps, ctx: &mut ExportCtx, out: &mut String) {
     if props.is_empty() {
         return;
     }
-    out.push_str("<w:rPr>");
-    write_run_font_and_emphasis(props, out);
-    write_run_color_size_and_script(props, out);
+    let preserved = props.preserved.as_deref();
+    let mut items: Vec<(usize, String)> = Vec::new();
+    collect_run_font_and_emphasis(props, preserved, &mut items);
+    collect_run_color_and_size(props, preserved, &mut items);
+    collect_run_highlight_and_script(props, preserved, &mut items);
     if let Some(change) = &props.rpr_change {
-        write_prop_change("w:rPrChange", change, ctx, out);
+        let mut buf = String::new();
+        write_prop_change("w:rPrChange", change, ctx, &mut buf);
+        items.push((ct_rpr_rank("rPrChange"), buf));
     }
-    out.push_str("</w:rPr>");
+    for extra in &props.raw_extras {
+        items.push((ct_rpr_rank(xml_local_name(extra)), extra.clone()));
+    }
+    write_ranked_block("w:rPr", items, out);
 }
 
-/// Writes style, font, bold, italic, and strikethrough children of `<w:rPr>`.
-fn write_run_font_and_emphasis(props: &RunProps, out: &mut String) {
+/// Collects style, font, bold, italic, and strikethrough children of `<w:rPr>`.
+fn collect_run_font_and_emphasis(
+    props: &RunProps,
+    preserved: Option<&super::nodes::PreservedRunXml>,
+    items: &mut Vec<(usize, String)>,
+) {
     if let Some(style) = &props.style_id {
-        let _ = write!(out, r#"<w:rStyle w:val="{}"/>"#, escaped(style));
+        items.push((
+            ct_rpr_rank("rStyle"),
+            format!(r#"<w:rStyle w:val="{}"/>"#, escaped(style)),
+        ));
     }
-    if let Some(font) = &props.font_family {
+    if let Some((saved, raw_xml)) = preserved.and_then(|p| p.rfonts.as_ref())
+        && *saved == props.font_family
+    {
+        items.push((ct_rpr_rank("rFonts"), raw_xml.clone()));
+    } else if let Some(font) = &props.font_family {
         let f = escaped(font);
-        let _ = write!(out, r#"<w:rFonts w:ascii="{f}" w:hAnsi="{f}" w:cs="{f}"/>"#);
+        items.push((
+            ct_rpr_rank("rFonts"),
+            format!(r#"<w:rFonts w:ascii="{f}" w:hAnsi="{f}" w:cs="{f}"/>"#),
+        ));
     }
-    write_on_off_pair("w:b", "w:bCs", props.bold, out);
-    write_on_off_pair("w:i", "w:iCs", props.italic, out);
-    write_on_off("w:strike", props.strike, out);
+    collect_on_off(
+        "b",
+        "w:b",
+        props.bold,
+        preserved.and_then(|p| p.bold.as_ref()),
+        items,
+    );
+    collect_on_off(
+        "i",
+        "w:i",
+        props.italic,
+        preserved.and_then(|p| p.italic.as_ref()),
+        items,
+    );
+    collect_on_off(
+        "strike",
+        "w:strike",
+        props.strike,
+        preserved.and_then(|p| p.strike.as_ref()),
+        items,
+    );
 }
 
-/// Writes color, size, highlight, underline, and vertical alignment children of `<w:rPr>`.
-fn write_run_color_size_and_script(props: &RunProps, out: &mut String) {
-    if let Some(color) = &props.color_hex {
-        let _ = write!(out, r#"<w:color w:val="{}"/>"#, escaped(color));
+/// Collects color and font-size children of `<w:rPr>`.
+fn collect_run_color_and_size(
+    props: &RunProps,
+    preserved: Option<&super::nodes::PreservedRunXml>,
+    items: &mut Vec<(usize, String)>,
+) {
+    if let Some((saved, raw_xml)) = preserved.and_then(|p| p.color.as_ref())
+        && *saved == props.color_hex
+    {
+        items.push((ct_rpr_rank("color"), raw_xml.clone()));
+    } else if let Some(color) = &props.color_hex {
+        items.push((
+            ct_rpr_rank("color"),
+            format!(r#"<w:color w:val="{}"/>"#, escaped(color)),
+        ));
     }
-    if let Some(sz) = props.font_size_half_pt {
-        let _ = write!(out, r#"<w:sz w:val="{sz}"/><w:szCs w:val="{sz}"/>"#);
+    if let Some((saved, raw_xml)) = preserved.and_then(|p| p.sz.as_ref())
+        && *saved == props.font_size_half_pt
+    {
+        items.push((ct_rpr_rank("sz"), raw_xml.clone()));
+    } else if let Some(sz) = props.font_size_half_pt {
+        items.push((ct_rpr_rank("sz"), format!(r#"<w:sz w:val="{sz}"/>"#)));
     }
-    if let Some(hl) = props.highlight {
-        let _ = write!(out, r#"<w:highlight w:val="{}"/>"#, hl.xml_val());
+}
+
+/// Collects highlight, underline, and vertical alignment children of `<w:rPr>`.
+fn collect_run_highlight_and_script(
+    props: &RunProps,
+    preserved: Option<&super::nodes::PreservedRunXml>,
+    items: &mut Vec<(usize, String)>,
+) {
+    if let Some((saved, raw_xml)) = preserved.and_then(|p| p.highlight.as_ref())
+        && *saved == props.highlight
+    {
+        items.push((ct_rpr_rank("highlight"), raw_xml.clone()));
+    } else if let Some(hl) = props.highlight {
+        items.push((
+            ct_rpr_rank("highlight"),
+            format!(r#"<w:highlight w:val="{}"/>"#, hl.xml_val()),
+        ));
     }
-    if let Some(u) = props.underline {
+    if let Some((saved, raw_xml)) = preserved.and_then(|p| p.underline.as_ref())
+        && *saved == props.underline
+    {
+        items.push((ct_rpr_rank("u"), raw_xml.clone()));
+    } else if let Some(u) = props.underline {
         let val = if u { "single" } else { "none" };
-        let _ = write!(out, r#"<w:u w:val="{val}"/>"#);
+        items.push((ct_rpr_rank("u"), format!(r#"<w:u w:val="{val}"/>"#)));
     }
     if let Some(va) = props.vertical_align {
         let val = match va {
@@ -555,37 +737,163 @@ fn write_run_color_size_and_script(props: &RunProps, out: &mut String) {
             VerticalAlign::Superscript => "superscript",
             VerticalAlign::Subscript => "subscript",
         };
-        let _ = write!(out, r#"<w:vertAlign w:val="{val}"/>"#);
+        items.push((
+            ct_rpr_rank("vertAlign"),
+            format!(r#"<w:vertAlign w:val="{val}"/>"#),
+        ));
     }
 }
 
-/// Writes an on/off toggle element (`<w:strike/>` or `<w:strike w:val="0"/>`).
-fn write_on_off(tag: &str, value: Option<bool>, out: &mut String) {
+/// Collects an on/off toggle element (`<w:b/>` or `<w:b w:val="0"/>`), reusing raw XML if unchanged.
+fn collect_on_off(
+    local: &str,
+    tag: &str,
+    value: Option<bool>,
+    preserved: Option<&(Option<bool>, String)>,
+    items: &mut Vec<(usize, String)>,
+) {
+    if let Some((saved, raw_xml)) = preserved
+        && *saved == value
+    {
+        items.push((ct_rpr_rank(local), raw_xml.clone()));
+        return;
+    }
     if let Some(on) = value {
-        if on {
-            let _ = write!(out, "<{tag}/>");
+        let xml = if on {
+            format!("<{tag}/>")
         } else {
-            let _ = write!(out, r#"<{tag} w:val="0"/>"#);
-        }
+            format!(r#"<{tag} w:val="0"/>"#)
+        };
+        items.push((ct_rpr_rank(local), xml));
     }
 }
 
-/// Writes a Latin + Complex-Script on/off pair (`w:b` + `w:bCs`, `w:i` + `w:iCs`).
-fn write_on_off_pair(tag: &str, cs_tag: &str, value: Option<bool>, out: &mut String) {
-    write_on_off(tag, value, out);
-    write_on_off(cs_tag, value, out);
+/// Extracts the local element name from a serialized XML element string (`<w:lang .../>` -> `"lang"`).
+fn xml_local_name(xml: &str) -> &str {
+    let rest = xml.trim_start().strip_prefix('<').unwrap_or("");
+    let name_end = rest
+        .find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'))
+        .unwrap_or(rest.len());
+    let qname = rest.get(..name_end).unwrap_or("");
+    qname.rsplit_once(':').map_or(qname, |(_, local)| local)
+}
+
+/// ECMA-376 Part 1 `CT_PPr` child elements before trailing `rPr`/`sectPr`/`pPrChange` (17.3.1.26).
+const CT_PPR_BASE_ORDER: &[&str] = &[
+    "pStyle",
+    "keepNext",
+    "keepLines",
+    "pageBreakBefore",
+    "framePr",
+    "widowControl",
+    "numPr",
+    "suppressLineNumbers",
+    "pBdr",
+    "shd",
+    "tabs",
+    "suppressAutoHyphens",
+    "kinsoku",
+    "wordWrap",
+    "overflowPunct",
+    "topLinePunct",
+    "autoSpaceDE",
+    "autoSpaceDN",
+    "bidi",
+    "adjustRightInd",
+    "snapToGrid",
+    "spacing",
+    "ind",
+    "contextualSpacing",
+    "mirrorIndents",
+    "suppressOverlap",
+    "jc",
+    "textDirection",
+    "textAlignment",
+    "textboxTightWrap",
+    "outlineLvl",
+    "divId",
+    "cnfStyle",
+];
+
+/// Trailing `CT_PPr` elements emitted after any unknown base extensions.
+const CT_PPR_TAIL_ORDER: &[&str] = &["rPr", "sectPr", "pPrChange"];
+
+/// ECMA-376 Part 1 `CT_PPr` child element sequence rank (17.3.1.26).
+fn ct_ppr_rank(local: &str) -> usize {
+    if let Some(pos) = CT_PPR_BASE_ORDER.iter().position(|&name| name == local) {
+        return pos;
+    }
+    if let Some(pos) = CT_PPR_TAIL_ORDER.iter().position(|&name| name == local) {
+        return CT_PPR_BASE_ORDER.len() + 1 + pos;
+    }
+    CT_PPR_BASE_ORDER.len()
+}
+
+/// ECMA-376 Part 1 `CT_RPr` child elements before trailing `rPrChange` (17.3.2.28).
+const CT_RPR_BASE_ORDER: &[&str] = &[
+    "rStyle",
+    "rFonts",
+    "b",
+    "bCs",
+    "i",
+    "iCs",
+    "caps",
+    "smallCaps",
+    "strike",
+    "dstrike",
+    "outline",
+    "shadow",
+    "emboss",
+    "imprint",
+    "noProof",
+    "snapToGrid",
+    "vanish",
+    "webHidden",
+    "color",
+    "spacing",
+    "w",
+    "kern",
+    "position",
+    "sz",
+    "szCs",
+    "highlight",
+    "u",
+    "effect",
+    "bdr",
+    "shd",
+    "fitText",
+    "vertAlign",
+    "rtl",
+    "cs",
+    "em",
+    "lang",
+    "eastAsianLayout",
+    "specVanish",
+    "oMath",
+];
+
+/// ECMA-376 Part 1 `CT_RPr` child element sequence rank (17.3.2.28).
+fn ct_rpr_rank(local: &str) -> usize {
+    if let Some(pos) = CT_RPR_BASE_ORDER.iter().position(|&name| name == local) {
+        return pos;
+    }
+    if local == "rPrChange" {
+        return CT_RPR_BASE_ORDER.len() + 1;
+    }
+    CT_RPR_BASE_ORDER.len()
 }
 
 /// Writes `<w:rPrChange>` or `<w:pPrChange>` with a freshly minted transient `w:id`.
 fn write_prop_change(tag: &str, change: &PropertyChange, ctx: &mut ExportCtx, out: &mut String) {
     let id = ctx.mint_rev_id();
-    let _ = write!(
-        out,
-        r#"<{tag} w:id="{id}" w:author="{}" w:date="{}">{}</{tag}>"#,
-        escaped(&change.author),
-        escaped(&change.date),
-        change.prior_xml
-    );
+    let _ = write!(out, r#"<{tag} w:id="{id}""#);
+    if !change.author.is_empty() {
+        let _ = write!(out, r#" w:author="{}""#, escaped(&change.author));
+    }
+    if !change.date.is_empty() {
+        let _ = write!(out, r#" w:date="{}""#, escaped(&change.date));
+    }
+    let _ = write!(out, ">{}</{tag}>", change.prior_xml);
 }
 
 /// Serializes `<w:sectPr>`, keeping untouched XML byte-identical or preserving child order.

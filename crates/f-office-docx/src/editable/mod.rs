@@ -19,6 +19,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use f_office_opc::{Limits, write_new_package};
@@ -122,121 +123,333 @@ impl StoryTree {
     }
 }
 
-/// Run-level defaults (font family and size) captured from `<w:rPr>` in `styles.xml`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct StyleRunDefaults {
-    pub(crate) font_family: Option<String>,
-    pub(crate) font_size_half_pt: Option<u32>,
+/// Main-reader style, theme, and numbering context used by [`EditableDoc::selection_format`]
+/// so toolbar formatting state and toggle commands match the exact cascade used by layout.
+#[derive(Clone, Debug)]
+pub(crate) struct StyleContext {
+    pub(crate) styles: crate::styles::Styles,
+    pub(crate) theme: crate::styles::Theme,
+    pub(crate) numbering: crate::numbering::Numbering,
+    pub(crate) latin_theme_script: Option<&'static str>,
 }
 
-/// Paragraph spacing values captured from `<w:spacing>` inside `styles.xml` or `docDefaults`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ParagraphSpacing {
-    pub(crate) line_spacing: Option<LineSpacing>,
-    pub(crate) space_before_twips: Option<u32>,
-    pub(crate) space_after_twips: Option<u32>,
+impl Default for StyleContext {
+    fn default() -> Self {
+        Self {
+            styles: crate::styles::Styles::without_part(),
+            theme: crate::styles::Theme::default(),
+            numbering: crate::numbering::Numbering::default(),
+            latin_theme_script: None,
+        }
+    }
 }
 
-/// One paragraph style entry in `word/styles.xml` for spacing and run-default inheritance.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct StyleSpacingEntry {
-    pub(crate) based_on: Option<String>,
-    pub(crate) spacing: ParagraphSpacing,
-    pub(crate) run_defaults: StyleRunDefaults,
+impl PartialEq for StyleContext {
+    fn eq(&self, _other: &Self) -> bool {
+        // Derived solely from `EditableDoc::original_bytes`, which `EditableDoc::eq` compares.
+        true
+    }
 }
 
-/// Resolved effective paragraph spacing (direct -> style chain -> `docDefaults` -> OOXML default).
+impl Eq for StyleContext {}
+
+/// Resolved effective paragraph properties (direct -> list level -> style chain -> `docDefaults`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ResolvedParagraphSpacing {
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "mirrors independent OOXML paragraph pagination flags"
+)]
+pub(crate) struct ResolvedParaFormat {
+    pub(crate) style: Option<BuiltInStyle>,
+    pub(crate) alignment: Alignment,
     pub(crate) line_spacing: LineSpacing,
     pub(crate) space_before_twips: u32,
     pub(crate) space_after_twips: u32,
+    pub(crate) list_kind: Option<ListKind>,
+    pub(crate) list_level: Option<u8>,
+    pub(crate) indent_left_twips: i32,
+    pub(crate) indent_right_twips: i32,
+    pub(crate) indent_first_line_twips: i32,
+    pub(crate) keep_with_next: bool,
+    pub(crate) keep_lines_together: bool,
+    pub(crate) widow_control: bool,
+    pub(crate) page_break_before: bool,
 }
 
-/// Parsed paragraph-spacing and run-default inheritance table from `word/styles.xml`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct StyleSpacingTable {
-    pub(crate) default_para_style: Option<String>,
-    pub(crate) doc_defaults: ParagraphSpacing,
-    pub(crate) doc_defaults_run: StyleRunDefaults,
-    pub(crate) styles: BTreeMap<String, StyleSpacingEntry>,
+/// Resolved effective run properties (direct -> character style -> paragraph style -> `docDefaults`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "mirrors independent OOXML character toggle properties"
+)]
+pub(crate) struct ResolvedRunFormat {
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+    pub(crate) underline: bool,
+    pub(crate) strike: bool,
+    pub(crate) vertical_align: VerticalAlign,
+    pub(crate) font_family: Option<String>,
+    pub(crate) font_size_half_pt: Option<u32>,
+    pub(crate) color_hex: Option<String>,
+    pub(crate) highlight: Option<HighlightColor>,
 }
 
-impl StyleSpacingTable {
-    /// Resolves effective `(line_spacing, space_before_twips, space_after_twips)` for `para`.
-    pub(crate) fn resolve(&self, para: &ParagraphProps) -> ResolvedParagraphSpacing {
-        let mut line = para.line_spacing;
-        let mut before = para.space_before_twips;
-        let mut after = para.space_after_twips;
-
-        let mut current = para
-            .style_id
-            .as_deref()
-            .or(self.default_para_style.as_deref());
-        let mut depth = 0usize;
-        while let Some(id) = current {
-            if depth >= crate::params::MAX_STYLE_CHAIN {
-                break;
+impl StyleContext {
+    /// Resolves effective list membership and overlays the list level's paragraph properties onto
+    /// `cascaded` in the same cascade position used by layout.
+    fn resolve_para_list(
+        &self,
+        para: &ParagraphProps,
+        cascaded: &mut crate::props::ParaProps,
+    ) -> (Option<ListKind>, Option<u8>) {
+        let effective_num_id = if para.num_id == Some(0) {
+            None
+        } else {
+            para.num_id
+                .and_then(std::num::NonZeroU32::new)
+                .or_else(|| cascaded.numbering.and_then(crate::props::ListRef::id))
+        };
+        let Some(num_id) = effective_num_id else {
+            return (None, None);
+        };
+        let level_idx = para
+            .num_level
+            .or_else(|| {
+                cascaded
+                    .numbering_level
+                    .and_then(crate::props::ListLevel::index)
+                    .and_then(|l| u8::try_from(l).ok())
+            })
+            .unwrap_or(0);
+        let level_entry = self.numbering.level(num_id, usize::from(level_idx));
+        if let Some(level) = level_entry {
+            if para.num_id.is_none() {
+                *cascaded =
+                    self.styles
+                        .paragraph_with_level(para.style_id.as_deref(), None, &level.para);
+            } else {
+                cascaded.apply(&level.para);
             }
-            depth += 1;
-            let Some(entry) = self.styles.get(id) else {
-                break;
-            };
-            line = line.or(entry.spacing.line_spacing);
-            before = before.or(entry.spacing.space_before_twips);
-            after = after.or(entry.spacing.space_after_twips);
-            current = entry.based_on.as_deref();
         }
+        let kind = match level_entry {
+            Some(level) => match level.format {
+                crate::numbering::Format::Bullet => Some(ListKind::Bulleted),
+                crate::numbering::Format::Nothing => None,
+                _ => Some(ListKind::Numbered),
+            },
+            None => para.list_kind(),
+        };
+        (kind, kind.map(|_| level_idx))
+    }
 
-        let single_240 = u32::try_from(
-            crate::params::SPACING_LINE_UNIT.units() / f_office_units::Length::UNITS_PER_TWIP,
-        )
-        .unwrap_or(0);
-        ResolvedParagraphSpacing {
-            line_spacing: line
-                .or(self.doc_defaults.line_spacing)
+    /// Resolves effective paragraph formatting using the main reader's [`crate::styles::Styles`]
+    /// and [`crate::numbering::Numbering`].
+    pub(crate) fn resolve_para(&self, para: &ParagraphProps) -> ResolvedParaFormat {
+        let style_id = para.style_id.as_deref();
+        let (mut cascaded, _) = self.styles.paragraph(style_id, None);
+        let (list_kind, list_level) = self.resolve_para_list(para, &mut cascaded);
+
+        let style = match style_id {
+            Some(id) => BuiltInStyle::from_style_id(id),
+            None => cascaded
+                .style
+                .as_deref()
+                .map_or(Some(BuiltInStyle::Normal), BuiltInStyle::from_style_id),
+        };
+        let single_240 = single_line_240();
+
+        ResolvedParaFormat {
+            style,
+            alignment: para
+                .alignment
+                .or_else(|| cascaded.alignment.map(map_main_alignment))
+                .unwrap_or(Alignment::Left),
+            line_spacing: para
+                .line_spacing
+                .or_else(|| cascaded.line.map(map_main_line_spacing))
                 .unwrap_or(LineSpacing::Auto {
                     lines_240: single_240,
                 }),
-            space_before_twips: before.or(self.doc_defaults.space_before_twips).unwrap_or(0),
-            space_after_twips: after.or(self.doc_defaults.space_after_twips).unwrap_or(0),
+            space_before_twips: para
+                .space_before_twips
+                .or_else(|| cascaded.before.map(length_to_twips_u32))
+                .unwrap_or(0),
+            space_after_twips: para
+                .space_after_twips
+                .or_else(|| cascaded.after.map(length_to_twips_u32))
+                .unwrap_or(0),
+            list_kind,
+            list_level,
+            indent_left_twips: para
+                .indent_left_twips
+                .or_else(|| cascaded.indent_left.map(nodes::length_to_twips_i32))
+                .unwrap_or(0),
+            indent_right_twips: para
+                .indent_right_twips
+                .or_else(|| cascaded.indent_right.map(nodes::length_to_twips_i32))
+                .unwrap_or(0),
+            indent_first_line_twips: para
+                .indent_first_line_twips
+                .or_else(|| cascaded.indent_first.map(nodes::length_to_twips_i32))
+                .unwrap_or(0),
+            keep_with_next: para.keep_with_next || cascaded.keep_next.unwrap_or(false),
+            keep_lines_together: para.keep_lines_together || cascaded.keep_lines.unwrap_or(false),
+            widow_control: para
+                .widow_control
+                .or(cascaded.widow_control)
+                .unwrap_or(true),
+            page_break_before: para.page_break_before
+                || cascaded.page_break_before.unwrap_or(false),
         }
     }
 
-    /// Resolves effective `(font_family, font_size_half_pt)` for `run` inside `para` by walking
-    /// direct run props -> paragraph style `basedOn` chain -> `docDefaults/rPrDefault`.
-    pub(crate) fn resolve_run(
-        &self,
-        para: &ParagraphProps,
-        run: &RunProps,
-    ) -> (Option<String>, Option<u32>) {
-        let mut family = run.font_family.as_deref();
-        let mut size = run.font_size_half_pt;
-
-        let mut current = para
-            .style_id
-            .as_deref()
-            .or(self.default_para_style.as_deref());
-        let mut depth = 0usize;
-        while let Some(id) = current {
-            if depth >= crate::params::MAX_STYLE_CHAIN || (family.is_some() && size.is_some()) {
-                break;
-            }
-            depth += 1;
-            let Some(entry) = self.styles.get(id) else {
-                break;
-            };
-            family = family.or(entry.run_defaults.font_family.as_deref());
-            size = size.or(entry.run_defaults.font_size_half_pt);
-            current = entry.based_on.as_deref();
+    /// Resolves effective character formatting through `docDefaults` -> paragraph style ->
+    /// character style (`w:rStyle`) -> direct run properties, resolving theme fonts and colors
+    /// via [`crate::styles::Theme`].
+    pub(crate) fn resolve_run(&self, para: &ParagraphProps, run: &RunProps) -> ResolvedRunFormat {
+        let (_, mut cascaded) = self.styles.paragraph(para.style_id.as_deref(), None);
+        if let Some(rstyle) = run.style_id.as_deref() {
+            self.styles.apply_character(&mut cascaded, rstyle);
+        }
+        // Overlay any preserved direct `<w:rPr>` children (theme fonts, theme colors,
+        // `highlight="none"`) through the main reader so direct theme references resolve too.
+        if let Some(preserved) = run.preserved.as_deref() {
+            let direct = parse_preserved_direct_run_props(preserved, self.theme.shapes.colors);
+            cascaded.apply(&direct);
         }
 
-        let resolved_family = family
-            .or(self.doc_defaults_run.font_family.as_deref())
-            .map(str::to_owned);
-        let resolved_size = size.or(self.doc_defaults_run.font_size_half_pt);
-        (resolved_family, resolved_size)
+        let bold = run.bold.unwrap_or_else(|| cascaded.bold.unwrap_or(false));
+        let italic = run
+            .italic
+            .unwrap_or_else(|| cascaded.italic.unwrap_or(false));
+        let underline = run.underline.unwrap_or_else(|| {
+            cascaded
+                .underline
+                .is_some_and(|u| u != crate::props::Underline::None)
+        });
+        let strike = run.strike.unwrap_or_else(|| {
+            cascaded
+                .strike
+                .is_some_and(|s| s != crate::props::Strike::None)
+        });
+        let vertical_align = run
+            .vertical_align
+            .or_else(|| cascaded.vertical.map(map_main_vertical_align))
+            .unwrap_or(VerticalAlign::Baseline);
+        let font_family = run.font_family.clone().or_else(|| {
+            let font_ref = cascaded
+                .font_ascii
+                .as_ref()
+                .or(cascaded.font_hansi.as_ref())
+                .or(cascaded.font_cs.as_deref())?;
+            self.theme
+                .latin_family(font_ref, self.latin_theme_script)
+                .or_else(|| self.theme.family(font_ref))
+                .map(str::to_owned)
+        });
+        let font_size_half_pt = run
+            .font_size_half_pt
+            .or_else(|| cascaded.size.and_then(|s| u32::try_from(s).ok()));
+        let color_hex = run.color_hex.clone().or_else(|| {
+            cascaded
+                .color
+                .and_then(crate::props::Color::rgb)
+                .map(|rgb| format!("{:02X}{:02X}{:02X}", rgb.r, rgb.g, rgb.b))
+        });
+        let highlight = run.highlight.or_else(|| {
+            cascaded
+                .highlight
+                .and_then(crate::props::Highlight::color)
+                .and_then(HighlightColor::from_main)
+        });
+
+        ResolvedRunFormat {
+            bold,
+            italic,
+            underline,
+            strike,
+            vertical_align,
+            font_family,
+            font_size_half_pt,
+            color_hex,
+            highlight,
+        }
     }
+}
+
+fn parse_preserved_direct_run_props(
+    preserved: &nodes::PreservedRunXml,
+    colors: f_office_drawingml::color::SchemeColors,
+) -> crate::props::RunProps {
+    let mut inner = String::new();
+    if let Some((_, xml)) = &preserved.rfonts {
+        inner.push_str(xml);
+    }
+    if let Some((_, xml)) = &preserved.color {
+        inner.push_str(xml);
+    }
+    if let Some((_, xml)) = &preserved.highlight {
+        inner.push_str(xml);
+    }
+    if inner.is_empty() {
+        return crate::props::RunProps::default();
+    }
+    let wrapped = format!(r#"<w:rPr xmlns:w="{}">{inner}</w:rPr>"#, crate::ns::W);
+    let Ok(doc) = f_office_xml::Document::parse_with_aliases(
+        wrapped.as_bytes(),
+        &f_office_xml::Limits::default(),
+        crate::ns::STRICT_ALIASES,
+    ) else {
+        return crate::props::RunProps::default();
+    };
+    let Ok(root) = doc.root() else {
+        return crate::props::RunProps::default();
+    };
+    let ids = crate::body::ParagraphIds::default();
+    let mut reader = crate::reader::PartReader::of_part(&doc, "", &ids).with_scheme(colors);
+    crate::props::RunProps::read(&mut reader, root)
+}
+
+const fn map_main_alignment(align: crate::props::Alignment) -> Alignment {
+    match align {
+        crate::props::Alignment::Start => Alignment::Left,
+        crate::props::Alignment::Center => Alignment::Center,
+        crate::props::Alignment::End => Alignment::Right,
+        crate::props::Alignment::Both | crate::props::Alignment::ThaiDistribute => {
+            Alignment::Justified
+        }
+    }
+}
+
+fn single_line_240() -> u32 {
+    u32::try_from(crate::params::SPACING_LINE_UNIT.units() / f_office_units::Length::UNITS_PER_TWIP)
+        .unwrap_or(0)
+}
+
+fn map_main_line_spacing(spacing: crate::props::LineSpacing) -> LineSpacing {
+    match spacing {
+        crate::props::LineSpacing::Auto(n) => LineSpacing::Auto {
+            lines_240: u32::try_from(n.max(0)).unwrap_or_else(|_| single_line_240()),
+        },
+        crate::props::LineSpacing::AtLeast(len) => LineSpacing::AtLeast {
+            twips: length_to_twips_u32(len),
+        },
+        crate::props::LineSpacing::Exact(len) => LineSpacing::Exact {
+            twips: length_to_twips_u32(len),
+        },
+    }
+}
+
+const fn map_main_vertical_align(va: crate::props::VerticalAlign) -> VerticalAlign {
+    match va {
+        crate::props::VerticalAlign::Baseline => VerticalAlign::Baseline,
+        crate::props::VerticalAlign::Superscript => VerticalAlign::Superscript,
+        crate::props::VerticalAlign::Subscript => VerticalAlign::Subscript,
+    }
+}
+
+fn length_to_twips_u32(len: f_office_units::Length) -> u32 {
+    u32::try_from(nodes::length_to_twips_i32(len).max(0)).unwrap_or(0)
 }
 
 /// Pure-Rust, OOXML-shaped editable document with lossless selective serialization.
@@ -245,7 +458,7 @@ pub struct EditableDoc {
     pub(crate) original_bytes: Arc<[u8]>,
     pub(crate) stories: BTreeMap<StoryId, StoryTree>,
     pub(crate) page_setup: PageSetup,
-    pub(crate) style_spacing: Arc<StyleSpacingTable>,
+    pub(crate) style_context: Rc<StyleContext>,
     pub(crate) numbering_xml: Option<Arc<[u8]>>,
     pub(crate) section_dirty: bool,
     pub(crate) next_node_id: u64,

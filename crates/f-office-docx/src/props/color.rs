@@ -342,7 +342,7 @@ impl Highlight {
 /// [`HIGHLIGHT_COLORS`], each with its name there. Text outside the type counts as
 /// missing, so the run takes its style's highlight, where F-Office read it as no highlight
 /// before.
-pub(super) const HIGHLIGHT: &Values<Highlight> = &Values::new(&[
+pub(crate) const HIGHLIGHT: &Values<Highlight> = &Values::new(&[
     own("none", Highlight::None),
     own(
         HIGHLIGHT_COLORS[0].0,

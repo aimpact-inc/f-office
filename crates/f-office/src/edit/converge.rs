@@ -28,17 +28,17 @@ struct PlannedTextOp {
     replacement: String,
 }
 
+enum TrackingMode {
+    Off,
+    Tracked(TrackingAuthor),
+}
+
 /// Attempts to execute `operations` through [`EditableDoc`] when every operation is a v1
 /// top-level body-paragraph plain-text edit (direct or tracked without `settings.xml` toggle).
 ///
 /// Returns `None` when any operation targets raw XML paths, tables, headers/footers, comments,
 /// inline pictures, whole parts, review actions, overlapping spans, or malformed/ambiguous inputs
 /// so the RFC 5261 XML-patch planner handles those with its full diagnostic surface.
-enum TrackingMode {
-    Off,
-    Tracked(TrackingAuthor),
-}
-
 pub(super) fn try_apply_via_editable(
     docx: &[u8],
     package: &Package,
@@ -93,13 +93,20 @@ fn execute_planned_ops(
             DocPosition::new(StoryId::Body, op.node_id, op.start),
             DocPosition::new(StoryId::Body, op.node_id, op.end),
         );
+        let replace_props = (!op.replacement.is_empty())
+            .then(|| {
+                doc.paragraph(StoryId::Body, op.node_id)
+                    .map(|p| p.direct_run_props_at(op.start))
+            })
+            .flatten();
         let insert_at = if op.start < op.end {
             doc.delete_range(range).ok()?
         } else {
             DocPosition::new(StoryId::Body, op.node_id, op.start)
         };
         if !op.replacement.is_empty() {
-            doc.insert_text(insert_at, &op.replacement, None).ok()?;
+            doc.insert_text(insert_at, &op.replacement, replace_props.as_ref())
+                .ok()?;
         }
         expected_replacements.push((op.address, op.find, op.with));
     }
@@ -286,7 +293,15 @@ fn nth_top_paragraph(
 }
 
 fn is_plain_runs_only(children: &[InlineNode]) -> bool {
-    !children.is_empty() && children.iter().all(|c| matches!(c, InlineNode::Run(_)))
+    let mut has_run = false;
+    for child in children {
+        match child {
+            InlineNode::Run(_) => has_run = true,
+            InlineNode::Opaque(o) if o.zero_width => {}
+            _ => return false,
+        }
+    }
+    has_run
 }
 
 fn unique_match_span(haystack: &str, needle: &str) -> Option<(usize, usize)> {

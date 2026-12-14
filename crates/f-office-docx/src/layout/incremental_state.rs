@@ -26,7 +26,7 @@ use super::paragraph::{HeldBorders, NewPageSpace, ParagraphChunkState, PartFrame
 use super::sections::{SectionFlow, SectionIndex};
 use super::{
     AlignedParts, Band, CellPlace, Column, Context, Layout, PageWraps, PlacedLine, Rest,
-    SectionLayout, Story, TableChain, TableTwips, TwipsRest, UpwardWrap, goes_on,
+    SectionLayout, Story, TableChain, TableTwips, TwipsRest, UpwardWrap,
 };
 
 /// Owned, lifetime-free snapshot of [`Layout`] preserved between incremental slices.
@@ -548,13 +548,7 @@ impl<'a> Layout<'a> {
         processed: &mut usize,
     ) -> bool {
         if matches!(chunk.first(), Some(Block::Paragraph(_))) {
-            let group: Vec<_> = chunk
-                .iter()
-                .filter_map(|b| match b {
-                    Block::Paragraph(p) => Some(p),
-                    Block::Table(_) => None,
-                })
-                .collect();
+            let group = super::paragraphs_in_chunk(chunk);
             let mut pstate = cursor
                 .paragraph_chunk
                 .take()
@@ -570,21 +564,9 @@ impl<'a> Layout<'a> {
             }
             return true;
         }
-        for block in chunk {
-            if let Block::Table(table) = block {
-                let more = goes_on(table, next);
-                match cursor.joined_table.as_mut() {
-                    Some(whole) => whole.rows.extend(table.rows.iter().cloned()),
-                    None if more => cursor.joined_table = Some(Table::clone(table)),
-                    None => self.table(table, rest),
-                }
-                if let Some(whole) = cursor.joined_table.take_if(|_| !more) {
-                    self.table(&whole, rest);
-                }
-                cursor.blocks_done += 1;
-                *processed += 1;
-            }
-        }
+        let count = self.step_table_chunk(chunk, next, rest, &mut cursor.joined_table);
+        cursor.blocks_done += count;
+        *processed += count;
         true
     }
 }

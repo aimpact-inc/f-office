@@ -213,7 +213,15 @@ impl EditableDoc {
         next_props.mark_run_props = (!caret_props.is_empty()).then(|| Box::new(caret_props));
         let right_children = {
             let para = self.paragraph_mut_by_idx(pos.story, block_idx)?;
-            let (left, right) = split_inlines_at(&para.children, pos.offset)?;
+            // A paragraph-level `<w:sectPr>` ends the section, so on split it stays on the
+            // trailing paragraph rather than being duplicated onto both halves.
+            para.props
+                .raw_extras
+                .retain(|x| !x.trim_start().starts_with("<w:sectPr"));
+            let (mut left, mut right) = split_inlines_at(&para.children, pos.offset)?;
+            if at_end {
+                left.extend(std::mem::take(&mut right));
+            }
             para.children = normalize_inlines(left);
             para.dirty = true;
             normalize_inlines(right)
@@ -882,6 +890,11 @@ fn delete_in_para(
             }));
         }
     }
+    for node in mid {
+        if matches!(&node, InlineNode::Opaque(o) if o.zero_width) {
+            next.push(node);
+        }
+    }
     next.extend(right);
     para.children = normalize_inlines(next);
     para.dirty = true;
@@ -1048,6 +1061,7 @@ fn check_inline_range_editable(
     for node in nodes {
         let len = node.text_len();
         if let InlineNode::Opaque(o) = node
+            && !o.zero_width
             && pos < to
             && pos + len > from
         {
@@ -1056,6 +1070,16 @@ fn check_inline_range_editable(
         pos += len;
     }
     Ok(())
+}
+
+/// Returns true when `node` is a zero-width closing marker positioned right at the split point.
+fn is_closing_marker_at_boundary(
+    node: &InlineNode,
+    len: usize,
+    cursor: usize,
+    offset: usize,
+) -> bool {
+    len == 0 && cursor == offset && matches!(node, InlineNode::Opaque(o) if o.is_closing_marker())
 }
 
 /// Splits an inline node slice cleanly at UTF-8 byte `offset`.
@@ -1070,7 +1094,8 @@ pub(super) fn split_inlines_at(
 
     for node in nodes {
         let len = node.text_len();
-        if split_done {
+        if split_done || is_closing_marker_at_boundary(node, len, cursor, offset) {
+            split_done = true;
             right.push(node.clone());
         } else if cursor + len <= offset {
             left.push(node.clone());
@@ -1079,14 +1104,9 @@ pub(super) fn split_inlines_at(
             split_done = true;
             right.push(node.clone());
         } else {
-            let local = offset - cursor;
-            let (l_part, r_part) = split_single_inline(node, local)?;
-            if let Some(l) = l_part {
-                left.push(l);
-            }
-            if let Some(r) = r_part {
-                right.push(r);
-            }
+            let (l_part, r_part) = split_single_inline(node, offset - cursor)?;
+            left.extend(l_part);
+            right.extend(r_part);
             split_done = true;
         }
     }

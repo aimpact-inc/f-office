@@ -1975,45 +1975,45 @@ impl<'a> Layout<'a> {
         self.column_top = self.y;
     }
 
-    /// Finalizes a body pass after all sections have flowed: lays out endnotes, flushes any
-    /// trailing page, stamps final headers/footers and page color, and builds [`Pass`].
-    #[must_use]
-    pub(crate) fn finish_body_pass(mut self) -> Pass {
-        self.endnotes_flow();
-        // A page break at the end of the document starts no page when nothing, not even an
-        // empty paragraph, comes after it.
-        let trailing = !self.output.pages.is_empty()
+    /// Whether the current open page is an empty trailing page created by a page break at the end
+    /// of the body (which Word omits when nothing follows the break).
+    pub(super) fn is_trailing_empty_page(&self) -> bool {
+        !self.output.pages.is_empty()
             && self.page_from_break == Some(self.output.pages.len())
             && self.page_is_empty()
-            && self.y == self.page_top(self.output.pages.len());
-        if !trailing {
-            if !self.rest_waits() {
-                self.pending = None;
-            }
-            self.new_page();
-        }
-        // The rest of a footnote that goes on after the last page of the body has a page.
-        if self.rest_waits() {
-            self.pending = None;
-            self.new_page();
-        }
-        self.output.style_pages = self.output.styled.take().map(style_refs::Record::finish);
-        let count = count_factor(self.output.pages.len());
+            && self.y == self.page_top(self.output.pages.len())
+    }
+
+    /// Stamps headers, footers, and page background color onto every finished page in
+    /// `self.output.pages`, returning `(stamped_pages, prefix_lens, has_headers_or_footers)`.
+    pub(super) fn stamp_pages_with_chrome(
+        &mut self,
+        count: i64,
+        record_header_footer_lines: bool,
+    ) -> (Vec<f_office_paint::Page>, Vec<usize>, bool) {
+        let page_len = self.output.pages.len();
         // Headers and footers lie behind the body, so that their drawings behind the text do
         // not cover it.
-        let mut behind = Vec::with_capacity(self.output.pages.len());
-        for index in 0..self.output.pages.len() {
+        let mut behind = Vec::with_capacity(page_len);
+        let mut has_headers_or_footers = false;
+        for index in 0..page_len {
             if self.output.blank_pages.contains(&index) {
                 behind.push(Vec::new());
                 continue;
             }
             let (items, lines) = self.headers_and_footers(index, count);
+            if !items.is_empty() {
+                has_headers_or_footers = true;
+            }
             behind.push(items);
-            self.output.placed.extend(lines);
+            if record_header_footer_lines {
+                self.output.placed.extend(lines);
+            }
         }
         let pages = std::mem::take(&mut self.output.pages);
         let page_color = self.settings.page_color;
-        self.output.pages = pages
+        let mut prefixes = Vec::with_capacity(pages.len());
+        let stamped = pages
             .into_iter()
             .zip(behind)
             .map(|(page, items)| {
@@ -2028,12 +2028,38 @@ impl<'a> Layout<'a> {
                         color: Rgb { r, g, b },
                     })
                 });
+                prefixes.push(usize::from(color.is_some()) + items.len());
                 page.map_items(|mut body| {
                     body.splice(0..0, color.into_iter().chain(items));
                     body
                 })
             })
             .collect();
+        (stamped, prefixes, has_headers_or_footers)
+    }
+
+    /// Finalizes a body pass after all sections have flowed: lays out endnotes, flushes any
+    /// trailing page, stamps final headers/footers and page color, and builds [`Pass`].
+    #[must_use]
+    pub(crate) fn finish_body_pass(mut self) -> Pass {
+        self.endnotes_flow();
+        // A page break at the end of the document starts no page when nothing, not even an
+        // empty paragraph, comes after it.
+        if !self.is_trailing_empty_page() {
+            if !self.rest_waits() {
+                self.pending = None;
+            }
+            self.new_page();
+        }
+        // The rest of a footnote that goes on after the last page of the body has a page.
+        if self.rest_waits() {
+            self.pending = None;
+            self.new_page();
+        }
+        self.output.style_pages = self.output.styled.take().map(style_refs::Record::finish);
+        let count = count_factor(self.output.pages.len());
+        let (stamped, _, _) = self.stamp_pages_with_chrome(count, true);
+        self.output.pages = stamped;
         self.print_markup();
         let styles = HeaderStyles(self.output.style_pages.clone());
         let note_places = self.output.notes.take_places();
@@ -2078,44 +2104,132 @@ impl<'a> Layout<'a> {
         self.blocks_from(blocks, columns::BlockStart::default());
     }
 
-    /// Lays out `blocks` from `start`, as [`Self::blocks`] does, when the blocks before it are
-    /// laid out already and the layout stands at the mark of `start`'s paragraph.
-    fn blocks_from(&mut self, blocks: &[Block], start: columns::BlockStart) {
+    /// Lays out one table chunk, carrying any floating table that continues into the following
+    /// table via `joined` across chunks. Returns the number of table blocks stepped.
+    pub(super) fn step_table_chunk(
+        &mut self,
+        chunk: &[Block],
+        next: Option<&Block>,
+        rest: Rest<'_>,
+        joined: &mut Option<Table>,
+    ) -> usize {
+        let mut count = 0usize;
+        for block in chunk {
+            if let Block::Table(table) = block {
+                let more = goes_on(table, next);
+                match joined.as_mut() {
+                    Some(whole) => whole.rows.extend(table.rows.iter().cloned()),
+                    None if more => *joined = Some(Table::clone(table)),
+                    None => self.table(table, rest),
+                }
+                if let Some(whole) = joined.take_if(|_| !more) {
+                    self.table(&whole, rest);
+                }
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Walks paragraph and table chunks of `blocks` starting at `start_chunk`, carrying
+    /// floating-table continuation (`joined`) across chunks. Calls `on_chunk` for each paragraph
+    /// chunk (returning `false` stops early) and after each table chunk.
+    pub(super) fn walk_block_chunks(
+        &mut self,
+        blocks: &[Block],
+        start_chunk: usize,
+        mut on_chunk: impl FnMut(&mut Self, ChunkStep<'_>) -> bool,
+    ) -> bool {
         let chunks = paragraph_chunks(blocks);
         // A floating table that the tables after it go on, as rows of one table.
         let mut joined: Option<Table> = None;
-        self.enter_blocks();
-        for (index, chunk) in chunks.iter().enumerate().skip(start.chunk) {
+        let mut offset = 0usize;
+        for (index, &chunk) in chunks.iter().enumerate() {
+            if index < start_chunk {
+                offset += chunk.len();
+                continue;
+            }
             self.note_chunk(index);
-            let mut group = Vec::new();
             // A table is a chunk of its own, so the block after it starts the next chunk.
             let rest = Rest(chunks.get(index + 1..).unwrap_or_default());
             let next = chunks.get(index + 1).and_then(|next| next.first());
-            for block in *chunk {
-                match block {
-                    Block::Paragraph(paragraph) => group.push(paragraph),
-                    Block::Table(table) => {
-                        let more = goes_on(table, next);
-                        match joined.as_mut() {
-                            Some(whole) => whole.rows.extend(table.rows.iter().cloned()),
-                            None if more => joined = Some(Table::clone(table)),
-                            None => self.table(table, rest),
-                        }
-                        if let Some(whole) = joined.take_if(|_| !more) {
-                            self.table(&whole, rest);
-                        }
-                    }
+            if matches!(chunk.first(), Some(Block::Paragraph(_))) {
+                let group = paragraphs_in_chunk(chunk);
+                if !on_chunk(
+                    self,
+                    ChunkStep::Paragraphs {
+                        group: &group,
+                        index,
+                        offset,
+                        rest,
+                    },
+                ) {
+                    return false;
+                }
+            } else {
+                let pages_before = self.output.pages.len();
+                let _ = self.step_table_chunk(chunk, next, rest, &mut joined);
+                let pages_after = self.output.pages.len();
+                if !on_chunk(
+                    self,
+                    ChunkStep::Table {
+                        pages_before,
+                        pages_after,
+                    },
+                ) {
+                    return false;
                 }
             }
-            let first = if index == start.chunk {
-                start.paragraph
-            } else {
-                0
-            };
-            self.flow(&group, rest, first);
+            offset += chunk.len();
         }
+        true
+    }
+
+    /// Lays out `blocks` from `start`, as [`Self::blocks`] does, when the blocks before it are
+    /// laid out already and the layout stands at the mark of `start`'s paragraph.
+    fn blocks_from(&mut self, blocks: &[Block], start: columns::BlockStart) {
+        self.enter_blocks();
+        let _ = self.walk_block_chunks(blocks, start.chunk, |layout, step| {
+            if let ChunkStep::Paragraphs {
+                group, index, rest, ..
+            } = step
+            {
+                let first = if index == start.chunk {
+                    start.paragraph
+                } else {
+                    0
+                };
+                layout.flow(group, rest, first);
+            }
+            true
+        });
         self.leave_blocks();
     }
+}
+
+/// One chunk step yielded by [`Layout::walk_block_chunks`].
+pub(super) enum ChunkStep<'a> {
+    Paragraphs {
+        group: &'a [&'a crate::body::Paragraph],
+        index: usize,
+        offset: usize,
+        rest: Rest<'a>,
+    },
+    Table {
+        pages_before: usize,
+        pages_after: usize,
+    },
+}
+
+/// Extracts paragraph references from a paragraph chunk produced by [`paragraph_chunks`].
+pub(super) fn paragraphs_in_chunk(chunk: &[Block]) -> Vec<&crate::body::Paragraph> {
+    chunk
+        .iter()
+        .filter_map(|b| match b {
+            Block::Paragraph(p) => Some(p),
+            Block::Table(_) => None,
+        })
+        .collect()
 }
 
 /// Groups consecutive paragraphs into chunks while keeping each table in a chunk of its own.

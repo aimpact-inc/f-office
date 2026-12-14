@@ -221,3 +221,121 @@ fn split_empty_list_item_exits_list_and_heading_follows_with_normal() {
         None
     );
 }
+
+const PRESERVED_MARKUP_BODY: &str = concat!(
+    r#"<w:p>"#,
+    r#"<w:bookmarkStart w:id="0" w:name="_Toc100"/>"#,
+    r#"<w:commentRangeStart w:id="7"/>"#,
+    r#"<w:r><w:t>Heading</w:t></w:r>"#,
+    r#"<w:commentRangeEnd w:id="7"/>"#,
+    r#"<w:r><w:commentReference w:id="7"/></w:r>"#,
+    r#"<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="2"/></w:r>"#,
+    r#"<w:r><w:br w:type="column"/></w:r>"#,
+    r#"<w:bookmarkEnd w:id="0"/>"#,
+    r#"</w:p>"#,
+    r#"<w:p><w:pPr>"#,
+    r#"<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="auto"/></w:pBdr>"#,
+    r#"<w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/>"#,
+    r#"<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9360"/></w:tabs>"#,
+    r#"<w:bidi/>"#,
+    r#"<w:spacing w:before="120" w:beforeLines="50" w:afterAutospacing="1"/>"#,
+    r#"<w:ind w:left="720" w:firstLine="360" w:hanging="540" w:leftChars="100"/>"#,
+    r#"<w:jc w:val="distribute"/>"#,
+    r#"<w:outlineLvl w:val="0"/>"#,
+    r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>"#,
+    r#"</w:pPr><w:r><w:t>SectionEnd</w:t></w:r></w:p>"#,
+    r#"<w:p>"#,
+    r#"<w:r><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi" w:eastAsia="SimSun" w:cs="Tahoma"/><w:b/><w:vanish/><w:color w:val="2F5496" w:themeColor="accent1"/><w:highlight w:val="white"/><w:u w:val="double" w:color="FF0000"/><w:lang w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-SA"/></w:rPr><w:t>Alpha</w:t></w:r>"#,
+    r#"<w:r><w:rPr><w:highlight w:val="none"/><w:sz w:val="24"/></w:rPr><w:t>Beta</w:t></w:r>"#,
+    r#"</w:p>"#,
+    r#"<w:p>"#,
+    r#"<w:r><w:t>Pre </w:t></w:r>"#,
+    r#"<w:ins w:id="10"><w:r><w:t>Added</w:t></w:r></w:ins>"#,
+    r#"<w:hyperlink w:anchor="top"><w:r><w:t>Link</w:t><w:tab/></w:r></w:hyperlink>"#,
+    r#"</w:p>"#,
+);
+
+#[test]
+fn edited_paragraph_preserves_all_unmodeled_markup_and_properties() {
+    let bytes = make_docx_with_body(PRESERVED_MARKUP_BODY);
+    let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+    let block_ids: Vec<NodeId> = doc
+        .story(StoryId::Body)
+        .unwrap()
+        .blocks
+        .iter()
+        .map(BlockNode::id)
+        .collect();
+
+    // Verify hanging takes precedence over firstLine (matching main reader).
+    let p1 = doc.paragraph(StoryId::Body, block_ids[1]).unwrap();
+    assert_eq!(p1.props.indent_first_line_twips, Some(-540));
+
+    // Edit text in every single paragraph so all 4 are dirty and serialized from the AST.
+    doc.insert_text(DocPosition::new(StoryId::Body, block_ids[0], 7), "!", None)
+        .unwrap();
+    doc.insert_text(DocPosition::new(StoryId::Body, block_ids[1], 10), "!", None)
+        .unwrap();
+    doc.insert_text(DocPosition::new(StoryId::Body, block_ids[2], 5), "!", None)
+        .unwrap();
+    doc.insert_text(
+        DocPosition::new(StoryId::Body, block_ids[3], 4),
+        "ok ",
+        None,
+    )
+    .unwrap();
+
+    let out = doc.to_docx_bytes().unwrap();
+    let xml = read_part_utf8(&out, "word/document.xml");
+
+    for expected in [
+        r#"<w:bookmarkStart w:id="0" w:name="_Toc100"/>"#,
+        r#"<w:bookmarkEnd w:id="0"/>"#,
+        r#"<w:commentRangeStart w:id="7"/>"#,
+        r#"<w:commentRangeEnd w:id="7"/>"#,
+        r#"<w:commentReference w:id="7"/>"#,
+        r#"<w:footnoteReference w:id="2"/>"#,
+        r#"<w:br w:type="column"/>"#,
+        "Heading!",
+        r#"<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="auto"/></w:pBdr>"#,
+        r#"<w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/>"#,
+        r#"<w:tab w:val="right" w:leader="dot" w:pos="9360"/>"#,
+        "<w:bidi/>",
+        r#"w:beforeLines="50""#,
+        r#"w:firstLine="360" w:hanging="540" w:leftChars="100""#,
+        r#"<w:jc w:val="distribute"/>"#,
+        r#"<w:outlineLvl w:val="0"/>"#,
+        r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>"#,
+        r#"<w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi" w:eastAsia="SimSun" w:cs="Tahoma"/>"#,
+        "<w:vanish/>",
+        r#"<w:lang w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-SA"/>"#,
+        r#"<w:color w:val="2F5496" w:themeColor="accent1"/>"#,
+        r#"<w:u w:val="double" w:color="FF0000"/>"#,
+        r#"<w:highlight w:val="white"/>"#,
+        r#"<w:highlight w:val="none"/>"#,
+        r#"<w:hyperlink w:anchor="top"><w:r><w:t>Link</w:t><w:tab/></w:r></w:hyperlink>"#,
+    ] {
+        assert!(xml.contains(expected), "missing `{expected}` in {xml}");
+    }
+    for forbidden in [
+        "<w:bCs",
+        "<w:szCs",
+        r#"w:author="Author""#,
+        "2026-01-01T00:00:00Z",
+    ] {
+        assert!(
+            !xml.contains(forbidden),
+            "unexpected `{forbidden}` in {xml}"
+        );
+    }
+
+    // Verify the edited paragraph XML passes full package/XSD checks with zero added findings.
+    let check = crate::package_check::PackageCheck::of(crate::Target::default()).unwrap();
+    let before = check.check(&bytes, &Limits::default()).unwrap();
+    let after = check.check(&out, &Limits::default()).unwrap();
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "editing added package/XSD findings: {after:?} (before: {before:?})",
+    );
+}

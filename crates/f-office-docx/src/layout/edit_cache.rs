@@ -12,7 +12,7 @@ use crate::numbering::Numbering;
 use super::output::BodyArea;
 use super::paragraph::{HeldBorders, NewPageSpace, Previous};
 use super::sections::{SectionFlow, SectionIndex};
-use super::{BodyEastAsian, Layout, Pass, PlacedLine, Rest, TableChain, TwipsRest, goes_on};
+use super::{BodyEastAsian, Layout, Pass, PlacedLine, Rest, TableChain, TwipsRest};
 
 /// Flow cursor and inter-paragraph boundary state entering or leaving a paragraph slot.
 #[derive(Clone, Debug, PartialEq)]
@@ -385,8 +385,9 @@ impl Layout<'_> {
             }
             None => start_page + reflowed_count,
         };
+        let provisional_count = f_office_units::count_factor(new_total_pages);
         let (stamped_pages, header_prefixes, has_headers_or_footers) =
-            self.stamp_reflow_pages(reflowed_count, new_total_pages);
+            self.stamp_pages_with_chrome(provisional_count, false);
 
         let mut lines = std::mem::take(&mut self.output.placed);
         for line in &mut lines {
@@ -436,11 +437,7 @@ impl Layout<'_> {
     }
 
     fn flush_reflow_tail(&mut self, rec: &mut Recorder<'_>) {
-        let trailing = !self.output.pages.is_empty()
-            && self.page_from_break == Some(self.output.pages.len())
-            && self.page_is_empty()
-            && self.y == self.page_top(self.output.pages.len());
-        if !trailing {
+        if !self.is_trailing_empty_page() {
             let raw_plain = self.items.is_plain_only()
                 && self.behind.is_empty()
                 && self.front.is_empty()
@@ -453,46 +450,6 @@ impl Layout<'_> {
             self.pending = None;
             self.new_page();
         }
-    }
-
-    fn stamp_reflow_pages(
-        &mut self,
-        reflowed_count: usize,
-        new_total_pages: usize,
-    ) -> (Vec<Page>, Vec<usize>, bool) {
-        let provisional_count = f_office_units::count_factor(new_total_pages);
-        let mut stamped_pages = Vec::with_capacity(reflowed_count);
-        let mut header_prefixes = Vec::with_capacity(reflowed_count);
-        let mut has_headers_or_footers = false;
-        let page_color = self.settings.page_color;
-        for local_idx in 0..reflowed_count {
-            let Some(raw_page) = self.output.pages.get(local_idx).cloned() else {
-                continue;
-            };
-            let header_footer_items = if self.output.blank_pages.contains(&local_idx) {
-                Vec::new()
-            } else {
-                self.headers_and_footers(local_idx, provisional_count).0
-            };
-            if !header_footer_items.is_empty() {
-                has_headers_or_footers = true;
-            }
-            let color = page_color.map(|[r, g, b]| {
-                Item::Rect(f_office_paint::Rect {
-                    x: Length::ZERO,
-                    y: Length::ZERO,
-                    width: raw_page.width(),
-                    height: raw_page.height(),
-                    color: f_office_paint::Rgb { r, g, b },
-                })
-            });
-            header_prefixes.push(usize::from(color.is_some()) + header_footer_items.len());
-            stamped_pages.push(raw_page.map_items(|mut body_items| {
-                body_items.splice(0..0, color.into_iter().chain(header_footer_items));
-                body_items
-            }));
-        }
-        (stamped_pages, header_prefixes, has_headers_or_footers)
     }
 
     fn flow_sections_recording(
@@ -535,59 +492,41 @@ impl Layout<'_> {
         section_index: usize,
         rec: &mut Recorder<'_>,
     ) -> bool {
-        let chunks = super::paragraph_chunks(part);
-        let mut offset = 0usize;
-        for (ci, &chunk) in chunks.iter().enumerate() {
-            let rest = Rest(chunks.get(ci + 1..).unwrap_or_default());
-            let next = chunks.get(ci + 1).and_then(|n| n.first());
-            self.note_chunk(ci);
-            let chunk_base = part_base_idx + offset;
-            if matches!(chunk.first(), Some(Block::Paragraph(_))) {
-                if !self.flow_para_chunk_recording(chunk, chunk_base, section_index, rest, rec) {
-                    return false;
-                }
-            } else {
+        self.walk_block_chunks(part, 0, |layout, step| match step {
+            super::ChunkStep::Paragraphs {
+                group,
+                offset,
+                rest,
+                ..
+            } => layout.flow_para_chunk_recording(
+                group,
+                part_base_idx + offset,
+                section_index,
+                rest,
+                rec,
+            ),
+            super::ChunkStep::Table {
+                pages_before,
+                pages_after,
+            } => {
                 rec.simple_only = false;
-                self.flow_table_chunk(chunk, next, rest);
-            }
-            offset += chunk.len();
-        }
-        true
-    }
-
-    fn flow_table_chunk(&mut self, chunk: &[Block], next: Option<&Block>, rest: Rest<'_>) {
-        let mut joined: Option<crate::table::Table> = None;
-        for block in chunk {
-            if let Block::Table(table) = block {
-                let more = goes_on(table, next);
-                match joined.as_mut() {
-                    Some(whole) => whole.rows.extend(table.rows.iter().cloned()),
-                    None if more => joined = Some(crate::table::Table::clone(table)),
-                    None => self.table(table, rest),
+                if pages_after > pages_before {
+                    layout.record_flushed_pages(pages_before, pages_after, rec);
                 }
-                if let Some(whole) = joined.take_if(|_| !more) {
-                    self.table(&whole, rest);
-                }
+                true
             }
-        }
+        })
     }
 
     fn flow_para_chunk_recording(
         &mut self,
-        chunk: &[Block],
+        group: &[&Paragraph],
         chunk_base: usize,
         section_index: usize,
         rest: Rest<'_>,
         rec: &mut Recorder<'_>,
     ) -> bool {
-        let group: Vec<&Paragraph> = chunk
-            .iter()
-            .filter_map(|b| match b {
-                Block::Paragraph(p) => Some(p),
-                Block::Table(_) => None,
-            })
-            .collect();
-        let mut pstate = self.begin_paragraph_chunk(&group, 0);
+        let mut pstate = self.begin_paragraph_chunk(group, 0);
         while pstate.index < group.len() {
             let local_i = pstate.index;
             let block_idx = chunk_base + local_i;
@@ -599,7 +538,7 @@ impl Layout<'_> {
             }
             let snap = self.capture_pre_paragraph();
             let pages_before = self.output.pages.len();
-            let (_done, _) = self.flow_step(&group, rest, &mut pstate, None, 1);
+            let (_done, _) = self.flow_step(group, rest, &mut pstate, None, 1);
             let pages_after = self.output.pages.len();
             if pages_after > pages_before {
                 self.record_flushed_pages(pages_before, pages_after, rec);

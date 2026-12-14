@@ -707,9 +707,9 @@ impl EditorSession {
             EditorCommand::ShrinkFontOnePoint => self.step_font_size_delta(-2),
             EditorCommand::SetTextColor(color) => {
                 let normalized = color.map(|c| c.trim_start_matches('#').to_ascii_uppercase());
-                self.apply_char_toggle(|p| p.color_hex.clone_from(&normalized))
+                self.apply_char_toggle(|p| p.set_color_hex(normalized.clone()))
             }
-            EditorCommand::SetHighlight(hl) => self.apply_char_toggle(|p| p.highlight = hl),
+            EditorCommand::SetHighlight(hl) => self.apply_char_toggle(|p| p.set_highlight(hl)),
             EditorCommand::ResetCharacterFormatting => {
                 let target = self.char_format_target();
                 let snap = self.snapshot();

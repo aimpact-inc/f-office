@@ -2,15 +2,15 @@
 
 use f_office_xml::escaped;
 
-use super::EditableDoc;
 use super::nodes::{
-    Alignment, BlockNode, BreakKind, BuiltInStyle, ClipboardPayload, DocPosition, DocRange,
-    EditRefusal, FindMatch, FindQuery, InlineNode, ParagraphNode, RunNode, RunProps,
-    SelectionFormat, StoryId, TriState, VerticalAlign, WordCount,
+    BlockNode, BreakKind, ClipboardPayload, DocPosition, DocRange, EditRefusal, FindMatch,
+    FindQuery, InlineNode, ParagraphNode, RunNode, RunProps, SelectionFormat, StoryId, TriState,
+    VerticalAlign, WordCount,
 };
 use super::ops::{OrderedSpan, normalize_inlines, props_at_offset, split_inlines_at};
 use super::parse::parse_ooxml_fragment;
 use super::serialize::serialize_ooxml_fragment;
+use super::{EditableDoc, ResolvedParaFormat, ResolvedRunFormat};
 
 impl EditableDoc {
     /// Computes the resolved formatting snapshot across `range` (or at the caret when collapsed).
@@ -20,15 +20,15 @@ impl EditableDoc {
     /// Returns [`EditRefusal`] if `range` is invalid or spans multiple stories.
     pub fn selection_format(&self, range: DocRange) -> Result<SelectionFormat, EditRefusal> {
         let span = self.validate_ordered_span(range)?;
-        let mut run_samples = Vec::new();
-        let mut para_samples = Vec::new();
+        let mut resolved_runs = Vec::new();
+        let mut resolved_paras = Vec::new();
         let mut active_link = None;
 
         for idx in span.start_idx..=span.end_idx {
             let BlockNode::Paragraph(para) = self.block_at(span.story, idx)? else {
                 continue;
             };
-            para_samples.push(&para.props);
+            resolved_paras.push(self.style_context.resolve_para(&para.props));
             let from = if idx == span.start_idx {
                 span.start_offset
             } else {
@@ -39,19 +39,16 @@ impl EditableDoc {
             } else {
                 para.text_len()
             };
-            let before_len = run_samples.len();
-            collect_run_samples(para, from, to, &mut run_samples, &mut active_link);
-            for sample in run_samples.get_mut(before_len..).into_iter().flatten() {
-                let (family, size) = self.style_spacing.resolve_run(&para.props, sample);
-                sample.font_family = family;
-                sample.font_size_half_pt = size;
+            let mut raw_samples = Vec::new();
+            collect_run_samples(para, from, to, &mut raw_samples, &mut active_link);
+            for sample in &raw_samples {
+                resolved_runs.push(self.style_context.resolve_run(&para.props, sample));
             }
         }
 
         Ok(build_selection_format(
-            &run_samples,
-            &para_samples,
-            &self.style_spacing,
+            &resolved_runs,
+            &resolved_paras,
             active_link,
         ))
     }
@@ -320,11 +317,10 @@ fn link_at_offset(para: &ParagraphNode, offset: usize) -> Option<(String, Option
     None
 }
 
-/// Aggregates sampled run and paragraph properties into a [`SelectionFormat`].
+/// Aggregates style-resolved run and paragraph properties into a [`SelectionFormat`].
 fn build_selection_format(
-    runs: &[RunProps],
-    paras: &[&super::nodes::ParagraphProps],
-    style_spacing: &super::StyleSpacingTable,
+    runs: &[ResolvedRunFormat],
+    paras: &[ResolvedParaFormat],
     active_link: Option<(String, Option<String>)>,
 ) -> SelectionFormat {
     let (active_link_url, link_tooltip) = match active_link {
@@ -332,47 +328,34 @@ fn build_selection_format(
         None => (None, None),
     };
     let first_para = paras.first().copied();
-    let resolved_spacing: Vec<super::ResolvedParagraphSpacing> =
-        paras.iter().map(|p| style_spacing.resolve(p)).collect();
-    let first_spacing = resolved_spacing.first().copied();
-    let style = uniform_opt(paras, |p| {
-        p.style_id
-            .as_deref()
-            .and_then(BuiltInStyle::from_style_id)
-            .or(Some(BuiltInStyle::Normal))
-    });
     SelectionFormat {
-        bold: tri_bool(runs, |r| r.bold.unwrap_or(false)),
-        italic: tri_bool(runs, |r| r.italic.unwrap_or(false)),
-        underline: tri_bool(runs, |r| r.underline.unwrap_or(false)),
-        strike: tri_bool(runs, |r| r.strike.unwrap_or(false)),
-        superscript: tri_bool(runs, |r| {
-            r.vertical_align == Some(VerticalAlign::Superscript)
-        }),
-        subscript: tri_bool(runs, |r| r.vertical_align == Some(VerticalAlign::Subscript)),
+        bold: tri_bool(runs, |r| r.bold),
+        italic: tri_bool(runs, |r| r.italic),
+        underline: tri_bool(runs, |r| r.underline),
+        strike: tri_bool(runs, |r| r.strike),
+        superscript: tri_bool(runs, |r| r.vertical_align == VerticalAlign::Superscript),
+        subscript: tri_bool(runs, |r| r.vertical_align == VerticalAlign::Subscript),
         font_family: uniform_opt(runs, |r| r.font_family.clone()),
         font_size_half_pt: uniform_opt(runs, |r| r.font_size_half_pt),
         text_color_hex: uniform_opt(runs, |r| r.color_hex.clone()),
         highlight: uniform_opt(runs, |r| r.highlight),
-        style,
-        alignment: uniform_opt(paras, |p| Some(p.alignment.unwrap_or(Alignment::Left))),
-        line_spacing: uniform_opt(&resolved_spacing, |s| Some(s.line_spacing)),
-        has_space_before: first_spacing.is_some_and(|s| s.space_before_twips > 0),
-        has_space_after: first_spacing.is_some_and(|s| s.space_after_twips > 0),
-        space_before_twips: uniform_opt(&resolved_spacing, |s| Some(s.space_before_twips)),
-        space_after_twips: uniform_opt(&resolved_spacing, |s| Some(s.space_after_twips)),
-        list_kind: uniform_opt(paras, |p| p.list_kind()),
-        list_level: uniform_opt(paras, |p| p.num_level),
-        indent_left_twips: uniform_opt(paras, |p| Some(p.indent_left_twips.unwrap_or(0))),
-        indent_right_twips: uniform_opt(paras, |p| Some(p.indent_right_twips.unwrap_or(0))),
-        indent_first_line_twips: uniform_opt(paras, |p| {
-            Some(p.indent_first_line_twips.unwrap_or(0))
-        }),
+        style: uniform_opt(paras, |p| p.style),
+        alignment: uniform_opt(paras, |p| Some(p.alignment)),
+        line_spacing: uniform_opt(paras, |p| Some(p.line_spacing)),
+        has_space_before: first_para.is_some_and(|p| p.space_before_twips > 0),
+        has_space_after: first_para.is_some_and(|p| p.space_after_twips > 0),
+        space_before_twips: uniform_opt(paras, |p| Some(p.space_before_twips)),
+        space_after_twips: uniform_opt(paras, |p| Some(p.space_after_twips)),
+        list_kind: uniform_opt(paras, |p| p.list_kind),
+        list_level: uniform_opt(paras, |p| p.list_level),
+        indent_left_twips: uniform_opt(paras, |p| Some(p.indent_left_twips)),
+        indent_right_twips: uniform_opt(paras, |p| Some(p.indent_right_twips)),
+        indent_first_line_twips: uniform_opt(paras, |p| Some(p.indent_first_line_twips)),
         active_link_url,
         link_tooltip,
         keep_with_next: first_para.is_some_and(|p| p.keep_with_next),
         keep_lines_together: first_para.is_some_and(|p| p.keep_lines_together),
-        widow_control: first_para.is_none_or(|p| p.widow_control.unwrap_or(true)),
+        widow_control: first_para.is_none_or(|p| p.widow_control),
         page_break_before: first_para.is_some_and(|p| p.page_break_before),
     }
 }
