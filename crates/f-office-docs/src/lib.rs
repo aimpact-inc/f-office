@@ -549,6 +549,15 @@ impl Viewer {
         self.texts.has_page(page)
     }
 
+    /// Forgets the text map of every page and keeps the pages' drawings, for a shell that gave a
+    /// running story's text whole ([`Viewer::set_story_text`]) from a layout whose paragraphs the
+    /// text maps that it gave before may number otherwise, such as the maps of pages after
+    /// paragraphs that an edit added, which the layout did not change; the shell then gives the
+    /// pages' text maps again from that layout.
+    pub fn forget_page_text(&mut self) {
+        self.texts.forget_pages();
+    }
+
     /// Takes the story text of `story` (`f_office_wasm::Document::story_text`), for the
     /// selection's units, copy and search.
     pub fn set_story_text(&mut self, story: TextStory, paragraphs: Vec<StoryParagraph>) {
@@ -556,8 +565,9 @@ impl Viewer {
     }
 
     /// Replaces `range` of `story`'s paragraphs in place with `replacement` in `O(changed)` time,
-    /// shifting trailing top-level body addresses when the paragraph count changes. Returns
-    /// `false` if `story` has not been set or `range` is out of bounds.
+    /// shifting trailing top-level body addresses, and the paragraphs of the given text maps'
+    /// lines of `story` after `range`, when the paragraph count changes. Returns `false` if
+    /// `story` has not been set or `range` is out of bounds.
     pub fn splice_story_text(
         &mut self,
         story: TextStory,

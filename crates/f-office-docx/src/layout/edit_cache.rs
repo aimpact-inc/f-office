@@ -280,8 +280,9 @@ pub(crate) struct ConvergenceTarget<'a> {
     /// The last block whose layout may differ from the cached layout: the reflow converges only
     /// after it.
     pub(crate) last_dirty_block: usize,
-    /// The last block that the edit replaced or added: a pause keeps only the cached pages that
-    /// start after it, whose blocks move by `block_delta` alone.
+    /// The last block that the edit replaced or added: a pause comes only at a page that starts
+    /// after it, and keeps only the cached pages that start after it, whose blocks move by
+    /// `block_delta` alone.
     pub(crate) last_spliced_block: usize,
     /// The blocks of cached pages whose layout waits for a later reflow, which hold blocks whose
     /// layout earlier edits changed: the reflow converges inside none of them.
@@ -291,9 +292,9 @@ pub(crate) struct ConvergenceTarget<'a> {
     pub(crate) old_total_pages: usize,
     pub(crate) has_bookmark_refs: bool,
     /// The last page that the reflow must lay out: past it, the reflow pauses at the first page
-    /// that starts cleanly, and the cached pages from the first that starts at or after the same
-    /// block and after the spliced blocks stay in place. `None` lays out until convergence or the
-    /// end.
+    /// that starts cleanly after the spliced blocks, and the cached pages from the first that
+    /// starts at or after the same block and after the spliced blocks stay in place. `None` lays
+    /// out until convergence or the end.
     pub(crate) pause_after_page: Option<usize>,
 }
 
@@ -1557,12 +1558,13 @@ fn check_convergence(
 }
 
 /// Pauses the reflow at the page that `ckpt` starts, a page past the reflow's last page to lay
-/// out on which paragraph `block_idx` starts cleanly, when the notes numbered so far are those of
-/// the cached notes and a cached page from the reflow's first on starts cleanly at or after the
-/// same block and after the spliced blocks: the cached pages from that page on stay in place, and
-/// the paragraphs before it wait for a later reflow from `ckpt`. The cached pages kept may hold
-/// blocks whose layout changed, through the last dirty block; they wait too, and the later
-/// reflows converge only after that block.
+/// out on which paragraph `block_idx`, after the spliced blocks, starts cleanly, when the notes
+/// numbered so far are those of the cached notes and a cached page from the reflow's first on
+/// starts cleanly at or after the same block and after the spliced blocks: the cached pages from
+/// that page on stay in place, and the paragraphs before it wait for a later reflow from `ckpt`.
+/// So every paragraph that waits has the lines of an earlier layout, whose text the text map
+/// keeps for it. The cached pages kept may hold blocks whose layout changed, through the last
+/// dirty block; they wait too, and the later reflows converge only after that block.
 fn pause_at(
     ckpt: &PageCheckpoint,
     local_page: usize,
@@ -1576,7 +1578,11 @@ fn pause_at(
     let past_last_page = conv
         .pause_after_page
         .is_some_and(|last| rec.page_offset + local_page > last);
-    if !past_last_page || rec.no_kept_tail || !ckpt.resumable {
+    if !past_last_page
+        || rec.no_kept_tail
+        || !ckpt.resumable
+        || block_idx <= conv.last_spliced_block
+    {
         return false;
     }
     let start = rec.start_notes_counts;

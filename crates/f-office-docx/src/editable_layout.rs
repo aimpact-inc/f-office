@@ -6,8 +6,9 @@
 //! strip for clipped `render_region` rasterization. Height-changing edits resume layout from the
 //! affected page's checkpoint and stop as soon as a downstream page boundary converges.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::rc::Rc;
 
 use f_office_fonts::{FamilyName, FontDb};
@@ -15,7 +16,7 @@ use f_office_opc::{Limits, Package};
 use f_office_paint::{DisplayList, Page};
 use f_office_units::Length;
 
-use crate::body::{Block, Content, Paragraph, ParagraphId};
+use crate::body::{Block, Content, Paragraph, ParagraphId, all_paragraphs};
 use crate::font_choice::FontChoice;
 use crate::layout::{
     Context, ConvergenceTarget, EarlierPass, Layout, PageCheckpoint, ParagraphSlot, RecordedNotes,
@@ -75,6 +76,10 @@ pub struct IncrementalEditUpdate {
     pub deferred_fields_dirty: bool,
     /// Total number of pages in the document after the update.
     pub total_pages: usize,
+    /// The body blocks whose lines the update laid out again, in the body's block numbering
+    /// after it: the story text of their paragraphs is that of this layout, and every other
+    /// paragraph keeps the text of its last layout. Empty when it laid out no body block.
+    pub laid_out_blocks: Range<usize>,
 }
 
 /// Document-wide feature flags cached on [`EditableLayoutEngine`].
@@ -705,6 +710,7 @@ impl EditableLayoutEngine {
                 converged_early: false,
                 deferred_fields_dirty: false,
                 total_pages: self.pages.len(),
+                laid_out_blocks: 0..0,
             }));
         }
         Ok(self.run_full_layout((fonts, art)))
@@ -854,6 +860,7 @@ impl EditableLayoutEngine {
             converged_early: false,
             deferred_fields_dirty: self.deferred_fields_dirty,
             total_pages: self.pages.len(),
+            laid_out_blocks: block_idx..block_idx + 1,
         })
     }
 
@@ -968,13 +975,24 @@ impl EditableLayoutEngine {
         );
         let reflowed_pages = drawn_pages.len();
         let converged_early = reflow.converged_old_page.is_some() && reflow.paused.is_none();
+        let waiting = self.waiting_paragraphs(reflow.paused.as_ref(), reflow.converged_block_idx);
+        // The reflow lays out the blocks from its checkpoint's first block through the block
+        // before the page at which it paused, or before the cached page at which it converged,
+        // which starts with a whole paragraph, or through the body's end.
+        let laid_out_end = reflow
+            .paused
+            .as_ref()
+            .map(|paused| paused.first_block_idx)
+            .or(reflow.converged_block_idx)
+            .unwrap_or(self.parsed.body.blocks.len());
+        let laid_out_blocks = ckpt.first_block_idx..laid_out_end.max(ckpt.first_block_idx);
 
         let (page_delta, line_delta) = self.apply_reflow_result(
             start_page,
             ckpt,
             dirty.block_delta,
             drawn_pages,
-            reflow.lines,
+            (reflow.lines, &waiting),
             reflow.slots,
             reflow.checkpoints,
             reflow.converged_old_page,
@@ -1002,7 +1020,31 @@ impl EditableLayoutEngine {
             converged_early,
             deferred_fields_dirty: self.deferred_fields_dirty,
             total_pages: self.pages.len(),
+            laid_out_blocks,
         }
+    }
+
+    /// The paragraphs that wait after a reflow that paused at the page that `paused` starts and
+    /// kept the cached pages from block `kept_from` on: those of the blocks between, also those
+    /// in the cells of their tables. None for a reflow that did not pause.
+    fn waiting_paragraphs(
+        &self,
+        paused: Option<&PageCheckpoint>,
+        kept_from: Option<usize>,
+    ) -> HashSet<ParagraphId> {
+        let (Some(paused), Some(kept_from)) = (paused, kept_from) else {
+            return HashSet::new();
+        };
+        let blocks = self
+            .parsed
+            .body
+            .blocks
+            .get(paused.first_block_idx..kept_from)
+            .unwrap_or_default();
+        all_paragraphs(blocks)
+            .into_iter()
+            .map(|paragraph| paragraph.id)
+            .collect()
     }
 
     fn choose_reflow_start_page(&self, first_dirty_block: usize) -> Option<usize> {
@@ -1032,8 +1074,9 @@ impl EditableLayoutEngine {
     }
 
     /// Puts the pages, lines, checkpoints and slots of a reflow from `start_ckpt`, the checkpoint
-    /// of page `start_page`, in place of the old, and returns how many pages and text map lines
-    /// the pages after it moved by.
+    /// of page `start_page`, in place of the old, keeping the old lines of the paragraphs
+    /// `waiting` after the new lines as waiting lines, and returns how many pages and text map
+    /// lines the pages after it moved by.
     #[expect(
         clippy::too_many_arguments,
         reason = "applies converged or full-tail reflow slices back into cached engine state"
@@ -1044,7 +1087,7 @@ impl EditableLayoutEngine {
         start_ckpt: &PageCheckpoint,
         block_delta: isize,
         drawn_pages: Vec<Page>,
-        new_lines: Vec<crate::PlacedLine>,
+        (new_lines, waiting): (Vec<crate::PlacedLine>, &HashSet<ParagraphId>),
         touched_slots: Vec<(usize, Option<ParagraphSlot>)>,
         new_checkpoints: Vec<PageCheckpoint>,
         converged_old_page: Option<usize>,
@@ -1064,14 +1107,15 @@ impl EditableLayoutEngine {
             None => self.ended_line_count,
         };
         let old_lines_replaced = old_line_end.saturating_sub(start_ckpt.first_line_idx);
-        let line_delta = isize::try_from(new_lines_len).unwrap_or(0)
-            - isize::try_from(old_lines_replaced).unwrap_or(0);
         let page_delta = isize::try_from(start_page + reflowed_pages).unwrap_or(0)
             - isize::try_from(old_page_end).unwrap_or(0);
 
         self.pages.splice(start_page..old_page_end, drawn_pages);
-        self.text_map
-            .splice_lines(start_ckpt.first_line_idx..old_line_end, new_lines);
+        let written =
+            self.text_map
+                .splice_lines(start_ckpt.first_line_idx..old_line_end, new_lines, waiting);
+        let line_delta = isize::try_from(written).unwrap_or(0)
+            - isize::try_from(old_lines_replaced).unwrap_or(0);
         if let Some(before_end) = ended_from {
             self.body_line_count = start_ckpt.first_line_idx + before_end;
             self.ended_line_count = start_ckpt.first_line_idx + new_lines_len;
@@ -1079,7 +1123,7 @@ impl EditableLayoutEngine {
             self.body_line_count = self.body_line_count.saturating_add_signed(line_delta);
             self.ended_line_count = self.ended_line_count.saturating_add_signed(line_delta);
         }
-        let tail_line_start = start_ckpt.first_line_idx + new_lines_len;
+        let tail_line_start = start_ckpt.first_line_idx + written;
         if page_delta != 0 {
             self.text_map.shift_pages_from(tail_line_start, page_delta);
         }
@@ -1247,6 +1291,7 @@ impl EditableLayoutEngine {
             converged_early: false,
             deferred_fields_dirty: false,
             total_pages,
+            laid_out_blocks: 0..self.parsed.body.blocks.len(),
         }
     }
 

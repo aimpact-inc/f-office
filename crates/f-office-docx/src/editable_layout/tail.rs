@@ -144,6 +144,16 @@ impl EditableLayoutEngine {
         self.tail.resumes.first().map(|resume| resume.page)
     }
 
+    /// The first body block whose layout waits, if any: the block that starts the pending tail
+    /// page.
+    #[cfg(test)]
+    pub(super) fn pending_tail_block(&self) -> Option<usize> {
+        self.tail
+            .resumes
+            .first()
+            .map(|resume| resume.checkpoint.first_block_idx)
+    }
+
     /// Lays out at most `max_pages` pages (at least one) of the paragraphs that wait, from the
     /// first page whose layout waits; `None` when no paragraph waits. An edit made between two
     /// steps needs no step first: the engine lays out the paragraphs that wait before an edited
@@ -342,8 +352,10 @@ impl EditableLayoutEngine {
     }
 }
 
-/// The update of `earlier`, if any, and `later` together: the pages that either changed, with
-/// the band that holds both bands of a page or else the whole page, and the rest of `later`.
+/// The update of `earlier`, if any, and `later` together, two layouts that changed no block: the
+/// pages that either changed, with the band that holds both bands of a page or else the whole
+/// page, the blocks from the first that either laid out through the last, and the rest of
+/// `later`.
 pub(super) fn merge_updates(
     earlier: Option<IncrementalEditUpdate>,
     later: IncrementalEditUpdate,
@@ -351,6 +363,7 @@ pub(super) fn merge_updates(
     let Some(earlier) = earlier else {
         return later;
     };
+    let laid_out_blocks = blocks_of_both(&earlier.laid_out_blocks, &later.laid_out_blocks);
     let mut strips: BTreeMap<usize, Option<(Length, Length)>> = BTreeMap::new();
     for dirty in earlier.dirty_pages.into_iter().chain(later.dirty_pages) {
         strips
@@ -364,7 +377,20 @@ pub(super) fn merge_updates(
             .map(|(page, strip)| DirtyPage { page, strip })
             .collect(),
         reflowed_pages: earlier.reflowed_pages + later.reflowed_pages,
+        laid_out_blocks,
         ..later
+    }
+}
+
+/// The blocks from the first of the blocks `a` and `b` through the last, or the one of them that
+/// is not empty.
+fn blocks_of_both(a: &Range<usize>, b: &Range<usize>) -> Range<usize> {
+    if a.is_empty() {
+        b.clone()
+    } else if b.is_empty() {
+        a.clone()
+    } else {
+        a.start.min(b.start)..a.end.max(b.end)
     }
 }
 

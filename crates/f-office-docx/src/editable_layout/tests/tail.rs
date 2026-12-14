@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use super::*;
 use crate::editable::NodeId;
+use crate::text_map::{ParagraphHead, StoryParagraph, TextMap, TextStory};
 
 /// An editable document, the engine that lays it out, and the copy of the engine's pages that a
 /// caller keeps from the changed pages that the engine reports, as an editor keeps them.
@@ -80,6 +81,25 @@ impl Session {
         self.told(update)
     }
 
+    /// Pastes `count` paragraphs of a word each at the start of paragraph `block`, as one splice
+    /// of paragraph `block` into them and the rest of its text.
+    fn paste_paragraphs(&mut self, block: usize, count: usize) -> IncrementalEditUpdate {
+        let at = DocPosition::new(StoryId::Body, self.node(block), 0);
+        self.doc
+            .insert_text(at, &"word ".repeat(count), None)
+            .unwrap();
+        for pasted in block..block + count {
+            let at = DocPosition::new(StoryId::Body, self.node(pasted), 5);
+            self.doc.split_paragraph(at).unwrap();
+        }
+        let xmls: Vec<String> = (block..=block + count).map(|b| self.xml(b)).collect();
+        let update = self
+            .engine
+            .splice_body_paragraphs(block, 1, &xmls, (&self.fonts, &self.art))
+            .unwrap();
+        self.told(update)
+    }
+
     fn step(&mut self, pages: usize) -> Option<IncrementalEditUpdate> {
         let update = self
             .engine
@@ -139,6 +159,49 @@ impl Session {
         assert_first_pages_match(&self.engine, &fresh, shown);
     }
 
+    /// Checks that the body's story text holds every paragraph with the text of a layout from
+    /// scratch, also the paragraphs that wait, which lie on no page, and that a read of a
+    /// paragraph from the pages that show the document counts them all.
+    fn assert_story_complete(&self) {
+        let fresh = cold_layout_of(&self.doc.to_docx_bytes().unwrap(), &self.fonts, &self.art);
+        let text_map = self.engine.text_map();
+        let story = text_map.story(TextStory::Body);
+        assert_eq!(story, fresh.text_map.story(TextStory::Body));
+        let (count, read) =
+            text_map.story_paragraphs_at(TextStory::Body, &[paragraph_top_address(0)], &[0]);
+        assert_eq!((count, read.len()), (story.len(), 1));
+        let heads = body_heads(text_map);
+        assert_eq!(
+            heads,
+            story.iter().map(StoryParagraph::head).collect::<Vec<_>>(),
+            "the paragraph heads are those of the story text's paragraphs"
+        );
+        assert_eq!(
+            heads,
+            body_heads(&fresh.text_map),
+            "the paragraph heads are those of a layout from scratch"
+        );
+        if let Some(waiting) = self.engine.pending_tail_block() {
+            assert_eq!(
+                text_map.story_first_pages(TextStory::Body, &[waiting]),
+                [None],
+                "paragraph {waiting} waits and lies on no page"
+            );
+        }
+    }
+
+    /// The paragraphs of the body's story text that wait, which lie on no page.
+    fn waiting(&self) -> Vec<usize> {
+        let text_map = self.engine.text_map();
+        let all: Vec<usize> = (0..text_map.story(TextStory::Body).len()).collect();
+        text_map
+            .story_first_pages(TextStory::Body, &all)
+            .iter()
+            .zip(all)
+            .filter_map(|(page, paragraph)| page.is_none().then_some(paragraph))
+            .collect()
+    }
+
     /// Checks that no paragraph waits, that the caller's copy holds every page, and that the
     /// pages equal those of a layout from scratch.
     fn assert_cold(&self) {
@@ -147,6 +210,15 @@ impl Session {
         self.assert_shown();
         assert_matches_full_layout(&self.engine, &self.doc, &self.fonts, &self.art);
     }
+}
+
+/// The paragraph heads of the body's story text of `text_map`.
+fn body_heads(text_map: &TextMap) -> Vec<ParagraphHead> {
+    text_map
+        .story_heads()
+        .into_iter()
+        .find_map(|(story, heads)| (story == TextStory::Body).then_some(heads))
+        .unwrap_or_default()
 }
 
 /// Checks the engine's state while paragraphs may wait: a checkpoint for each page, a slot place
@@ -208,6 +280,73 @@ fn a_paused_reflow_steps_to_the_layout_from_scratch() {
         session.assert_shown();
     }
     assert!(steps >= 3, "{steps} steps");
+    session.assert_cold();
+}
+
+/// While paragraphs wait after an Enter at the top, the body's story text keeps them from their
+/// last layout: after the Enter and after each step of a page, it holds every paragraph of the
+/// document with its text, and the paragraph heads are those of its paragraphs and of a layout
+/// from scratch. The Enter and each step report the blocks that they laid out: from their first
+/// block through the block before the first that waits after them, among them each paragraph
+/// that no longer waits and the paragraphs of the cached pages that they laid out again.
+#[test]
+fn the_body_story_keeps_the_paragraphs_that_wait() {
+    let mut session = Session::open(&make_multi_page_docx(400), Some(0));
+    let update = session.enter(0, 9);
+    let first_waiting = session.engine.pending_tail_block();
+    assert_eq!(
+        Some(update.laid_out_blocks.end),
+        first_waiting,
+        "the Enter lays out the blocks before the first that waits"
+    );
+    assert_eq!(update.laid_out_blocks.start, 0);
+    session.assert_story_complete();
+    loop {
+        let waited = session.waiting();
+        let first = session.engine.pending_tail_block();
+        let Some(update) = session.step(1) else {
+            break;
+        };
+        let still = session.waiting();
+        let blocks = update.laid_out_blocks;
+        assert_eq!(
+            Some(blocks.start),
+            first,
+            "a step lays out from the first block that waits"
+        );
+        assert!(
+            waited
+                .iter()
+                .filter(|paragraph| !still.contains(paragraph))
+                .all(|paragraph| blocks.contains(paragraph)),
+            "a step reports each paragraph that no longer waits after it: {blocks:?}"
+        );
+        if let Some(next) = session.engine.pending_tail_block() {
+            assert_eq!(
+                blocks.end, next,
+                "a step lays out the blocks before the first that waits after it"
+            );
+        }
+        session.assert_shown();
+        session.assert_story_complete();
+    }
+    session.assert_cold();
+}
+
+/// A paste of paragraphs past the page after the horizon lays out each pasted paragraph before
+/// the reflow pauses, so that each paragraph that waits has the lines of an earlier layout.
+#[test]
+fn a_reflow_pauses_only_after_the_pasted_paragraphs() {
+    let mut session = Session::open(&make_multi_page_docx(400), Some(0));
+    let update = session.paste_paragraphs(0, 200);
+    let resume = session.engine.pending_tail_block();
+    assert!(
+        resume.is_some_and(|block| block > 200),
+        "{resume:?} {update:?}"
+    );
+    session.assert_shown();
+    session.assert_story_complete();
+    session.steps_to_end(2);
     session.assert_cold();
 }
 

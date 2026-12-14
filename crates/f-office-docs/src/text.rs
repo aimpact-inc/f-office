@@ -410,6 +410,13 @@ impl Texts {
         }
     }
 
+    /// Forgets the text map of every page, and with them the per-page stories, as
+    /// [`Self::sync_pages`] does when it clears them all.
+    pub(crate) fn forget_pages(&mut self) {
+        let all: Vec<usize> = (0..self.pages.len()).collect();
+        self.sync_pages(self.pages.len(), &all);
+    }
+
     /// Whether the shell gave the text map of `page`.
     pub(crate) fn has_page(&self, page: usize) -> bool {
         self.pages.get(page).is_some_and(Option::is_some)
@@ -435,8 +442,10 @@ impl Texts {
     }
 
     /// Replaces `range` of `story`'s paragraphs in place with `replacement`, updating dictionary
-    /// tracking incrementally and shifting trailing top-level body paragraph addresses when the
-    /// paragraph count changes. Returns `false` if `story` is absent or `range` is out of bounds.
+    /// tracking incrementally and, when the paragraph count changes, shifting trailing top-level
+    /// body paragraph addresses and the paragraphs of the given pages' lines of `story` after
+    /// `range`, so that a page that the splice did not change reads the same paragraphs. Returns
+    /// `false` if `story` is absent or `range` is out of bounds.
     pub(crate) fn splice_story(
         &mut self,
         story: TextStory,
@@ -459,6 +468,7 @@ impl Texts {
             .zip(isize::try_from(range.len()).ok())
             .map_or(0, |(added, removed)| added - removed);
         let tail_start = range.start + replacement.len();
+        let moved_from = range.end;
         slot.splice(range, replacement);
         if story == TextStory::Body
             && delta != 0
@@ -466,6 +476,16 @@ impl Texts {
         {
             for paragraph in tail {
                 shift_top_paragraph_address(paragraph, delta);
+            }
+        }
+        if delta != 0 {
+            let lines = self
+                .pages
+                .iter_mut()
+                .flatten()
+                .flat_map(|lines| lines.iter_mut());
+            for line in lines.filter(|line| line.story == story && line.paragraph >= moved_from) {
+                line.paragraph = line.paragraph.saturating_add_signed(delta);
             }
         }
         self.dictionary_paragraphs =

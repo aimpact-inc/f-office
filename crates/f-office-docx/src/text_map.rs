@@ -297,6 +297,9 @@ struct CompactLine {
     height: Length,
     baseline: Length,
     text: LineText,
+    /// Whether its paragraph waits for the tail reflow (a **waiting line**): the line keeps the
+    /// paragraph's text from its last layout, which the story text reads, and lies on no page.
+    waits: bool,
 }
 
 impl CompactLine {
@@ -311,6 +314,7 @@ impl CompactLine {
             height: line.height,
             baseline: line.baseline,
             text: line.text.clone(),
+            waits: false,
         }
     }
 
@@ -325,6 +329,7 @@ impl CompactLine {
             height: line.height,
             baseline: line.baseline,
             text: line.text,
+            waits: false,
         }
     }
 }
@@ -414,13 +419,42 @@ impl TextMap {
         self.lines.extend(delta.0);
     }
 
-    /// Replaces the compact lines in `range` with `new_lines` in place.
-    pub(crate) fn splice_lines(&mut self, range: Range<usize>, new_lines: Vec<PlacedLine>) {
+    /// Replaces the compact lines in `range` with `new_lines` in place, followed by the body
+    /// lines in `range` of the paragraphs `waiting`, which a layout that paused did not lay out,
+    /// as waiting lines. Returns the number of lines that take the place of `range`.
+    pub(crate) fn splice_lines(
+        &mut self,
+        range: Range<usize>,
+        new_lines: Vec<PlacedLine>,
+        waiting: &HashSet<ParagraphId>,
+    ) -> usize {
         self.body_index.take();
         let end = range.end.min(self.lines.len());
         let start = range.start.min(end);
-        let replacement = new_lines.into_iter().map(CompactLine::from_owned);
+        let kept: Vec<CompactLine> = if waiting.is_empty() {
+            Vec::new()
+        } else {
+            self.lines
+                .get(start..end)
+                .unwrap_or_default()
+                .iter()
+                .filter(|line| {
+                    waiting.contains(&line.paragraph)
+                        && TextStory::of_compact(line) == TextStory::Body
+                })
+                .map(|line| CompactLine {
+                    waits: true,
+                    ..line.clone()
+                })
+                .collect()
+        };
+        let count = new_lines.len() + kept.len();
+        let replacement = new_lines
+            .into_iter()
+            .map(CompactLine::from_owned)
+            .chain(kept);
         self.lines.splice(start..end, replacement);
+        count
     }
 
     /// Replaces the body lines in `range` with `new_lines` in place while preserving any
@@ -570,10 +604,13 @@ impl TextMap {
         }
     }
 
-    /// The page of each line, in the map's order.
+    /// The page of each line that lies on a page, in the map's order.
     #[cfg(test)]
     pub(crate) fn line_pages(&self) -> impl Iterator<Item = usize> + '_ {
-        self.lines.iter().map(|line| line.page)
+        self.lines
+            .iter()
+            .filter(|line| !line.waits)
+            .map(|line| line.page)
     }
 
     /// Updates only the document address of `id`, leaving its existing hyperlink/bookmark marks
@@ -680,7 +717,10 @@ impl TextMap {
             .lines
             .iter()
             .filter(|line| {
-                line.page >= min_page && line.page <= max_page && slots.contains_key(&line.page)
+                !line.waits
+                    && line.page >= min_page
+                    && line.page <= max_page
+                    && slots.contains_key(&line.page)
             })
             .map(TextStory::of_compact)
             .collect();
@@ -788,7 +828,8 @@ impl TextMap {
             if let Some(len) = lengths.get_mut(paragraph) {
                 *len = start.saturating_add(line.text.text.len());
             }
-            if line.page >= min_page
+            if !line.waits
+                && line.page >= min_page
                 && line.page <= max_page
                 && let Some(&slot) = slots.get(&line.page)
                 && let Some(map) = maps.get_mut(slot)
@@ -1013,7 +1054,7 @@ impl TextMap {
 
     /// For each 0-based paragraph index in `paragraphs` within `story`, returns its first laid-out
     /// page index and optional document [`Address`], stopping as soon as every requested paragraph
-    /// is found.
+    /// is found; none for a paragraph that waits for the tail reflow, which lies on no page.
     #[must_use]
     pub fn story_first_pages(
         &self,
@@ -1036,10 +1077,11 @@ impl TextMap {
         {
             let (paragraph, _) = tracker.visit(line.paragraph);
             if let Some(slots) = wanted.remove(&paragraph) {
-                let info = (line.page, self.addresses.get(&line.paragraph).cloned());
+                let info = (!line.waits)
+                    .then(|| (line.page, self.addresses.get(&line.paragraph).cloned()));
                 for slot in slots {
                     if let Some(entry) = out.get_mut(slot) {
-                        *entry = Some(info.clone());
+                        entry.clone_from(&info);
                     }
                 }
                 if wanted.is_empty() {
@@ -1339,6 +1381,9 @@ fn line_box_for_range(
     line_start: usize,
     match_range: Option<&Range<usize>>,
 ) -> Option<crate::revisions::PageBox> {
+    if line.waits {
+        return None;
+    }
     let line_end = line_start + line.text.text.len();
     if let Some(range) = match_range {
         if range.end <= line_start || range.start >= line_end {
@@ -1627,19 +1672,22 @@ impl Default for BodyIndexBuilder {
 }
 
 impl BodyIndexBuilder {
+    /// Takes the next line: a waiting line counts in its paragraph and lies on no page.
     fn visit(&mut self, line_idx: usize, line: &CompactLine) {
         if TextStory::of_compact(line) != TextStory::Body {
             self.has_non_body = true;
             return;
         }
-        if self.para_count > 0 && line.page < self.last_page {
+        if !line.waits && self.para_count > 0 && line.page < self.last_page {
             self.fast = false;
         }
         self.advance_paragraph(line);
-        self.record_page_line(line_idx, line);
+        if !line.waits {
+            self.record_page_line(line_idx, line);
+            self.last_page = line.page;
+        }
         self.para_bytes = self.para_bytes.saturating_add(line.text.text.len());
         self.para_lines += 1;
-        self.last_page = line.page;
     }
 
     fn advance_paragraph(&mut self, line: &CompactLine) {

@@ -820,3 +820,62 @@ fn splice_story_shifts_top_level_addresses_and_matches_full_set() {
         ],
     );
 }
+
+/// A splice of the body's story that adds or removes paragraphs moves the paragraphs of the lines
+/// of the given pages after it, so that a page that the splice did not change reads the same
+/// paragraphs after it.
+#[test]
+fn splice_story_moves_the_paragraphs_of_the_given_pages_after_it() {
+    let mut texts = Texts::new(2);
+    texts.set_story(
+        BODY,
+        vec![paragraph("Alpha"), paragraph("Beta"), paragraph("Gamma")],
+    );
+    let one = |index, text: &str, top| {
+        line(
+            (BODY, index),
+            &chars(text, 0, text.len()),
+            (72, top),
+            LineTextEnd::Paragraph,
+        )
+    };
+    texts.set_page(0, &[one(0, "Alpha", 72), one(1, "Beta", 82)]);
+    texts.set_page(1, &[one(2, "Gamma", 72)]);
+    let read = |texts: &Texts, page| -> Vec<(usize, String)> {
+        texts
+            .reading(page, |_| None)
+            .into_iter()
+            .map(|read| (read.paragraph, read.text))
+            .collect()
+    };
+    texts.sync_pages(2, &[0]);
+    assert!(texts.splice_story(BODY, 1..2, vec![paragraph("Be"), paragraph("ta")]));
+    assert_eq!(read(&texts, 1), [(3, "Gamma".to_owned())]);
+    texts.sync_pages(2, &[0]);
+    assert!(texts.splice_story(BODY, 1..3, vec![paragraph("Beta")]));
+    assert_eq!(read(&texts, 1), [(2, "Gamma".to_owned())]);
+}
+
+/// Forgetting the pages' text maps forgets every page's map and the per-page stories, and keeps
+/// the running stories' text.
+#[test]
+fn forget_pages_forgets_every_page_map_and_keeps_the_running_stories() {
+    let mut texts = Texts::new(2);
+    texts.set_story(BODY, vec![paragraph("Alpha"), paragraph("Beta")]);
+    let header = TextStory::Header { page: 0 };
+    texts.set_story(header, vec![paragraph("Head")]);
+    let one = |index, text: &str| {
+        line(
+            (BODY, index),
+            &chars(text, 0, text.len()),
+            (72, 72),
+            LineTextEnd::Paragraph,
+        )
+    };
+    texts.set_page(0, &[one(0, "Alpha")]);
+    texts.set_page(1, &[one(1, "Beta")]);
+    texts.forget_pages();
+    assert!(!texts.has_page(0) && !texts.has_page(1));
+    assert_eq!(texts.story_len(BODY), 2);
+    assert_eq!(texts.story_len(header), 0);
+}
