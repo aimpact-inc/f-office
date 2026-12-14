@@ -24,17 +24,17 @@ impl EditableDoc {
         let mut resolved_paras = Vec::new();
         let mut active_link = None;
 
-        for idx in span.start_idx..=span.end_idx {
-            let BlockNode::Paragraph(para) = self.block_at(span.story, idx)? else {
+        for loc in self.span_paragraph_locs(span)? {
+            let Ok(para) = self.paragraph_at_loc(span.story, loc) else {
                 continue;
             };
             resolved_paras.push(self.style_context.resolve_para(&para.props));
-            let from = if idx == span.start_idx {
+            let from = if loc == span.start_loc {
                 span.start_offset
             } else {
                 0
             };
-            let to = if idx == span.end_idx {
+            let to = if loc == span.end_loc {
                 span.end_offset
             } else {
                 para.text_len()
@@ -46,7 +46,7 @@ impl EditableDoc {
             } else {
                 collect_run_samples(para, from, to, &mut raw_samples, &mut active_link);
                 // The selection holds the mark of each paragraph that it crosses, as in Word.
-                if idx < span.end_idx {
+                if loc.order_key() < span.end_loc.order_key() {
                     raw_samples.push(mark_run_props(para));
                 }
             }
@@ -73,17 +73,16 @@ impl EditableDoc {
         };
         let mut matches = Vec::new();
         for block in &tree.blocks {
-            let BlockNode::Paragraph(para) = block else {
-                continue;
-            };
-            let text = para.plain_text();
-            for (start, end) in find_in_text(&text, query) {
-                matches.push(FindMatch {
-                    range: DocRange::new(
-                        DocPosition::new(story, para.id, start),
-                        DocPosition::new(story, para.id, end),
-                    ),
-                });
+            match block {
+                BlockNode::Paragraph(para) => {
+                    collect_para_matches(story, para, query, &mut matches);
+                }
+                BlockNode::Table(table) => {
+                    for para in table.paragraphs() {
+                        collect_para_matches(story, para, query, &mut matches);
+                    }
+                }
+                BlockNode::Opaque(_) => {}
             }
         }
         matches
@@ -106,12 +105,21 @@ impl EditableDoc {
             ..WordCount::default()
         };
         for block in &body.blocks {
-            let BlockNode::Paragraph(para) = block else {
-                continue;
-            };
-            counts.paragraphs += 1;
-            let text = para.plain_text();
-            accumulate_text_counts(&text, &mut counts);
+            match block {
+                BlockNode::Paragraph(para) => {
+                    counts.paragraphs += 1;
+                    let text = para.plain_text();
+                    accumulate_text_counts(&text, &mut counts);
+                }
+                BlockNode::Table(table) => {
+                    for para in table.paragraphs() {
+                        counts.paragraphs += 1;
+                        let text = para.plain_text();
+                        accumulate_text_counts(&text, &mut counts);
+                    }
+                }
+                BlockNode::Opaque(_) => {}
+            }
         }
         counts
     }
@@ -170,9 +178,7 @@ impl EditableDoc {
     /// paste over a selection preserves the destination character formatting across every line.
     fn run_props_at_range_start(&self, range: DocRange) -> Option<RunProps> {
         let span = self.validate_ordered_span(range).ok()?;
-        let BlockNode::Paragraph(para) = self.block_at(span.story, span.start_idx).ok()? else {
-            return None;
-        };
+        let para = self.paragraph_at_loc(span.story, span.start_loc).ok()?;
         let mut props = props_at_offset(para, span.start_offset);
         props.rpr_change = None;
         (!props.is_empty()).then_some(props)
@@ -210,9 +216,9 @@ impl EditableDoc {
             if i > 0 {
                 caret = self.split_paragraph(caret)?;
             }
-            let block_idx = self.validate_editable_pos(caret)?;
+            let loc = self.validate_editable_pos(caret)?;
             let added_len = para.text_len();
-            let target = self.paragraph_mut_by_idx(caret.story, block_idx)?;
+            let target = self.paragraph_mut_at_loc(caret.story, loc)?;
             let (left, right) = split_inlines_at(&target.children, caret.offset)?;
             let mut merged = left;
             merged.extend(para.children.iter().cloned());
@@ -231,16 +237,16 @@ impl EditableDoc {
     /// Extracts sliced paragraphs covering `span` for clipboard export.
     fn slice_paragraphs(&self, span: OrderedSpan) -> Result<Vec<ParagraphNode>, EditRefusal> {
         let mut out = Vec::new();
-        for idx in span.start_idx..=span.end_idx {
-            let BlockNode::Paragraph(para) = self.block_at(span.story, idx)? else {
+        for loc in self.span_paragraph_locs(span)? {
+            let Ok(para) = self.paragraph_at_loc(span.story, loc) else {
                 continue;
             };
-            let from = if idx == span.start_idx {
+            let from = if loc == span.start_loc {
                 span.start_offset
             } else {
                 0
             };
-            let to = if idx == span.end_idx {
+            let to = if loc == span.end_loc {
                 span.end_offset
             } else {
                 para.text_len()
@@ -256,6 +262,23 @@ impl EditableDoc {
             });
         }
         Ok(out)
+    }
+}
+
+fn collect_para_matches(
+    story: StoryId,
+    para: &ParagraphNode,
+    query: &FindQuery,
+    matches: &mut Vec<FindMatch>,
+) {
+    let text = para.plain_text();
+    for (start, end) in find_in_text(&text, query) {
+        matches.push(FindMatch {
+            range: DocRange::new(
+                DocPosition::new(story, para.id, start),
+                DocPosition::new(story, para.id, end),
+            ),
+        });
     }
 }
 
@@ -795,22 +818,20 @@ impl EditableDoc {
         };
         let mut numbering = self.load_numbering();
         for block in &tree.blocks {
-            let BlockNode::Paragraph(p) = block else {
-                continue;
-            };
-            let label = p
-                .props
-                .num_id
-                .and_then(std::num::NonZeroU32::new)
-                .and_then(|num_id| {
-                    let level = usize::from(p.props.num_level.unwrap_or(0));
-                    numbering.next_label(Some((num_id, level)), None)
-                });
-            if p.id == node_id {
-                let has_first_indent = p.props.indent_first_line_twips.is_some_and(|v| v != 0);
-                return label
-                    .as_ref()
-                    .map_or(0, |lbl| label_prefix_byte_len(lbl, has_first_indent));
+            match block {
+                BlockNode::Paragraph(p) => {
+                    if let Some(bytes) = check_list_label(p, node_id, &mut numbering) {
+                        return bytes;
+                    }
+                }
+                BlockNode::Table(t) => {
+                    for p in t.paragraphs() {
+                        if let Some(bytes) = check_list_label(p, node_id, &mut numbering) {
+                            return bytes;
+                        }
+                    }
+                }
+                BlockNode::Opaque(_) => {}
             }
         }
         0
@@ -841,6 +862,31 @@ impl EditableDoc {
             crate::numbering::Numbering::read(r, n, settings)
         })
     }
+}
+
+/// Advances `numbering` for `para` and returns its rendered list-label byte length if `para.id == target`.
+fn check_list_label(
+    para: &ParagraphNode,
+    target: super::NodeId,
+    numbering: &mut crate::numbering::Numbering,
+) -> Option<usize> {
+    let label = para
+        .props
+        .num_id
+        .and_then(std::num::NonZeroU32::new)
+        .and_then(|num_id| {
+            let level = usize::from(para.props.num_level.unwrap_or(0));
+            numbering.next_label(Some((num_id, level)), None)
+        });
+    if para.id == target {
+        let has_first_indent = para.props.indent_first_line_twips.is_some_and(|v| v != 0);
+        return Some(
+            label
+                .as_ref()
+                .map_or(0, |lbl| label_prefix_byte_len(lbl, has_first_indent)),
+        );
+    }
+    None
 }
 
 /// Exact UTF-8 byte length that `layout/measure.rs` + `layout/line_text.rs` prepend for `label`.

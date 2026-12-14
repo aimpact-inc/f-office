@@ -374,24 +374,24 @@ impl EditorSession {
     #[must_use]
     pub fn doc_position_to_text_place(&self, pos: DocPosition) -> Option<TextPlace> {
         let para_idx = self.doc.story_paragraph_index(pos.story, pos.node_id)?;
-        let offset = match self.doc.block(pos.story, pos.node_id)? {
-            f_office::editable::BlockNode::Paragraph(para) => {
-                let extra = self
-                    .ime
-                    .as_ref()
-                    .filter(|ime| {
-                        ime.replace_range.anchor.story == pos.story
-                            && (ime.replace_range.anchor.node_id == pos.node_id
-                                || ime.replace_range.focus.node_id == pos.node_id)
-                    })
-                    .map_or(0, |ime| ime.text.len());
-                let max_len = para.text_len().saturating_add(extra);
-                let clamped = pos.offset.min(max_len);
-                let prefix = self.doc.list_label_prefix_bytes(pos.story, pos.node_id);
-                let viewer_off = para.doc_offset_to_viewer_offset(clamped);
-                u32::try_from(prefix.saturating_add(viewer_off)).unwrap_or(u32::MAX)
-            }
-            f_office::editable::BlockNode::Opaque(_) => 0,
+        let offset = if let Some(para) = self.doc.paragraph(pos.story, pos.node_id) {
+            let extra = self
+                .ime
+                .as_ref()
+                .filter(|ime| {
+                    ime.replace_range.anchor.story == pos.story
+                        && (ime.replace_range.anchor.node_id == pos.node_id
+                            || ime.replace_range.focus.node_id == pos.node_id)
+                })
+                .map_or(0, |ime| ime.text.len());
+            let max_len = para.text_len().saturating_add(extra);
+            let clamped = pos.offset.min(max_len);
+            let prefix = self.doc.list_label_prefix_bytes(pos.story, pos.node_id);
+            let viewer_off = para.doc_offset_to_viewer_offset(clamped);
+            u32::try_from(prefix.saturating_add(viewer_off)).unwrap_or(u32::MAX)
+        } else {
+            let _ = self.doc.block(pos.story, pos.node_id)?;
+            0
         };
         Some(TextPlace {
             story: story_id_to_text_story(pos.story),
@@ -409,22 +409,27 @@ impl EditorSession {
     #[must_use]
     pub fn text_place_to_doc_position(&self, place: TextPlace) -> Option<DocPosition> {
         let story_id = self.resolve_story_id(place.story)?;
+        if let Some(para) = self
+            .doc
+            .paragraph_at_story_index(story_id, place.at.paragraph)
+        {
+            let prefix = self.doc.list_label_prefix_bytes(story_id, para.id);
+            let viewer_off = (place.at.offset as usize).saturating_sub(prefix);
+            let offset = para.viewer_offset_to_doc_offset(viewer_off);
+            return Some(DocPosition::new(story_id, para.id, offset));
+        }
         match self
             .doc
             .block_at_story_index(story_id, place.at.paragraph)?
         {
-            f_office::editable::BlockNode::Paragraph(para) => {
-                let prefix = self.doc.list_label_prefix_bytes(story_id, para.id);
-                let viewer_off = (place.at.offset as usize).saturating_sub(prefix);
-                let offset = para.viewer_offset_to_doc_offset(viewer_off);
-                Some(DocPosition::new(story_id, para.id, offset))
-            }
             f_office::editable::BlockNode::Opaque(opaque) => {
                 if opaque.kind == f_office::editable::OpaqueKind::Table {
                     return None;
                 }
                 Some(DocPosition::new(story_id, opaque.id, 0))
             }
+            f_office::editable::BlockNode::Paragraph(_)
+            | f_office::editable::BlockNode::Table(_) => None,
         }
     }
 
@@ -468,6 +473,18 @@ impl EditorSession {
                 .map(|_| StoryId::Footer(0)),
             _ => None,
         }
+    }
+
+    /// Inserts an editable `rows` x `cols` table at the current selection, moving the caret into
+    /// cell `(0, 0)` and recording a single reversible `O(1)` undo step.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditRefusal`] if `rows` or `cols` is outside `1..=20`, the caret is outside the
+    /// body or inside a table, or the selection covers an opaque construct.
+    pub fn insert_table(&mut self, rows: usize, cols: usize) -> Result<(), EditRefusal> {
+        self.dispatch(EditorCommand::InsertTable { rows, cols })
+            .map(|_| ())
     }
 
     /// Dispatches `cmd` only if the current revision equals `expected_revision`.
@@ -536,6 +553,7 @@ impl EditorSession {
             | EditorCommand::SplitParagraph
             | EditorCommand::InsertLineBreak
             | EditorCommand::InsertPageBreak
+            | EditorCommand::InsertTable { .. }
             | EditorCommand::InsertTab
             | EditorCommand::OutdentTab
             | EditorCommand::SelectAll
@@ -609,6 +627,7 @@ impl EditorSession {
             EditorCommand::SplitParagraph => self.handle_split_paragraph(),
             EditorCommand::InsertLineBreak => self.handle_insert_break(BreakKind::Line),
             EditorCommand::InsertPageBreak => self.handle_insert_break(BreakKind::Page),
+            EditorCommand::InsertTable { rows, cols } => self.handle_insert_table(rows, cols),
             EditorCommand::InsertTab => self.handle_tab(false),
             EditorCommand::OutdentTab => self.handle_tab(true),
             EditorCommand::SelectAll => self.handle_select_all(),
@@ -1008,6 +1027,9 @@ impl EditorSession {
             EditorCommand::OpenLinkPopover => {
                 self.view_state.active_dialog = Some(UiDialog::LinkPopover);
             }
+            EditorCommand::OpenInsertTable => {
+                self.view_state.active_dialog = Some(UiDialog::InsertTable);
+            }
             EditorCommand::OpenIndentation => {
                 self.view_state.active_dialog = Some(UiDialog::Indentation);
             }
@@ -1270,6 +1292,38 @@ impl EditorSession {
         })
     }
 
+    fn handle_insert_table(
+        &mut self,
+        rows: usize,
+        cols: usize,
+    ) -> Result<CommandOutcome, EditRefusal> {
+        let snap = self.begin_story_undo(self.selection, false, false);
+        let insert_at = if self.selection.is_collapsed() {
+            self.selection.focus
+        } else {
+            match self.doc.delete_range(self.selection) {
+                Ok(pos) => pos,
+                Err(err) => {
+                    self.rollback_draft(snap);
+                    return Err(err);
+                }
+            }
+        };
+        let cell_start = match self.doc.insert_table(insert_at, rows, cols) {
+            Ok(pos) => pos,
+            Err(err) => {
+                self.rollback_draft(snap);
+                return Err(err);
+            }
+        };
+        self.pending_format = None;
+        self.ime = None;
+        self.commit_mutation(snap, DocRange::collapsed(cell_start), None);
+        Ok(CommandOutcome::DocumentChanged {
+            revision: self.revision,
+        })
+    }
+
     fn handle_tab(&mut self, shift: bool) -> Result<CommandOutcome, EditRefusal> {
         let pos = self.selection.focus;
         let at_start_list = self.selection.is_collapsed()
@@ -1466,15 +1520,12 @@ impl EditorSession {
     /// the end of a paragraph).
     fn first_selected_char_range(&self) -> Option<DocRange> {
         let story = self.selection.anchor.story;
-        let tree = self.doc.story(story)?;
-        let a_idx = tree
-            .blocks
-            .iter()
-            .position(|b| b.id() == self.selection.anchor.node_id)?;
-        let f_idx = tree
-            .blocks
-            .iter()
-            .position(|b| b.id() == self.selection.focus.node_id)?;
+        let a_idx = self
+            .doc
+            .story_paragraph_index(story, self.selection.anchor.node_id)?;
+        let f_idx = self
+            .doc
+            .story_paragraph_index(story, self.selection.focus.node_id)?;
         let (start_idx, start_off, end_idx, end_off) =
             if (a_idx, self.selection.anchor.offset) <= (f_idx, self.selection.focus.offset) {
                 (
@@ -1492,7 +1543,7 @@ impl EditorSession {
                 )
             };
         for idx in start_idx..=end_idx {
-            let Some(f_office::editable::BlockNode::Paragraph(para)) = tree.blocks.get(idx) else {
+            let Some(para) = self.doc.paragraph_at_story_index(story, idx) else {
                 continue;
             };
             let from = if idx == start_idx { start_off } else { 0 };

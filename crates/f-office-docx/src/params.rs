@@ -4952,3 +4952,36 @@ pub const FORMULA_SERIES_TERMS: usize = 40;
 /// - unit: billionths
 /// - status: derived
 pub const FORMULA_LN2_SCALED: i128 = 693_147_181;
+
+// Interactive editor table insertion defaults (`editable`).
+
+/// Maximum number of rows permitted in a single interactive table insertion.
+///
+/// - unit: rows
+/// - status: limit
+pub const EDITOR_TABLE_MAX_ROWS: usize = 20;
+
+/// Maximum number of columns permitted in a single interactive table insertion.
+///
+/// - unit: columns
+/// - status: limit
+pub const EDITOR_TABLE_MAX_COLS: usize = 20;
+
+/// Fallback usable body width when inserting a table into a section whose margins leave no
+/// positive text width: standard US Letter (`12240` twips minus two `1440` twip margins).
+///
+/// - unit: twips
+/// - status: derived
+pub const EDITOR_TABLE_FALLBACK_WIDTH_TWIPS: i32 = 9_360;
+
+/// Border stroke width emitted for newly inserted tables: 0.5 pt (`4` eighths of a point).
+///
+/// - unit: eighths of a point
+/// - status: specified
+pub const EDITOR_TABLE_BORDER_SZ_EIGHTHS: u32 = 4;
+
+/// Top and bottom default cell padding emitted for newly inserted tables: 2 pt (`40` twips).
+///
+/// - unit: twips
+/// - status: derived
+pub const EDITOR_TABLE_CELL_MARGIN_VERTICAL_TWIPS: i32 = 40;

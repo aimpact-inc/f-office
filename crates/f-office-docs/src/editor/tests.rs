@@ -1897,3 +1897,111 @@ fn character_formats_over_paragraph_ends_show_in_the_selection_format() {
         check_a_format_over_paragraph_ends(&docx, start, end);
     }
 }
+
+#[test]
+fn editor_session_insert_table_type_in_cell_and_undo_redo() {
+    use f_office::{Document, FontDatabase, Options, TextStory};
+
+    let mut session = EditorSession::blank().unwrap();
+    let initial_bytes = session.to_docx_bytes().unwrap();
+
+    session.insert_table(2, 3).unwrap();
+    let collapsed = session.selection().is_collapsed();
+    let cell00 = session.selection().focus;
+
+    session
+        .dispatch(EditorCommand::InsertText("First cell".to_owned()))
+        .unwrap();
+    let after_type = session.selection().focus;
+
+    let bytes = session.to_docx_bytes().unwrap();
+    let laid = Document::open(&bytes, &FontDatabase::new(), &Options::default())
+        .unwrap()
+        .value;
+    let story_len = laid.story_text(TextStory::Body).len();
+    let has_text = laid.to_plain_text().contains("First cell");
+    let place = session.doc_position_to_text_place(after_type).unwrap();
+    let roundtrip = session.text_place_to_doc_position(place);
+
+    session.dispatch(EditorCommand::Undo).unwrap();
+    let after_undo_type = session
+        .doc()
+        .paragraph(StoryId::Body, cell00.node_id)
+        .unwrap()
+        .plain_text();
+    session.dispatch(EditorCommand::Undo).unwrap();
+    let restored_initial = session.to_docx_bytes().unwrap() == initial_bytes;
+
+    session.dispatch(EditorCommand::Redo).unwrap();
+    let redo_sel = session.selection();
+    session.dispatch(EditorCommand::Redo).unwrap();
+    let after_redo = session
+        .doc()
+        .paragraph(StoryId::Body, cell00.node_id)
+        .unwrap()
+        .plain_text();
+
+    assert_eq!(
+        (
+            collapsed,
+            after_type.node_id == cell00.node_id,
+            after_type.offset,
+            story_len,
+            has_text,
+            place.at.paragraph,
+            place.at.offset as usize,
+            roundtrip,
+            after_undo_type,
+            restored_initial,
+            redo_sel,
+            after_redo,
+        ),
+        (
+            true,
+            true,
+            "First cell".len(),
+            7,
+            true,
+            0,
+            "First cell".len(),
+            Some(after_type),
+            String::new(),
+            true,
+            DocRange::collapsed(cell00),
+            "First cell".to_owned(),
+        ),
+    );
+}
+
+#[test]
+fn editor_session_insert_table_over_selection_rolls_back_on_refusal() {
+    let mut session = EditorSession::blank().unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("Hello".to_owned()))
+        .unwrap();
+    session.dispatch(EditorCommand::SelectAll).unwrap();
+
+    let err = session.insert_table(0, 2).unwrap_err();
+    let after_refusal = session.doc().plain_text(StoryId::Body);
+
+    session.insert_table(2, 2).unwrap();
+    let collapsed = session.selection().is_collapsed();
+    session
+        .dispatch(EditorCommand::InsertText("A1".to_owned()))
+        .unwrap();
+    let cell_id = session.selection().focus.node_id;
+    let cell_text = session
+        .doc()
+        .paragraph(StoryId::Body, cell_id)
+        .unwrap()
+        .plain_text();
+    assert_eq!(
+        (
+            matches!(err, EditRefusal::InvalidArgument(_)),
+            after_refusal,
+            collapsed,
+            cell_text,
+        ),
+        (true, "Hello".to_owned(), true, "A1".to_owned()),
+    );
+}

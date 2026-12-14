@@ -8,18 +8,19 @@ use super::defs::{ListDefKind, ensure_builtin_style, ensure_list_definition};
 use super::nodes::{
     BlockNode, BreakKind, BuiltInStyle, BulletChoice, DocPosition, DocRange, EditRefusal,
     HyperlinkNode, InlineNode, NodeId, NumberingChoice, OpaqueKind, PageSetup, ParagraphNode,
-    ParagraphProps, PropertyChange, RunNode, RunProps, StoryId, TabStop, TrackedRunNode,
+    ParagraphProps, PropertyChange, RunNode, RunProps, StoryId, TabStop, TableCellNode, TableNode,
+    TableRowNode, TrackedRunNode,
 };
 use super::serialize::{serialize_para_props_xml, serialize_run_props_xml, xml_local_name};
-use super::{EditableDoc, TrackingAuthor};
+use super::{EditableDoc, NodeLoc, TrackingAuthor};
 
 /// Validated ordered span inside a single story (`start <= end` in document order).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct OrderedSpan {
     pub(super) story: StoryId,
-    pub(super) start_idx: usize,
+    pub(super) start_loc: NodeLoc,
     pub(super) start_offset: usize,
-    pub(super) end_idx: usize,
+    pub(super) end_loc: NodeLoc,
     pub(super) end_offset: usize,
 }
 
@@ -44,12 +45,12 @@ impl EditableDoc {
         text: &str,
         override_props: Option<&RunProps>,
     ) -> Result<DocPosition, EditRefusal> {
-        let block_idx = self.validate_editable_pos(pos)?;
+        let loc = self.validate_editable_pos(pos)?;
         if text.is_empty() {
             return Ok(pos);
         }
         let tracking = self.track_changes.clone();
-        let para = self.paragraph_mut_by_idx(pos.story, block_idx)?;
+        let para = self.paragraph_mut_at_loc(pos.story, loc)?;
         insert_text_in_para(para, pos.offset, text, override_props, tracking.as_ref())?;
         self.mark_story_dirty(pos.story);
         Ok(DocPosition::new(
@@ -69,8 +70,8 @@ impl EditableDoc {
         pos: DocPosition,
         kind: BreakKind,
     ) -> Result<DocPosition, EditRefusal> {
-        let block_idx = self.validate_editable_pos(pos)?;
-        let para = self.paragraph_mut_by_idx(pos.story, block_idx)?;
+        let loc = self.validate_editable_pos(pos)?;
+        let para = self.paragraph_mut_at_loc(pos.story, loc)?;
         let props = props_at_offset(para, pos.offset);
         let (left, right) = split_inlines_at(&para.children, pos.offset)?;
         let mut next = left;
@@ -86,6 +87,199 @@ impl EditableDoc {
         ))
     }
 
+    /// Inserts a Word-valid editable `rows` x `cols` table at `pos` in the main body, with equal
+    /// column widths summing to the section's usable body width, returning the caret position at
+    /// cell `(0, 0)` offset `0`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditRefusal::InvalidArgument`] when `rows` or `cols` is outside `1..=20`, when
+    /// `pos` is outside [`StoryId::Body`], or when `pos` lies inside an existing table cell
+    /// (nested table insertion is not supported). Returns opaque/position refusals if `pos` is
+    /// invalid or targets an opaque construct.
+    pub fn insert_table(
+        &mut self,
+        pos: DocPosition,
+        rows: usize,
+        cols: usize,
+    ) -> Result<DocPosition, EditRefusal> {
+        let max_rows = crate::params::EDITOR_TABLE_MAX_ROWS;
+        let max_cols = crate::params::EDITOR_TABLE_MAX_COLS;
+        if rows == 0 || rows > max_rows || cols == 0 || cols > max_cols {
+            return Err(EditRefusal::InvalidArgument(format!(
+                "Table size must be between 1x1 and {max_rows}x{max_cols}."
+            )));
+        }
+        if pos.story != StoryId::Body {
+            return Err(EditRefusal::InvalidArgument(
+                "Tables can only be inserted in the document body.".to_owned(),
+            ));
+        }
+        let loc = self.validate_editable_pos(pos)?;
+        let NodeLoc::Top(block_idx) = loc else {
+            return Err(EditRefusal::InvalidArgument(
+                "Nested tables are not supported.".to_owned(),
+            ));
+        };
+        let (table, first_cell_para_id) = self.build_empty_table(rows, cols);
+        self.splice_inserted_table(block_idx, pos.offset, table)?;
+        self.mark_story_dirty(StoryId::Body);
+        Ok(DocPosition::new(StoryId::Body, first_cell_para_id, 0))
+    }
+
+    /// Builds a fresh `rows` x `cols` [`TableNode`] with equal column widths summing to the
+    /// section's usable body width and returns `(table, cell_0_0_para_id)`.
+    fn build_empty_table(&mut self, rows: usize, cols: usize) -> (TableNode, NodeId) {
+        let raw_usable = self.page_setup.width_twips
+            - self.page_setup.margin_left_twips
+            - self.page_setup.margin_right_twips;
+        let usable_width = if raw_usable > 0 {
+            raw_usable
+        } else {
+            crate::params::EDITOR_TABLE_FALLBACK_WIDTH_TWIPS
+        };
+        let cols_i32 = i32::try_from(cols).unwrap_or(1);
+        let base_w = usable_width / cols_i32;
+        let rem = usize::try_from(usable_width % cols_i32).unwrap_or(0);
+        let col_widths_twips: Vec<i32> = (0..cols).map(|c| base_w + i32::from(c < rem)).collect();
+
+        let table_id = self.alloc_node_id();
+        let mut first_cell_para_id = NodeId(0);
+        let mut table_rows = Vec::with_capacity(rows);
+        for r in 0..rows {
+            let mut cells = Vec::with_capacity(cols);
+            for (c, &width_twips) in col_widths_twips.iter().enumerate() {
+                let para_id = self.alloc_node_id();
+                if r == 0 && c == 0 {
+                    first_cell_para_id = para_id;
+                }
+                let para = ParagraphNode {
+                    id: para_id,
+                    props: ParagraphProps::default(),
+                    children: Vec::new(),
+                    raw_xml: None,
+                    dirty: true,
+                };
+                cells.push(TableCellNode {
+                    width_twips,
+                    paragraphs: vec![para],
+                });
+            }
+            table_rows.push(TableRowNode { cells });
+        }
+        (
+            TableNode {
+                id: table_id,
+                col_widths_twips,
+                rows: table_rows,
+                raw_xml: None,
+                dirty: true,
+            },
+            first_cell_para_id,
+        )
+    }
+
+    /// Inserts `table` into `StoryId::Body` at `(block_idx, offset)`, splitting the paragraph when
+    /// inserting mid-paragraph and preserving a trailing paragraph after a table at body end.
+    fn splice_inserted_table(
+        &mut self,
+        block_idx: usize,
+        offset: usize,
+        table: TableNode,
+    ) -> Result<(), EditRefusal> {
+        let (para_len, props_snapshot, story_len) = {
+            let story = self
+                .stories
+                .get(&StoryId::Body)
+                .ok_or(EditRefusal::InvalidPosition)?;
+            let Some(BlockNode::Paragraph(p)) = story.blocks.get(block_idx) else {
+                return Err(EditRefusal::InvalidPosition);
+            };
+            (p.text_len(), p.props.clone(), story.blocks.len())
+        };
+
+        if offset == 0 {
+            if let Some(story) = self.stories.get_mut(&StoryId::Body) {
+                story.insert_block(block_idx, BlockNode::Table(table));
+            }
+            return Ok(());
+        }
+
+        if offset == para_len {
+            let need_trailing = block_idx + 1 >= story_len;
+            let trailing_para = if need_trailing {
+                let trailing_id = self.alloc_node_id();
+                let moved_sect_pr = self.take_paragraph_sect_pr(StoryId::Body, block_idx);
+                let trailing_props = ParagraphProps {
+                    raw_extras: moved_sect_pr,
+                    ..ParagraphProps::default()
+                };
+                Some(ParagraphNode {
+                    id: trailing_id,
+                    props: trailing_props,
+                    children: Vec::new(),
+                    raw_xml: None,
+                    dirty: true,
+                })
+            } else {
+                None
+            };
+            if let Some(story) = self.stories.get_mut(&StoryId::Body) {
+                story.insert_block(block_idx + 1, BlockNode::Table(table));
+                if let Some(trailing) = trailing_para {
+                    story.insert_block(block_idx + 2, BlockNode::Paragraph(trailing));
+                }
+            }
+            return Ok(());
+        }
+
+        // Mid-paragraph insertion: split text around the new table so nothing is lost.
+        let right_id = self.alloc_node_id();
+        let next_props = next_paragraph_props(&props_snapshot, false);
+        let right_children = {
+            let para = self.paragraph_mut_at_loc(StoryId::Body, NodeLoc::Top(block_idx))?;
+            para.props
+                .raw_extras
+                .retain(|x| !x.trim_start().starts_with("<w:sectPr"));
+            let (left, right) = split_inlines_at(&para.children, offset)?;
+            para.children = normalize_inlines(left);
+            para.dirty = true;
+            normalize_inlines(right)
+        };
+        let right_para = ParagraphNode {
+            id: right_id,
+            props: next_props,
+            children: right_children,
+            raw_xml: None,
+            dirty: true,
+        };
+        if let Some(story) = self.stories.get_mut(&StoryId::Body) {
+            story.insert_block(block_idx + 1, BlockNode::Table(table));
+            story.insert_block(block_idx + 2, BlockNode::Paragraph(right_para));
+        }
+        Ok(())
+    }
+
+    fn take_paragraph_sect_pr(&mut self, story: StoryId, block_idx: usize) -> Vec<String> {
+        let Ok(para) = self.paragraph_mut_at_loc(story, NodeLoc::Top(block_idx)) else {
+            return Vec::new();
+        };
+        let mut moved = Vec::new();
+        let mut kept = Vec::new();
+        for extra in std::mem::take(&mut para.props.raw_extras) {
+            if extra.trim_start().starts_with("<w:sectPr") {
+                moved.push(extra);
+            } else {
+                kept.push(extra);
+            }
+        }
+        para.props.raw_extras = kept;
+        if !moved.is_empty() {
+            para.dirty = true;
+        }
+        moved
+    }
+
     /// Deletes the text covered by `range`, collapsing the selection to its start position.
     ///
     /// # Errors
@@ -94,15 +288,15 @@ impl EditableDoc {
     /// opaque/locked block or inline node.
     pub fn delete_range(&mut self, range: DocRange) -> Result<DocPosition, EditRefusal> {
         let span = self.validate_ordered_span(range)?;
-        if span.start_idx == span.end_idx && span.start_offset == span.end_offset {
-            let id = self.block_id_at(span.story, span.start_idx)?;
+        if span.start_loc == span.end_loc && span.start_offset == span.end_offset {
+            let id = self.node_id_at_loc(span.story, span.start_loc)?;
             return Ok(DocPosition::new(span.story, id, span.start_offset));
         }
         self.check_span_editable(span)?;
         let tracking = self.track_changes.clone();
-        let start_id = self.block_id_at(span.story, span.start_idx)?;
-        if span.start_idx == span.end_idx {
-            let para = self.paragraph_mut_by_idx(span.story, span.start_idx)?;
+        let start_id = self.node_id_at_loc(span.story, span.start_loc)?;
+        if span.start_loc == span.end_loc {
+            let para = self.paragraph_mut_at_loc(span.story, span.start_loc)?;
             delete_in_para(para, span.start_offset, span.end_offset, tracking.as_ref())?;
         } else {
             self.delete_multi_paragraph(span, tracking.as_ref())?;
@@ -115,68 +309,118 @@ impl EditableDoc {
     ///
     /// # Errors
     ///
-    /// Returns [`EditRefusal::StoryBoundary`] at the start of the story or opaque refusals if the
-    /// character or previous block is opaque.
+    /// Returns [`EditRefusal::StoryBoundary`] at the start of the story or table cell, or opaque
+    /// refusals if the character or previous block is opaque.
     pub fn delete_backward(&mut self, pos: DocPosition) -> Result<DocPosition, EditRefusal> {
-        let block_idx = self.validate_editable_pos(pos)?;
+        let loc = self.validate_editable_pos(pos)?;
         if pos.offset > 0 {
             if let Some(new_offset) =
-                self.try_delete_preceding_opaque_inline(pos.story, block_idx, pos.offset)?
+                self.try_delete_preceding_opaque_inline(pos.story, loc, pos.offset)?
             {
                 return Ok(DocPosition::new(pos.story, pos.node_id, new_offset));
             }
-            let prev = self.prev_char_offset(pos.story, block_idx, pos.offset)?;
+            let prev = self.prev_char_offset(pos.story, loc, pos.offset)?;
             return self.delete_range(DocRange::new(
                 DocPosition::new(pos.story, pos.node_id, prev),
                 pos,
             ));
         }
-        if block_idx == 0 {
-            return Err(EditRefusal::StoryBoundary);
+        match loc {
+            NodeLoc::Top(0) => Err(EditRefusal::StoryBoundary),
+            NodeLoc::Top(block_idx) => {
+                let prev_block = self.block_at(pos.story, block_idx - 1)?;
+                let BlockNode::Paragraph(prev_para) = prev_block else {
+                    return Err(match prev_block {
+                        BlockNode::Opaque(o) => opaque_refusal(o.kind),
+                        BlockNode::Table(_) => EditRefusal::StoryBoundary,
+                        BlockNode::Paragraph(_) => EditRefusal::InvalidPosition,
+                    });
+                };
+                let prev_id = prev_para.id;
+                let prev_len = prev_para.text_len();
+                self.delete_range(DocRange::new(
+                    DocPosition::new(pos.story, prev_id, prev_len),
+                    pos,
+                ))
+            }
+            NodeLoc::Cell {
+                block_idx,
+                row,
+                col,
+                para_idx,
+            } => {
+                if para_idx == 0 {
+                    return Err(EditRefusal::StoryBoundary);
+                }
+                let prev_loc = NodeLoc::Cell {
+                    block_idx,
+                    row,
+                    col,
+                    para_idx: para_idx - 1,
+                };
+                let prev_para = self.paragraph_at_loc(pos.story, prev_loc)?;
+                let prev_id = prev_para.id;
+                let prev_len = prev_para.text_len();
+                self.delete_range(DocRange::new(
+                    DocPosition::new(pos.story, prev_id, prev_len),
+                    pos,
+                ))
+            }
         }
-        let prev_block = self.block_at(pos.story, block_idx - 1)?;
-        let BlockNode::Paragraph(prev_para) = prev_block else {
-            return Err(match prev_block {
-                BlockNode::Opaque(o) => opaque_refusal(o.kind),
-                BlockNode::Paragraph(_) => EditRefusal::InvalidPosition,
-            });
-        };
-        let prev_id = prev_para.id;
-        let prev_len = prev_para.text_len();
-        self.delete_range(DocRange::new(
-            DocPosition::new(pos.story, prev_id, prev_len),
-            pos,
-        ))
     }
 
     /// Deletes one character forward from `pos`, or merges with the next paragraph at paragraph end.
     ///
     /// # Errors
     ///
-    /// Returns [`EditRefusal::StoryBoundary`] at the end of the story or opaque refusals.
+    /// Returns [`EditRefusal::StoryBoundary`] at the end of the story or table cell, or opaque
+    /// refusals.
     pub fn delete_forward(&mut self, pos: DocPosition) -> Result<DocPosition, EditRefusal> {
-        let block_idx = self.validate_editable_pos(pos)?;
-        let para_len = self.paragraph_len_at(pos.story, block_idx)?;
+        let loc = self.validate_editable_pos(pos)?;
+        let para_len = self.paragraph_len_at(pos.story, loc)?;
         if pos.offset < para_len {
-            let next = self.next_char_offset(pos.story, block_idx, pos.offset)?;
+            let next = self.next_char_offset(pos.story, loc, pos.offset)?;
             return self.delete_range(DocRange::new(
                 pos,
                 DocPosition::new(pos.story, pos.node_id, next),
             ));
         }
-        let block_count = self.stories.get(&pos.story).map_or(0, |s| s.blocks.len());
-        if block_idx + 1 >= block_count {
-            return Err(EditRefusal::StoryBoundary);
+        match loc {
+            NodeLoc::Top(block_idx) => {
+                let block_count = self.stories.get(&pos.story).map_or(0, |s| s.blocks.len());
+                if block_idx + 1 >= block_count {
+                    return Err(EditRefusal::StoryBoundary);
+                }
+                let next_block = self.block_at(pos.story, block_idx + 1)?;
+                let BlockNode::Paragraph(next_para) = next_block else {
+                    return Err(match next_block {
+                        BlockNode::Opaque(o) => opaque_refusal(o.kind),
+                        BlockNode::Table(_) => EditRefusal::StoryBoundary,
+                        BlockNode::Paragraph(_) => EditRefusal::InvalidPosition,
+                    });
+                };
+                let next_id = next_para.id;
+                self.delete_range(DocRange::new(pos, DocPosition::new(pos.story, next_id, 0)))
+            }
+            NodeLoc::Cell {
+                block_idx,
+                row,
+                col,
+                para_idx,
+            } => {
+                let next_loc = NodeLoc::Cell {
+                    block_idx,
+                    row,
+                    col,
+                    para_idx: para_idx + 1,
+                };
+                let Ok(next_para) = self.paragraph_at_loc(pos.story, next_loc) else {
+                    return Err(EditRefusal::StoryBoundary);
+                };
+                let next_id = next_para.id;
+                self.delete_range(DocRange::new(pos, DocPosition::new(pos.story, next_id, 0)))
+            }
         }
-        let next_block = self.block_at(pos.story, block_idx + 1)?;
-        let BlockNode::Paragraph(next_para) = next_block else {
-            return Err(match next_block {
-                BlockNode::Opaque(o) => opaque_refusal(o.kind),
-                BlockNode::Paragraph(_) => EditRefusal::InvalidPosition,
-            });
-        };
-        let next_id = next_para.id;
-        self.delete_range(DocRange::new(pos, DocPosition::new(pos.story, next_id, 0)))
     }
 
     /// Splits a paragraph at `pos` (Enter key).
@@ -188,11 +432,9 @@ impl EditableDoc {
     ///
     /// Returns [`EditRefusal`] if `pos` is invalid or targets an opaque node.
     pub fn split_paragraph(&mut self, pos: DocPosition) -> Result<DocPosition, EditRefusal> {
-        let block_idx = self.validate_editable_pos(pos)?;
+        let loc = self.validate_editable_pos(pos)?;
         let (is_empty_list, at_end, props_snapshot, mut caret_props) = {
-            let BlockNode::Paragraph(p) = self.block_at(pos.story, block_idx)? else {
-                return Err(EditRefusal::InvalidPosition);
-            };
+            let p = self.paragraph_at_loc(pos.story, loc)?;
             (
                 p.props.num_id.is_some() && p.text_len() == 0,
                 pos.offset == p.text_len(),
@@ -201,7 +443,7 @@ impl EditableDoc {
             )
         };
         if is_empty_list {
-            let para = self.paragraph_mut_by_idx(pos.story, block_idx)?;
+            let para = self.paragraph_mut_at_loc(pos.story, loc)?;
             para.props.num_id = None;
             para.props.num_level = None;
             para.dirty = true;
@@ -213,7 +455,7 @@ impl EditableDoc {
         let mut next_props = next_paragraph_props(&props_snapshot, at_end);
         next_props.mark_run_props = (!caret_props.is_empty()).then(|| Box::new(caret_props));
         let right_children = {
-            let para = self.paragraph_mut_by_idx(pos.story, block_idx)?;
+            let para = self.paragraph_mut_at_loc(pos.story, loc)?;
             // A paragraph-level `<w:sectPr>` ends the section, so on split it stays on the
             // trailing paragraph rather than being duplicated onto both halves.
             para.props.raw_extras.retain(|x| !is_section_break(x));
@@ -233,7 +475,26 @@ impl EditableDoc {
             dirty: true,
         };
         if let Some(story) = self.stories.get_mut(&pos.story) {
-            story.insert_block(block_idx + 1, BlockNode::Paragraph(new_para));
+            match loc {
+                NodeLoc::Top(block_idx) => {
+                    story.insert_block(block_idx + 1, BlockNode::Paragraph(new_para));
+                }
+                NodeLoc::Cell {
+                    block_idx,
+                    row,
+                    col,
+                    para_idx,
+                } => {
+                    if let Some(BlockNode::Table(table)) = story.blocks.get_mut(block_idx)
+                        && let Some(cell) =
+                            table.rows.get_mut(row).and_then(|tr| tr.cells.get_mut(col))
+                    {
+                        cell.paragraphs.insert(para_idx + 1, new_para);
+                        table.dirty = true;
+                    }
+                    story.reindex_from(block_idx);
+                }
+            }
         }
         self.mark_story_dirty(pos.story);
         Ok(DocPosition::new(pos.story, new_id, 0))
@@ -252,21 +513,22 @@ impl EditableDoc {
     ) -> Result<(), EditRefusal> {
         let span = self.validate_ordered_span(range)?;
         self.check_span_blocks_editable(span)?;
+        let locs = self.span_paragraph_locs(span)?;
         let tracking = self.track_changes.clone();
-        for idx in span.start_idx..=span.end_idx {
-            let para = self.paragraph_mut_by_idx(span.story, idx)?;
-            let from = if idx == span.start_idx {
+        for loc in locs {
+            let para = self.paragraph_mut_at_loc(span.story, loc)?;
+            let from = if loc == span.start_loc {
                 span.start_offset
             } else {
                 0
             };
-            let to = if idx == span.end_idx {
+            let to = if loc == span.end_loc {
                 span.end_offset
             } else {
                 para.text_len()
             };
             format_para_runs(para, from, to, &mutate, tracking.as_ref())?;
-            if idx < span.end_idx {
+            if loc.order_key() < span.end_loc.order_key() {
                 format_paragraph_mark(para, &mutate, tracking.as_ref());
             }
         }
@@ -286,9 +548,10 @@ impl EditableDoc {
     ) -> Result<(), EditRefusal> {
         let span = self.validate_ordered_span(range)?;
         self.check_span_blocks_editable(span)?;
+        let locs = self.span_paragraph_locs(span)?;
         let tracking = self.track_changes.clone();
-        for idx in span.start_idx..=span.end_idx {
-            let para = self.paragraph_mut_by_idx(span.story, idx)?;
+        for loc in locs {
+            let para = self.paragraph_mut_at_loc(span.story, loc)?;
             let prior = tracking
                 .as_ref()
                 .map(|t| record_para_change(&para.props, t));
@@ -510,14 +773,14 @@ impl EditableDoc {
             ));
         }
         let span = self.validate_ordered_span(range)?;
-        if span.start_idx != span.end_idx {
+        if span.start_loc != span.end_loc {
             return Err(EditRefusal::InvalidArgument(
                 "Hyperlinks must lie within a single paragraph.".to_owned(),
             ));
         }
         self.check_span_editable(span)?;
-        let para_id = self.block_id_at(span.story, span.start_idx)?;
-        let para = self.paragraph_mut_by_idx(span.story, span.start_idx)?;
+        let para_id = self.node_id_at_loc(span.story, span.start_loc)?;
+        let para = self.paragraph_mut_at_loc(span.story, span.start_loc)?;
         let new_end = apply_hyperlink_in_para(
             para,
             span.start_offset,
@@ -540,14 +803,15 @@ impl EditableDoc {
     pub fn remove_hyperlink(&mut self, range: DocRange) -> Result<(), EditRefusal> {
         let span = self.validate_ordered_span(range)?;
         self.check_span_blocks_editable(span)?;
-        for idx in span.start_idx..=span.end_idx {
-            let para = self.paragraph_mut_by_idx(span.story, idx)?;
-            let from = if idx == span.start_idx {
+        let locs = self.span_paragraph_locs(span)?;
+        for loc in locs {
+            let para = self.paragraph_mut_at_loc(span.story, loc)?;
+            let from = if loc == span.start_loc {
                 span.start_offset
             } else {
                 0
             };
-            let to = if idx == span.end_idx {
+            let to = if loc == span.end_loc {
                 span.end_offset
             } else {
                 para.text_len()
@@ -613,29 +877,25 @@ impl EditableDoc {
         Ok(())
     }
 
-    /// Validates that `pos` points to a valid UTF-8 boundary inside an editable paragraph.
-    pub(super) fn validate_editable_pos(&self, pos: DocPosition) -> Result<usize, EditRefusal> {
+    /// Validates that `pos` points to a valid UTF-8 boundary inside an editable paragraph
+    /// (top-level or inside an editable table cell).
+    pub(super) fn validate_editable_pos(&self, pos: DocPosition) -> Result<NodeLoc, EditRefusal> {
         let story = self
             .stories
             .get(&pos.story)
             .ok_or(EditRefusal::InvalidPosition)?;
-        let idx = story
-            .block_index(pos.node_id)
+        let loc = story
+            .node_loc(pos.node_id)
             .ok_or(EditRefusal::InvalidPosition)?;
-        match story.blocks.get(idx) {
-            Some(BlockNode::Paragraph(p)) => {
-                if let Some(kind) = interior_opaque_kind(&p.children, pos.offset) {
-                    return Err(opaque_refusal(kind));
-                }
-                let text = p.plain_text();
-                if pos.offset > text.len() || !text.is_char_boundary(pos.offset) {
-                    return Err(EditRefusal::InvalidPosition);
-                }
-                Ok(idx)
-            }
-            Some(BlockNode::Opaque(o)) => Err(opaque_refusal(o.kind)),
-            None => Err(EditRefusal::InvalidPosition),
+        let para = self.paragraph_at_loc(pos.story, loc)?;
+        if let Some(kind) = interior_opaque_kind(&para.children, pos.offset) {
+            return Err(opaque_refusal(kind));
         }
+        let text = para.plain_text();
+        if pos.offset > text.len() || !text.is_char_boundary(pos.offset) {
+            return Err(EditRefusal::InvalidPosition);
+        }
+        Ok(loc)
     }
 
     /// Resolves and orders `range` within a single story.
@@ -647,37 +907,39 @@ impl EditableDoc {
             return Err(EditRefusal::CrossStorySelection);
         }
         let story = range.anchor.story;
-        let a_idx = self.validate_pos_any_block(range.anchor)?;
-        let f_idx = self.validate_pos_any_block(range.focus)?;
-        if a_idx < f_idx || (a_idx == f_idx && range.anchor.offset <= range.focus.offset) {
+        let a_loc = self.validate_pos_any_node(range.anchor)?;
+        let f_loc = self.validate_pos_any_node(range.focus)?;
+        let a_key = (a_loc.order_key(), range.anchor.offset);
+        let f_key = (f_loc.order_key(), range.focus.offset);
+        if a_key <= f_key {
             Ok(OrderedSpan {
                 story,
-                start_idx: a_idx,
+                start_loc: a_loc,
                 start_offset: range.anchor.offset,
-                end_idx: f_idx,
+                end_loc: f_loc,
                 end_offset: range.focus.offset,
             })
         } else {
             Ok(OrderedSpan {
                 story,
-                start_idx: f_idx,
+                start_loc: f_loc,
                 start_offset: range.focus.offset,
-                end_idx: a_idx,
+                end_loc: a_loc,
                 end_offset: range.anchor.offset,
             })
         }
     }
 
     /// Validates that `pos` exists (allowing opaque blocks to be caught with typed refusals).
-    fn validate_pos_any_block(&self, pos: DocPosition) -> Result<usize, EditRefusal> {
+    fn validate_pos_any_node(&self, pos: DocPosition) -> Result<NodeLoc, EditRefusal> {
         let story = self
             .stories
             .get(&pos.story)
             .ok_or(EditRefusal::InvalidPosition)?;
-        let idx = story
-            .block_index(pos.node_id)
+        let loc = story
+            .node_loc(pos.node_id)
             .ok_or(EditRefusal::InvalidPosition)?;
-        if let Some(BlockNode::Paragraph(p)) = story.blocks.get(idx)
+        if let Ok(p) = self.paragraph_at_loc(pos.story, loc)
             && interior_opaque_kind(&p.children, pos.offset).is_none()
         {
             let text = p.plain_text();
@@ -685,12 +947,14 @@ impl EditableDoc {
                 return Err(EditRefusal::InvalidPosition);
             }
         }
-        Ok(idx)
+        Ok(loc)
     }
 
-    /// Ensures every block in `span` is an editable paragraph.
+    /// Ensures every block in `span` is editable (no opaque block overlapped).
     pub(super) fn check_span_blocks_editable(&self, span: OrderedSpan) -> Result<(), EditRefusal> {
-        for idx in span.start_idx..=span.end_idx {
+        let start_b = span.start_loc.block_idx();
+        let end_b = span.end_loc.block_idx();
+        for idx in start_b..=end_b {
             if let BlockNode::Opaque(o) = self.block_at(span.story, idx)? {
                 return Err(opaque_refusal(o.kind));
             }
@@ -698,19 +962,65 @@ impl EditableDoc {
         Ok(())
     }
 
+    /// Collects every editable paragraph [`NodeLoc`] covered by `span` in reading order.
+    pub(super) fn span_paragraph_locs(
+        &self,
+        span: OrderedSpan,
+    ) -> Result<Vec<NodeLoc>, EditRefusal> {
+        let story = self
+            .stories
+            .get(&span.story)
+            .ok_or(EditRefusal::InvalidPosition)?;
+        let start_key = span.start_loc.order_key();
+        let end_key = span.end_loc.order_key();
+        let start_b = span.start_loc.block_idx();
+        let end_b = span.end_loc.block_idx();
+        let mut out = Vec::new();
+        for block_idx in start_b..=end_b {
+            match story.blocks.get(block_idx) {
+                Some(BlockNode::Paragraph(_)) => {
+                    let loc = NodeLoc::Top(block_idx);
+                    let key = loc.order_key();
+                    if key >= start_key && key <= end_key {
+                        out.push(loc);
+                    }
+                }
+                Some(BlockNode::Table(table)) => {
+                    for (row, tr) in table.rows.iter().enumerate() {
+                        for (col, tc) in tr.cells.iter().enumerate() {
+                            for para_idx in 0..tc.paragraphs.len() {
+                                let loc = NodeLoc::Cell {
+                                    block_idx,
+                                    row,
+                                    col,
+                                    para_idx,
+                                };
+                                let key = loc.order_key();
+                                if key >= start_key && key <= end_key {
+                                    out.push(loc);
+                                }
+                            }
+                        }
+                    }
+                }
+                Some(BlockNode::Opaque(_)) => {}
+                None => return Err(EditRefusal::InvalidPosition),
+            }
+        }
+        Ok(out)
+    }
+
     /// Ensures every block and every covered inline node in `span` is editable (no opaque overlap).
     fn check_span_editable(&self, span: OrderedSpan) -> Result<(), EditRefusal> {
         self.check_span_blocks_editable(span)?;
-        for idx in span.start_idx..=span.end_idx {
-            let BlockNode::Paragraph(para) = self.block_at(span.story, idx)? else {
-                continue;
-            };
-            let from = if idx == span.start_idx {
+        for loc in self.span_paragraph_locs(span)? {
+            let para = self.paragraph_at_loc(span.story, loc)?;
+            let from = if loc == span.start_loc {
                 span.start_offset
             } else {
                 0
             };
-            let to = if idx == span.end_idx {
+            let to = if loc == span.end_loc {
                 span.end_offset
             } else {
                 para.text_len()
@@ -726,10 +1036,10 @@ impl EditableDoc {
     fn try_delete_preceding_opaque_inline(
         &mut self,
         story: StoryId,
-        block_idx: usize,
+        loc: NodeLoc,
         offset: usize,
     ) -> Result<Option<usize>, EditRefusal> {
-        let para = self.paragraph_mut_by_idx(story, block_idx)?;
+        let para = self.paragraph_mut_at_loc(story, loc)?;
         let mut cursor = 0usize;
         let mut target: Option<(usize, usize, OpaqueKind)> = None;
         for (idx, node) in para.children.iter().enumerate() {
@@ -765,31 +1075,102 @@ impl EditableDoc {
         span: OrderedSpan,
         tracking: Option<&TrackingAuthor>,
     ) -> Result<(), EditRefusal> {
+        match (span.start_loc, span.end_loc) {
+            (NodeLoc::Top(start_idx), NodeLoc::Top(end_idx)) => {
+                let staying = self.markers_between(span.story, start_idx + 1, end_idx)?;
+                self.merge_span_endpoints(span, staying, tracking)?;
+                if let Some(story) = self.stories.get_mut(&span.story) {
+                    story.drain_blocks((start_idx + 1)..=end_idx);
+                }
+                Ok(())
+            }
+            (
+                NodeLoc::Cell {
+                    block_idx: b1,
+                    row: r1,
+                    col: c1,
+                    para_idx: p1,
+                },
+                NodeLoc::Cell {
+                    block_idx: b2,
+                    row: r2,
+                    col: c2,
+                    para_idx: p2,
+                },
+            ) if (b1, r1, c1) == (b2, r2, c2) => {
+                let staying = self.cell_markers_between(span.story, b1, r1, c1, p1 + 1, p2)?;
+                self.merge_span_endpoints(span, staying, tracking)?;
+                if let Some(story) = self.stories.get_mut(&span.story) {
+                    if let Some(BlockNode::Table(table)) = story.blocks.get_mut(b1)
+                        && let Some(cell) =
+                            table.rows.get_mut(r1).and_then(|tr| tr.cells.get_mut(c1))
+                    {
+                        cell.paragraphs.drain((p1 + 1)..=p2);
+                        table.dirty = true;
+                    }
+                    story.reindex_from(b1);
+                }
+                Ok(())
+            }
+            _ => Err(EditRefusal::OpaqueNode(OpaqueKind::Table)),
+        }
+    }
+
+    fn merge_span_endpoints(
+        &mut self,
+        span: OrderedSpan,
+        mut staying: Vec<InlineNode>,
+        tracking: Option<&TrackingAuthor>,
+    ) -> Result<(), EditRefusal> {
         let (deleted_head, trailing_children, end_props) = {
-            let end_para = self.paragraph_mut_by_idx(span.story, span.end_idx)?;
+            let end_para = self.paragraph_mut_at_loc(span.story, span.end_loc)?;
             let (left, right) = split_inlines_at(&end_para.children, span.end_offset)?;
             (left, right, end_para.props.clone())
         };
-        let mut staying = self.markers_between(span.story, span.start_idx + 1, span.end_idx)?;
         staying.extend(deleted_head.into_iter().filter(stays_after_delete));
-        let first_len = self.paragraph_len_at(span.story, span.start_idx)?;
-        {
-            let start_para = self.paragraph_mut_by_idx(span.story, span.start_idx)?;
-            let adopt_end_props = first_len == 0
-                && span.start_offset == 0
-                && (!trailing_children.is_empty()
-                    || (start_para.props.is_empty() && !end_props.is_empty()));
-            delete_in_para(start_para, span.start_offset, first_len, tracking)?;
-            merge_props(start_para, end_props, adopt_end_props);
-            start_para.children.extend(staying);
-            start_para.children.extend(trailing_children);
-            start_para.children = normalize_inlines(std::mem::take(&mut start_para.children));
-            start_para.dirty = true;
-        }
-        if let Some(story) = self.stories.get_mut(&span.story) {
-            story.drain_blocks((span.start_idx + 1)..=span.end_idx);
-        }
+        let first_len = self.paragraph_len_at(span.story, span.start_loc)?;
+        let start_para = self.paragraph_mut_at_loc(span.story, span.start_loc)?;
+        let adopt_end_props = first_len == 0
+            && span.start_offset == 0
+            && (!trailing_children.is_empty()
+                || (start_para.props.is_empty() && !end_props.is_empty()));
+        delete_in_para(start_para, span.start_offset, first_len, tracking)?;
+        merge_props(start_para, end_props, adopt_end_props);
+        start_para.children.extend(staying);
+        start_para.children.extend(trailing_children);
+        start_para.children = normalize_inlines(std::mem::take(&mut start_para.children));
+        start_para.dirty = true;
         Ok(())
+    }
+
+    fn cell_markers_between(
+        &self,
+        story: StoryId,
+        block_idx: usize,
+        row: usize,
+        col: usize,
+        first: usize,
+        end: usize,
+    ) -> Result<Vec<InlineNode>, EditRefusal> {
+        let mut staying = Vec::new();
+        for para_idx in first..end {
+            let para = self.paragraph_at_loc(
+                story,
+                NodeLoc::Cell {
+                    block_idx,
+                    row,
+                    col,
+                    para_idx,
+                },
+            )?;
+            staying.extend(
+                para.children
+                    .iter()
+                    .filter(|n| stays_after_delete(n))
+                    .cloned(),
+            );
+        }
+        Ok(staying)
     }
 
     /// The inline nodes of the paragraphs `first..end` of `story` that stay when a delete removes
@@ -834,42 +1215,92 @@ impl EditableDoc {
             .ok_or(EditRefusal::InvalidPosition)
     }
 
-    pub(super) fn block_id_at(&self, story: StoryId, idx: usize) -> Result<NodeId, EditRefusal> {
-        self.block_at(story, idx).map(BlockNode::id)
+    pub(super) fn node_id_at_loc(
+        &self,
+        story: StoryId,
+        loc: NodeLoc,
+    ) -> Result<NodeId, EditRefusal> {
+        self.stories
+            .get(&story)
+            .and_then(|s| s.node_id_at_loc(loc))
+            .ok_or(EditRefusal::InvalidPosition)
     }
 
-    pub(super) fn paragraph_mut_by_idx(
+    pub(super) fn paragraph_at_loc(
+        &self,
+        story: StoryId,
+        loc: NodeLoc,
+    ) -> Result<&ParagraphNode, EditRefusal> {
+        match loc {
+            NodeLoc::Top(idx) => match self.block_at(story, idx)? {
+                BlockNode::Paragraph(p) => Ok(p),
+                BlockNode::Table(_) => Err(EditRefusal::OpaqueNode(OpaqueKind::Table)),
+                BlockNode::Opaque(o) => Err(opaque_refusal(o.kind)),
+            },
+            NodeLoc::Cell {
+                block_idx,
+                row,
+                col,
+                para_idx,
+            } => {
+                let BlockNode::Table(table) = self.block_at(story, block_idx)? else {
+                    return Err(EditRefusal::InvalidPosition);
+                };
+                table
+                    .rows
+                    .get(row)
+                    .and_then(|tr| tr.cells.get(col))
+                    .and_then(|tc| tc.paragraphs.get(para_idx))
+                    .ok_or(EditRefusal::InvalidPosition)
+            }
+        }
+    }
+
+    pub(super) fn paragraph_mut_at_loc(
         &mut self,
         story: StoryId,
-        idx: usize,
+        loc: NodeLoc,
     ) -> Result<&mut ParagraphNode, EditRefusal> {
-        match self
+        let block = self
             .stories
             .get_mut(&story)
-            .and_then(|s| s.blocks.get_mut(idx))
-        {
-            Some(BlockNode::Paragraph(p)) => Ok(p),
-            Some(BlockNode::Opaque(o)) => Err(opaque_refusal(o.kind)),
-            None => Err(EditRefusal::InvalidPosition),
+            .and_then(|s| s.blocks.get_mut(loc.block_idx()))
+            .ok_or(EditRefusal::InvalidPosition)?;
+        match loc {
+            NodeLoc::Top(_) => match block {
+                BlockNode::Paragraph(p) => Ok(p),
+                BlockNode::Table(_) => Err(EditRefusal::OpaqueNode(OpaqueKind::Table)),
+                BlockNode::Opaque(o) => Err(opaque_refusal(o.kind)),
+            },
+            NodeLoc::Cell {
+                row, col, para_idx, ..
+            } => {
+                let BlockNode::Table(table) = block else {
+                    return Err(EditRefusal::InvalidPosition);
+                };
+                table.dirty = true;
+                table
+                    .rows
+                    .get_mut(row)
+                    .and_then(|tr| tr.cells.get_mut(col))
+                    .and_then(|tc| tc.paragraphs.get_mut(para_idx))
+                    .ok_or(EditRefusal::InvalidPosition)
+            }
         }
     }
 
-    fn paragraph_len_at(&self, story: StoryId, idx: usize) -> Result<usize, EditRefusal> {
-        match self.block_at(story, idx)? {
-            BlockNode::Paragraph(p) => Ok(p.text_len()),
-            BlockNode::Opaque(o) => Err(opaque_refusal(o.kind)),
-        }
+    fn paragraph_len_at(&self, story: StoryId, loc: NodeLoc) -> Result<usize, EditRefusal> {
+        self.paragraph_at_loc(story, loc)
+            .map(ParagraphNode::text_len)
     }
 
     fn prev_char_offset(
         &self,
         story: StoryId,
-        idx: usize,
+        loc: NodeLoc,
         offset: usize,
     ) -> Result<usize, EditRefusal> {
-        let BlockNode::Paragraph(p) = self.block_at(story, idx)? else {
-            return Err(EditRefusal::InvalidPosition);
-        };
+        let p = self.paragraph_at_loc(story, loc)?;
         let text = p.plain_text();
         let prefix = text.get(..offset).ok_or(EditRefusal::InvalidPosition)?;
         let last = prefix
@@ -882,12 +1313,10 @@ impl EditableDoc {
     fn next_char_offset(
         &self,
         story: StoryId,
-        idx: usize,
+        loc: NodeLoc,
         offset: usize,
     ) -> Result<usize, EditRefusal> {
-        let BlockNode::Paragraph(p) = self.block_at(story, idx)? else {
-            return Err(EditRefusal::InvalidPosition);
-        };
+        let p = self.paragraph_at_loc(story, loc)?;
         let text = p.plain_text();
         let suffix = text.get(offset..).ok_or(EditRefusal::InvalidPosition)?;
         let first = suffix.chars().next().ok_or(EditRefusal::StoryBoundary)?;

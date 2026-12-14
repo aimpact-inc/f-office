@@ -282,6 +282,7 @@ fn nth_top_paragraph(
                     return Some(p);
                 }
             }
+            BlockNode::Table(_) => {}
             BlockNode::Opaque(o) => {
                 if o.kind != crate::editable::OpaqueKind::Table {
                     return None;

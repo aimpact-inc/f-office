@@ -100,6 +100,8 @@ pub enum UiDialog {
     FindAndReplace,
     /// Insert / edit hyperlink popover.
     LinkPopover,
+    /// Insert table row×column grid picker dialog.
+    InsertTable,
     /// Paragraph indentation options dialog.
     Indentation,
     /// Custom line & paragraph spacing dialog.
@@ -227,6 +229,13 @@ pub enum EditorCommand {
     InsertLineBreak,
     /// Insert an explicit page break (`Ctrl+Enter`).
     InsertPageBreak,
+    /// Insert an editable `rows` x `cols` table at the current selection.
+    InsertTable {
+        /// Number of rows (`1..=20`).
+        rows: usize,
+        /// Number of columns (`1..=20`).
+        cols: usize,
+    },
     /// Handle `Tab` (list demote, first-line indent at paragraph start, or literal tab).
     InsertTab,
     /// Handle `Shift+Tab` (list promote or outdent).
@@ -445,6 +454,8 @@ pub enum EditorCommand {
     OpenReplace,
     /// Open the Insert/Edit Link popover (`Ctrl+K`).
     OpenLinkPopover,
+    /// Open the Insert > Table grid picker.
+    OpenInsertTable,
     /// Open the Indentation Options dialog.
     OpenIndentation,
     /// Open the Custom Spacing dialog.

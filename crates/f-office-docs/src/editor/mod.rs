@@ -21,7 +21,8 @@ pub use f_office::editable::{
     HyperlinkNode, InlineNode, LineSpacing, ListKind, NodeId, NumberingChoice, OpaqueBlockNode,
     OpaqueInlineNode, OpaqueKind, PageOrientation, PageSetup, PaginationFlag, ParagraphNode,
     ParagraphProps, PropertyChange, RunNode, RunProps, SelectionFormat, StoryId, StoryTree,
-    TabKind, TabStop, TrackedRunNode, TrackingAuthor, TriState, VerticalAlign, WordCount,
+    TabKind, TabStop, TableCellNode, TableNode, TableRowNode, TrackedRunNode, TrackingAuthor,
+    TriState, VerticalAlign, WordCount,
 };
 pub use host::{DocHost, HostAction, HostActionKind, HostCapabilities, NullHost, SyncStatus};
 pub use session::EditorSession;

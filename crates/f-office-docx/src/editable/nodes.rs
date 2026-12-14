@@ -1320,6 +1320,68 @@ fn interior_viewer_offset(rendered: &str, local_doc: usize) -> usize {
     chars.last().map_or(first_end, |(idx, _)| idx)
 }
 
+/// One cell (`<w:tc>`) inside an editable [`TableRowNode`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableCellNode {
+    /// Explicit cell width in twips (`<w:tcW w:w="..." w:type="dxa"/>`).
+    pub width_twips: i32,
+    /// Ordered editable paragraphs inside this cell (always at least one per OOXML).
+    pub paragraphs: Vec<ParagraphNode>,
+}
+
+/// One row (`<w:tr>`) inside an editable [`TableNode`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableRowNode {
+    /// Cells in left-to-right column order (`<w:tc>`).
+    pub cells: Vec<TableCellNode>,
+}
+
+/// Editable table block (`<w:tbl>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableNode {
+    /// Stable node identifier of this table block.
+    pub id: NodeId,
+    /// Column widths in twips (`<w:gridCol w:w="..."/>`).
+    pub col_widths_twips: Vec<i32>,
+    /// Rows of cells (`<w:tr>`).
+    pub rows: Vec<TableRowNode>,
+    /// Exact original `<w:tbl>` XML when preserved untouched (`None` for newly inserted tables).
+    pub raw_xml: Option<String>,
+    /// Whether this table or any cell paragraph inside it has been mutated.
+    pub dirty: bool,
+}
+
+impl TableNode {
+    /// Whether this table or any paragraph inside its cells has been mutated.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+            || self.rows.iter().any(|row| {
+                row.cells
+                    .iter()
+                    .any(|cell| cell.paragraphs.iter().any(|p| p.dirty))
+            })
+    }
+
+    /// Total number of paragraphs across all cells in reading (row-major) order.
+    #[must_use]
+    pub fn paragraph_count(&self) -> usize {
+        self.rows
+            .iter()
+            .flat_map(|row| row.cells.iter())
+            .map(|cell| cell.paragraphs.len())
+            .sum()
+    }
+
+    /// Iterates over every cell paragraph in reading (row-major) order.
+    pub fn paragraphs(&self) -> impl Iterator<Item = &ParagraphNode> {
+        self.rows
+            .iter()
+            .flat_map(|row| row.cells.iter())
+            .flat_map(|cell| cell.paragraphs.iter())
+    }
+}
+
 /// Preserved opaque block element (table, locked SDT, equation paragraph, etc.).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpaqueBlockNode {
@@ -1336,6 +1398,8 @@ pub struct OpaqueBlockNode {
 pub enum BlockNode {
     /// Editable paragraph (`w:p`).
     Paragraph(ParagraphNode),
+    /// Editable table (`w:tbl`).
+    Table(TableNode),
     /// Preserved opaque block (`w:tbl`, `w:sdt`, `m:oMathPara`, unknown XML).
     Opaque(OpaqueBlockNode),
 }
@@ -1346,15 +1410,17 @@ impl BlockNode {
     pub const fn id(&self) -> NodeId {
         match self {
             Self::Paragraph(p) => p.id,
+            Self::Table(t) => t.id,
             Self::Opaque(o) => o.id,
         }
     }
 
     /// Whether this block has been mutated since opening.
     #[must_use]
-    pub const fn is_dirty(&self) -> bool {
+    pub fn is_dirty(&self) -> bool {
         match self {
             Self::Paragraph(p) => p.dirty,
+            Self::Table(t) => t.is_dirty(),
             Self::Opaque(_) => false,
         }
     }

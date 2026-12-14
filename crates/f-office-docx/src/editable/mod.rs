@@ -33,8 +33,8 @@ pub use nodes::{
     DocRange, EditRefusal, FindMatch, FindQuery, HighlightColor, HyperlinkNode, InlineNode,
     LineSpacing, ListKind, NodeId, NumberingChoice, OpaqueBlockNode, OpaqueInlineNode, OpaqueKind,
     PageOrientation, PageSetup, PaginationFlag, ParagraphNode, ParagraphProps, PropertyChange,
-    RunNode, RunProps, SelectionFormat, StoryId, TabKind, TabStop, TrackedRunNode, TriState,
-    VerticalAlign, WordCount,
+    RunNode, RunProps, SelectionFormat, StoryId, TabKind, TabStop, TableCellNode, TableNode,
+    TableRowNode, TrackedRunNode, TriState, VerticalAlign, WordCount,
 };
 pub use undo::{DocUndoDraft, DocUndoPatch};
 
@@ -79,6 +79,42 @@ pub struct TrackingAuthor {
     pub date: String,
 }
 
+/// Exact structural location of a [`NodeId`] within a [`StoryTree`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NodeLoc {
+    /// Top-level block at `block_idx` in [`StoryTree::blocks`].
+    Top(usize),
+    /// Editable paragraph inside `BlockNode::Table` at `(block_idx, row, col, para_idx)`.
+    Cell {
+        block_idx: usize,
+        row: usize,
+        col: usize,
+        para_idx: usize,
+    },
+}
+
+impl NodeLoc {
+    /// Owning top-level block index in [`StoryTree::blocks`].
+    pub(crate) const fn block_idx(self) -> usize {
+        match self {
+            Self::Top(idx) | Self::Cell { block_idx: idx, .. } => idx,
+        }
+    }
+
+    /// Document reading-order key across top-level blocks and table cell paragraphs.
+    pub(crate) const fn order_key(self) -> (usize, usize, usize, usize) {
+        match self {
+            Self::Top(block_idx) => (block_idx, 0, 0, 0),
+            Self::Cell {
+                block_idx,
+                row,
+                col,
+                para_idx,
+            } => (block_idx, row, col, para_idx),
+        }
+    }
+}
+
 /// One parsed WordprocessingML story (`Body`, `Header(i)`, `Footer(i)`, `Footnotes`, etc.).
 #[derive(Clone, Debug)]
 pub struct StoryTree {
@@ -98,7 +134,7 @@ pub struct StoryTree {
     pub(crate) rels_part_name: Option<String>,
     pub(crate) raw_rels_xml: Option<String>,
     pub(crate) existing_rel_ids: Vec<String>,
-    pub(crate) id_index: HashMap<NodeId, usize>,
+    pub(crate) id_index: HashMap<NodeId, NodeLoc>,
 }
 
 impl PartialEq for StoryTree {
@@ -118,28 +154,118 @@ impl PartialEq for StoryTree {
 
 impl Eq for StoryTree {}
 
-impl StoryTree {
-    pub(crate) fn build_id_index(blocks: &[BlockNode]) -> HashMap<NodeId, usize> {
-        blocks
-            .iter()
-            .enumerate()
-            .map(|(idx, block)| (block.id(), idx))
-            .collect()
-    }
-
-    pub(crate) fn block_index(&self, id: NodeId) -> Option<usize> {
-        if let Some(&idx) = self.id_index.get(&id)
-            && self.blocks.get(idx).is_some_and(|b| b.id() == id)
-        {
-            return Some(idx);
+fn index_block(map: &mut HashMap<NodeId, NodeLoc>, block_idx: usize, block: &BlockNode) {
+    map.insert(block.id(), NodeLoc::Top(block_idx));
+    if let BlockNode::Table(table) = block {
+        for (row, tr) in table.rows.iter().enumerate() {
+            for (col, tc) in tr.cells.iter().enumerate() {
+                for (para_idx, para) in tc.paragraphs.iter().enumerate() {
+                    map.insert(
+                        para.id,
+                        NodeLoc::Cell {
+                            block_idx,
+                            row,
+                            col,
+                            para_idx,
+                        },
+                    );
+                }
+            }
         }
-        self.blocks.iter().position(|b| b.id() == id)
+    }
+}
+
+fn unindex_block(map: &mut HashMap<NodeId, NodeLoc>, block: &BlockNode) {
+    map.remove(&block.id());
+    if let BlockNode::Table(table) = block {
+        for para in table.paragraphs() {
+            map.remove(&para.id);
+        }
+    }
+}
+
+impl StoryTree {
+    pub(crate) fn build_id_index(blocks: &[BlockNode]) -> HashMap<NodeId, NodeLoc> {
+        let mut map = HashMap::with_capacity(blocks.len());
+        for (idx, block) in blocks.iter().enumerate() {
+            index_block(&mut map, idx, block);
+        }
+        map
     }
 
-    fn reindex_from(&mut self, start_idx: usize) {
+    /// Resolves `id` to its exact [`NodeLoc`] (top-level block or table cell paragraph).
+    pub(crate) fn node_loc(&self, id: NodeId) -> Option<NodeLoc> {
+        if let Some(&loc) = self.id_index.get(&id)
+            && self.node_id_at_loc(loc) == Some(id)
+        {
+            return Some(loc);
+        }
+        for (block_idx, block) in self.blocks.iter().enumerate() {
+            if block.id() == id {
+                return Some(NodeLoc::Top(block_idx));
+            }
+            if let BlockNode::Table(table) = block {
+                for (row, tr) in table.rows.iter().enumerate() {
+                    for (col, tc) in tr.cells.iter().enumerate() {
+                        for (para_idx, para) in tc.paragraphs.iter().enumerate() {
+                            if para.id == id {
+                                return Some(NodeLoc::Cell {
+                                    block_idx,
+                                    row,
+                                    col,
+                                    para_idx,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn node_id_at_loc(&self, loc: NodeLoc) -> Option<NodeId> {
+        match loc {
+            NodeLoc::Top(idx) => self.blocks.get(idx).map(BlockNode::id),
+            NodeLoc::Cell {
+                block_idx,
+                row,
+                col,
+                para_idx,
+            } => {
+                let BlockNode::Table(table) = self.blocks.get(block_idx)? else {
+                    return None;
+                };
+                table
+                    .rows
+                    .get(row)?
+                    .cells
+                    .get(col)?
+                    .paragraphs
+                    .get(para_idx)
+                    .map(|p| p.id)
+            }
+        }
+    }
+
+    /// Owning top-level block index for any top-level block or table cell paragraph `id`.
+    pub(crate) fn block_index(&self, id: NodeId) -> Option<usize> {
+        self.node_loc(id).map(NodeLoc::block_idx)
+    }
+
+    /// Top-level block index only when `id` names a top-level block (returns `None` for cell
+    /// paragraphs inside tables).
+    pub(crate) fn top_block_index(&self, id: NodeId) -> Option<usize> {
+        match self.node_loc(id)? {
+            NodeLoc::Top(idx) => Some(idx),
+            NodeLoc::Cell { .. } => None,
+        }
+    }
+
+    pub(crate) fn reindex_from(&mut self, start_idx: usize) {
         if let Some(slice) = self.blocks.get(start_idx..) {
             for (offset, block) in slice.iter().enumerate() {
-                self.id_index.insert(block.id(), start_idx + offset);
+                index_block(&mut self.id_index, start_idx + offset, block);
             }
         }
     }
@@ -152,7 +278,7 @@ impl StoryTree {
     pub(crate) fn drain_blocks(&mut self, range: std::ops::RangeInclusive<usize>) {
         let start = *range.start();
         for removed in self.blocks.drain(range) {
-            self.id_index.remove(&removed.id());
+            unindex_block(&mut self.id_index, &removed);
         }
         self.reindex_from(start);
     }
@@ -166,13 +292,13 @@ impl StoryTree {
         let same_len = range.len() == replacement.len();
         let displaced: Vec<BlockNode> = self.blocks.splice(range, replacement).collect();
         for removed in &displaced {
-            self.id_index.remove(&removed.id());
+            unindex_block(&mut self.id_index, removed);
         }
         if same_len {
             let end = start + displaced.len();
             if let Some(slice) = self.blocks.get(start..end) {
                 for (offset, block) in slice.iter().enumerate() {
-                    self.id_index.insert(block.id(), start + offset);
+                    index_block(&mut self.id_index, start + offset, block);
                 }
             }
         } else {
@@ -191,6 +317,10 @@ impl StoryTree {
     pub fn start_position(&self) -> Option<DocPosition> {
         self.blocks.iter().find_map(|block| match block {
             BlockNode::Paragraph(p) => Some(DocPosition::new(self.story, p.id, 0)),
+            BlockNode::Table(t) => t
+                .paragraphs()
+                .next()
+                .map(|p| DocPosition::new(self.story, p.id, 0)),
             BlockNode::Opaque(_) => None,
         })
     }
@@ -200,6 +330,14 @@ impl StoryTree {
     pub fn end_position(&self) -> Option<DocPosition> {
         self.blocks.iter().rev().find_map(|block| match block {
             BlockNode::Paragraph(p) => Some(DocPosition::new(self.story, p.id, p.text_len())),
+            BlockNode::Table(t) => t
+                .rows
+                .iter()
+                .rev()
+                .flat_map(|row| row.cells.iter().rev())
+                .flat_map(|cell| cell.paragraphs.iter().rev())
+                .next()
+                .map(|p| DocPosition::new(self.story, p.id, p.text_len())),
             BlockNode::Opaque(_) => None,
         })
     }
@@ -729,7 +867,7 @@ impl EditableDoc {
         ))
     }
 
-    /// Looks up a block node by `(story, id)`.
+    /// Looks up a top-level block node by `(story, id)`.
     #[must_use]
     pub fn block(&self, story: StoryId, id: NodeId) -> Option<&BlockNode> {
         let tree = self.stories.get(&story)?;
@@ -737,29 +875,49 @@ impl EditableDoc {
         tree.blocks.get(idx)
     }
 
-    /// Looks up an editable paragraph by `(story, id)`.
+    /// Looks up an editable paragraph by `(story, id)` (either top-level or inside an editable
+    /// table cell).
     #[must_use]
     pub fn paragraph(&self, story: StoryId, id: NodeId) -> Option<&ParagraphNode> {
-        match self.block(story, id)? {
-            BlockNode::Paragraph(p) => Some(p),
-            BlockNode::Opaque(_) => None,
+        let tree = self.stories.get(&story)?;
+        match tree.node_loc(id)? {
+            NodeLoc::Top(idx) => match tree.blocks.get(idx)? {
+                BlockNode::Paragraph(p) => Some(p),
+                BlockNode::Table(_) | BlockNode::Opaque(_) => None,
+            },
+            NodeLoc::Cell {
+                block_idx,
+                row,
+                col,
+                para_idx,
+            } => {
+                let BlockNode::Table(t) = tree.blocks.get(block_idx)? else {
+                    return None;
+                };
+                t.rows.get(row)?.cells.get(col)?.paragraphs.get(para_idx)
+            }
         }
     }
 
-    /// Joins the plain text of all editable paragraphs in `story` with `\n`.
+    /// Joins the plain text of all editable paragraphs in `story` (including editable table cells)
+    /// with `\n`.
     #[must_use]
     pub fn plain_text(&self, story: StoryId) -> String {
         let Some(tree) = self.stories.get(&story) else {
             return String::new();
         };
-        let lines: Vec<String> = tree
-            .blocks
-            .iter()
-            .filter_map(|b| match b {
-                BlockNode::Paragraph(p) => Some(p.plain_text()),
-                BlockNode::Opaque(_) => None,
-            })
-            .collect();
+        let mut lines = Vec::new();
+        for block in &tree.blocks {
+            match block {
+                BlockNode::Paragraph(p) => lines.push(p.plain_text()),
+                BlockNode::Table(t) => {
+                    for p in t.paragraphs() {
+                        lines.push(p.plain_text());
+                    }
+                }
+                BlockNode::Opaque(_) => {}
+            }
+        }
         lines.join("\n")
     }
 
@@ -775,21 +933,23 @@ impl EditableDoc {
         serialize::serialize_ooxml_fragment(paragraphs)
     }
 
-    /// Serializes a single paragraph (`<w:p>...</w:p>`) in `story` without rebuilding the ZIP.
+    /// Serializes a single top-level paragraph (`<w:p>...</w:p>`) in `story` without rebuilding
+    /// the ZIP. Returns `None` for table cell paragraphs or opaque blocks.
     #[must_use]
     pub fn serialize_paragraph_xml(&self, story: StoryId, id: NodeId) -> Option<String> {
         let tree = self.stories.get(&story)?;
-        let idx = tree.block_index(id)?;
+        let idx = tree.top_block_index(id)?;
         let BlockNode::Paragraph(para) = tree.blocks.get(idx)? else {
             return None;
         };
         Some(serialize::serialize_single_paragraph(tree, para))
     }
 
-    /// Returns the 0-based top-level block index of `id` in the main body story, if present.
+    /// Returns the 0-based top-level block index of `id` in the main body story when `id` names a
+    /// top-level block (returns `None` for table cell paragraphs).
     #[must_use]
     pub fn body_block_index(&self, id: NodeId) -> Option<usize> {
-        self.stories.get(&StoryId::Body)?.block_index(id)
+        self.stories.get(&StoryId::Body)?.top_block_index(id)
     }
 
     /// Number of top-level blocks in the main body story.
@@ -800,8 +960,9 @@ impl EditableDoc {
             .map_or(0, |tree| tree.blocks.len())
     }
 
-    /// Maps a block `(story, id)` to its 0-based paragraph index in `Document::story_text` order
-    /// (accounting for paragraphs inside opaque tables and SDTs).
+    /// Maps a block or table cell paragraph `(story, id)` to its 0-based paragraph index in
+    /// `Document::story_text` order (accounting for paragraphs inside editable and opaque tables
+    /// and SDTs).
     #[must_use]
     pub fn story_paragraph_index(&self, story: StoryId, id: NodeId) -> Option<usize> {
         let tree = self.stories.get(&story)?;
@@ -813,6 +974,17 @@ impl EditableDoc {
                         return Some(para_idx);
                     }
                     para_idx += 1;
+                }
+                BlockNode::Table(t) => {
+                    if t.id == id {
+                        return Some(para_idx);
+                    }
+                    for p in t.paragraphs() {
+                        if p.id == id {
+                            return Some(para_idx);
+                        }
+                        para_idx += 1;
+                    }
                 }
                 BlockNode::Opaque(o) => {
                     if o.id == id {
@@ -826,8 +998,7 @@ impl EditableDoc {
     }
 
     /// Resolves a 0-based `Document::story_text` paragraph index in `story` back to its owning
-    /// top-level [`BlockNode`] (either an editable paragraph or an opaque block such as a table
-    /// or block-level locked SDT).
+    /// top-level [`BlockNode`] (an editable paragraph, an editable table, or an opaque block).
     #[must_use]
     pub fn block_at_story_index(&self, story: StoryId, para_index: usize) -> Option<&BlockNode> {
         let tree = self.stories.get(&story)?;
@@ -839,6 +1010,13 @@ impl EditableDoc {
                         return Some(block);
                     }
                     cursor += 1;
+                }
+                BlockNode::Table(t) => {
+                    let count = t.paragraph_count();
+                    if para_index < cursor + count {
+                        return Some(block);
+                    }
+                    cursor += count;
                 }
                 BlockNode::Opaque(o) => {
                     let count = query::count_opaque_story_paragraphs(o);
@@ -853,16 +1031,40 @@ impl EditableDoc {
     }
 
     /// Resolves a 0-based `Document::story_text` paragraph index in `story` back to its editable
-    /// [`ParagraphNode`], returning `None` if `para_index` lies inside an opaque table/block.
+    /// [`ParagraphNode`] (including paragraphs inside editable [`BlockNode::Table`] cells),
+    /// returning `None` if `para_index` lies inside an opaque table/block.
     #[must_use]
     pub fn paragraph_at_story_index(
         &self,
         story: StoryId,
         para_index: usize,
     ) -> Option<&ParagraphNode> {
-        match self.block_at_story_index(story, para_index)? {
-            BlockNode::Paragraph(p) => Some(p),
-            BlockNode::Opaque(_) => None,
+        let tree = self.stories.get(&story)?;
+        let mut cursor = 0usize;
+        for block in &tree.blocks {
+            match block {
+                BlockNode::Paragraph(p) => {
+                    if cursor == para_index {
+                        return Some(p);
+                    }
+                    cursor += 1;
+                }
+                BlockNode::Table(t) => {
+                    let count = t.paragraph_count();
+                    if para_index < cursor + count {
+                        return t.paragraphs().nth(para_index - cursor);
+                    }
+                    cursor += count;
+                }
+                BlockNode::Opaque(o) => {
+                    let count = query::count_opaque_story_paragraphs(o);
+                    if para_index < cursor + count {
+                        return None;
+                    }
+                    cursor += count;
+                }
+            }
         }
+        None
     }
 }

@@ -987,3 +987,162 @@ fn the_selection_format_names_the_theme_font_that_a_run_draws() {
         theme_major
     );
 }
+
+fn load_test_fonts() -> f_office_fonts::FontDb {
+    let mut fonts = f_office_fonts::FontDb::new();
+    for path in [
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            let _ = fonts.add_font(bytes);
+        }
+    }
+    fonts
+}
+
+fn assert_table_layout_cells(out: &[u8], expected_len: usize, first: &str, second: &str) {
+    assert_clean_package(out);
+    let xml = read_part_utf8(out, "word/document.xml");
+    assert!(xml.contains(first) && xml.contains(second));
+
+    let fonts = load_test_fonts();
+    let engine = crate::EditableLayoutEngine::open_bytes(
+        out,
+        crate::Options::default(),
+        (&fonts, &crate::ArtPictures::default()),
+    )
+    .unwrap();
+    let story = engine.text_map().story(crate::TextStory::Body);
+    assert_eq!(story.len(), expected_len);
+    if !fonts.is_empty() {
+        assert_eq!(
+            (story[0].text.as_str(), story[1].text.as_str()),
+            (first, second)
+        );
+    }
+}
+
+#[test]
+fn insert_table_builds_valid_ooxml_passes_package_check_and_layouts() {
+    let mut doc = EditableDoc::blank().unwrap();
+    let mut setup = doc.page_setup().clone();
+    setup.width_twips = 12_240;
+    setup.margin_left_twips = 1_440;
+    setup.margin_right_twips = 1_440;
+    doc.set_page_setup(setup).unwrap();
+
+    let start = doc.start_position(StoryId::Body).unwrap();
+    let cell00 = doc.insert_table(start, 3, 4).unwrap();
+    let blocks = &doc.story(StoryId::Body).unwrap().blocks;
+    let BlockNode::Table(tbl) = &blocks[0] else {
+        panic!("expected BlockNode::Table at index 0");
+    };
+    assert_eq!(
+        (
+            cell00.story,
+            cell00.offset,
+            blocks.len(),
+            tbl.rows.len(),
+            tbl.col_widths_twips.len(),
+            tbl.col_widths_twips.iter().copied().sum::<i32>(),
+            tbl.rows[0].cells[0].paragraphs[0].id,
+        ),
+        (StoryId::Body, 0, 2, 3, 4, 9_360, cell00.node_id),
+    );
+
+    let after_type = doc.insert_text(cell00, "Cell A1", None).unwrap();
+    doc.apply_run_format(DocRange::new(cell00, after_type), |p| p.bold = Some(true))
+        .unwrap();
+    let second_para = doc.split_paragraph(after_type).unwrap();
+    let _ = doc.insert_text(second_para, "Line 2", None).unwrap();
+
+    let out = doc.to_docx_bytes().unwrap();
+    // 12 cells + 1 extra paragraph in cell (0,0) + 1 trailing body paragraph = 14 paragraphs.
+    assert_table_layout_cells(&out, 14, "Cell A1", "Line 2");
+}
+
+#[test]
+fn insert_table_mid_paragraph_and_end_preserves_siblings_and_undoes_o1() {
+    let raw_p1 = "<w:p><w:r><w:t>Hello world</w:t></w:r></w:p>";
+    let raw_p2 = "<w:p><w:r><w:t>Keep untouched</w:t></w:r></w:p>";
+    let bytes = make_docx_with_body(&format!("{raw_p1}{raw_p2}"));
+    let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+    let initial = doc.clone();
+
+    let p1_id = doc.story(StoryId::Body).unwrap().blocks[0].id();
+    let p2_id = doc.story(StoryId::Body).unwrap().blocks[1].id();
+    let mid = DocPosition::new(StoryId::Body, p1_id, 5);
+
+    let draft = doc.begin_story_undo(DocRange::collapsed(mid), false, false);
+    let cell00 = doc.insert_table(mid, 2, 3).unwrap();
+    let undo_patch = doc.finish_undo(draft);
+    let after_insert = doc.clone();
+
+    let out = doc.to_docx_bytes().unwrap();
+    let xml = read_part_utf8(&out, "word/document.xml");
+    assert_clean_package(&out);
+    assert_eq!(
+        (
+            doc.body_block_count(),
+            doc.paragraph(StoryId::Body, p1_id).unwrap().plain_text(),
+            doc.paragraph(StoryId::Body, cell00.node_id)
+                .unwrap()
+                .plain_text(),
+            doc.body_block_index(p2_id),
+            doc.body_block_index(cell00.node_id),
+            xml.contains(raw_p2),
+        ),
+        (4, "Hello".to_owned(), String::new(), Some(3), None, true),
+    );
+
+    let redo_patch = doc.apply_undo_patch(undo_patch);
+    let restored_ok = doc == initial
+        && doc.to_docx_bytes().unwrap() == bytes
+        && doc.body_block_index(p2_id) == Some(1)
+        && doc.paragraph(StoryId::Body, cell00.node_id).is_none();
+    let _ = doc.apply_undo_patch(redo_patch);
+    assert_eq!(
+        (
+            restored_ok,
+            doc == after_insert,
+            doc.paragraph(StoryId::Body, cell00.node_id).is_some(),
+        ),
+        (true, true, true),
+    );
+}
+
+#[test]
+fn insert_table_refuses_invalid_bounds_non_body_and_nested_tables() {
+    let mut doc = EditableDoc::blank().unwrap();
+    let start = doc.start_position(StoryId::Body).unwrap();
+
+    let bounds_rejected = [(0, 2), (2, 0), (21, 2), (2, 21)]
+        .into_iter()
+        .all(|(r, c)| {
+            matches!(
+                doc.insert_table(start, r, c),
+                Err(EditRefusal::InvalidArgument(_))
+            )
+        });
+    let non_body = DocPosition::new(StoryId::Header(0), start.node_id, 0);
+    let non_body_rejected = matches!(
+        doc.insert_table(non_body, 2, 2),
+        Err(EditRefusal::InvalidArgument(_))
+    );
+    let stayed_clean = !doc.is_dirty();
+    let cell00 = doc.insert_table(start, 2, 2).unwrap();
+    let nested_rejected = matches!(
+        doc.insert_table(cell00, 2, 2),
+        Err(EditRefusal::InvalidArgument(_))
+    );
+    assert_eq!(
+        (
+            bounds_rejected,
+            non_body_rejected,
+            stayed_clean,
+            nested_rejected
+        ),
+        (true, true, true, true),
+    );
+}

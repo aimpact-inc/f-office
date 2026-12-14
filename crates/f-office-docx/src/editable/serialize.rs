@@ -18,7 +18,7 @@ use super::defs::{
 use super::nodes::{
     BlockNode, BreakKind, HyperlinkNode, IndentSnapshot, InlineNode, LineSpacing, NumPrSnapshot,
     PageOrientation, PageSetup, ParagraphNode, ParagraphProps, PropertyChange, RunNode, RunProps,
-    SpacingSnapshot, TrackedRunNode, VerticalAlign,
+    SpacingSnapshot, TableNode, TrackedRunNode, VerticalAlign, length_to_twips_i32,
 };
 use super::{EditableDoc, EditableError, StoryTree};
 use crate::ns::{R, STRICT_ALIASES};
@@ -99,8 +99,9 @@ fn max_existing_revision_id(story: &StoryTree) -> Option<u64> {
     for block in &story.blocks {
         let raw = match block {
             BlockNode::Paragraph(p) if !p.dirty => p.raw_xml.as_deref(),
+            BlockNode::Table(t) if !t.is_dirty() => t.raw_xml.as_deref(),
             BlockNode::Opaque(o) => Some(o.raw_xml.as_str()),
-            BlockNode::Paragraph(_) => None,
+            BlockNode::Paragraph(_) | BlockNode::Table(_) => None,
         };
         if let Some(xml) = raw {
             scan_xml_w_ids(xml, &mut max_id);
@@ -310,6 +311,15 @@ fn serialize_story(
                     write_paragraph(para, ctx, &mut body_xml);
                 }
             }
+            BlockNode::Table(table) => {
+                if !table.is_dirty()
+                    && let Some(raw) = &table.raw_xml
+                {
+                    body_xml.push_str(raw);
+                } else {
+                    write_table(table, ctx, &mut body_xml);
+                }
+            }
             BlockNode::Opaque(opaque) => body_xml.push_str(&opaque.raw_xml),
         }
     }
@@ -387,6 +397,70 @@ fn default_rels_part_name(part_name: &str) -> String {
     } else {
         format!("_rels/{part_name}.rels")
     }
+}
+
+/// Serializes an editable [`TableNode`] in strict ECMA-376 `CT_Tbl` / `CT_TblPr` child order.
+fn write_table(table: &TableNode, ctx: &mut ExportCtx, out: &mut String) {
+    let total_width: i32 = table.col_widths_twips.iter().copied().sum();
+    let border_sz = crate::params::EDITOR_TABLE_BORDER_SZ_EIGHTHS;
+    let margin_v = crate::params::EDITOR_TABLE_CELL_MARGIN_VERTICAL_TWIPS;
+    let margin_h = length_to_twips_i32(crate::params::NORMAL_TABLE_SIDE_MARGIN);
+    let _ = write!(
+        out,
+        concat!(
+            r#"<w:tbl><w:tblPr>"#,
+            r#"<w:tblW w:w="{total_width}" w:type="dxa"/>"#,
+            r#"<w:tblBorders>"#,
+            r#"<w:top w:val="single" w:sz="{border_sz}" w:space="0" w:color="BFBFBF"/>"#,
+            r#"<w:left w:val="single" w:sz="{border_sz}" w:space="0" w:color="BFBFBF"/>"#,
+            r#"<w:bottom w:val="single" w:sz="{border_sz}" w:space="0" w:color="BFBFBF"/>"#,
+            r#"<w:right w:val="single" w:sz="{border_sz}" w:space="0" w:color="BFBFBF"/>"#,
+            r#"<w:insideH w:val="single" w:sz="{border_sz}" w:space="0" w:color="BFBFBF"/>"#,
+            r#"<w:insideV w:val="single" w:sz="{border_sz}" w:space="0" w:color="BFBFBF"/>"#,
+            r#"</w:tblBorders>"#,
+            r#"<w:tblCellMar>"#,
+            r#"<w:top w:w="{margin_v}" w:type="dxa"/>"#,
+            r#"<w:left w:w="{margin_h}" w:type="dxa"/>"#,
+            r#"<w:bottom w:w="{margin_v}" w:type="dxa"/>"#,
+            r#"<w:right w:w="{margin_h}" w:type="dxa"/>"#,
+            r#"</w:tblCellMar>"#,
+            r#"</w:tblPr><w:tblGrid>"#,
+        ),
+        total_width = total_width,
+        border_sz = border_sz,
+        margin_v = margin_v,
+        margin_h = margin_h,
+    );
+    for &w in &table.col_widths_twips {
+        let _ = write!(out, r#"<w:gridCol w:w="{w}"/>"#);
+    }
+    out.push_str("</w:tblGrid>");
+    for row in &table.rows {
+        out.push_str("<w:tr>");
+        for cell in &row.cells {
+            let _ = write!(
+                out,
+                r#"<w:tc><w:tcPr><w:tcW w:w="{}" w:type="dxa"/></w:tcPr>"#,
+                cell.width_twips
+            );
+            if cell.paragraphs.is_empty() {
+                out.push_str("<w:p/>");
+            } else {
+                for para in &cell.paragraphs {
+                    if !para.dirty
+                        && let Some(raw) = &para.raw_xml
+                    {
+                        out.push_str(raw);
+                    } else {
+                        write_paragraph(para, ctx, out);
+                    }
+                }
+            }
+            out.push_str("</w:tc>");
+        }
+        out.push_str("</w:tr>");
+    }
+    out.push_str("</w:tbl>");
 }
 
 /// Serializes a dirty [`ParagraphNode`] in strict OOXML XSD child order.
