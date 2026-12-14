@@ -290,6 +290,9 @@ pub struct MathFace {
     /// Whether the run is the text of a phantom that is not shown, which takes its room in the
     /// line and draws nothing.
     pub phantom: bool,
+    /// Role of a base-height delimiter character (`m:d` begin, end, or separator character),
+    /// for horizontal device stepping at math-object edges.
+    pub delimiter: crate::props::MathDelimiter,
     /// The run's shift rest: the sum of the shifts of the parts that hold it less that sum
     /// rounded to the nearest dot, which places its glyphs. A move that keeps a gap at a bar
     /// sets it to the part's exact place less its drawn place, and a glyph that stands at a
@@ -722,6 +725,7 @@ impl Glyph {
             east_asian_language: None,
             unit_mirror: None,
             trailing_italic: TrailingItalic::Pending,
+            math_italic: Length::ZERO,
             run_border: None,
             fit_text: None,
             phonetic_guide: PhoneticGuide::Outside,
@@ -1005,6 +1009,9 @@ pub struct Glyph {
     /// (at the end of a math script), so cross-run and enclosing-structure passes do not add it
     /// a second time.
     pub(crate) trailing_italic: TrailingItalic,
+    /// The `MATH` table italic correction added to `advance` at the nominal size (for example
+    /// after an italic letter before an upright delimiter or structure); zero when none was added.
+    pub(crate) math_italic: Length,
     /// Inline character border identity and dot-snapped per-side horizontal padding (`pad`) for
     /// line breaking and edge padding, populated after shaping when the glyph's face carries
     /// [`Face::border_spec`].

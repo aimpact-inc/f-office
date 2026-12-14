@@ -6593,6 +6593,7 @@ fn kern_test_glyph(ch: char, id: u32, side: super::FontSide) -> super::Glyph {
         east_asian_language: None,
         unit_mirror: None,
         trailing_italic: super::face::TrailingItalic::Pending,
+        math_italic: Length::ZERO,
         run_border: None,
         fit_text: None,
         phonetic_guide: crate::text::PhoneticGuide::Outside,

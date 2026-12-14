@@ -37,9 +37,9 @@ pub use place::{Align, Anchor};
 pub(crate) use run::OpenTypeFlags;
 pub(crate) use run::{BidiFallback, FitText, ThemeBidiScript, theme_latin_script};
 pub use run::{
-    BidiLanguageClass, CodeFormat, EastAsianLanguage, EastAsianScript, FontRef, Limit, MathScript,
-    MathStep, MathStyle, OutlineColor, RunProps, Strike, TextFill, TextGlow, TextOutline,
-    TextReflection, TextShadow, Underline, VerticalAlign,
+    BidiLanguageClass, CodeFormat, EastAsianLanguage, EastAsianScript, FontRef, Limit,
+    MathDelimiter, MathScript, MathStep, MathStyle, OutlineColor, RunProps, Strike, TextFill,
+    TextGlow, TextOutline, TextReflection, TextShadow, Underline, VerticalAlign,
 };
 #[cfg(test)]
 pub use run::{BidiScript, TextEffect, UnsupportedProperty};

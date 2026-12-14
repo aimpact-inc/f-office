@@ -180,9 +180,38 @@ impl Layout<'_> {
             edge_steps.run = EquationRun::After(self.device.dots(shift));
         }
         let in_equation = self.drawn_kind(glyph) == DrawnBefore::Equation;
+        let cur_delimiter = if in_equation {
+            self.shaper
+                .faces()
+                .get(glyph.face)
+                .map_or(crate::props::MathDelimiter::None, |face| {
+                    face.math.delimiter
+                })
+        } else {
+            crate::props::MathDelimiter::None
+        };
+        let prev_delimiter = std::mem::replace(&mut edge_steps.prev_math_delimiter, cur_delimiter);
+        let prev_italic = std::mem::replace(
+            &mut edge_steps.prev_math_italic,
+            if in_equation {
+                glyph.math_italic
+            } else {
+                Length::ZERO
+            },
+        );
         edge_steps.run = match (in_equation, edge_steps.before, edge_steps.run) {
             (true, DrawnBefore::Equation, EquationRun::After(shift)) => {
-                self.device.in_equation_run(&mut edge_steps.edge, shift);
+                let clamp_forward = cur_delimiter == crate::props::MathDelimiter::Open
+                    || prev_delimiter == crate::props::MathDelimiter::Close;
+                self.device.in_equation_run(
+                    &mut edge_steps.edge,
+                    crate::grid::EquationRunStep {
+                        shift,
+                        prev_delimiter: prev_delimiter != crate::props::MathDelimiter::None,
+                        prev_italic,
+                        clamp_forward,
+                    },
+                );
                 EquationRun::After(shift)
             }
             (true, _, _) => EquationRun::First,
@@ -3456,6 +3485,10 @@ struct EdgeGlyphs {
     before: DrawnBefore,
     /// Where the glyph drawn last stands in an equation's run ([`Layout::step_equation_run`]).
     run: EquationRun,
+    /// Delimiter character role of the previous equation glyph ([`Layout::step_equation_run`]).
+    prev_math_delimiter: crate::props::MathDelimiter,
+    /// `MATH` italic correction carried by the previous equation glyph.
+    prev_math_italic: Length,
     /// The line's spaces at its end that the writer writes at its left
     /// ([`Layout::left_end_spaces`]).
     left_ends: LeftEndSpaces,
@@ -5072,6 +5105,7 @@ mod tests {
             east_asian_language: None,
             unit_mirror: None,
             trailing_italic: crate::text::TrailingItalic::Pending,
+            math_italic: Length::ZERO,
             run_border: None,
             fit_text: None,
             phonetic_guide: crate::text::PhoneticGuide::Outside,

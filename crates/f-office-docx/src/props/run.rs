@@ -816,6 +816,9 @@ pub struct MathScript {
     /// The character that the run draws with the middle of its ink on the math axis, as a
     /// delimiter of `m:d` and an n-ary operator inside a line do, if it is one.
     on_axis: Option<char>,
+    /// Role of a base-height delimiter character (`m:d` begin, end, or separator character),
+    /// for horizontal device stepping at math-object edges.
+    delimiter: MathDelimiter,
     /// Whether the run lies in a cramped part that no step gives, such as the element of a
     /// radical, at any depth.
     cramped: bool,
@@ -824,6 +827,20 @@ pub struct MathScript {
     outermost: OutermostStructure,
     /// Additional script-level reductions from `<m:argPr><m:argSz m:val="-1"|"-2"/>`.
     arg_sz_drop: u8,
+}
+
+/// Role of a base-height delimiter character (`m:d` begin, end, or separator character).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MathDelimiter {
+    /// Not a delimiter character (ordinary math run or structure).
+    #[default]
+    None,
+    /// Opening character (`m:begChr`) of a base-height delimiter object (`m:d`).
+    Open,
+    /// Closing character (`m:endChr`) of a base-height delimiter object (`m:d`).
+    Close,
+    /// Separator character (`m:sepChr`) of a base-height delimiter object (`m:d`).
+    Separator,
 }
 
 /// Whether a part of an equation lies in a structure, and the size in half-points that the
@@ -877,6 +894,18 @@ impl MathScript {
     #[must_use]
     pub fn axis_character(self) -> Option<char> {
         self.on_axis
+    }
+
+    /// Marks this run as a base-height delimiter character (`m:d` begin, end, or separator).
+    #[must_use]
+    pub fn with_delimiter(self, delimiter: MathDelimiter) -> Self {
+        Self { delimiter, ..self }
+    }
+
+    /// The delimiter character role of this run, if it is a base-height delimiter character.
+    #[must_use]
+    pub const fn delimiter_role(self) -> MathDelimiter {
+        self.delimiter
     }
 
     /// The same part, cramped: a superscript inside it, at any depth, rises by the cramped

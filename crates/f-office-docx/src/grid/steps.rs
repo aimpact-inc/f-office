@@ -159,6 +159,8 @@ pub struct EdgeSteps {
     /// The measured device width of the next glyph in dots with its advance, where the
     /// target's width is not the advance rounded.
     measured: Option<(i64, Length)>,
+    /// The measured device width of the glyph placed last, in whole dots, when it carried one.
+    before_measured: Option<Length>,
     /// What the measured device width of the glyph before adds to its advance rounded.
     widened: Length,
     /// The extra in the next glyph's advance.
@@ -282,11 +284,26 @@ enum NextPlace {
     /// Later glyph of a `FORMDROPDOWN` form field's entry: stepped from the glyph before by its
     /// device width without edge-check moves or segment restarts.
     DropDownGlyph,
-    /// Stepped from the glyph before by their exact distance at the drawn size rounded to the
-    /// nearest dot, without the bias, the device width of the glyph before and the segment
-    /// rule's start of the steps, then moved one dot toward its exact place moved by the given
-    /// whole dots when it lies the edge limit or more from it ([`EdgeSteps::at_rounded_step`]).
-    RoundedStep(Length),
+    /// Stepped from the glyph before inside an equation run (`EquationRunSteps::RunChecked`),
+    /// honoring delimiter device widths, separate `MATH` italic correction stepping, and
+    /// forward clamping at delimiter object boundaries ([`EdgeSteps::at_equation_run_step`]).
+    RoundedStep(EquationRunStep),
+}
+
+/// Parameters for stepping a glyph inside an equation's run ([`EdgeSteps::at_equation_run_step`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EquationRunStep {
+    /// The whole dots, a half up, by which the run's first glyph lies from its exact place.
+    pub shift: Length,
+    /// Whether the glyph placed last is a base-height delimiter character (`m:d`), whose step
+    /// uses its hinted device width rather than its rounded advance.
+    pub prev_delimiter: bool,
+    /// The `MATH` italic correction carried in the previous glyph's advance, stepped separately
+    /// from its own advance.
+    pub prev_italic: Length,
+    /// Whether this transition crosses a delimiter object boundary (entering an opening
+    /// delimiter or leaving a closing delimiter), clamping forward to `snap(x + shift)`.
+    pub clamp_forward: bool,
 }
 
 /// What the edge check of the right-edge steps found at a glyph that the steps placed from the
@@ -356,6 +373,7 @@ impl EdgeSteps {
     /// placed last adds to its advance rounded.
     pub const fn step_to_nearest_dot(&mut self) {
         self.widened = Length::ZERO;
+        self.before_measured = None;
         self.before_without_bias = true;
     }
 
@@ -520,6 +538,7 @@ impl EdgeSteps {
         }
         self.previous = Some((end, at + step));
         self.widened = Length::ZERO;
+        self.before_measured = None;
         self.before_short_ease = Length::ZERO;
         self.before_without_bias = true;
         self.checked = None;
@@ -527,18 +546,24 @@ impl EdgeSteps {
     }
 
     /// Says that the next glyph, when the steps place it from the glyph before without another
-    /// special placement, steps from it by their exact distance at the drawn size rounded to the
-    /// nearest dot, without the bias and the device width of the glyph before, as a glyph of an
-    /// equation's run does (`Device::in_equation_run`). Then it moves one dot left when it lies
-    /// more than the edge limit right of its exact place moved by `shift`, the whole dots by
-    /// which the run's first glyph lies from its own exact place, or one dot right when it lies
-    /// the limit or more left of it. The segment rule does not start the steps again at it, and
-    /// the exact places that the edge check counts after it go on from the glyph that started
-    /// the steps.
-    pub const fn at_rounded_step(&mut self, shift: Length) {
+    /// special placement, steps inside an equation's run (`Device::in_equation_run`) using
+    /// [`EquationRunStep`].
+    pub const fn at_equation_run_step(&mut self, step: EquationRunStep) {
         if matches!(self.next_place, NextPlace::Stepped) {
-            self.next_place = NextPlace::RoundedStep(shift);
+            self.next_place = NextPlace::RoundedStep(step);
         }
+    }
+
+    /// Convenience wrapper for an ordinary inner glyph of an equation's run (no delimiter edge or
+    /// separate `MATH` italic correction), kept for direct unit tests.
+    #[cfg(test)]
+    pub const fn at_rounded_step(&mut self, shift: Length) {
+        self.at_equation_run_step(EquationRunStep {
+            shift,
+            prev_delimiter: false,
+            prev_italic: Length::ZERO,
+            clamp_forward: false,
+        });
     }
 
     /// Says that the next glyph, when the steps place it from the glyph before without another
@@ -957,9 +982,11 @@ impl EdgeSteps {
         let before_share = std::mem::replace(&mut self.before_share, share);
         let extra = std::mem::take(&mut self.extra);
         let stretched = std::mem::take(&mut self.stretched);
+        let measured_dots = self.measured.map(|(width, _)| device.dots(width));
         let widens = std::mem::take(&mut self.measured).map_or(Length::ZERO, |(width, alone)| {
             device.dots(width) - step_with(alone, unbiased(without_bias))
         });
+        let before_measured = std::mem::replace(&mut self.before_measured, measured_dots);
         let widened = std::mem::replace(&mut self.widened, widens);
         let nudge = std::mem::take(&mut self.nudge);
         let next_place = std::mem::take(&mut self.next_place);
@@ -991,14 +1018,19 @@ impl EdgeSteps {
                 );
                 let at = drawn + out + justified + widened + overhang + lead_dots;
                 match next_place {
-                    NextPlace::RoundedStep(shift) => {
-                        let at = drawn
-                            + device
-                                .snap(drawn_distance(out_scale, x_box - exact - extra.length()))
-                            + justified
-                            + lead_dots;
-                        self.run_checked_place(device, at, x_box + shift, limit)
-                    }
+                    NextPlace::RoundedStep(step) => self.place_equation_run_step(
+                        device,
+                        (
+                            exact,
+                            drawn,
+                            out_scale,
+                            before_measured,
+                            justified,
+                            lead_dots,
+                        ),
+                        (x_box, extra.length(), limit),
+                        step,
+                    ),
                     NextPlace::Restepped => self.restepped(device, first, (x, at), counted),
                     NextPlace::NoteRefStart | NextPlace::NoteMarkStep => {
                         self.place_note_mark(device, next_place, (x, advance), (own + widens, at))
@@ -1210,6 +1242,70 @@ impl EdgeSteps {
             moves,
         });
         at + device.dots(moves)
+    }
+
+    /// Places a glyph inside an equation's run (`EquationRunSteps::RunChecked`):
+    ///
+    /// 1. Steps across the previous glyph's own advance (excluding any `MATH` italic correction):
+    ///    a base-height delimiter character steps by its hinted device width when available, and
+    ///    every other glyph steps by its exact distance at the drawn size rounded to the nearest
+    ///    dot without bias. The run's 1.5-dot edge check keeps that endpoint within `limit` of
+    ///    `(x_box - ic) + shift`.
+    /// 2. Across a delimiter object boundary (`clamp_forward`: entering an opening delimiter or
+    ///    leaving a closing delimiter), clamps forward to `device.snap(x_box + shift)` so the new
+    ///    math object never starts left of its nearest exact dot while keeping any forward push
+    ///    from the previous glyph's own device width.
+    /// 3. Otherwise, when the previous glyph carried a `MATH` italic correction (`ic > 0`), steps
+    ///    across `ic` at the drawn size rounded to the nearest dot and applies the run's 1.5-dot
+    ///    edge check against `x_box + shift`.
+    fn place_equation_run_step(
+        &mut self,
+        device: &Device,
+        (exact, drawn, out_scale, before_measured, justified, lead_dots): (
+            Length,
+            Length,
+            Option<(Length, Length)>,
+            Option<Length>,
+            Length,
+            Length,
+        ),
+        (x_box, extra_len, limit): (Length, Length, Length),
+        step: EquationRunStep,
+    ) -> Length {
+        let dist = x_box - exact - extra_len;
+        let ic = step.prev_italic.clamp(Length::ZERO, dist.max(Length::ZERO));
+        let dist_no_ic = dist - ic;
+        let own_step = if step.prev_delimiter {
+            before_measured.unwrap_or_else(|| device.snap(drawn_distance(out_scale, dist_no_ic)))
+        } else {
+            device.snap(drawn_distance(out_scale, dist_no_ic))
+        };
+        let prev_end = self.run_checked_place(
+            device,
+            drawn + own_step + justified + lead_dots,
+            (x_box - ic) + step.shift,
+            limit,
+        );
+        if step.clamp_forward {
+            let snapped = device.snap(x_box + step.shift);
+            let at = prev_end.max(snapped);
+            if at != prev_end {
+                let edge = prev_end - (x_box + step.shift);
+                let delta = device.count(at - prev_end, Rounding::HalfUp);
+                self.checked = Some(EdgeCheck {
+                    edge,
+                    edge_thousandths: edge.units().saturating_mul(THOUSANDTHS),
+                    rounding_thousandths: 0,
+                    moves: delta,
+                });
+            }
+            at
+        } else if ic != Length::ZERO {
+            let ic_step = device.snap(drawn_distance(out_scale, ic));
+            self.run_checked_place(device, prev_end + ic_step, x_box + step.shift, limit)
+        } else {
+            prev_end
+        }
     }
 
     /// The place of a glyph of an equation's run that the steps placed at `at`, moved one dot
@@ -2048,6 +2144,79 @@ pub(in crate::grid) mod tests {
             dots(Some(0), 50 * device.dots(1).units()),
             [0, 23, 46, 69, 93, 116]
         );
+    }
+
+    #[test]
+    fn steps_delimiter_edges_by_device_width_separate_italic_and_forward_clamp() {
+        use super::EquationRunStep;
+        let device = Device::per_inch(600).unwrap();
+        let dot = device.dots(1).units();
+        let u = Length::from_units;
+        let numbers = NUMBERS_AT_600_DPI;
+        let x0 = Length::from_points(72).unwrap();
+
+        // 1. After a base-height delimiter character: steps by its hinted device width (52 dots)
+        // even when its drawn advance (51.499 dots) rounds to 51.
+        let brace_adv = u(156_967); // 51.498 dots
+        let mut edge = EdgeSteps::default();
+        edge.with_device_width(Some((52, brace_adv)));
+        let at0 = edge.place(&device, numbers, x0, brace_adv);
+        edge.at_equation_run_step(EquationRunStep {
+            shift: Length::ZERO,
+            prev_delimiter: true,
+            prev_italic: Length::ZERO,
+            clamp_forward: false,
+        });
+        let at1 = edge.place(&device, numbers, x0 + brace_adv, brace_adv);
+        assert_eq!((at1 - at0).units() / dot, 52);
+
+        // 2. Before a closing delimiter with MATH italic correction: steps the glyph's own advance
+        // (34.50 dots -> 35) and italic correction (1.64 dots -> 2) separately (= 37 dots, vs
+        // round(36.14) = 36 when combined).
+        let j_adv = u(105_156); // 34.500 dots
+        let j_ic = u(5_000); // 1.640 dots
+        let mut edge = EdgeSteps::default();
+        let at_j = edge.place(&device, numbers, x0, j_adv + j_ic);
+        edge.at_equation_run_step(EquationRunStep {
+            shift: Length::ZERO,
+            prev_delimiter: false,
+            prev_italic: j_ic,
+            clamp_forward: false,
+        });
+        let at_close = edge.place(&device, numbers, x0 + j_adv + j_ic, brace_adv);
+        assert_eq!((at_close - at_j).units() / dot, 37);
+
+        // 3. Crossing a delimiter object boundary (clamp_forward): when the previous glyph's own
+        // step ends short of the nearest exact dot (e.g. -0.60 dots behind), clamps forward to the
+        // nearest exact dot; when ahead within the 1.5-dot limit (e.g. +1.20 dots), keeps its step.
+        let mut edge = EdgeSteps::default();
+        let at_start = edge.place(&device, numbers, x0, u(30_480));
+        // Short case: exact distance 43.60 dots, delimiter dw = 43 -> clamps forward to 44.
+        edge.with_device_width(Some((43, u(132_893))));
+        let at_c = edge.place(&device, numbers, x0, u(132_893));
+        assert_eq!(at_c, at_start);
+        edge.at_equation_run_step(EquationRunStep {
+            shift: Length::ZERO,
+            prev_delimiter: true,
+            prev_italic: Length::ZERO,
+            clamp_forward: true,
+        });
+        let at_next = edge.place(&device, numbers, x0 + u(132_893), u(30_480));
+        assert_eq!((at_next - at_c).units() / dot, 44);
+
+        // Ahead case: exact distance 48.40 dots, delimiter dw = 49 (+0.60 dots ahead, < 1.5) ->
+        // keeps 49 rather than moving backward to 48.
+        let mut edge = EdgeSteps::default();
+        edge.with_device_width(Some((49, u(147_523))));
+        let at_c2 = edge.place(&device, numbers, x0, u(147_523));
+        edge.at_equation_run_step(EquationRunStep {
+            shift: Length::ZERO,
+            prev_delimiter: true,
+            prev_italic: Length::ZERO,
+            clamp_forward: true,
+        });
+        let at_next2 = edge.place(&device, numbers, x0 + u(147_523), u(30_480));
+        assert_eq!((at_next2 - at_c2).units() / dot, 49);
     }
 
     #[test]

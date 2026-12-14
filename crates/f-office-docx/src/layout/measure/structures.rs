@@ -130,6 +130,7 @@ pub(super) fn close_italic_box(shaper: &Shaper, pieces: &mut [Piece]) {
         let italic = shaper.glyph_italic_correction(glyph).unwrap_or_default();
         if italic != Length::ZERO {
             shaper.widen_glyph(glyph, italic);
+            glyph.math_italic += italic;
             glyph.trailing_italic = crate::text::TrailingItalic::Applied;
         }
     }

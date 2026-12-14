@@ -11,7 +11,7 @@ use crate::body::{
     LimitMark, MathBoxMark, MatrixMark, NaryMark, ROOT_SIGN, RadicalMark, Run, ScriptMark,
     ScriptSide, SlashKind, SlashMark, StackMark, mark_change,
 };
-use crate::props::{Limit, MathScript, MathStyle};
+use crate::props::{Limit, MathDelimiter, MathScript, MathStyle};
 use crate::text::OPERATOR_BREAK_SPACE;
 
 use super::atoms::{
@@ -1352,6 +1352,7 @@ fn emit_delimiter(
     emit_delimiter_glyph(
         control,
         d.base,
+        MathDelimiter::Open,
         &d.open,
         (d.elem_script, first_elem_item),
         state,
@@ -1362,6 +1363,7 @@ fn emit_delimiter(
     emit_delimiter_glyph(
         control,
         d.base,
+        MathDelimiter::Close,
         &d.close,
         (control.script, after_close),
         state,
@@ -1424,6 +1426,7 @@ fn emit_delimiter_start(
 fn emit_delimiter_glyph(
     control: &ControlStyle,
     base: bool,
+    role: MathDelimiter,
     text: &str,
     (punct_script, next_item): (MathScript, Option<&MathItem>),
     state: &mut PrevState,
@@ -1439,9 +1442,11 @@ fn emit_delimiter_glyph(
     run.props.size = control.script.outermost_size();
     if let Some(ch) = text.chars().next() {
         if base {
+            let mut script = control.script.without_outermost().with_delimiter(role);
             if !SPACED_MARKS.contains(&ch) {
-                run.props.math_script = Some(control.script.without_outermost().on_axis(ch));
+                script = script.on_axis(ch);
             }
+            run.props.math_script = Some(script);
         } else {
             run.content
                 .insert(0, Content::Grown(GrownMark::Character(ch)));
@@ -1505,6 +1510,7 @@ fn emit_delimiter_separator(
     emit_delimiter_glyph(
         control,
         d.base,
+        MathDelimiter::Separator,
         &d.separator,
         (control.script, next_item),
         state,

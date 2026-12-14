@@ -4058,6 +4058,7 @@ impl<'a> Shaper<'a> {
         };
         if self.fonts.italic_correction(r.font, right.id).is_none() {
             self.kern_glyph(left, correction);
+            left.math_italic += correction;
         }
     }
 
@@ -4078,6 +4079,7 @@ impl<'a> Shaper<'a> {
         }
         if let Some(correction) = self.glyph_italic_correction(left) {
             self.kern_glyph(left, correction);
+            left.math_italic += correction;
         }
     }
 
@@ -4858,6 +4860,10 @@ impl<'a> Shaper<'a> {
                 .and_then(|script| script.style().script_level()),
             room: self.math_room(props, in_fraction, font, em),
             phantom: props.phantom.unwrap_or(false),
+            delimiter: props.math_script.map_or(
+                crate::props::MathDelimiter::None,
+                crate::props::MathScript::delimiter_role,
+            ),
             shift_rest: Length::ZERO,
         }
     }
@@ -6030,6 +6036,7 @@ fn text_glyph(
         east_asian_language: None,
         unit_mirror: None,
         trailing_italic: face::TrailingItalic::Pending,
+        math_italic: Length::ZERO,
         run_border: None,
         fit_text: None,
         phonetic_guide: PhoneticGuide::Outside,
