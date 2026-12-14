@@ -18,8 +18,10 @@ f-office-fonts = { version = "0.9.1", path = "../f-office-fonts" }
 f-office-paint = { version = "0.9.1", path = "../f-office-paint", features = ["decode"] }
 f-office-units = { version = "0.9.1", path = "../f-office-units" }
 f-office-warnings = { version = "0.9.1", path = "../f-office-warnings" }
+sha2 = { version = "0.11.1", default-features = false }
 vello_common = { version = "0.3.0", default-features = false, features = ["std"] }
 vello_cpu = { version = "0.3.0", default-features = false, features = ["std", "u8_pipeline"] }
 
 [dev-dependencies]
+f-office-fonts = { path = "../f-office-fonts", features = ["arimo-cf", "tinos-cf"] }
 f-office-paint = { path = "../f-office-paint", features = ["testing"] }
