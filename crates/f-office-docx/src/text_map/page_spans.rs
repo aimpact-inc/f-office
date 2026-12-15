@@ -3,11 +3,21 @@
 //! of a page or of a range of paragraphs reads only those lines. A layout that replaces some lines
 //! repairs the spans around them: the spans before keep their values, the spans after move by
 //! the lines, paragraphs and pages that the new lines add, and only the pages of the replaced
-//! lines are read again.
+//! lines are read again. A replacement that holds no body line, before or after, reads no page
+//! again: the spans after it move by its lines.
 //!
 //! The spans need each paragraph's lines to be one run of the body's lines, which holds where a
 //! table row breaks across pages too: the map gives the lines of each cell together, so its pages
 //! go back from one cell to the next, and the span of a page can hold lines of the next page.
+//! A span that starts among the lines of the spans before it joins them, so that the spans that
+//! hold lines on both sides of a place of the map lie among the spans that join the last span
+//! before the place: a repair finds them there, and the spans of the place, by binary searches
+//! and not by a read of every span.
+//!
+//! The spans also keep the map's page tail (**Page tail**): the lines after its last body line,
+//! which hold the lines of the headers and the footers of the pages in the order of their pages.
+//! When no line of another story than the body lies before the tail, a reader of the header or the
+//! footer of a page finds its lines by a binary search of the tail.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -35,6 +45,9 @@ pub(super) struct PageSpan {
     /// The cell of the paragraph after the last line's paragraph; none outside a table or after
     /// the last paragraph.
     pub(super) next_cell: Option<CellPlace>,
+    /// Whether a span before it holds a line after its first line, as the span of a later page of
+    /// a table row that breaks across pages does.
+    pub(super) joins: bool,
 }
 
 /// The page spans of the body of a text map, in the order of their pages.
@@ -43,11 +56,17 @@ pub(super) struct PageSpans {
     /// Whether the lines of each paragraph of the body are one run of the body's lines, as the
     /// readers of the spans need.
     contiguous: bool,
-    /// Whether the spans are in the order of their pages, each page once. A repair before the
-    /// pages after it move can leave them out of order until the move.
+    /// Whether each span comes after the span before it ([`precedes`]). A repair before the pages
+    /// after it move can leave them out of order until the move.
     ordered: bool,
-    /// The lines of the stories other than the body.
-    other_lines: usize,
+    /// The index after the map's last body line, a waiting line too, where the page tail starts;
+    /// 0 for a map without body lines.
+    body_end: usize,
+    /// The lines of the stories other than the body before the page tail.
+    flow_others: usize,
+    /// The faults of the page tail ([`tail_faults`]): none when each of its lines lies in a story
+    /// on one page and on no earlier page than the line before it.
+    tail_faults: usize,
     /// The number of the body's paragraphs, with those that wait for their layout.
     paragraphs: usize,
     spans: Vec<PageSpan>,
@@ -60,9 +79,27 @@ pub(super) struct PageSpans {
 /// the lines after it.
 pub(super) struct Repair {
     spans: PageSpans,
+    kind: RepairKind,
+}
+
+/// What a [`Repair`] reads again.
+enum RepairKind {
+    /// Nothing: a replacement of the lines `replaced`, none of the body's, by lines none of which
+    /// is the body's, whose lines in the page tail added `faults` to its faults.
+    Others {
+        replaced: Range<usize>,
+        faults: usize,
+    },
+    /// The lines of a window around a replacement that holds body lines.
+    Window(Window),
+}
+
+/// The lines around a replacement that a [`Repair`] reads again, with what the spans and the
+/// page tail had of them.
+struct Window {
     /// The lines that the repair reads again, before the replacement: from the first line of a
-    /// page span, or the map's start, to the first line of a page span or the map's end.
-    window: Range<usize>,
+    /// page span, or the map's start, to the first line of a page span or the end of the body.
+    lines: Range<usize>,
     /// The number of the spans before the window.
     before: usize,
     /// The index in the spans of the first span after the window.
@@ -70,8 +107,10 @@ pub(super) struct Repair {
     /// The paragraph of the window's first line and its bytes before it, when its lines start
     /// before the window, and the number of the paragraphs that start before the window.
     seed: (Option<(ParagraphId, usize)>, usize),
-    /// The lines of the other stories in the window before the replacement.
-    window_other_lines: usize,
+    /// The lines of the other stories in the window before the page tail.
+    flow_others: usize,
+    /// What the window's lines added to the faults of the page tail.
+    tail_faults: usize,
 }
 
 impl PageSpans {
@@ -83,13 +122,16 @@ impl PageSpans {
             builder.visit(index, line);
         }
         let paragraphs = builder.count;
-        let other_lines = builder.other_lines;
+        let body_end = builder.last_body.map_or(0, |last| last + 1);
+        let flow_others = builder.flow_others();
         let contiguous = builder.contiguous;
         let (spans, members) = builder.finish(None);
         Self {
             contiguous,
-            ordered: true,
-            other_lines,
+            ordered: in_order(&spans),
+            body_end,
+            flow_others,
+            tail_faults: tail_faults(lines, body_end, body_end..lines.len()),
             paragraphs,
             spans,
             members,
@@ -101,9 +143,15 @@ impl PageSpans {
         self.contiguous && self.ordered
     }
 
-    /// Whether the map holds lines of other stories than the body.
-    pub(super) const fn has_other_stories(&self) -> bool {
-        self.other_lines > 0
+    /// The index of the first line of the page tail, when the spans are usable, no line of
+    /// another story than the body lies before the tail and the tail has no fault: a reader then
+    /// finds every line of a page that is not the body's in the tail, by a binary search.
+    pub(super) const fn page_tail(&self) -> Option<usize> {
+        if self.usable() && self.flow_others == 0 && self.tail_faults == 0 {
+            Some(self.body_end)
+        } else {
+            None
+        }
     }
 
     /// The number of the body's paragraphs, with those that wait for their layout.
@@ -122,22 +170,34 @@ impl PageSpans {
 
     /// The span from whose first line a read of the paragraphs from `paragraph` on starts: the
     /// one whose first line lies latest among those whose first line's paragraph comes before
-    /// `paragraph`, or is `paragraph` and starts there. The spans must be usable; none when no
-    /// span qualifies, and a read then starts at the map's first line.
+    /// `paragraph`, or is `paragraph` and starts there. The spans must be usable, in which the
+    /// paragraphs of the first lines do not fall, so that those spans are the first ones; none
+    /// when no span qualifies, and a read then starts at the map's first line.
     pub(super) fn read_start(&self, paragraph: usize) -> Option<&PageSpan> {
+        let before = self
+            .spans
+            .partition_point(|span| span.first_para < paragraph);
+        let starts = self
+            .spans
+            .get(before)
+            .is_some_and(|span| span.first_para == paragraph && span.continued.is_none());
         self.spans
-            .iter()
-            .filter(|span| {
-                span.first_para < paragraph
-                    || (span.first_para == paragraph && span.continued.is_none())
-            })
-            .max_by_key(|span| span.lines.start)
+            .get((before + usize::from(starts)).checked_sub(1)?)
     }
 
     /// Moves the pages of the spans whose lines lie in `lines` by `pages`, after the pages of
-    /// those lines moved; returns false when a span holds lines both in `lines` and outside
-    /// them, whose page the move splits.
-    pub(super) fn move_pages(&mut self, lines: Range<usize>, pages: isize) -> bool {
+    /// those lines in `map` moved; returns false when a span holds lines both in `lines` and
+    /// outside them, whose page the move splits.
+    pub(super) fn move_pages(
+        &mut self,
+        map: &[CompactLine],
+        lines: Range<usize>,
+        pages: isize,
+    ) -> bool {
+        let Some(faults) = self.moved_tail_faults(map, &lines, pages) else {
+            return false;
+        };
+        self.tail_faults = faults;
         if !self.contiguous {
             return true;
         }
@@ -151,165 +211,331 @@ impl PageSpans {
             }
             span.page = span.page.saturating_add_signed(pages);
         }
-        self.ordered = in_page_order(&self.spans);
+        self.ordered = in_order(&self.spans);
         true
     }
 
+    /// The faults of the page tail after the pages of the lines `lines` of `map` moved by
+    /// `pages`: a move changes no line's story and no order inside the moved lines, only the
+    /// order of the moved lines' ends against the lines before and after them.
+    fn moved_tail_faults(
+        &self,
+        map: &[CompactLine],
+        lines: &Range<usize>,
+        pages: isize,
+    ) -> Option<usize> {
+        let page_before = |at: usize| -> Option<usize> {
+            let page = map.get(at)?.page;
+            if lines.contains(&at) {
+                page.checked_add_signed(pages.checked_neg()?)
+            } else {
+                Some(page)
+            }
+        };
+        let mut faults = self.tail_faults;
+        for at in [lines.start, lines.end] {
+            if at <= self.body_end || at >= map.len() {
+                continue;
+            }
+            let (before, after) = (map.get(at - 1)?.page, map.get(at)?.page);
+            let (was_before, was_after) = (page_before(at - 1)?, page_before(at)?);
+            faults = (faults + usize::from(after < before))
+                .checked_sub(usize::from(was_after < was_before))?;
+        }
+        Some(faults)
+    }
+
     /// The repair of the spans for a replacement of the lines `replaced` of `lines`, which are
-    /// the lines before it; none when the spans cannot be repaired and must be built again.
-    pub(super) fn open(mut self, lines: &[CompactLine], replaced: Range<usize>) -> Option<Repair> {
+    /// the lines before it, by `replacement`; none when the spans cannot be repaired and must be
+    /// built again.
+    pub(super) fn open(
+        self,
+        lines: &[CompactLine],
+        replaced: Range<usize>,
+        replacement: &[CompactLine],
+    ) -> Option<Repair> {
         if !self.usable() {
             return None;
         }
-        let window = self.window_of(lines.len(), replaced);
-        work::count(
-            Counter::TextMapEntriesVisited,
-            self.spans.len() + window.len(),
-        );
+        if !lines.get(replaced.clone())?.iter().any(is_body) && !replacement.iter().any(is_body) {
+            work::count(Counter::TextMapEntriesVisited, replaced.len());
+            let faults = tail_faults(lines, self.body_end, replaced.clone());
+            return Some(Repair {
+                spans: self,
+                kind: RepairKind::Others { replaced, faults },
+            });
+        }
+        self.open_window(lines, replaced)
+    }
+
+    /// The repair of [`Self::open`] for a replacement of the lines `replaced` of `lines` that
+    /// holds body lines before or after it: it reads the lines of the pages around it again.
+    fn open_window(mut self, lines: &[CompactLine], replaced: Range<usize>) -> Option<Repair> {
+        let window = self.window_of(replaced);
         let before = self
             .spans
-            .iter()
-            .take_while(|span| span.lines.start < window.start)
-            .count();
-        let after = self.spans.len()
-            - self
-                .spans
-                .iter()
-                .rev()
-                .take_while(|span| span.lines.start >= window.end)
-                .count();
-        let between = self.spans.get(before..after)?;
-        if between
-            .iter()
-            .any(|span| !window.contains(&span.lines.start))
-        {
-            return None;
-        }
-        let seed = match self
+            .partition_point(|span| span.lines.start < window.start);
+        let after = self
             .spans
-            .iter()
-            .find(|span| span.lines.start == window.start)
-        {
-            Some(span) => (
-                span.continued,
-                span.first_para + usize::from(span.continued.is_some()),
-            ),
-            None if window.start == 0 => (None, 0),
-            None => return None,
-        };
-        let kept = seed.0.map(|(id, _)| id);
-        let mut window_other_lines = 0;
-        for line in lines.get(window.clone())? {
-            if TextStory::of_compact(line) == TextStory::Body {
-                if Some(line.paragraph) != kept {
-                    self.members.remove(&line.paragraph);
-                }
-            } else {
-                window_other_lines += 1;
-            }
-        }
+            .partition_point(|span| span.lines.start < window.end);
+        let seed = self.seed_of(before, window.start)?;
+        let flow_others = self.forget(lines.get(window.clone())?, window.start, seed.0);
+        let faults = tail_faults(lines, self.body_end, window.clone());
         Some(Repair {
             spans: self,
-            window,
-            before,
-            after,
-            seed,
-            window_other_lines,
+            kind: RepairKind::Window(Window {
+                lines: window,
+                before,
+                after,
+                seed,
+                flow_others,
+                tail_faults: faults,
+            }),
         })
+    }
+
+    /// The paragraph of the line `start` of the map, the first line of the span `at` or of the
+    /// map, and its bytes before it, when its lines start before it, and the number of the
+    /// paragraphs that start before it; none when the line is neither.
+    fn seed_of(&self, at: usize, start: usize) -> Option<(Option<(ParagraphId, usize)>, usize)> {
+        match self.spans.get(at).filter(|span| span.lines.start == start) {
+            Some(span) => Some((
+                span.continued,
+                span.first_para + usize::from(span.continued.is_some()),
+            )),
+            None if start == 0 => Some((None, 0)),
+            None => None,
+        }
+    }
+
+    /// Takes the paragraphs of the body lines `window`, the map's lines from `start` on, out of
+    /// the members, but `continued`'s, whose lines start before them; returns the lines of the
+    /// other stories among them before the body's end.
+    fn forget(
+        &mut self,
+        window: &[CompactLine],
+        start: usize,
+        continued: Option<(ParagraphId, usize)>,
+    ) -> usize {
+        work::count(Counter::TextMapEntriesVisited, window.len());
+        let kept = continued.map(|(id, _)| id);
+        let flow = window
+            .get(..self.body_end.saturating_sub(start).min(window.len()))
+            .unwrap_or_default();
+        for line in window.iter().filter(|line| is_body(line)) {
+            if Some(line.paragraph) != kept {
+                self.members.remove(&line.paragraph);
+            }
+        }
+        flow.iter().filter(|line| !is_body(line)).count()
     }
 
     /// The lines that a repair for the replacement of `replaced` reads again: from the latest
     /// first line of a span at or before the replacement, moved back past each span that holds
     /// lines on both sides of it, to the first span after the replacement whose first line no
-    /// span holds lines on both sides of, or the map's end of `len` lines.
-    fn window_of(&self, len: usize, replaced: Range<usize>) -> Range<usize> {
-        let mut start = self
+    /// span holds lines on both sides of, or the end of the body.
+    fn window_of(&self, replaced: Range<usize>) -> Range<usize> {
+        let at = self
             .spans
-            .iter()
-            .map(|span| span.lines.start)
-            .filter(|&first| first <= replaced.start)
-            .max()
-            .unwrap_or(0);
-        while let Some(earlier) = self
-            .spans
-            .iter()
-            .filter(|span| span.lines.start < start && span.lines.end > start)
-            .map(|span| span.lines.start)
-            .min()
-        {
+            .partition_point(|span| span.lines.start <= replaced.start);
+        let mut start = at
+            .checked_sub(1)
+            .and_then(|at| self.spans.get(at))
+            .map_or(0, |span| span.lines.start);
+        while let Some(earlier) = self.across(start).map(|span| span.lines.start).min() {
             start = earlier;
         }
         let mut end = replaced.end;
-        while let Some(later) = self
-            .spans
-            .iter()
-            .filter(|span| span.lines.start < end && span.lines.end > end)
-            .map(|span| span.lines.end)
-            .max()
-        {
+        while let Some(later) = self.across(end).map(|span| span.lines.end).max() {
             end = later;
         }
+        let next = self.spans.partition_point(|span| span.lines.start < end);
         let end = self
             .spans
-            .iter()
-            .map(|span| span.lines.start)
-            .filter(|&first| first >= end)
-            .min()
-            .unwrap_or(len);
+            .get(next)
+            .map_or(end.max(self.body_end), |span| span.lines.start);
         start..end.max(start)
+    }
+
+    /// The spans that hold lines on both sides of the place `place` of the map: a line before it
+    /// and a line at or after it. They lie among the spans that start before the place, from the
+    /// last back to the first that does not join the spans before it.
+    fn across(&self, place: usize) -> impl Iterator<Item = &PageSpan> {
+        let last = self.spans.partition_point(|span| span.lines.start < place);
+        let first = self.first_joined(last);
+        let near = self.spans.get(first..last).unwrap_or_default();
+        work::count(Counter::TextMapEntriesVisited, near.len());
+        near.iter().filter(move |span| span.lines.end > place)
+    }
+
+    /// The index of the first of the spans that the span before `end` joins, which is that
+    /// span when it joins none; `end` when it is 0.
+    fn first_joined(&self, end: usize) -> usize {
+        let mut first = end;
+        while let Some(span) = first.checked_sub(1).and_then(|at| self.spans.get(at)) {
+            first -= 1;
+            if !span.joins {
+                break;
+            }
+        }
+        first
+    }
+
+    /// The spans after a replacement of the lines `replaced`, none of the body's, by lines none of
+    /// which is the body's, which added `faults` to the faults of the page tail, from `lines`,
+    /// the lines after it, in which the lines from the replacement's end on moved by `moved`.
+    fn close_others(
+        mut self,
+        lines: &[CompactLine],
+        (replaced, faults): (Range<usize>, usize),
+        moved: isize,
+    ) -> Option<Self> {
+        let end = replaced.end.checked_add_signed(moved)?;
+        work::count(Counter::TextMapEntriesVisited, end - replaced.start);
+        if replaced.start >= self.body_end {
+            self.tail_faults = self.tail_faults.checked_sub(faults)?
+                + tail_faults(lines, self.body_end, replaced.start..end);
+            return Some(self);
+        }
+        // The replaced lines lie before the body's last line, which none of them is.
+        self.flow_others = self.flow_others.checked_add_signed(moved)?;
+        self.body_end = self.body_end.checked_add_signed(moved)?;
+        if moved != 0 {
+            self.move_past(&replaced, moved)?;
+        }
+        Some(self)
+    }
+
+    /// Moves the lines of the spans after the lines `replaced` of other stories than the body by
+    /// `moved`: the first lines of the spans that start after them and the ends of the spans
+    /// that end after them.
+    fn move_past(&mut self, replaced: &Range<usize>, moved: isize) -> Option<()> {
+        let later = self
+            .spans
+            .partition_point(|span| span.lines.start < replaced.end);
+        let first = self.first_joined(later);
+        let spans = self.spans.get_mut(first..)?;
+        work::count(Counter::TextMapEntriesVisited, spans.len());
+        for span in spans {
+            if span.lines.start >= replaced.end {
+                span.lines.start = span.lines.start.checked_add_signed(moved)?;
+            }
+            if span.lines.end > replaced.start {
+                span.lines.end = span.lines.end.checked_add_signed(moved)?;
+            }
+        }
+        Some(())
+    }
+
+    /// The spans after a replacement in the window `window`, from `lines`, the lines after it, in
+    /// which the lines from the window's end on moved by `moved` lines; none when they must be
+    /// built again.
+    fn close_window(
+        mut self,
+        lines: &[CompactLine],
+        window: &Window,
+        moved: isize,
+    ) -> Option<Self> {
+        let end = window.lines.end.checked_add_signed(moved)?;
+        work::count(
+            Counter::TextMapEntriesVisited,
+            end.saturating_sub(window.lines.start),
+        );
+        let builder = Builder::read(
+            window.seed,
+            &self.members,
+            lines.get(window.lines.start..end)?,
+            window.lines.start,
+        )?;
+        (self.body_end, self.flow_others) = self.body_end_after(window, &builder, moved)?;
+        self.tail_faults = self.tail_faults.checked_sub(window.tail_faults)?
+            + tail_faults(lines, self.body_end, window.lines.start..end);
+        let tail = match self.spans.get(window.after) {
+            Some(first) => Some(TailStart::of(first, lines, moved, &builder)?),
+            None => None,
+        };
+        let next_after = next_cell_after(lines.get(end..self.body_end.max(end))?, builder.last_id);
+        builder.mark_next_cells(self.spans.get_mut(..window.before)?, next_after);
+        let count = builder.count;
+        let (window_spans, seen) = builder.finish(next_after);
+        self.paragraphs = match tail {
+            Some(tail) => self.shift_tail(&tail, window.after, moved)?,
+            None => count,
+        };
+        self.members.extend(seen);
+        self.put_window(window, window_spans)?;
+        Some(self)
+    }
+
+    /// Moves the spans from the span `at` on, the tail after a repair's window, whose first
+    /// paragraph is `tail`, by `moved` lines; returns the number of the body's paragraphs after
+    /// the move.
+    fn shift_tail(&mut self, tail: &TailStart, at: usize, moved: isize) -> Option<usize> {
+        let paragraphs = tail.shift(self.spans.get_mut(at..)?, moved)?;
+        self.members.insert(tail.id);
+        self.paragraphs.checked_add_signed(paragraphs)
+    }
+
+    /// The body's end and the lines of the other stories before it after `builder` read the
+    /// lines of the window `window`, after which the lines moved by `moved`; none when the body
+    /// ends before the window, whose body lines went, at a line that the repair did not read.
+    fn body_end_after(
+        &self,
+        window: &Window,
+        builder: &Builder<'_>,
+        moved: isize,
+    ) -> Option<(usize, usize)> {
+        let others = self.flow_others.checked_sub(window.flow_others)?;
+        if self.body_end > window.lines.end {
+            return Some((
+                self.body_end.checked_add_signed(moved)?,
+                others + builder.other_lines,
+            ));
+        }
+        let body_end = match builder.last_body {
+            Some(last) => last + 1,
+            None if self.body_end <= window.lines.start => self.body_end,
+            None => return None,
+        };
+        Some((body_end, others + builder.flow_others()))
+    }
+
+    /// Puts the spans `read` of the window `window` in the place of its old spans; none when
+    /// the page of the last span before the window does not come before the page after it.
+    fn put_window(&mut self, window: &Window, read: Vec<PageSpan>) -> Option<()> {
+        let last_before = window.before.checked_sub(1);
+        if let (Some(last), Some(next)) = (
+            last_before.and_then(|at| self.spans.get(at)),
+            read.first().or(self.spans.get(window.after)),
+        ) && last.page >= next.page
+        {
+            return None;
+        }
+        let added = read.len();
+        self.spans.splice(window.before..window.after, read);
+        // The spans before and after the window kept their order; only the window's and its
+        // borders can break it.
+        let border = last_before.unwrap_or(window.before)..window.before + added + 1;
+        self.ordered = in_order(
+            self.spans
+                .get(border.start..border.end.min(self.spans.len()))
+                .unwrap_or_default(),
+        );
+        Some(())
     }
 }
 
 impl Repair {
     /// The spans after the replacement, from `lines`, the lines after it, in which the lines
-    /// from the window's end on moved by `moved` lines; none when they must be built again.
+    /// from the window's end on moved by `moved`; none when they must be built again.
     pub(super) fn close(self, lines: &[CompactLine], moved: isize) -> Option<PageSpans> {
-        let Self {
-            mut spans,
-            window,
-            before,
-            after,
-            seed,
-            window_other_lines,
-        } = self;
-        let end = window.end.checked_add_signed(moved)?;
-        work::count(
-            Counter::TextMapEntriesVisited,
-            end.saturating_sub(window.start) + spans.spans.len(),
-        );
-        let builder = Builder::read(
-            seed,
-            &spans.members,
-            lines.get(window.start..end)?,
-            window.start,
-        )?;
-        let tail = match spans.spans.get(after) {
-            Some(first) => Some(TailStart::of(first, lines, moved, &builder)?),
-            None => None,
-        };
-        let next_after = next_cell_after(lines, end, builder.last_id);
-        let mut tail_spans: Vec<PageSpan> = spans.spans.split_off(after);
-        spans.spans.truncate(before);
-        builder.mark_next_cells(&mut spans.spans, next_after);
-        let (count, other_lines) = (builder.count, builder.other_lines);
-        let (window_spans, seen) = builder.finish(next_after);
-        spans.paragraphs = match tail {
-            Some(tail) => {
-                let paragraphs = tail.shift(&mut tail_spans, moved)?;
-                spans.members.insert(tail.id);
-                spans.paragraphs.checked_add_signed(paragraphs)?
+        let Self { spans, kind } = self;
+        match kind {
+            RepairKind::Others { replaced, faults } => {
+                spans.close_others(lines, (replaced, faults), moved)
             }
-            None => count,
-        };
-        spans.members.extend(seen);
-        spans.other_lines = spans.other_lines.saturating_sub(window_other_lines) + other_lines;
-        if !follows(&spans.spans, window_spans.first().or(tail_spans.first())) {
-            return None;
+            RepairKind::Window(window) => spans.close_window(lines, &window, moved),
         }
-        spans.spans.extend(window_spans);
-        spans.spans.extend(tail_spans);
-        spans.ordered = in_page_order(&spans.spans);
-        Some(spans)
     }
 }
 
@@ -354,7 +580,8 @@ impl TailStart {
 
     /// Moves the spans of `tail` by `moved` lines and gives the first its paragraph, and the
     /// later spans of the same paragraph its bytes before them; returns the paragraphs by which
-    /// the tail moved.
+    /// the tail moved. A tail that moves by no line and no paragraph keeps its spans but those of
+    /// the first paragraph, whose bytes before them change.
     fn shift(&self, tail: &mut [PageSpan], moved: isize) -> Option<isize> {
         let (first, rest) = tail.split_first_mut()?;
         let paragraphs =
@@ -362,15 +589,33 @@ impl TailStart {
         let bytes = continued_bytes(self.continued)? - continued_bytes(first.continued)?;
         first.shift(moved, paragraphs)?;
         first.continued = self.continued;
-        for span in rest {
-            span.shift(moved, paragraphs)?;
-            if let Some((continuing, before)) = span.continued.as_mut()
-                && *continuing == self.id
-            {
-                *before = before.checked_add_signed(bytes)?;
+        if moved != 0 || paragraphs != 0 {
+            work::count(Counter::TextMapEntriesVisited, rest.len());
+            for span in rest.iter_mut() {
+                span.shift(moved, paragraphs)?;
             }
         }
+        if bytes != 0 {
+            self.move_bytes(rest, bytes)?;
+        }
         Some(paragraphs)
+    }
+
+    /// Moves the bytes before the spans of `rest`, the spans after the first of the tail, that
+    /// continue its first paragraph by `bytes`. The spans of one paragraph lie together, at the
+    /// tail's start.
+    fn move_bytes(&self, rest: &mut [PageSpan], bytes: isize) -> Option<()> {
+        for span in rest {
+            let Some((continuing, before)) = span.continued.as_mut() else {
+                break;
+            };
+            if *continuing != self.id {
+                break;
+            }
+            work::count(Counter::TextMapEntriesVisited, 1);
+            *before = before.checked_add_signed(bytes)?;
+        }
+        Some(())
     }
 }
 
@@ -390,40 +635,78 @@ fn continued_bytes(continued: Option<(ParagraphId, usize)>) -> Option<isize> {
     isize::try_from(continued.map_or(0, |(_, bytes)| bytes)).ok()
 }
 
-/// Whether `next`, the span after `spans`, has a later page than their last.
-fn follows(spans: &[PageSpan], next: Option<&PageSpan>) -> bool {
-    match (spans.last(), next) {
-        (Some(last), Some(next)) => last.page < next.page,
-        _ => true,
-    }
-}
-
-/// The cell of the first body line of `lines` from `from` on whose paragraph is not `last`.
-fn next_cell_after(
-    lines: &[CompactLine],
-    from: usize,
-    last: Option<ParagraphId>,
-) -> Option<CellPlace> {
+/// The cell of the first body line of `lines`, the lines after a repair's window to the body's
+/// end, whose paragraph is not `last`.
+fn next_cell_after(lines: &[CompactLine], last: Option<ParagraphId>) -> Option<CellPlace> {
     lines
-        .get(from..)?
         .iter()
-        .filter(|line| TextStory::of_compact(line) == TextStory::Body)
+        .inspect(|_| work::count(Counter::TextMapEntriesVisited, 1))
+        .filter(|line| is_body(line))
         .find(|line| Some(line.paragraph) != last)
         .and_then(|line| line.cell)
 }
 
-/// Whether each span of `spans` has a later page than the span before it.
-fn in_page_order(spans: &[PageSpan]) -> bool {
+/// Whether each span of `spans` comes after the span before it ([`precedes`]).
+fn in_order(spans: &[PageSpan]) -> bool {
     spans.windows(2).all(|pair| match pair {
-        [one, other] => one.page < other.page,
+        [one, other] => precedes(one, other),
         _ => true,
     })
+}
+
+/// Whether the span `other` comes after the span `one`: it has a later page and a later first
+/// line, and its first line's paragraph does not come before `one`'s, as the binary searches of
+/// the spans need.
+fn precedes(one: &PageSpan, other: &PageSpan) -> bool {
+    one.page < other.page
+        && one.lines.start < other.lines.start
+        && one.first_para <= other.first_para
+}
+
+/// Whether `line` is a line of the body.
+fn is_body(line: &CompactLine) -> bool {
+    TextStory::of_compact(line) == TextStory::Body
+}
+
+/// Whether `line` lies in a story on one page, as the lines of the page tail do.
+fn on_one_page(line: &CompactLine) -> bool {
+    !TextStory::RUNNING.contains(&TextStory::of_compact(line))
+}
+
+/// The faults of the page tail, which starts at the line `tail` of `lines`, that the lines
+/// `stretch` add: each of them in the tail that lies in a story that runs over the pages, and
+/// each line in the tail from the stretch's first through the line after it that lies on an
+/// earlier page than the line before it in the tail.
+fn tail_faults(lines: &[CompactLine], tail: usize, stretch: Range<usize>) -> usize {
+    let start = stretch.start.max(tail);
+    let end = stretch.end.max(start);
+    let running = lines
+        .get(start..end)
+        .unwrap_or_default()
+        .iter()
+        .filter(|line| !on_one_page(line))
+        .count();
+    let earlier = (start.max(tail + 1)..(end + 1).min(lines.len()))
+        .filter(|&at| {
+            matches!(
+                (lines.get(at - 1), lines.get(at)),
+                (Some(before), Some(line)) if line.page < before.page
+            )
+        })
+        .count();
+    running + earlier
 }
 
 /// A reader of body lines in the map's order that makes their page spans.
 struct Builder<'a> {
     contiguous: bool,
+    /// The lines of the other stories than the body that it read.
     other_lines: usize,
+    /// The lines of the other stories after the last body line that it read, all of them when it
+    /// read no body line.
+    others_after_body: usize,
+    /// The index of the last body line that it read.
+    last_body: Option<usize>,
     /// The paragraphs whose lines lie outside the lines that the builder reads, which none of
     /// them may hold.
     outside: Option<&'a HashSet<ParagraphId>>,
@@ -454,6 +737,8 @@ impl<'a> Builder<'a> {
         Self {
             contiguous: true,
             other_lines: 0,
+            others_after_body: 0,
+            last_body: None,
             outside,
             seen: continued.iter().map(|&(id, _)| id).collect(),
             last_id: continued.map(|(id, _)| id),
@@ -483,13 +768,21 @@ impl<'a> Builder<'a> {
         builder.contiguous.then_some(builder)
     }
 
+    /// The lines of the other stories than the body that it read before its last body line.
+    const fn flow_others(&self) -> usize {
+        self.other_lines - self.others_after_body
+    }
+
     /// Takes the next line, the map's line `index`: a waiting line counts in its paragraph and
     /// lies on no page.
     fn visit(&mut self, index: usize, line: &CompactLine) {
-        if TextStory::of_compact(line) != TextStory::Body {
+        if !is_body(line) {
             self.other_lines += 1;
+            self.others_after_body += 1;
             return;
         }
+        self.last_body = Some(index);
+        self.others_after_body = 0;
         if self.last_id != Some(line.paragraph) {
             if !self.seen.insert(line.paragraph)
                 || self
@@ -531,11 +824,13 @@ impl<'a> Builder<'a> {
             last_para: paragraph,
             continued: self.has_lines.then_some((line.paragraph, self.bytes)),
             next_cell: None,
+            joins: false,
         });
     }
 
-    /// The spans in the order of their pages, and the paragraphs that the read lines hold.
-    /// `next_after` is the cell of the paragraph after the last read paragraph.
+    /// The spans in the order of their pages, each marked when it joins the spans before it,
+    /// and the paragraphs that the read lines hold. `next_after` is the cell of the paragraph
+    /// after the last read paragraph.
     fn finish(mut self, next_after: Option<CellPlace>) -> (Vec<PageSpan>, HashSet<ParagraphId>) {
         let cells: Vec<Option<CellPlace>> = self
             .spans
@@ -546,18 +841,28 @@ impl<'a> Builder<'a> {
             span.next_cell = cell;
         }
         self.spans.sort_unstable_by_key(|span| span.page);
+        // The spans before the read lines end before them, so that only the read ones can join.
+        let mut reach = 0;
+        for span in &mut self.spans {
+            span.joins = span.lines.start < reach;
+            reach = reach.max(span.lines.end);
+        }
         (self.spans, self.seen)
     }
 
     /// Gives each span of `spans`, which end before the read lines, whose next paragraph starts
     /// in the read lines or is the paragraph after them the cell of that paragraph, with
-    /// `next_after` the cell of the paragraph after them.
+    /// `next_after` the cell of the paragraph after them. Those spans are the last ones, where
+    /// the paragraphs of the spans' last lines grow, but among the spans that join one another,
+    /// whose last lines can go back from one cell to the next.
     fn mark_next_cells(&self, spans: &mut [PageSpan], next_after: Option<CellPlace>) {
-        for span in spans
-            .iter_mut()
-            .filter(|span| span.last_para + 1 >= self.base)
-        {
-            span.next_cell = self.cell_of(span.last_para + 1, next_after);
+        for span in spans.iter_mut().rev() {
+            work::count(Counter::TextMapEntriesVisited, 1);
+            if span.last_para + 1 >= self.base {
+                span.next_cell = self.cell_of(span.last_para + 1, next_after);
+            } else if !span.joins {
+                break;
+            }
         }
     }
 
@@ -580,7 +885,8 @@ mod tests {
     use super::PageSpans;
     use crate::body::{ParagraphId, TEST_PARAGRAPH_IDS};
     use crate::layout::{CellPlace, LineStory, LineText, LineTextEnd, StoryPart};
-    use crate::text_map::CompactLine;
+    use crate::text_map::{CompactLine, TextMap, TextStory};
+    use crate::work::layout_work;
 
     /// A line of `paragraph` on `page` of `story`, in `cell`, with `text`, which ends the
     /// paragraph when `ends`.
@@ -659,6 +965,25 @@ mod tests {
         lines
     }
 
+    /// The lines of `lines` with a page tail after them: the lines of a header and of a footer
+    /// on each page from the first through the last page of `lines`.
+    fn with_page_tail(mut lines: Vec<CompactLine>) -> Vec<CompactLine> {
+        let last = lines.iter().map(|line| line.page).max().unwrap_or(0);
+        for page in 0..=last {
+            lines.extend(paragraph(LineStory::Header, None, &[page]));
+            lines.extend(paragraph(LineStory::Footer, None, &[page]));
+        }
+        lines
+    }
+
+    /// The body lines of [`map`], without its note line.
+    fn body_map() -> Vec<CompactLine> {
+        map()
+            .into_iter()
+            .filter(|line| line.story == LineStory::Body)
+            .collect()
+    }
+
     /// The lines after `replacement` takes the place of `range` of `lines` and the pages of the
     /// lines after it move by `pages`, with the page spans of `lines` repaired for it; none when
     /// the repair gives no usable spans.
@@ -668,7 +993,7 @@ mod tests {
         replacement: Vec<CompactLine>,
         pages: isize,
     ) -> (Vec<CompactLine>, Option<PageSpans>) {
-        let repair = PageSpans::build(lines).open(lines, range.clone());
+        let repair = PageSpans::build(lines).open(lines, range.clone(), &replacement);
         let mut after = lines.to_vec();
         let added = replacement.len();
         let removed = range.len();
@@ -680,9 +1005,10 @@ mod tests {
             for line in &mut after[from..] {
                 line.page = line.page.saturating_add_signed(pages);
             }
+            let end = after.len();
             if spans
                 .as_mut()
-                .is_some_and(|spans| !spans.move_pages(from..after.len(), pages))
+                .is_some_and(|spans| !spans.move_pages(&after, from..end, pages))
             {
                 spans = None;
             }
@@ -723,8 +1049,8 @@ mod tests {
     }
 
     /// Checks that each replacement of a range of `lines` by the same lines repairs the spans,
-    /// and counts the repairs that gave usable spans: of longer lines, of an added paragraph
-    /// and of a removed line.
+    /// and each insertion of a header line or a note line, and counts the repairs that gave
+    /// usable spans: of longer lines, of an added paragraph and of a removed line.
     fn repairs_in_place(lines: &[CompactLine]) -> [usize; 3] {
         let len = lines.len();
         let mut repaired = [0; 3];
@@ -740,6 +1066,12 @@ mod tests {
                 }
             }
             let page = lines[start.saturating_sub(1)].page;
+            for story in [LineStory::Header, LineStory::Footnote] {
+                assert!(
+                    repairs(lines, start..start, paragraph(story, None, &[page]), 0),
+                    "a line of {story:?} at {start}"
+                );
+            }
             let inserted = paragraph(LineStory::Body, None, &[page]);
             repaired[1] += usize::from(repairs(lines, start..start, inserted, 0));
             let end = (start + 1).min(len);
@@ -763,23 +1095,31 @@ mod tests {
         repaired
     }
 
+    /// Each kind of change repairs the spans of a map with its notes' line among the body's
+    /// lines, and of maps with a page tail, with and without the notes' line.
     #[test]
     fn a_repair_gives_the_spans_of_a_build() {
-        let lines = map();
-        let built = PageSpans::build(&lines);
-        assert!(
-            built.usable(),
-            "a row's cells that go back a page keep the spans usable"
-        );
-        let mut starts: Vec<usize> = built.spans.iter().map(|span| span.lines.start).collect();
-        starts.push(lines.len());
-        let [longer, added, removed] = repairs_in_place(&lines);
-        let moved = repairs_of_moved_pages(&lines, &starts);
-        let repaired = [longer, added, removed, moved];
-        assert!(
-            repaired.iter().all(|&count| count > 10),
-            "each kind of change repairs the spans: {repaired:?}"
-        );
+        for (lines, tail) in [
+            (map(), false),
+            (with_page_tail(map()), false),
+            (with_page_tail(body_map()), true),
+        ] {
+            let built = PageSpans::build(&lines);
+            assert!(
+                built.usable(),
+                "a row's cells that go back a page keep the spans usable"
+            );
+            assert_eq!(built.page_tail().is_some(), tail);
+            let mut starts: Vec<usize> = built.spans.iter().map(|span| span.lines.start).collect();
+            starts.push(lines.len());
+            let [longer, added, removed] = repairs_in_place(&lines);
+            let moved = repairs_of_moved_pages(&lines, &starts);
+            let repaired = [longer, added, removed, moved];
+            assert!(
+                repaired.iter().all(|&count| count > 10),
+                "each kind of change repairs the spans: {repaired:?}"
+            );
+        }
     }
 
     /// The pages of the body's last lines move by one while the header lines after the body's
@@ -797,7 +1137,7 @@ mod tests {
         let start_of = |page: usize| built.span(page).map(|span| span.lines.clone()).unwrap();
         let mut split = built.clone();
         assert!(
-            !split.move_pages(start_of(5).start + 1..body_end, 1),
+            !split.move_pages(&lines, start_of(5).start + 1..body_end, 1),
             "a move of part of the lines of a page's span"
         );
         let start = start_of(3).start;
@@ -805,9 +1145,54 @@ mod tests {
             line.page += 1;
         }
         let mut moved = built.clone();
-        assert!(moved.move_pages(start..body_end, 1));
+        assert!(moved.move_pages(&lines, start..body_end, 1));
         assert!(moved.usable());
         assert_eq!(moved, PageSpans::build(&lines));
+    }
+
+    /// The pages of each run of the lines of a page tail move forward and back: the faults of
+    /// the tail follow the order of its pages, as a build of the moved lines gives them.
+    #[test]
+    fn a_move_of_lines_of_the_page_tail_keeps_its_faults() {
+        let lines = with_page_tail(body_map());
+        let built = PageSpans::build(&lines);
+        let tail = built.page_tail().unwrap();
+        let mut faulty = 0;
+        for start in tail..=lines.len() {
+            for end in start..=lines.len() {
+                for pages in [-2isize, -1, 1, 2] {
+                    faulty += usize::from(moved_tail_falls(&lines, &built, start..end, pages));
+                }
+            }
+        }
+        assert!(faulty > 10, "moves that put a page before an earlier one");
+    }
+
+    /// Whether the move of the pages of the lines `range` of `lines`, whose spans are `built`, by
+    /// `pages` leaves the map without a page tail; it checks that the spans of the move equal the
+    /// spans of a build. A move to a page before the first leaves the lines as they are.
+    fn moved_tail_falls(
+        lines: &[CompactLine],
+        built: &PageSpans,
+        range: Range<usize>,
+        pages: isize,
+    ) -> bool {
+        let mut after = lines.to_vec();
+        let moved_lines = &mut after[range.clone()];
+        if moved_lines
+            .iter()
+            .any(|line| line.page.checked_add_signed(pages).is_none())
+        {
+            return false;
+        }
+        for line in moved_lines {
+            line.page = line.page.saturating_add_signed(pages);
+        }
+        let mut moved = built.clone();
+        let label = format!("{range:?} moved {pages}");
+        assert!(moved.move_pages(&after, range, pages), "{label}");
+        assert_eq!(moved, PageSpans::build(&after), "{label}");
+        moved.page_tail().is_none()
     }
 
     #[test]
@@ -818,5 +1203,109 @@ mod tests {
         let (after, spans) = repaired(&lines, 6..7, vec![back], 0);
         assert!(spans.is_none());
         assert!(!PageSpans::build(&after).usable());
+    }
+
+    /// The lines of `pages` pages, each with three body paragraphs of one line, and a page tail
+    /// with a header and a footer line on each page.
+    fn paged(pages: usize) -> Vec<CompactLine> {
+        let mut lines = Vec::new();
+        for page in 0..pages {
+            for _ in 0..3 {
+                lines.extend(paragraph(LineStory::Body, None, &[page]));
+            }
+        }
+        with_page_tail(lines)
+    }
+
+    /// The text work so far.
+    fn text_work() -> u64 {
+        layout_work().text_map_entries_visited
+    }
+
+    /// The reads of two pages, of the header and the footer of one of them and of whether the
+    /// map has footnotes read the lines of those pages only, on a map of 10 pages and of 100
+    /// pages, and give what a read of the whole map gives.
+    #[test]
+    fn the_reads_of_a_page_read_its_lines_in_the_page_tail_only() {
+        let work = [10, 100].map(|pages| reads_of_a_page(pages, 5));
+        assert_eq!(work[0], work[1], "the reads' work on 10 and on 100 pages");
+    }
+
+    /// The text work of the reads of the pages `page` and the page after it, of the header and
+    /// the footer of `page` and of whether the map has footnotes on a map of `pages` pages; it
+    /// checks that they give what a read of the whole map gives.
+    fn reads_of_a_page(pages: usize, page: usize) -> u64 {
+        let stories = [TextStory::Header { page }, TextStory::Footer { page }];
+        let lines = paged(pages);
+        // A note line on a later page leaves a map without a page tail, whose readers read
+        // the whole map.
+        let mut noted = lines.clone();
+        noted.extend(paragraph(LineStory::Footnote, None, &[pages + 1]));
+        let map = TextMap {
+            lines,
+            ..TextMap::default()
+        };
+        let whole = TextMap {
+            lines: noted,
+            ..TextMap::default()
+        };
+        assert!(map.page_spans().page_tail().is_some());
+        assert!(whole.page_spans().page_tail().is_none());
+        let before = text_work();
+        let read = (
+            map.pages(&[page, page + 1]),
+            stories.map(|story| map.story(story)),
+            map.has_story(TextStory::Footnotes),
+        );
+        let work = text_work() - before;
+        let read_stories: Vec<TextStory> = read.0[0].iter().map(|line| line.story).collect();
+        assert_eq!(
+            read_stories,
+            [
+                TextStory::Header { page },
+                TextStory::Body,
+                TextStory::Body,
+                TextStory::Body,
+                TextStory::Footer { page }
+            ]
+        );
+        assert_eq!(read.0, whole.pages(&[page, page + 1]));
+        assert_eq!(read.1, stories.map(|story| whole.story(story)));
+        assert!(!read.2);
+        assert!(whole.has_story(TextStory::Footnotes));
+        work
+    }
+
+    /// The repairs of the page spans for longer lines of a body paragraph and of a header, and
+    /// for a header line more, read the lines of their pages only, on a map of 10 pages and of
+    /// 100 pages, and give the spans of a build.
+    #[test]
+    fn a_repair_of_lines_of_one_page_reads_that_page_only() {
+        let page = 5;
+        let mut work = Vec::new();
+        for pages in [10, 100] {
+            let mut map = TextMap {
+                lines: paged(pages),
+                ..TextMap::default()
+            };
+            let tail = map.page_spans().page_tail().unwrap();
+            let before = text_work();
+            let body = 3 * page + 1;
+            let edit = longer(&map.lines[body..=body]);
+            map.replace_lines(body..body + 1, edit);
+            let header = tail + 2 * page;
+            let edit = longer(&map.lines[header..=header]);
+            map.replace_lines(header..header + 1, edit);
+            let added = header + 3;
+            map.replace_lines(
+                added..added,
+                paragraph(LineStory::Header, None, &[page + 1]),
+            );
+            work.push(text_work() - before);
+            let built = PageSpans::build(&map.lines);
+            assert!(built.page_tail().is_some());
+            assert_eq!(map.page_spans.get(), Some(&built), "the repaired spans");
+        }
+        assert_eq!(work[0], work[1], "the repairs' work on 10 and on 100 pages");
     }
 }

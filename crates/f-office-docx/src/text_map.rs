@@ -69,6 +69,17 @@ impl TextStory {
     /// The stories that run over the pages of the document; the others lie on one page each.
     pub const RUNNING: [Self; 3] = [Self::Body, Self::Footnotes, Self::Endnotes];
 
+    /// The page of a story that lies on one page; none for a story that runs over the pages.
+    const fn own_page(self) -> Option<usize> {
+        match self {
+            Self::Header { page }
+            | Self::Footer { page }
+            | Self::Frame { page, .. }
+            | Self::TextBox { page, .. } => Some(page),
+            Self::Body | Self::Endnotes | Self::Footnotes => None,
+        }
+    }
+
     /// The story of a placed line.
     const fn of_placed(line: &PlacedLine) -> Self {
         Self::from_parts(line.page, line.story, line.part)
@@ -481,7 +492,7 @@ impl TextMap {
         let repair = self
             .page_spans
             .take()
-            .and_then(|spans| spans.open(&self.lines, range.clone()));
+            .and_then(|spans| spans.open(&self.lines, range.clone(), &replacement));
         self.lines.splice(range, replacement);
         let moved = isize::try_from(count)
             .ok()
@@ -511,7 +522,7 @@ impl TextMap {
         if self
             .page_spans
             .get_mut()
-            .is_some_and(|spans| !spans.move_pages(lines, page_delta))
+            .is_some_and(|spans| !spans.move_pages(&self.lines, lines, page_delta))
         {
             self.page_spans.take();
         }
@@ -609,6 +620,24 @@ impl TextMap {
             .get_or_init(|| PageSpans::build(&self.lines))
     }
 
+    /// The lines of the map that hold every line of `story`: the lines of its page in the page
+    /// tail (**Page tail**) when it lies on one page and the map has a page tail, else every line.
+    fn lines_of(&self, story: TextStory) -> &[CompactLine] {
+        match (story.own_page(), self.page_spans().page_tail()) {
+            (Some(page), Some(tail)) => self.tail_lines(tail, page),
+            _ => &self.lines,
+        }
+    }
+
+    /// The lines on `page` of the page tail that starts at the line `tail`, whose pages do not
+    /// fall, from two binary searches.
+    fn tail_lines(&self, tail: usize, page: usize) -> &[CompactLine] {
+        let lines = self.lines.get(tail..).unwrap_or_default();
+        let start = lines.partition_point(|line| line.page < page);
+        let end = lines.partition_point(|line| line.page <= page);
+        lines.get(start..end).unwrap_or_default()
+    }
+
     /// The lines on `page` in reading order: the header, the body, the endnotes, the frames,
     /// the text boxes, the footnotes and the footer, and the lines of each story in the order
     /// of the layout, with table row cells reading in cell order.
@@ -639,26 +668,38 @@ impl TextMap {
             .collect();
         let mut maps = vec![Vec::new(); pages.len()];
         let spans = self.page_spans();
-        if spans.usable() && !spans.has_other_stories() {
-            self.read_body_pages(spans, &slots, &mut maps);
-            return maps;
-        }
-        let mut stories: Vec<TextStory> = counted_lines(&self.lines)
-            .filter(|line| {
-                !line.waits
-                    && line.page >= min_page
-                    && line.page <= max_page
-                    && slots.contains_key(&line.page)
-            })
-            .map(TextStory::of_compact)
-            .collect();
+        let mut stories: Vec<TextStory> = match spans.page_tail() {
+            // The body's lines of the pages lie in their page spans, and the lines of every
+            // other story of the pages in the pages' lines of the page tail.
+            Some(tail) => slots
+                .keys()
+                .flat_map(|&page| counted_lines(self.tail_lines(tail, page)))
+                .map(TextStory::of_compact)
+                .chain(
+                    slots
+                        .keys()
+                        .any(|&page| spans.span(page).is_some())
+                        .then_some(TextStory::Body),
+                )
+                .collect(),
+            None => counted_lines(&self.lines)
+                .filter(|line| {
+                    !line.waits
+                        && line.page >= min_page
+                        && line.page <= max_page
+                        && slots.contains_key(&line.page)
+                })
+                .map(TextStory::of_compact)
+                .collect(),
+        };
         stories.sort_unstable();
         stories.dedup();
         for story in stories {
             if story == TextStory::Body && spans.usable() {
                 self.read_body_pages(spans, &slots, &mut maps);
             } else {
-                self.read_pages_of_story(story, &slots, (min_page, max_page), &mut maps);
+                let lines = self.lines_of(story);
+                Self::read_pages_of_story(story, lines, &slots, (min_page, max_page), &mut maps);
             }
         }
         maps
@@ -726,11 +767,12 @@ impl TextMap {
         mark_cell_end_if_changed(map, ending, span.next_cell);
     }
 
-    /// Reads the lines of `story` that lie on the pages in `slots` without constructing
-    /// [`StoryParagraph`]s or [`TextLine`]s for unrequested pages.
+    /// Reads the lines of `story` that lie on the pages in `slots` from `lines`, which hold every
+    /// line of the story, without constructing [`StoryParagraph`]s or [`TextLine`]s for
+    /// unrequested pages.
     fn read_pages_of_story(
-        &self,
         story: TextStory,
+        lines: &[CompactLine],
         slots: &HashMap<usize, usize>,
         (min_page, max_page): (usize, usize),
         maps: &mut [Vec<TextLine>],
@@ -739,7 +781,7 @@ impl TextMap {
         let mut lengths: Vec<usize> = Vec::new();
         let mut cells: Vec<Option<CellPlace>> = Vec::new();
         let mut cell_candidates: Vec<(usize, usize, usize)> = Vec::new();
-        for line in counted_lines(&self.lines).filter(|line| TextStory::of_compact(line) == story) {
+        for line in counted_lines(lines).filter(|line| TextStory::of_compact(line) == story) {
             let (paragraph, is_new) = tracker.visit(line.paragraph);
             if is_new {
                 lengths.push(0);
@@ -777,7 +819,15 @@ impl TextMap {
     /// Whether `story` has any laid-out line in this text map.
     #[must_use]
     pub fn has_story(&self, story: TextStory) -> bool {
-        counted_lines(&self.lines).any(|line| TextStory::of_compact(line) == story)
+        if story != TextStory::Body
+            && story.own_page().is_none()
+            && self.page_spans().page_tail().is_some()
+        {
+            // A map with a page tail has no line of a story that runs over the pages but the
+            // body's.
+            return false;
+        }
+        counted_lines(self.lines_of(story)).any(|line| TextStory::of_compact(line) == story)
     }
 
     /// The total number of paragraphs in `story` together with the `(story_index, StoryParagraph)`
@@ -1122,7 +1172,9 @@ impl TextMap {
         let mut indices: HashMap<ParagraphId, usize> = HashMap::new();
         // The paragraph and the run spans of each paragraph of `read`, in its text.
         let mut spans: Vec<(ParagraphId, Vec<RunSpan>)> = Vec::new();
-        for line in counted_lines(&self.lines).filter(|line| TextStory::of_compact(line) == story) {
+        for line in
+            counted_lines(self.lines_of(story)).filter(|line| TextStory::of_compact(line) == story)
+        {
             let text = &line.text;
             let paragraph = match indices.entry(line.paragraph) {
                 Entry::Occupied(entry) => *entry.get(),
