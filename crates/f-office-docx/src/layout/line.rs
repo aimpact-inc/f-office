@@ -13,7 +13,7 @@ use crate::text::{FaceIndex, LineSizing};
 
 use super::Layout;
 use super::decisions;
-use super::line_text::line_text;
+use super::line_text::{LineText, line_text};
 use super::notes::Foot;
 
 mod aligned;
@@ -1254,6 +1254,21 @@ impl Layout<'_> {
         drawn
     }
 
+    /// The line text of `line`, whose clusters start at `start` with the edges `edges` in the
+    /// order `order`, with the edges of the column that holds it, its line column.
+    fn placed_text(
+        &self,
+        line: &Line,
+        (start, edges): (Length, &[(Length, Length)]),
+        order: &[usize],
+        last: bool,
+    ) -> LineText {
+        LineText {
+            column: (self.column.left, self.column.left + self.column.width),
+            ..line_text(line, (start, edges), order, last)
+        }
+    }
+
     pub(super) fn line(
         &mut self,
         line: &Line,
@@ -1356,7 +1371,7 @@ impl Layout<'_> {
             cell_edge: self.column.within.cell_edge().map(Box::new),
             aligned: self.aligned_parts.take().map(Box::new),
             markup_scale: None,
-            text: line_text(line, (origin.x, &drawn.edges), &drawn.order, place.last),
+            text: self.placed_text(line, (origin.x, &drawn.edges), &drawn.order, place.last),
         });
         self.line_number(props, line, base);
         let bar_args = ((mark, place.last), (before, size.height));

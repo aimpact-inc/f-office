@@ -269,6 +269,12 @@ pub struct TextLine {
     /// without a cluster, such as the line of an empty paragraph, where the line starts after
     /// its indent and alignment.
     pub left: Length,
+    /// The left and right edges of its column on the page, the line column: of the page's text
+    /// column, or of the text area of the table cell or the text box that holds it. For a
+    /// turned line, they are places of its frame.
+    pub column: (Length, Length),
+    /// For a line of a table cell, the cell.
+    pub cell: Option<CellPlace>,
     /// How it ends.
     pub ends: LineTextEnd,
     /// The hyphen that it draws at its end where a word breaks, at an automatic hyphenation
@@ -1435,6 +1441,8 @@ fn text_line(
             })
             .collect(),
         left: text.left,
+        column: text.column,
+        cell: line.cell,
         ends: text.end,
         hyphen: text.hyphen,
         turn: text.turn.as_deref().copied(),

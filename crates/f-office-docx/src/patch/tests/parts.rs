@@ -242,6 +242,32 @@ fn adds_pictures_with_their_parts_and_one_content_type() {
     assert_eq!(types.matches(r#"Extension="png""#).count(), 1, "{types}");
 }
 
+#[test]
+fn adds_a_gif_picture_as_a_gif_part_with_its_content_type() {
+    let gif = ImageFile::new(
+        ImageFormat::Gif,
+        b"GIF89a bytes".to_vec(),
+        (inches(1), inches(1)),
+    )
+    .unwrap();
+    assert_eq!(gif.format(), ImageFormat::Gif);
+    let mut operation = inline("p1", (1, 1), (None, None));
+    operation.payload = Some(Payload::Inline(Inline::new(gif, "A GIF".to_owned())));
+    let (bytes, blocks) = File::new(&p("one")).edited_file(&[operation]);
+    assert!(has_part(&bytes, "word/media/image1.gif"));
+    let types = part_text(&bytes, "[Content_Types].xml");
+    assert!(
+        types.contains(r#"<Default Extension="gif" ContentType="image/gif"/>"#),
+        "{types}"
+    );
+    let relationships = part_text(&bytes, "word/_rels/document.xml.rels");
+    assert!(
+        relationships.contains(r#"Target="media/image1.gif""#),
+        "{relationships}"
+    );
+    assert_eq!(texts(&blocks), ["one", "{PICTURE}"]);
+}
+
 /// The content types of the test files with the `Default` elements `defaults` before their
 /// own.
 fn types_with(defaults: &str) -> String {
@@ -331,7 +357,7 @@ fn refuses_a_picture_without_a_text_that_describes_it_or_at_a_row() {
         (Some(0), PatchFault::ImageSize)
     );
     assert!(
-        ImageFile::new(ImageFormat::Gif, Vec::new(), (inches(1), inches(1))).is_none()
+        ImageFile::new(ImageFormat::Bmp, Vec::new(), (inches(1), inches(1))).is_none()
             && ImageFile::new(ImageFormat::Png, Vec::new(), (Length::ZERO, inches(1))).is_none()
     );
 }

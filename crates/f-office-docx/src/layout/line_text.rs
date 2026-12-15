@@ -24,6 +24,10 @@ pub struct LineText {
     /// without a cluster, such as the line of an empty paragraph, where the line starts after
     /// its indent and alignment.
     pub left: Length,
+    /// The left and right edges of the column that holds the line (**Line column**): of the
+    /// page's text column, or of the text area of the table cell or the text box that holds
+    /// it, inside its margins. For a turned line, they are places of its frame.
+    pub column: (Length, Length),
     /// How the line ends.
     pub end: LineTextEnd,
     /// The hyphen that the line draws at its end where a word breaks, at an automatic
@@ -42,10 +46,11 @@ pub struct LineText {
 }
 
 impl LineText {
-    /// Moves its places across the page by `across`: its left edge and the edges of its
-    /// clusters, such as onto the paper of a print that shrinks the page.
+    /// Moves its places across the page by `across`: its left edge, its column's edges and the
+    /// edges of its clusters, such as onto the paper of a print that shrinks the page.
     pub(crate) fn map_across(&mut self, across: impl Fn(Length) -> Length) {
         self.left = across(self.left);
+        self.column = (across(self.column.0), across(self.column.1));
         for cluster in &mut self.clusters {
             (cluster.left, cluster.right) = (across(cluster.left), across(cluster.right));
         }
@@ -261,6 +266,7 @@ impl Reading {
         LineText {
             text: self.text,
             left: clusters.first().map_or(right, |cluster| cluster.left),
+            column: (Length::ZERO, Length::ZERO),
             clusters,
             end,
             hyphen: None,

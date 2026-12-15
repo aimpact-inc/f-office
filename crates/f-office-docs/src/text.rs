@@ -193,6 +193,13 @@ struct Line {
     bottom: f64,
     /// The left edge of its text, where a line without a cluster stands.
     left: f64,
+    /// The left and right edges of its column: of the page's text column, or of the text area
+    /// of the table cell or the text box that holds it.
+    column: (f64, f64),
+    /// The top and bottom of the band of the page that the line takes for a point that lies in
+    /// its column (**Line band**): its line box, or for a line of an upright table cell the
+    /// cell's rows ([`hit::cell_bands`]).
+    band: (f64, f64),
     /// Its clusters in visual order, without the empty cluster of a break that ends it.
     clusters: Vec<Cluster>,
     ends: LineTextEnd,
@@ -220,14 +227,17 @@ impl Line {
             .collect();
         mark_right_to_left(&mut clusters);
         let top = line.top.points_f64();
+        let bottom = top + line.height.points_f64();
         Self {
             story: line.story,
             paragraph: line.paragraph,
             start: line.start,
             end: line.end,
             top,
-            bottom: top + line.height.points_f64(),
+            bottom,
             left: line.left.points_f64(),
+            column: (line.column.0.points_f64(), line.column.1.points_f64()),
+            band: (top, bottom),
             clusters,
             ends: line.ends,
             turn: line.turn.as_ref().map(FrameTurn::new),
@@ -382,7 +392,9 @@ impl Texts {
     /// Takes the text map of `page`.
     pub(crate) fn set_page(&mut self, page: usize, lines: &[TextLine]) {
         if let Some(slot) = self.pages.get_mut(page) {
-            *slot = Some(lines.iter().map(Line::new).collect());
+            let mut built: Vec<Line> = lines.iter().map(Line::new).collect();
+            hit::cell_bands(lines, &mut built);
+            *slot = Some(built);
         }
     }
 

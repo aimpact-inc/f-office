@@ -964,6 +964,7 @@ impl PlacedLine {
             turn.to.0 += dx;
         } else {
             self.text.left += dx;
+            self.text.column = (self.text.column.0 + dx, self.text.column.1 + dx);
             for cluster in &mut self.text.clusters {
                 cluster.left += dx;
                 cluster.right += dx;

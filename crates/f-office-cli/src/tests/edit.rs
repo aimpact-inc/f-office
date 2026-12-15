@@ -388,8 +388,8 @@ fn comments_by_the_author_of_the_command_and_adds_a_picture_by_its_first_bytes()
     ]);
     assert_eq!(comment.code, 0, "{}", comment.stderr);
     has(&comment.stdout, r#"w:author="Ann""#);
-    std::fs::write(&image, b"GIF89a....").unwrap();
-    let gif = foffice(&[
+    std::fs::write(&image, b"BM........").unwrap();
+    let bmp = foffice(&[
         "edit",
         text(&file),
         text(&list),
@@ -397,10 +397,10 @@ fn comments_by_the_author_of_the_command_and_adds_a_picture_by_its_first_bytes()
         "Ann",
         "--dry-run",
     ]);
-    assert_eq!(gif.code, ErrorKind::EditList.code(), "{}", gif.stderr);
+    assert_eq!(bmp.code, ErrorKind::EditList.code(), "{}", bmp.stderr);
     has(
-        &gif.stderr,
-        "the image file is a GIF file by its first bytes",
+        &bmp.stderr,
+        "the image file is a BMP file by its first bytes",
     );
 }
 

@@ -674,18 +674,18 @@ mod json {
 
     #[test]
     fn refuses_a_picture_file_by_its_first_bytes() {
-        let gif = |_: &str| Ok(b"GIF89a....".to_vec());
+        let bmp = |_: &str| Ok(b"BM........".to_vec());
         let context = ListContext {
             author: None,
             date: None,
-            read_file: &gif,
+            read_file: &bmp,
         };
         assert_eq!(
             entry_with(
-                r#"[{"op": "add", "at": "p1", "pos": "after", "inline": {"file": "a.gif", "descr": "a"}}]"#,
+                r#"[{"op": "add", "at": "p1", "pos": "after", "inline": {"file": "a.bmp", "descr": "a"}}]"#,
                 &context
             ),
-            EntryFault::Image(ImageError::Format(ImageFormat::Gif))
+            EntryFault::Image(ImageError::Format(ImageFormat::Bmp))
         );
     }
 

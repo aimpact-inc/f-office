@@ -203,17 +203,22 @@ impl Viewer {
         ended
     }
 
-    /// The state of a press of a mouse or a pen on a page.
+    /// The state of a press of a mouse or a pen on a page. In caret mode, a single press puts
+    /// the caret under it at once, and selects from there only once it moves by more than
+    /// [`DRAG_START`]: a press that stays still, also at an edge of the viewport, neither
+    /// selects nor scrolls.
     fn click(&mut self, down: Down) -> Input {
         let clicks = self.count_clicks(down.at, down.time);
         let extend = down.shift && self.selection.is_some();
         let unit = Unit::of_press(clicks, down.command);
-        if extend || unit != Unit::Grapheme || self.caret_mode {
+        if extend || unit != Unit::Grapheme {
             self.pointer_down(down.at, unit, extend);
-            Input::selecting(down.time)
-        } else {
-            Input::Pending { at: down.at }
+            return Input::selecting(down.time);
         }
+        if self.caret_mode {
+            self.pointer_down(down.at, unit, false);
+        }
+        Input::Pending { at: down.at }
     }
 
     /// The state of a press on a handle: the selection's other end becomes the anchor, and the
@@ -259,7 +264,9 @@ impl Viewer {
     fn moved(&mut self, at: (f64, f64), time: f64) {
         match self.input {
             Input::Pending { at: start } if distance(at, start) > DRAG_START => {
-                self.pointer_down(start, Unit::Grapheme, false);
+                if self.press.is_none() {
+                    self.pointer_down(start, Unit::Grapheme, false);
+                }
                 self.input = Input::selecting(time);
             }
             Input::Touching { at: start, .. } if distance(at, start) > TOUCH_STILL => {
@@ -283,9 +290,11 @@ impl Viewer {
 
     /// Ends a press at its release, and returns whether it was the viewer's. A pending press
     /// is a click and a touch a tap: it clears the selection and makes the story under it the
-    /// one of Ctrl+A.
+    /// one of Ctrl+A. In caret mode, a click keeps the caret that its press put, even when the
+    /// view scrolled under the pointer since.
     fn released(&mut self) -> bool {
         match std::mem::take(&mut self.input) {
+            Input::Pending { .. } if self.press.take().is_some() => true,
             Input::Pending { at } | Input::Touching { at, .. } => {
                 if let Some(place) = self.text_place(at, Reach::Part) {
                     self.pressed_story = place.story;

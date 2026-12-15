@@ -239,6 +239,35 @@ fn scrolls_a_drag_held_at_the_bottom_edge_by_the_time_between_its_events() {
     assert_eq!(viewer.frame().scroll.1, second + 6.0);
 }
 
+#[test]
+fn keeps_the_caret_of_a_still_press_at_the_bottom_edge_in_caret_mode() {
+    let mut viewer = with_text(2, "Hello big World");
+    viewer.set_caret_mode(true);
+    // Page 1's line 10 pixels above the viewport's bottom edge, which is 600 pixels down.
+    let line = over(&mut viewer, 1, (80.0, 105.0));
+    let top = viewer.frame().scroll.1 + line.1 - 590.0;
+    viewer.scroll_to(0.0, top);
+    let at = over(&mut viewer, 1, (80.0, 105.0));
+    let scroll = viewer.frame().scroll.1;
+    // A press puts the caret after "He" at once.
+    viewer.pointer(down(at, 0.0));
+    let caret = viewer.selection().unwrap();
+    assert_eq!((caret.0.at.offset, caret.1.at.offset), (2, 2));
+    // While it stays still, as the editor's moves of each frame say, it neither scrolls nor
+    // selects, and its release keeps the caret.
+    viewer.pointer(moved(at, 16.0));
+    viewer.pointer(moved(right(at, 3.0), 116.0));
+    viewer.pointer(up(right(at, 3.0), 216.0));
+    assert_eq!(viewer.frame().scroll.1, scroll);
+    assert_eq!(viewer.selection(), Some(caret));
+    // A press that moves more than four pixels there selects and scrolls.
+    viewer.pointer(down(at, 1000.0));
+    viewer.pointer(moved(right(at, 10.0), 1016.0));
+    viewer.pointer(moved(right(at, 10.0), 1116.0));
+    assert!(viewer.frame().scroll.1 > scroll);
+    assert_eq!(viewer.selected_text(), "l");
+}
+
 /// A touch on `hit` at `at` at `time`.
 fn touch(at: (f64, f64), time: f64, hit: HitKind) -> PointerEvent {
     PointerEvent::Down(Down {

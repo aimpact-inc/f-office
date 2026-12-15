@@ -144,7 +144,7 @@ pub(super) const FIELDS: &[Field] = &[
         name: "inline",
         value: FieldType::Object(INLINE_FIELDS),
         required: false,
-        meaning: "A typed payload in place of value: one picture in line with the text (wp:inline) of a PNG or a JPEG file; add only. With pos before or after a paragraph or a table, the picture gets a paragraph of its own; with prepend or append, it goes into the paragraph at its start or its end.",
+        meaning: "A typed payload in place of value: one picture in line with the text (wp:inline) of a PNG, a JPEG, a GIF, a WebP or an SVG file; add only. With pos before or after a paragraph or a table, the picture gets a paragraph of its own; with prepend or append, it goes into the paragraph at its start or its end.",
     },
     Field {
         name: "expect",
@@ -194,7 +194,7 @@ const INLINE_FIELDS: &[Field] = &[
         name: "file",
         value: FieldType::Text,
         required: true,
-        meaning: "The image file that the caller reads, a PNG or a JPEG file by its first bytes, such as chart.png.",
+        meaning: "The image file that the caller reads, a PNG, a JPEG, a GIF, a WebP or an SVG file by its first bytes, such as chart.png.",
     },
     Field {
         name: "descr",

@@ -317,9 +317,9 @@ pub enum EditorCommand {
         /// Number of columns (`1..=20`).
         cols: usize,
     },
-    /// Insert an inline PNG, JPEG, or WebP image at the current selection.
+    /// Insert an inline PNG, JPEG, GIF, WebP or SVG image at the current selection.
     InsertImage {
-        /// Raw encoded image bytes (PNG, JPEG, or WebP).
+        /// Raw encoded image bytes (PNG, JPEG, GIF, WebP or SVG).
         bytes: Vec<u8>,
         /// Optional source filename for alt/display metadata.
         filename: Option<String>,
@@ -561,7 +561,9 @@ pub enum EditorCommand {
     OpenLinkPopover,
     /// Open the Insert > Table grid picker.
     OpenInsertTable,
-    /// Open the platform file picker to insert an image (`Insert > Image`).
+    /// Open the platform file picker to insert an image (`Insert > Image`). The host carries it
+    /// out and inserts the chosen file with [`EditorCommand::InsertImage`]; the edit session
+    /// itself has no picker, and changes nothing for it.
     OpenInsertImage,
     /// Open the Indentation Options dialog.
     OpenIndentation,

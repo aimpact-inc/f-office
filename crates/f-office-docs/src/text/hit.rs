@@ -1,6 +1,6 @@
 //! The hit test: the text place nearest to a point of a page, and the hyperlink under one.
 
-use f_office::{StoryLink, TextStory};
+use f_office::{CellPlace, StoryLink, TextLine, TextStory};
 
 use super::units::graphemes;
 use super::{Cluster, Line, TextPlace, Texts};
@@ -20,30 +20,136 @@ impl Line {
         let (_, y) = self.own_point(point);
         (self.top - y).max(y - self.bottom).max(0.0)
     }
+
+    /// How far the page's point `point` lies left or right of its column: 0 inside it.
+    fn beside(&self, point: (f64, f64)) -> f64 {
+        let (x, _) = self.own_point(point);
+        let (left, right) = self.column;
+        (left - x).max(x - right).max(0.0)
+    }
+
+    /// How far the page's point `point` lies above or below its line band: 0 inside it.
+    fn off_band(&self, point: (f64, f64)) -> f64 {
+        let (_, y) = self.own_point(point);
+        let (top, bottom) = self.band;
+        (top - y).max(y - bottom).max(0.0)
+    }
 }
 
-/// The line of `lines` that the page's point `point` goes to: of the lines whose box holds its
-/// height the one nearest sideways, or else of the lines over or under it the nearest, which
-/// lie in its column, or else the nearest line. A turned line measures in its frame.
+/// The line of `lines` that the page's point `point` goes to:
+///
+/// - of the lines whose column and band hold the point, such as the lines of the table cell
+///   that it lies in, the nearest to it, and of equal ones the nearest sideways;
+/// - else of the lines whose band holds its height, the one whose column is nearest sideways;
+/// - else of the lines over or under it in their column, the nearest;
+/// - else the nearest line.
+///
+/// A turned line measures in its frame.
 fn nearest_line<'a>(lines: &[&'a Line], point: (f64, f64)) -> Option<&'a Line> {
     let all = || lines.iter().copied();
-    least(all().filter(|line| line.down(point) <= 0.0), |line| {
-        line.across(point)
+    let inside = |line: &&Line| line.beside(point) <= 0.0 && line.off_band(point) <= 0.0;
+    least(all().filter(inside), |line| {
+        (line.down(point), line.across(point))
     })
     .or_else(|| {
-        least(all().filter(|line| line.across(point) <= 0.0), |line| {
-            line.down(point)
+        least(all().filter(|line| line.off_band(point) <= 0.0), |line| {
+            (line.beside(point), line.across(point))
         })
     })
-    .or_else(|| least(all(), |line| line.down(point) + line.across(point)))
+    .or_else(|| {
+        least(all().filter(|line| line.beside(point) <= 0.0), |line| {
+            (line.down(point), line.across(point))
+        })
+    })
+    .or_else(|| least(all(), |line| (line.down(point) + line.across(point), 0.0)))
 }
 
-/// The line of `lines` with the least `key`, the first of equal ones.
+/// The line of `lines` with the least `key`, its first part first, the first of equal ones.
 fn least<'a>(
     lines: impl Iterator<Item = &'a Line>,
-    key: impl Fn(&Line) -> f64,
+    key: impl Fn(&Line) -> (f64, f64),
 ) -> Option<&'a Line> {
-    lines.min_by(|a, b| key(a).total_cmp(&key(b)))
+    lines.min_by(|a, b| {
+        let (a, b) = (key(a), key(b));
+        a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+    })
+}
+
+/// A row of a table on a page, as the lines of its upright cells show it: from its highest
+/// line's top to its lowest line's bottom, with the columns of its lines.
+struct RowBand {
+    story: TextStory,
+    table: usize,
+    row: usize,
+    top: f64,
+    bottom: f64,
+    columns: Vec<(f64, f64)>,
+}
+
+/// Gives each line of an upright table cell among `built`, the lines of a page's text map
+/// `lines`, the band of its cell: the rows of the table that the cell takes on the page, so that
+/// a point anywhere in the cell goes to the cell's lines.
+pub(super) fn cell_bands(lines: &[TextLine], built: &mut [Line]) {
+    let rows = row_bands(lines, built);
+    for (source, line) in lines.iter().zip(built.iter_mut()) {
+        let Some(cell) = source.cell.filter(|_| line.turn.is_none()) else {
+            continue;
+        };
+        if let Some(band) = cell_band(&rows, line, cell) {
+            line.band = band;
+        }
+    }
+}
+
+/// The rows of the tables of the page's lines `built`, whose text map lines are `lines`.
+fn row_bands(lines: &[TextLine], built: &[Line]) -> Vec<RowBand> {
+    let mut rows: Vec<RowBand> = Vec::new();
+    for (source, line) in lines.iter().zip(built) {
+        let Some(cell) = source.cell.filter(|_| line.turn.is_none()) else {
+            continue;
+        };
+        let same = |row: &&mut RowBand| {
+            row.story == line.story && row.table == cell.table && row.row == cell.row
+        };
+        if let Some(row) = rows.iter_mut().find(same) {
+            row.top = row.top.min(line.top);
+            row.bottom = row.bottom.max(line.bottom);
+            row.columns.push(line.column);
+        } else {
+            rows.push(RowBand {
+                story: line.story,
+                table: cell.table,
+                row: cell.row,
+                top: line.top,
+                bottom: line.bottom,
+                columns: vec![line.column],
+            });
+        }
+    }
+    rows
+}
+
+/// The band of `line`, a line of the cell `cell`, among the rows `rows` of its page: from the
+/// top of the cell's row down to the top of the next row of its table that has a line across
+/// the line's column, or else to the bottom of the lowest row of its table. A cell that merges
+/// down, whose rows below hold no line under it, so takes those rows too.
+fn cell_band(rows: &[RowBand], line: &Line, cell: CellPlace) -> Option<(f64, f64)> {
+    let table = || {
+        rows.iter()
+            .filter(move |row| row.story == line.story && row.table == cell.table)
+    };
+    let own = table().find(|row| row.row == cell.row)?;
+    let (left, right) = line.column;
+    let under = |row: &&RowBand| {
+        row.row > cell.row && (row.columns.iter()).any(|&(from, to)| from < right && left < to)
+    };
+    let next = table().filter(under).map(|row| row.top).reduce(f64::min);
+    let lowest = || {
+        (table().filter(|row| row.row >= cell.row))
+            .fold(own.bottom, |most, row| most.max(row.bottom))
+    };
+    let bottom = next.unwrap_or_else(lowest);
+    Some((own.top, bottom.max(line.bottom)))
 }
 
 impl Texts {

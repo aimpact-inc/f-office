@@ -49,7 +49,7 @@ pub(crate) fn chars(text: &str, from: usize, to: usize) -> Vec<(u32, u32, i64)> 
 }
 
 /// A line of paragraph `paragraph` of `story` with the clusters of `spans` from `left`, its
-/// box from `top`, ending as `ends` says.
+/// box from `top`, ending as `ends` says, in a column of 200 points from `left`.
 pub(crate) fn line(
     (story, paragraph): (TextStory, usize),
     spans: &[(u32, u32, i64)],
@@ -65,6 +65,8 @@ pub(crate) fn line(
         height: pt(10),
         baseline: pt(8),
         left: pt(left),
+        column: (pt(left), pt(left + 200)),
+        cell: None,
         clusters: clusters(spans, left),
         ends,
         hyphen: None,
@@ -160,6 +162,99 @@ fn hits_the_nearest_grapheme_boundary_of_the_line_that_holds_the_point() {
     assert_eq!(texts.hit(0, (10.0, 115.0), None), Some(place(0, 12, false)));
     // Right of the end of a paragraph, its end.
     assert_eq!(texts.hit(0, (150.0, 125.0), None), Some(place(1, 4, false)));
+}
+
+/// A line of the empty paragraph `paragraph` of the body in the cell at `row` and `column` of
+/// table 1, its box from `top`, in the cell's column `across`.
+fn cell_line(
+    paragraph: usize,
+    (row, column): (usize, usize),
+    across: (i64, i64),
+    top: i64,
+) -> TextLine {
+    TextLine {
+        column: (pt(across.0), pt(across.1)),
+        cell: Some(CellPlace {
+            table: 1,
+            row,
+            column,
+        }),
+        ..line(
+            (BODY, paragraph),
+            &[],
+            (across.0, top),
+            LineTextEnd::Paragraph,
+        )
+    }
+}
+
+#[test]
+fn goes_to_the_table_cell_that_holds_the_point() {
+    let mut texts = Texts::new(1);
+    let empty = || paragraph("");
+    texts.set_story(
+        BODY,
+        vec![
+            paragraph("Date"),
+            paragraph("abc"),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+        ],
+    );
+    // "Date" at the right of the body column above a table of three columns: cell A of row 1
+    // holds three lines, cells B and C one each; cell A of row 2 merges down from row 1's, and
+    // its cells B and C hold one line each from 134 points.
+    let mut lines = vec![
+        TextLine {
+            column: (pt(72), pt(300)),
+            ..line(
+                (BODY, 0),
+                &chars("Date", 0, 4),
+                (280, 60),
+                LineTextEnd::Paragraph,
+            )
+        },
+        TextLine {
+            column: (pt(72), pt(140)),
+            cell: Some(CellPlace {
+                table: 1,
+                row: 1,
+                column: 1,
+            }),
+            ..line(
+                (BODY, 1),
+                &chars("abc", 0, 3),
+                (72, 100),
+                LineTextEnd::Paragraph,
+            )
+        },
+    ];
+    lines.extend([
+        cell_line(2, (1, 1), (72, 140), 110),
+        cell_line(3, (1, 1), (72, 140), 120),
+        cell_line(4, (1, 2), (150, 220), 100),
+        cell_line(5, (1, 3), (230, 300), 100),
+        cell_line(6, (2, 2), (150, 220), 134),
+        cell_line(7, (2, 3), (230, 300), 134),
+    ]);
+    texts.set_page(0, &lines);
+    let paragraph_at = |point| texts.hit(0, point, None).unwrap().at.paragraph;
+    // Right in cell B, nearer to cell C's line than to B's own, but in B's column.
+    assert_eq!(paragraph_at((215.0, 105.0)), 4);
+    // In cell C below its line, under the date's text: cell C, and not the date.
+    assert_eq!(paragraph_at((290.0, 112.0)), 5);
+    // In cell B as low as cell A's last line and nearer to row 2: cell B of row 1.
+    assert_eq!(paragraph_at((200.0, 128.0)), 4);
+    // Cell A in row 2, which it takes from row 1: its last line.
+    assert_eq!(paragraph_at((100.0, 138.0)), 3);
+    // Below the table under the date: the last row's cell C.
+    assert_eq!(paragraph_at((290.0, 160.0)), 7);
+    // Right of the table at row 2: its nearest cell.
+    assert_eq!(paragraph_at((400.0, 138.0)), 7);
 }
 
 #[test]

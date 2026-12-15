@@ -10,7 +10,7 @@ use f_office_units::{Length, div_round_i128};
 
 use super::EditLimits;
 use f_office_paint::image_header::{
-    DensityUnit, ImageHeader, jpeg_header, png_header, webp_pixels,
+    DensityUnit, ImageHeader, gif_pixels, jpeg_header, png_header, webp_pixels,
 };
 
 /// The resolution of an image whose file gives none, in pixels per inch: the resolution of a
@@ -29,7 +29,7 @@ pub enum ImageError {
         /// The limit.
         limit: usize,
     },
-    /// The file is of a format other than PNG, JPEG, WebP, and SVG, by its first bytes.
+    /// The file is of a format other than PNG, JPEG, GIF, WebP, and SVG, by its first bytes.
     Format(ImageFormat),
     /// The file's header does not read.
     Header,
@@ -45,11 +45,11 @@ impl fmt::Display for ImageError {
                 "the image file is larger than {limit} bytes: save it smaller"
             ),
             Self::Format(ImageFormat::Unknown) => f.write_str(
-                "the image file is of no known format by its first bytes, and inline takes only PNG, JPEG, WebP, and SVG files: convert it to PNG",
+                "the image file is of no known format by its first bytes, and inline takes only PNG, JPEG, GIF, WebP, and SVG files: convert it to PNG",
             ),
             Self::Format(format) => write!(
                 f,
-                "the image file is a {format} file by its first bytes, and inline takes only PNG, JPEG, WebP, and SVG files: convert it to PNG"
+                "the image file is a {format} file by its first bytes, and inline takes only PNG, JPEG, GIF, WebP, and SVG files: convert it to PNG"
             ),
             Self::Header => {
                 f.write_str("the image file's header does not read: save the image again")
@@ -63,9 +63,9 @@ impl fmt::Display for ImageError {
 
 impl std::error::Error for ImageError {}
 
-/// The image file `data` of an `inline`: a PNG, a JPEG, a WebP or an SVG file by its first
-/// bytes, with its size at the resolution that its header gives, or at 96 pixels per inch when
-/// it gives none, as a WebP file never does.
+/// The image file `data` of an `inline`: a PNG, a JPEG, a GIF, a WebP or an SVG file by its
+/// first bytes, with its size at the resolution that its header gives, or at 96 pixels per inch
+/// when it gives none, as a GIF or a WebP file never does.
 ///
 /// # Errors
 ///
@@ -92,6 +92,10 @@ pub fn image_file(data: Vec<u8>, limits: &EditLimits) -> Result<ImageFile, Image
     let header = match format {
         ImageFormat::Png => png_header(&data),
         ImageFormat::Jpeg => jpeg_header(&data),
+        ImageFormat::Gif => gif_pixels(&data).map(|pixels| ImageHeader {
+            pixels,
+            density: None,
+        }),
         other => return Err(ImageError::Format(other)),
     }
     .ok_or(ImageError::Header)?;
@@ -249,8 +253,8 @@ mod tests {
     fn the_format_comes_from_the_first_bytes() {
         let limits = EditLimits::default();
         assert_eq!(
-            image_file(b"GIF89a....".to_vec(), &limits),
-            Err(ImageError::Format(ImageFormat::Gif))
+            image_file(b"BM....".to_vec(), &limits),
+            Err(ImageError::Format(ImageFormat::Bmp))
         );
         assert_eq!(
             image_file(b"not an image".to_vec(), &limits),
@@ -261,6 +265,27 @@ mod tests {
             Err(ImageError::Header)
         );
         assert_eq!(image_file(png(0, 10, None), &limits), Err(ImageError::Size));
+    }
+
+    /// A GIF file of `width` by `height` pixels: its signature and its logical screen
+    /// descriptor, which hold its size.
+    fn gif(width: u16, height: u16) -> Vec<u8> {
+        let mut file = b"GIF89a".to_vec();
+        file.extend_from_slice(&width.to_le_bytes());
+        file.extend_from_slice(&height.to_le_bytes());
+        file.extend_from_slice(&[0, 0, 0]);
+        file
+    }
+
+    #[test]
+    fn a_gif_file_takes_96_pixels_per_inch() {
+        let image = image_file(gif(144, 48), &EditLimits::default()).unwrap();
+        assert_eq!(image.format(), ImageFormat::Gif);
+        assert_eq!(image.size(), (inches(1_500), inches(500)));
+        assert_eq!(
+            image_file(gif(0, 48), &EditLimits::default()),
+            Err(ImageError::Header)
+        );
     }
 
     /// A lossless WebP file of `width` by `height` pixels: a RIFF container with one `VP8L`

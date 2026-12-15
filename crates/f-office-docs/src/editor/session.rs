@@ -304,7 +304,7 @@ impl<H: SourceHost> EditorSession<H> {
             .map(|_| ())
     }
 
-    /// Inserts the picture of the PNG, JPEG, WebP or SVG file `bytes` at the selection.
+    /// Inserts the picture of the PNG, JPEG, GIF, WebP or SVG file `bytes` at the selection.
     ///
     /// # Errors
     ///
@@ -416,7 +416,6 @@ impl<H: SourceHost> EditorSession<H> {
                 view.active_dialog = Some(UiDialog::KeyboardShortcuts);
             }
             EditorCommand::CloseDialog => view.active_dialog = None,
-            EditorCommand::OpenInsertImage => {}
             _ => return CommandOutcome::NoOp,
         }
         CommandOutcome::ViewUpdated

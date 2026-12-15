@@ -7,8 +7,8 @@ use f_office_xml::escaped;
 
 use super::PatchFault;
 
-/// A PNG, JPEG, WebP, or dual-form SVG+PNG file that the typed payload `inline` inserts, with
-/// its size at its own resolution.
+/// A PNG, JPEG, GIF, WebP, or dual-form SVG+PNG file that the typed payload `inline` inserts,
+/// with its size at its own resolution.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageFile {
     format: PictureFormat,
@@ -22,19 +22,21 @@ pub struct ImageFile {
 enum PictureFormat {
     Png,
     Jpeg,
+    Gif,
     Webp,
     Svg,
 }
 
 impl ImageFile {
     /// The file `data` of the format `format`, whose width and height at its own resolution
-    /// are `size`: none for a format other than PNG and JPEG, and for a width or a height that
-    /// is not more than zero or that lies beyond the largest length of a file.
+    /// are `size`: none for a format other than PNG, JPEG and GIF, and for a width or a height
+    /// that is not more than zero or that lies beyond the largest length of a file.
     #[must_use]
     pub fn new(format: ImageFormat, data: Vec<u8>, size: (Length, Length)) -> Option<Self> {
         let format = match format {
             ImageFormat::Png => PictureFormat::Png,
             ImageFormat::Jpeg => PictureFormat::Jpeg,
+            ImageFormat::Gif => PictureFormat::Gif,
             _ => return None,
         };
         (in_file(size.0) && in_file(size.1)).then_some(Self {
@@ -80,12 +82,13 @@ impl ImageFile {
         match self.format {
             PictureFormat::Png => ImageFormat::Png,
             PictureFormat::Jpeg => ImageFormat::Jpeg,
+            PictureFormat::Gif => ImageFormat::Gif,
             PictureFormat::Webp => ImageFormat::Unknown,
             PictureFormat::Svg => ImageFormat::Svg,
         }
     }
 
-    /// The primary `a:blip` file bytes (PNG/JPEG, or the paired PNG fallback for an SVG).
+    /// The primary `a:blip` file bytes (PNG, JPEG or GIF, or the paired PNG fallback for an SVG).
     #[must_use]
     pub fn data(&self) -> &[u8] {
         &self.data
@@ -108,6 +111,7 @@ impl ImageFile {
         match self.format {
             PictureFormat::Png | PictureFormat::Svg => ("png", "image/png"),
             PictureFormat::Jpeg => ("jpeg", "image/jpeg"),
+            PictureFormat::Gif => ("gif", "image/gif"),
             PictureFormat::Webp => ("webp", "image/webp"),
         }
     }
