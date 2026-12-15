@@ -1997,7 +1997,14 @@ impl<'a> Shaper<'a> {
     fn kerned_run(&self, face: &Face) -> Option<(f_office_fonts::KerningSource, bool)> {
         self.settings
             .kerned_steps_of(face.kerned, face.ligatures, face.standing.font)
-            .map(|stands_in| (self.fonts.kerning_source(face.font), stands_in))
+            .map(|(stands_in, open_type)| {
+                let source = if open_type {
+                    f_office_fonts::KerningSource::Gpos
+                } else {
+                    self.fonts.kerning_source(face.font)
+                };
+                (source, stands_in)
+            })
     }
 
     /// Whether `face` takes its pair kerning from the legacy `kern` table rather than `GPOS`.
@@ -3919,10 +3926,15 @@ impl<'a> Shaper<'a> {
     /// `w14:cntxtAlts`, or `w14:stylisticSets`) that switch the run onto the OpenType stepping
     /// path (`LigatureSteps::AsKernedRun`) and suppress legacy `kern`-table fallback.
     fn open_type_steps(&self, props: &RunProps) -> bool {
-        (self.settings.ligatures && props.ligatures.unwrap_or(false))
+        let spaced = props.spacing.is_some_and(|s| s != Length::ZERO);
+        (!spaced && self.settings.ligatures && props.ligatures.unwrap_or(false))
             || self.figure_features(props).is_some()
             || (self.settings.open_type_figures == crate::styles::OpenTypeFigures::On
-                && props.open_type_flags.any_on())
+                && if spaced {
+                    props.open_type_flags.any_non_ligature_on()
+                } else {
+                    props.open_type_flags.any_on()
+                })
     }
 
     /// Applies `w14:numSpacing` (`pnum`/`tnum`) and `w14:numForm` (`lnum`/`onum`) single-glyph

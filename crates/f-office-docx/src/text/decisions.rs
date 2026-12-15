@@ -392,20 +392,24 @@ impl ShaperSettings {
         }
     }
 
-    /// Whether a run steps as a kerned run, and then whether as a face that stands in for the
-    /// run's font: a run that kerns (`kerned`) with its face's standing (`stands_in`), and
-    /// under `LigatureSteps::AsKernedRun` a run whose standard ligatures are on (`ligatures`),
-    /// as a face under its own name. Nothing for a run that steps as one without kerning.
+    /// Whether a run steps as a kerned run, whether as a face that stands in for the run's font,
+    /// and whether an active OpenType run feature (`ligatures`) put it on the OpenType stepping
+    /// path: under `LigatureSteps::AsKernedRun`, an active OpenType run feature steps as a face
+    /// under its own name (`stands_in = false`, `open_type = true`) even when the face has no
+    /// `GPOS` `kern` feature; otherwise a kerned run steps with its face's standing
+    /// (`open_type = false`). Nothing for a run that steps as one without kerning.
     pub(crate) fn kerned_steps_of(
         self,
         kerned: bool,
         ligatures: bool,
         stands_in: bool,
-    ) -> Option<bool> {
+    ) -> Option<(bool, bool)> {
         // quirk: LigatureSteps (src/quirks.rs), whose variant the target carries.
         match self.quirks.ligature_steps {
-            LigatureSteps::AsKernedRun if ligatures => Some(false),
-            LigatureSteps::AsKernedRun | LigatureSteps::AsTheirRun => kerned.then_some(stands_in),
+            LigatureSteps::AsKernedRun if ligatures => Some((false, true)),
+            LigatureSteps::AsKernedRun | LigatureSteps::AsTheirRun => {
+                kerned.then_some((stands_in, false))
+            }
         }
     }
 

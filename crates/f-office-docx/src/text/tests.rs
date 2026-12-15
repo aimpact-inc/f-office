@@ -2996,6 +2996,66 @@ fn open_type_run_features_enable_open_type_steps_only_when_open_type_figures_on(
 }
 
 #[test]
+fn non_zero_character_spacing_disables_ligatures_open_type_steps_only() {
+    let (theme, table) = (
+        crate::styles::Theme::default(),
+        crate::styles::FontTable::default(),
+    );
+    let check = |props: &RunProps| {
+        let mut shaper = super::Shaper::new(
+            &Joining,
+            &theme,
+            &table,
+            &super::ShaperSettings {
+                open_type_figures: crate::styles::OpenTypeFigures::On,
+                ..super::ShaperSettings::base()
+            },
+        );
+        let mut glyphs = Vec::new();
+        shaper.measure(props, "ab", &mut glyphs);
+        shaper.faces().get(glyphs[0].face).unwrap().ligatures
+    };
+    let base = RunProps {
+        font_ascii: Some(crate::props::FontRef::Name("Any".into())),
+        ..RunProps::default()
+    };
+    let mut ctx_flags = crate::props::OpenTypeFlags::default();
+    ctx_flags.set_open_type_ligatures(true);
+    let mut calt_flags = crate::props::OpenTypeFlags::default();
+    calt_flags.set_contextual_alternates(true);
+    let mut sset_flags = crate::props::OpenTypeFlags::default();
+    sset_flags.set_stylistic_sets(true);
+    for spacing in [Length::from_units(40 * 635), Length::from_units(-20 * 635)] {
+        let spaced = Some(spacing);
+        assert!(!check(&RunProps {
+            ligatures: Some(true),
+            spacing: spaced,
+            ..base.clone()
+        }));
+        assert!(!check(&RunProps {
+            open_type_flags: ctx_flags,
+            spacing: spaced,
+            ..base.clone()
+        }));
+        assert!(check(&RunProps {
+            open_type_flags: calt_flags,
+            spacing: spaced,
+            ..base.clone()
+        }));
+        assert!(check(&RunProps {
+            open_type_flags: sset_flags,
+            spacing: spaced,
+            ..base.clone()
+        }));
+        assert!(check(&RunProps {
+            num_spacing: Some(f_office_fonts::NumberSpacing::Tabular),
+            spacing: spaced,
+            ..base.clone()
+        }));
+    }
+}
+
+#[test]
 fn scales_the_characters_before_their_spacing() {
     let (theme, table) = (
         crate::styles::Theme::default(),
@@ -5540,22 +5600,71 @@ fn steps_a_kerned_run_without_the_bias_where_the_target_does() {
 }
 
 #[test]
-fn steps_a_kerned_run_by_its_device_widths_before_mode_15_and_rounded_in_a_legacy_kern_face_from_it()
+fn steps_a_kerned_run_by_its_device_widths_before_mode_15_and_in_a_legacy_kern_face_without_open_type()
  {
     use crate::mode::CompatibilityMode;
     use f_office_fonts::KerningSource;
     let nearest = crate::quirks::KernedDeviceWidths::Nearest;
     // Before mode 15, with the bias and the device width of a run without kerning, in either
-    // kind of face.
+    // kind of face; from mode 15, a legacy-kern face without active OpenType run features keeps
+    // its device width and bias too (`OwnWithKerningOnItsOwn`).
     let own = (false, Some(17));
     for mode in [CompatibilityMode::Mode14, CompatibilityMode::Below14] {
         for source in [KerningSource::Gpos, KerningSource::KernTable] {
             assert_eq!(kerned_steps(nearest, (mode, source), Some(2)), own);
         }
     }
-    // From mode 15, a legacy-kern face rounds the advance with the bias, without a width.
     let legacy_15 = (CompatibilityMode::Mode15, KerningSource::KernTable);
-    assert_eq!(kerned_steps(nearest, legacy_15, Some(2)), (false, None));
+    assert_eq!(kerned_steps(nearest, legacy_15, Some(2)), own);
+}
+
+#[test]
+fn steps_an_open_type_run_at_the_nearest_dot_even_in_a_legacy_kern_face() {
+    use crate::mode::{CompatibilityMode, ModeRules};
+    use crate::quirks::{KernedDeviceWidths, LigatureSteps};
+    let theme = crate::styles::Theme::default();
+    let table = crate::styles::FontTable::default();
+    let size = 11 * f_office_units::Length::UNITS_PER_POINT;
+    let fonts = Instructed {
+        own: true,
+        source: f_office_fonts::KerningSource::KernTable,
+    };
+    let check = |mode_rules, props: &RunProps| {
+        let settings = super::ShaperSettings {
+            mode_rules,
+            ligatures: true,
+            open_type_figures: crate::styles::OpenTypeFigures::On,
+            ..on_steps(|p| {
+                p.with_variant(KernedDeviceWidths::Nearest)
+                    .with_variant(LigatureSteps::AsKernedRun)
+            })
+        };
+        let mut shaper = super::Shaper::new(&fonts, &theme, &table, &settings);
+        let face = shaper.face(props, true).unwrap();
+        let width = shaper
+            .device_width(face, 'I', u32::from('I'), (size, 44))
+            .map(|(w, _)| w);
+        (shaper.steps_without_bias(face, 'I'), width)
+    };
+    let mode_15 = ModeRules::of(CompatibilityMode::Mode15);
+    let mode_14_ot = ModeRules::of(CompatibilityMode::Mode14).with_open_type_features(true);
+    let mode_14 = ModeRules::of(CompatibilityMode::Mode14);
+    let lig = RunProps {
+        ligatures: Some(true),
+        ..RunProps::default()
+    };
+    // Active OpenType run features step at the nearest dot without device width or bias even on
+    // a non-GPOS-kern face in mode 15 and mode 14 with `enableOpenTypeFeatures="1"`.
+    assert_eq!(check(mode_15, &lig), (true, None));
+    assert_eq!(check(mode_14_ot, &lig), (true, None));
+    // Below mode 15 without `enableOpenTypeFeatures`, they keep device widths and bias.
+    assert_eq!(check(mode_14, &lig), (false, Some(17)));
+    // With non-zero `w:spacing`, `w14:ligatures` no longer activates OpenType stepping.
+    let spaced_lig = RunProps {
+        spacing: Some(Length::from_units(40 * 635)),
+        ..lig
+    };
+    assert_eq!(check(mode_15, &spaced_lig), (false, Some(17)));
 }
 
 #[test]

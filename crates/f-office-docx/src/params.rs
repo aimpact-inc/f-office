@@ -4150,12 +4150,13 @@ pub const SECTION_END_AFTER_TABLE_LINE_MODE: CompatibilityMode = CompatibilityMo
 
 /// The compatibility mode of Word 2013, from which a target whose kerned runs step at the
 /// nearest dot (`KernedDeviceWidths::Nearest` and `KernedDeviceWidths::NearestOrOwn`) steps a
-/// glyph of a kerned run in a GPOS-kerned face by its exact distance to the next glyph at the
-/// nearest dot, without the bias. With `Nearest`, a glyph of a legacy-kern face steps from it by
-/// its advance rounded and the bias (`KernedDeviceWidths::Rounded`), and every glyph steps
-/// before it by its own device width and the bias plus the pair's kerning in whole dots on its
-/// own (`KernedDeviceWidths::OwnWithKerningOnItsOwn`). With `NearestOrOwn`, the glyph steps
-/// before it, and in a legacy-kern face in every mode, by its own device width and the bias
+/// glyph of a kerned run in a GPOS-kerned face (or any face with an active OpenType run feature
+/// under `LigatureSteps::AsKernedRun`) by its exact distance to the next glyph at the nearest dot,
+/// without the bias. With `Nearest`, a glyph of a legacy-kern face without active OpenType run
+/// features, and every glyph before that mode without `enableOpenTypeFeatures`, steps by its own
+/// device width and the bias plus the pair's kerning in whole dots on its own
+/// (`KernedDeviceWidths::OwnWithKerningOnItsOwn`). With `NearestOrOwn`, the glyph steps before
+/// it, and in a legacy-kern face in every mode, by its own device width and the bias
 /// (`KernedDeviceWidths::Own`).
 ///
 /// - unit: compatibility mode

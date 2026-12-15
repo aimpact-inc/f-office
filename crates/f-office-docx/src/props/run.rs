@@ -601,6 +601,13 @@ impl OpenTypeFlags {
         self.0 & Self::ANY_ON != 0
     }
 
+    /// Whether any non-ligature packed OpenType run feature (`w14:cntxtAlts` or
+    /// `w14:stylisticSets`) is turned on.
+    #[must_use]
+    pub const fn any_non_ligature_on(self) -> bool {
+        self.0 & (Self::CALT_ON | Self::SSET_ON) != 0
+    }
+
     /// Resolved active OpenType feature bits (ignoring unset vs explicit-off differences),
     /// for matching OpenType shaping runs across kerning boundaries.
     #[must_use]

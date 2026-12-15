@@ -4392,14 +4392,14 @@ pub enum KernedDeviceWidths {
     /// - class: undocumented
     /// - status: measured
     Rounded,
-    /// No device width, and no bias, in a GPOS-kerned face in a document of `KERNED_STEP_MODE`
-    /// or a later mode, or of an earlier mode with the OpenType features setting: the glyph
-    /// steps by its exact distance to the next glyph, its advance with its kerning, at the
-    /// nearest dot, a half up, and its own step in the edge check is its advance so rounded.
-    /// In an earlier mode without the setting, a kerned run steps as with
-    /// `OwnWithKerningOnItsOwn`, and in a legacy-kern face in a document of that mode or with the
-    /// setting as with `Rounded` ([`Self::in_run`]). A glyph of a run without kerning keeps its
-    /// device width and the bias.
+    /// No device width, and no bias, in a GPOS-kerned face (or any face with an active OpenType
+    /// run feature under `LigatureSteps::AsKernedRun`) in a document of `KERNED_STEP_MODE` or a
+    /// later mode, or of an earlier mode with the OpenType features setting: the glyph steps by
+    /// its exact distance to the next glyph, its advance with its kerning, at the nearest dot, a
+    /// half up, and its own step in the edge check is its advance so rounded. In an earlier mode
+    /// without the setting, and in a legacy-kern face without active OpenType run features in
+    /// every mode, a kerned run steps as with `OwnWithKerningOnItsOwn` ([`Self::in_run`]). A
+    /// glyph of a run without kerning keeps its device width and the bias.
     ///
     /// - class: undocumented
     /// - status: measured
@@ -4439,9 +4439,8 @@ impl KernedDeviceWidths {
     /// The variant by which a kerned run in a face whose pair kerning comes from `source`
     /// steps in a document whose mode rules are `rules`: `Nearest` and `NearestOrOwn` step as
     /// `Nearest` only where the mode rules say so for each of them and in a GPOS-kerned face.
-    /// Elsewhere `Nearest` steps as `Rounded` in a legacy-kern face where the mode rules say
-    /// so, and as `OwnWithKerningOnItsOwn` where they do not, and `NearestOrOwn` steps as
-    /// `Own`; the other variants step as themselves in every document and face.
+    /// Elsewhere `Nearest` steps as `OwnWithKerningOnItsOwn` and `NearestOrOwn` steps as `Own`;
+    /// the other variants step as themselves in every document and face.
     #[must_use]
     pub fn in_run(
         self,
@@ -4456,7 +4455,6 @@ impl KernedDeviceWidths {
         let nearest = in_document && source == f_office_fonts::KerningSource::Gpos;
         match self {
             Self::Nearest | Self::NearestOrOwn if nearest => Self::Nearest,
-            Self::Nearest if in_document => Self::Rounded,
             Self::Nearest => Self::OwnWithKerningOnItsOwn,
             Self::NearestOrOwn => Self::Own,
             other => other,
@@ -11447,9 +11445,7 @@ mod tests {
 
     #[test]
     fn steps_a_kerned_run_at_the_nearest_dot_with_the_open_type_features_setting_on_nearest() {
-        use super::KernedDeviceWidths::{
-            Nearest, NearestOrOwn, Own, OwnWithKerningOnItsOwn, Rounded,
-        };
+        use super::KernedDeviceWidths::{Nearest, NearestOrOwn, Own, OwnWithKerningOnItsOwn};
         use crate::mode::{CompatibilityMode, ModeRules};
         use f_office_fonts::KerningSource;
         let mode_14 = ModeRules::of(CompatibilityMode::Mode14);
@@ -11468,11 +11464,11 @@ mod tests {
             NearestOrOwn.in_run(with_setting, KerningSource::Gpos, 'a'),
             Own
         );
-        // A legacy-kern face rounds the advance with the setting and from mode 15, and steps by
-        // its device widths with the kerning on its own before.
+        // A legacy-kern face without active OpenType run features steps by its device widths
+        // with the kerning on its own in every mode.
         assert_eq!(
             Nearest.in_run(with_setting, KerningSource::KernTable, 'a'),
-            Rounded
+            OwnWithKerningOnItsOwn
         );
         assert_eq!(
             Nearest.in_run(mode_14, KerningSource::KernTable, 'a'),
@@ -11481,7 +11477,7 @@ mod tests {
         let mode_15 = ModeRules::of(CompatibilityMode::Mode15);
         assert_eq!(
             Nearest.in_run(mode_15, KerningSource::KernTable, 'a'),
-            Rounded
+            OwnWithKerningOnItsOwn
         );
         assert_eq!(
             NearestOrOwn.in_run(mode_15, KerningSource::Gpos, 'a'),
