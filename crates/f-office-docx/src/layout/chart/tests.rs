@@ -5896,75 +5896,124 @@ fn long_last_columns(letters: usize, fill: char, titled: bool) -> Columns {
 
 #[test]
 fn cuts_long_turned_category_labels_shorter_below_a_title() {
+    // The glyphs of the last category's label. The labels at 45 degrees show no text, and the
+    // last category's label is the last run without text.
     let label = |chart: &Columns| {
-        label_runs(chart, ChartPlotArea::FontLines)
-            .into_iter()
-            .map(|(text, _, _)| text)
-            .find(|text| text.starts_with('L'))
-            .unwrap_or_default()
+        let mut last = Vec::new();
+        with_layout_on(
+            |p| p.with_variant(ChartPlotArea::FontLines),
+            |layout| {
+                let frame = Edges {
+                    left: Length::ZERO,
+                    top: Length::ZERO,
+                    right: points(432),
+                    bottom: points(252),
+                };
+                let items = layout.columns(chart, frame).map(|(items, _)| items);
+                for item in items.unwrap_or_default() {
+                    if let Item::Glyphs(run) = item
+                        && run.text.is_empty()
+                    {
+                        last = run.glyphs.iter().map(|glyph| glyph.id).collect();
+                    }
+                }
+            },
+        );
+        last
     };
     let whole = label(&long_last_columns(20, 'm', false));
     let bare = label(&long_last_columns(140, 'm', false));
     let titled = label(&long_last_columns(140, 'm', true));
     // A label whose turned line box fits keeps all its letters; a longer one keeps a start and
-    // an ellipsis, and a title, which moves the plot area's top down, leaves it fewer.
-    assert_eq!(whole.chars().count(), 20, "{whole}");
+    // an ellipsis, one glyph that is no letter of the name, and a title, which moves the plot
+    // area's top down, leaves it fewer.
+    assert_eq!(whole.len(), 20, "{whole:?}");
+    let ellipsis = bare.last().copied();
     assert!(
-        bare.ends_with('\u{2026}') && titled.ends_with('\u{2026}'),
-        "{bare} {titled}"
+        ellipsis.is_some() && ellipsis != whole.last().copied(),
+        "{bare:?}"
     );
+    assert_eq!(titled.last().copied(), ellipsis, "{titled:?}");
     assert!(
-        titled.chars().count() < bare.chars().count() && bare.chars().count() < 140,
-        "{bare} {titled}"
+        titled.len() < bare.len() && bare.len() < 140,
+        "{bare:?} {titled:?}"
     );
 }
 
 #[test]
-fn cuts_turned_category_labels_below_automatic_plot_areas_only() {
+fn cuts_turned_category_labels_below_manual_inner_plot_areas() {
     let frame = Edges {
         left: Length::ZERO,
         top: Length::ZERO,
         right: points(432),
         bottom: points(252),
     };
-    let manual = PlotPlace::Manual(PlotLayout {
-        inner: true,
-        edges: LayoutBox {
-            x: decimal("0.12"),
-            y: decimal("0.01"),
-            w: decimal("0.80"),
-            h: decimal("0.27"),
-        },
-    });
-    let mut forms = Vec::new();
+    let manual_box = |y: &str, h: &str| {
+        PlotPlace::Manual(PlotLayout {
+            inner: true,
+            edges: LayoutBox {
+                x: decimal("0.12"),
+                y: decimal(y),
+                w: decimal("0.80"),
+                h: decimal(h),
+            },
+        })
+    };
+    let high = manual_box("0.04", "0.26");
+    let low = manual_box("0.14", "0.66");
+    let tiny = manual_box("0.14", "0.82");
+    let mut results = None;
     with_layout_on(
         |p| p.with_variant(ChartPlotArea::FontLines),
         |layout| {
-            for letters in [20, 60, 140] {
-                let automatic = long_last_columns(letters, 'm', false);
-                let beside = Columns {
-                    plot_place: manual,
-                    ..automatic.clone()
-                };
-                let mut cut = |chart: &Columns| {
-                    layout
-                        .below_form(chart, points(345), frame)
-                        .map(|form| form.turned_cuts.iter().any(Option::is_some))
-                };
-                forms.push((cut(&automatic), cut(&beside)));
-            }
+            let short = long_last_columns(20, 'm', false);
+            let long = long_last_columns(140, 'm', false);
+            let mut cut_text = |chart: &Columns| {
+                layout
+                    .below_form(chart, points(345), frame)
+                    .map(|form| form.turned_cuts.last().cloned().flatten())
+            };
+            let high_short = Columns {
+                plot_place: high,
+                ..short
+            };
+            let high_long = Columns {
+                plot_place: high,
+                ..long.clone()
+            };
+            let low_long = Columns {
+                plot_place: low,
+                ..long.clone()
+            };
+            let low_legend = Columns {
+                legend: Some(LegendPlace::Bottom),
+                ..low_long.clone()
+            };
+            let tiny_long = Columns {
+                plot_place: tiny,
+                ..long
+            };
+            results = Some((
+                cut_text(&high_short),
+                cut_text(&high_long),
+                cut_text(&low_long),
+                cut_text(&low_legend),
+                cut_text(&tiny_long),
+            ));
         },
     );
-    // Below an automatic plot area a long label is cut. Beside a manual one, whose limit is not
-    // known, it stays whole while its room fits half the frame and is left out beyond that.
-    assert_eq!(
-        forms,
-        [
-            (Some(false), Some(false)),
-            (Some(true), None),
-            (Some(true), None)
-        ]
-    );
+    let (high_short, high_long, low_long, low_legend, tiny_long) = results.unwrap();
+    // High manual inner box keeps 20-char labels whole and cuts 140-char labels at half-frame.
+    assert_eq!(high_short, Some(None));
+    let high_cut = high_long.flatten().expect("high box cuts 140-char label");
+    let low_cut = low_long.flatten().expect("low box cuts 140-char label");
+    assert!(high_cut.ends_with('\u{2026}'));
+    assert!(low_cut.ends_with('\u{2026}'));
+    assert!(low_cut.len() < high_cut.len());
+    // A bottom legend does not reduce the manual inner diagonal cap.
+    assert_eq!(low_legend.flatten().as_deref(), Some(low_cut.as_str()));
+    // An extreme tiny bottom room (cap <= line / sqrt(2)) fails closed.
+    assert_eq!(tiny_long, None);
 }
 
 #[test]
@@ -5985,7 +6034,8 @@ fn draws_turned_category_labels_below_manual_inner_plot_areas() {
         "Pharmaceuticals",
     ];
     let turned = manual_category_columns(true, "0.54", &turn_cats);
-    let turned_low = manual_category_columns(true, "0.78", &turn_cats);
+    let turned_low = manual_category_columns(true, "0.68", &turn_cats);
+    let turned_tiny = manual_category_columns(true, "0.82", &turn_cats);
     let outer_turned = manual_category_columns(false, "0.68", &turn_cats);
     let plot = Edges {
         left: points(52),
@@ -5994,7 +6044,11 @@ fn draws_turned_category_labels_below_manual_inner_plot_areas() {
         bottom: points(171),
     };
     let low_plot = Edges {
-        bottom: points(232),
+        bottom: points(207),
+        ..plot
+    };
+    let tiny_plot = Edges {
+        bottom: points(242),
         ..plot
     };
     let span = plot.right - plot.left;
@@ -6008,19 +6062,38 @@ fn draws_turned_category_labels_below_manual_inner_plot_areas() {
             let turn_drawn = layout
                 .category_labels(&turned, (plot, plot.bottom, frame), lines)
                 .is_some();
-            let low_drawn = layout
-                .category_labels(&turned_low, (low_plot, low_plot.bottom, frame), lines)
+            let low_items =
+                layout.category_labels(&turned_low, (low_plot, low_plot.bottom, frame), lines);
+            let tiny_drawn = layout
+                .category_labels(&turned_tiny, (tiny_plot, tiny_plot.bottom, frame), lines)
                 .is_some();
-            results = Some((turn_form, outer_form, turn_drawn, low_drawn));
+            results = Some((turn_form, outer_form, turn_drawn, low_items, tiny_drawn));
         },
     );
-    let (turn_form, outer_form, turn_drawn, low_drawn) = results.unwrap();
+    let (turn_form, outer_form, turn_drawn, low_items, tiny_drawn) = results.unwrap();
     let turned_diag = matches!(
         turn_form,
         Some(ref layout) if matches!(layout.form, CategoryForm::Diagonal(_)) && layout.skip == 1
     );
+    // The labels at 45 degrees show no text, so a cut label is one with fewer glyphs than its
+    // name has letters: a kept start and the ellipsis.
+    let low_glyphs: Vec<usize> = low_items
+        .expect("low manual inner box truncates rather than dropping")
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Glyphs(run) if run.text.is_empty() => Some(run.glyphs.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(low_glyphs.len(), turn_cats.len());
+    assert!(
+        low_glyphs
+            .iter()
+            .zip(turn_cats)
+            .any(|(glyphs, name)| *glyphs < name.chars().count())
+    );
     assert_eq!(
-        (turned_diag, outer_form.is_none(), turn_drawn, low_drawn),
+        (turned_diag, outer_form.is_none(), turn_drawn, tiny_drawn),
         (true, true, true, false)
     );
 }
@@ -8912,6 +8985,72 @@ fn shapes_and_paints_multiface_chart_text_continuously_upright_and_turned() {
             points(92)
         )
     );
+}
+
+#[test]
+fn chart_text_at_45_degrees_shows_no_text_and_quarter_turns_keep_it() {
+    use super::categories::{DOWNWARD, UPWARD};
+    use super::labels::{ChartText, ChartTextRun};
+    use f_office_fonts::FontId;
+    use f_office_paint::Turn;
+
+    let make = || ChartText {
+        runs: vec![ChartTextRun {
+            font: FontId::from_index(1),
+            size: points(9),
+            glyphs: vec![(10, "A".into()), (11, "b".into())],
+            advances: vec![points(6), points(5)],
+        }],
+        lead: Length::ZERO,
+        trail: Length::ZERO,
+        heights: None,
+    };
+    let run = |turn| {
+        let items = make()
+            .into_turned_items((points(30), points(100)), (turn, Rgb::BLACK), |reached| {
+                Some((reached, -reached))
+            })
+            .unwrap();
+        let [Item::Glyphs(run)] = items.as_slice() else {
+            panic!("expected one run: {items:?}");
+        };
+        run.clone()
+    };
+    let shown = |run: &f_office_paint::GlyphRun| {
+        run.glyphs
+            .iter()
+            .map(|glyph| {
+                let range = run.glyph_range(glyph)?;
+                run.text.get(range).map(str::to_owned)
+            })
+            .collect::<Option<Vec<String>>>()
+    };
+    // Up and down the page, Word's PDF keeps the text.
+    for turn in [UPWARD, DOWNWARD] {
+        assert_eq!(
+            shown(&run(turn)),
+            Some(vec!["A".to_owned(), "b".to_owned()])
+        );
+    }
+    // At 45 degrees Word draws outlines: the same glyphs at the same places, without text.
+    let diagonal = Turn {
+        xx: 707_107,
+        yx: -707_107,
+        xy: 707_107,
+        yy: 707_107,
+    };
+    let turned = run(diagonal);
+    assert_eq!(turned.text, "");
+    assert_eq!(shown(&turned), Some(vec![String::new(), String::new()]));
+    let upward = run(UPWARD);
+    let places = |run: &f_office_paint::GlyphRun| {
+        run.glyphs
+            .iter()
+            .map(|glyph| (glyph.id, glyph.x, glyph.y))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(places(&turned), places(&upward));
+    assert_eq!(turned.turn, Some(diagonal));
 }
 
 fn clamped_manual_inner_plot(

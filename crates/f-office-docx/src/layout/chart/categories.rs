@@ -293,9 +293,11 @@ impl Layout<'_> {
 
     /// The labels turned 45 degrees of `layout` below `chart`'s plot area in `frame`. Below an
     /// automatic plot area, they are cut short ([`Self::cut_diagonal_labels`]) to the width whose
-    /// turned line box is half of [`Layout::diagonal_label_height`]. Beside a manual plot area,
-    /// where that limit is not known, they stay whole while their room below the plot area is at
-    /// most [`CHART_TURNED_LABEL_CUT_SHARE`] of the frame's height, and give `None` beyond it.
+    /// turned line box is half of [`Layout::diagonal_label_height`]. Below a manual `inner` plot
+    /// area, they are cut short to the width whose turned line box fits the smaller of the room
+    /// below the manual plot area and [`CHART_TURNED_LABEL_CUT_SHARE`] of the frame's height, less
+    /// the top label gap and [`CHART_LINES_OUTER_GAP`], returning `None` when that limit is not
+    /// positive or for an `outer` manual plot area.
     fn fit_diagonal_layout(
         &mut self,
         chart: &Columns,
@@ -303,17 +305,31 @@ impl Layout<'_> {
         lines: LabelLines,
         frame: Edges<Length>,
     ) -> Option<CategoryLayout> {
-        if matches!(chart.plot_place, PlotPlace::Automatic) {
-            let half = self.diagonal_label_height(chart, frame)?.div_toward_zero(2);
-            let limit = square_diagonal(half)? - lines.line;
-            return self.cut_diagonal_labels(chart, layout, limit);
-        }
-        let room = self.below_base(chart)?
-            + layout.room(lines)?
-            + self.legend_bottom(chart, lines, frame)?;
-        let (part, whole) = CHART_TURNED_LABEL_CUT_SHARE;
-        let limit = (frame.bottom - frame.top).checked_mul(part)?;
-        (room.checked_mul(whole)? <= limit).then_some(layout)
+        let limit = match chart.plot_place {
+            PlotPlace::Automatic => {
+                let half = self.diagonal_label_height(chart, frame)?.div_toward_zero(2);
+                square_diagonal(half)? - lines.line
+            }
+            PlotPlace::Manual(ml) if ml.inner => {
+                let manual_bottom = layout_edges(frame, ml.edges)?.bottom;
+                let (part, whole) = CHART_TURNED_LABEL_CUT_SHARE;
+                let half_frame = (frame.bottom - frame.top)
+                    .checked_mul(part)?
+                    .div_toward_zero(whole);
+                let avail = (frame.bottom - manual_bottom).min(half_frame);
+                let cap = avail - (lines.category_baseline()? - lines.top) - CHART_LINES_OUTER_GAP;
+                if cap <= Length::ZERO {
+                    return None;
+                }
+                let limit = square_diagonal(cap)? - lines.line;
+                if limit <= Length::ZERO {
+                    return None;
+                }
+                limit
+            }
+            PlotPlace::Manual(_) | PlotPlace::Other => return None,
+        };
+        self.cut_diagonal_labels(chart, layout, limit)
     }
 
     /// The labels turned 45 degrees of `layout` cut short to the width `limit`: each drawn label
@@ -864,11 +880,10 @@ impl Layout<'_> {
         Some(())
     }
 
-    /// Whether multi-line or turned category labels fit below `anchor` inside `frame` for a
-    /// manual inner plot area (otherwise Word truncates turned labels with an ellipsis).
-    /// Fits `layout` inside the room below `anchor` for a manual `inner` plot area: unwraps
-    /// upright multi-line labels onto a single line when they exceed `frame.bottom - anchor`, and
-    /// returns `None` when turned diagonal labels do not fit.
+    /// Fits upright multi-line category labels inside the room below `anchor` for a manual `inner`
+    /// plot area: unwraps them onto a single line when they exceed `frame.bottom - anchor`. Turned
+    /// diagonal and vertical labels are already fitted by [`Self::fit_diagonal_layout`] and
+    /// [`Self::fit_vertical_layout`].
     fn fit_manual_below_layout(
         &mut self,
         chart: &Columns,
@@ -888,8 +903,8 @@ impl Layout<'_> {
         Some(layout)
     }
 
-    /// Whether multi-line upright or turned diagonal category labels fit below `anchor` inside
-    /// `frame` for a manual `inner` plot area.
+    /// Whether multi-line upright category labels fit below `anchor` inside `frame` for a manual
+    /// `inner` plot area.
     fn manual_below_fits(
         &mut self,
         chart: &Columns,
@@ -898,10 +913,7 @@ impl Layout<'_> {
         lines: LabelLines,
     ) -> Option<bool> {
         if !matches!(chart.plot_place, PlotPlace::Manual(layout) if layout.inner)
-            || matches!(
-                form,
-                CategoryForm::Vertical(_) | CategoryForm::VerticalWrapped(..)
-            )
+            || !matches!(form, CategoryForm::Upright(_))
         {
             return Some(true);
         }
@@ -909,25 +921,8 @@ impl Layout<'_> {
         if extra <= Length::ZERO {
             return Some(true);
         }
-        let room = self.manual_below_room(chart, form, extra, (lines, frame))?;
+        let room = self.below_base(chart)? + extra - lines.legend_room()?;
         Some(room <= frame.bottom - anchor)
-    }
-
-    /// Vertical room required below a manual `inner` plot area for `form`: upright wrapped labels
-    /// measure against `frame.bottom` regardless of any bottom legend; turned diagonal labels keep
-    /// the bottom-legend offset.
-    fn manual_below_room(
-        &mut self,
-        chart: &Columns,
-        form: &CategoryForm,
-        extra: Length,
-        (lines, frame): (LabelLines, Edges<Length>),
-    ) -> Option<Length> {
-        let base = self.below_base(chart)? + extra;
-        match form {
-            CategoryForm::Upright(_) => Some(base - lines.legend_room()?),
-            _ => Some(base + self.legend_bottom(chart, lines, frame)?),
-        }
     }
 
     /// The items of the label `name` of the category `index` in the form `form`, in `color`,
@@ -1139,6 +1134,10 @@ impl ChartText {
     /// Appends one rotated [`Item::Glyphs`] per contiguous face run of the text under `turn`, in
     /// `color`, its first glyph's origin at `(x, y)` and each next glyph's moved by `step` of the
     /// advances before it along the turned baseline.
+    ///
+    /// Text whose baseline runs along neither side of the page, as at 45 degrees, has glyphs
+    /// that show no text: Word draws such chart text as glyph outlines without text, and keeps
+    /// the text of upright text and of a quarter turn. The glyphs are drawn the same.
     pub(super) fn push_turned_items(
         self,
         (x, y): (Length, Length),
@@ -1146,6 +1145,7 @@ impl ChartText {
         mut step: impl FnMut(Length) -> Option<(Length, Length)>,
         items: &mut Vec<Item>,
     ) -> Option<()> {
+        let keeps_text = turn.xx == 0 || turn.yx == 0;
         let mut reached = self.lead;
         for run in self.runs {
             let mut shown = String::new();
@@ -1153,7 +1153,9 @@ impl ChartText {
             for ((id, text), advance) in run.glyphs.into_iter().zip(run.advances) {
                 let (across, down) = step(reached)?;
                 let text_start = u32::try_from(shown.len()).ok()?;
-                shown.push_str(&text);
+                if keeps_text {
+                    shown.push_str(&text);
+                }
                 glyphs.push(Glyph {
                     id,
                     x: x + across,
