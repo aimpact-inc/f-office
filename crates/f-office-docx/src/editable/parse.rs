@@ -57,6 +57,7 @@ pub(super) fn parse_docx(bytes: &[u8]) -> Result<EditableDoc, EditableError> {
         style_context,
         styles_part,
         numbering_part,
+        media_parts: std::rc::Rc::new(Vec::new()),
         section_dirty: false,
         next_node_id: next_id,
         revision: 0,

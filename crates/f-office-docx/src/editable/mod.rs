@@ -10,6 +10,7 @@
 //! time.
 
 mod defs;
+mod image_ops;
 mod laid_out;
 pub mod nodes;
 mod ops;
@@ -734,6 +735,7 @@ pub struct EditableDoc {
     pub(crate) style_context: Rc<StyleContext>,
     pub(crate) styles_part: defs::AuxXmlPart,
     pub(crate) numbering_part: defs::AuxXmlPart,
+    pub(crate) media_parts: Rc<Vec<image_ops::AddedMedia>>,
     pub(crate) section_dirty: bool,
     pub(crate) next_node_id: u64,
     pub(crate) revision: u64,
@@ -800,6 +802,7 @@ impl EditableDoc {
         self.section_dirty
             || self.styles_part.dirty
             || self.numbering_part.dirty
+            || !self.media_parts.is_empty()
             || self.stories.values().any(StoryTree::is_dirty)
     }
 

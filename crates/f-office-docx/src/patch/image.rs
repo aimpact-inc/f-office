@@ -143,27 +143,27 @@ const fn emus(length: Length) -> i64 {
 
 /// The namespace URIs that a drawing writes: of the WordprocessingML drawings, of DrawingML,
 /// of its pictures and of the relationships.
-pub(super) struct DrawingNamespaces {
-    pub(super) wp: &'static str,
-    pub(super) a: &'static str,
-    pub(super) pic: &'static str,
-    pub(super) r: &'static str,
+pub(crate) struct DrawingNamespaces {
+    pub(crate) wp: &'static str,
+    pub(crate) a: &'static str,
+    pub(crate) pic: &'static str,
+    pub(crate) r: &'static str,
 }
 
 /// What a drawing shows: its ID, the ID of the relationship of its file, optional paired SVG
 /// relationship ID (`asvg:svgBlip`), the file's name, the text that describes it, and its size.
-pub(super) struct Drawing<'d> {
-    pub(super) id: u64,
-    pub(super) relationship: &'d str,
-    pub(super) svg_relationship: Option<&'d str>,
-    pub(super) file: &'d str,
-    pub(super) alt: &'d str,
-    pub(super) size: (Length, Length),
+pub(crate) struct Drawing<'d> {
+    pub(crate) id: u64,
+    pub(crate) relationship: &'d str,
+    pub(crate) svg_relationship: Option<&'d str>,
+    pub(crate) file: &'d str,
+    pub(crate) alt: &'d str,
+    pub(crate) size: (Length, Length),
 }
 
 /// The `w:drawing` element, with the prefix `w`, of one inline picture, which declares the
 /// namespaces that it uses itself, so that it parses in any part.
-pub(super) fn drawing(w: &str, namespaces: &DrawingNamespaces, drawing: &Drawing<'_>) -> String {
+pub(crate) fn drawing(w: &str, namespaces: &DrawingNamespaces, drawing: &Drawing<'_>) -> String {
     let (cx, cy) = (emus(drawing.size.0), emus(drawing.size.1));
     let DrawingNamespaces { wp, a, pic, r } = namespaces;
     let id = drawing.id;

@@ -2424,3 +2424,84 @@ fn format_painter_copies_applies_cancels_and_undoes_in_one_step() {
         ),
     );
 }
+
+fn tiny_valid_png_bytes() -> Vec<u8> {
+    let mut png = Vec::with_capacity(57);
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    png.extend_from_slice(&13_u32.to_be_bytes());
+    png.extend_from_slice(b"IHDR");
+    png.extend_from_slice(&80_u32.to_be_bytes());
+    png.extend_from_slice(&60_u32.to_be_bytes());
+    png.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    png.extend_from_slice(b"IEND\x00\x00\x00\x00");
+    png
+}
+
+fn has_zip_entry(zip: &[u8], name: &[u8]) -> bool {
+    zip.windows(name.len()).any(|w| w == name)
+}
+
+#[test]
+fn insert_image_command_replaces_selection_undoes_and_refuses_invalid() {
+    let mut session = EditorSession::blank().unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("hello world".to_owned()))
+        .unwrap();
+    let p0 = session.doc().start_position(StoryId::Body).unwrap().node_id;
+
+    let open_outcome = session.dispatch(EditorCommand::OpenInsertImage);
+
+    let sel = DocRange::new(
+        DocPosition::new(StoryId::Body, p0, 6),
+        DocPosition::new(StoryId::Body, p0, 11),
+    );
+    session.dispatch(EditorCommand::SetSelection(sel)).unwrap();
+    let invalid_err = session
+        .insert_image(b"not an image".to_vec(), Some("bad.txt".to_owned()))
+        .unwrap_err();
+    let after_invalid = (
+        session.doc().plain_text(StoryId::Body),
+        session.selection() == sel,
+    );
+
+    session
+        .insert_image(tiny_valid_png_bytes(), Some("diagram.png".to_owned()))
+        .unwrap();
+    let saved = session.to_docx_bytes().unwrap();
+    let findings = f_office::package_check::check(
+        &saved,
+        f_office::Target::default(),
+        &f_office::Limits::default(),
+    )
+    .unwrap();
+
+    session.dispatch(EditorCommand::Undo).unwrap();
+    let undone_text = session.doc().plain_text(StoryId::Body);
+    let undone_bytes = session.to_docx_bytes().unwrap();
+
+    session.dispatch(EditorCommand::Redo).unwrap();
+    let redone_bytes = session.to_docx_bytes().unwrap();
+
+    assert_eq!(
+        (
+            open_outcome,
+            matches!(invalid_err, EditRefusal::InvalidArgument(_)),
+            after_invalid,
+            findings.len(),
+            has_zip_entry(&saved, b"word/media/image1.png"),
+            undone_text,
+            has_zip_entry(&undone_bytes, b"word/media/image1.png"),
+            has_zip_entry(&redone_bytes, b"word/media/image1.png"),
+        ),
+        (
+            Ok(CommandOutcome::ViewUpdated),
+            true,
+            ("hello world".to_owned(), true),
+            0,
+            true,
+            "hello world".to_owned(),
+            false,
+            true,
+        ),
+    );
+}

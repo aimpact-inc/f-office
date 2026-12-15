@@ -146,20 +146,21 @@ pub(super) fn ensure_list_definition(doc: &mut EditableDoc, kind: ListDefKind) -
     1
 }
 
-/// Updates `[Content_Types].xml` by adding any missing `<Override>` entries for newly added parts
-/// and, when `need_rels_default` is true, a `<Default Extension="rels" .../>` if absent.
-/// Returns `None` when `[Content_Types].xml` already declares every required entry.
+/// Updates `[Content_Types].xml` by adding any missing `<Default>` / `<Override>` entries for
+/// newly added parts and, when `need_rels_default` is true, a `<Default Extension="rels" .../>`
+/// if absent. Returns `None` when `[Content_Types].xml` already declares every required entry.
 pub(super) fn update_content_types_xml(
     raw_bytes: Option<&[u8]>,
+    extra_defaults: &[(&str, &str)],
     overrides: &[(&str, &str)],
     need_rels_default: bool,
 ) -> Option<(Vec<u8>, bool)> {
-    if overrides.is_empty() && !need_rels_default {
+    if extra_defaults.is_empty() && overrides.is_empty() && !need_rels_default {
         return None;
     }
     let Some(bytes) = raw_bytes else {
         return Some((
-            build_fresh_content_types(overrides, need_rels_default).into_bytes(),
+            build_fresh_content_types(extra_defaults, overrides, need_rels_default).into_bytes(),
             true,
         ));
     };
@@ -171,6 +172,7 @@ pub(super) fn update_content_types_xml(
     let additions = format_missing_content_types(
         &existing_defaults,
         &existing_overrides,
+        extra_defaults,
         overrides,
         need_rels_default,
     );
@@ -204,15 +206,26 @@ fn existing_content_types(doc: &Document, root: XmlNodeId) -> (HashSet<String>, 
 fn format_missing_content_types(
     existing_defaults: &HashSet<String>,
     existing_overrides: &HashSet<String>,
+    extra_defaults: &[(&str, &str)],
     overrides: &[(&str, &str)],
     need_rels_default: bool,
 ) -> String {
     let mut additions = String::new();
-    if need_rels_default && !existing_defaults.contains("rels") {
+    let mut seen_defaults: HashSet<String> = existing_defaults.clone();
+    if need_rels_default && seen_defaults.insert("rels".to_owned()) {
         let _ = write!(
             additions,
             r#"<Default Extension="rels" ContentType="{RELS_CONTENT_TYPE}"/>"#
         );
+    }
+    for &(ext, content_type) in extra_defaults {
+        let lower = ext.to_ascii_lowercase();
+        if seen_defaults.insert(lower) {
+            let _ = write!(
+                additions,
+                r#"<Default Extension="{ext}" ContentType="{content_type}"/>"#
+            );
+        }
     }
     for &(part_name, content_type) in overrides {
         let normalized = normalize_part_name(part_name);
@@ -667,15 +680,29 @@ pub(super) fn split_before_root_close(
     }
 }
 
-fn build_fresh_content_types(overrides: &[(&str, &str)], need_rels_default: bool) -> String {
+fn build_fresh_content_types(
+    extra_defaults: &[(&str, &str)],
+    overrides: &[(&str, &str)],
+    need_rels_default: bool,
+) -> String {
     let mut entries = String::new();
-    if need_rels_default {
+    let mut seen_defaults = HashSet::new();
+    if need_rels_default && seen_defaults.insert("rels".to_owned()) {
         let _ = write!(
             entries,
             r#"<Default Extension="rels" ContentType="{RELS_CONTENT_TYPE}"/>"#
         );
     }
+    seen_defaults.insert("xml".to_owned());
     entries.push_str(r#"<Default Extension="xml" ContentType="application/xml"/>"#);
+    for &(ext, content_type) in extra_defaults {
+        if seen_defaults.insert(ext.to_ascii_lowercase()) {
+            let _ = write!(
+                entries,
+                r#"<Default Extension="{ext}" ContentType="{content_type}"/>"#
+            );
+        }
+    }
     let _ = write!(
         entries,
         r#"<Override PartName="/word/document.xml" ContentType="{WORD_TYPE}.document.main+xml"/>"#

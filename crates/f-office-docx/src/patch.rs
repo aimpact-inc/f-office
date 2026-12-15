@@ -19,7 +19,7 @@ mod comment;
 mod comments_ops;
 mod expected;
 mod fields;
-mod image;
+pub(crate) mod image;
 mod kinds;
 mod names;
 mod node;

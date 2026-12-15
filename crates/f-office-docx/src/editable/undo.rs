@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use super::defs::AuxXmlPart;
+use super::image_ops::AddedMedia;
 use super::nodes::{BlockNode, DocRange, PageSetup, StoryId};
 use super::{EditableDoc, StyleContext};
 
@@ -12,6 +13,7 @@ struct DocMeta {
     style_context: Rc<StyleContext>,
     styles_part: AuxXmlPart,
     numbering_part: AuxXmlPart,
+    media_parts: Rc<Vec<AddedMedia>>,
     section_dirty: bool,
     next_node_id: u64,
     revision: u64,
@@ -23,6 +25,7 @@ impl DocMeta {
             style_context: Rc::clone(&doc.style_context),
             styles_part: doc.styles_part.clone(),
             numbering_part: doc.numbering_part.clone(),
+            media_parts: Rc::clone(&doc.media_parts),
             section_dirty: doc.section_dirty,
             next_node_id: doc.next_node_id,
             revision: doc.revision,
@@ -34,6 +37,7 @@ impl DocMeta {
             style_context: std::mem::replace(&mut doc.style_context, self.style_context),
             styles_part: std::mem::replace(&mut doc.styles_part, self.styles_part),
             numbering_part: std::mem::replace(&mut doc.numbering_part, self.numbering_part),
+            media_parts: std::mem::replace(&mut doc.media_parts, self.media_parts),
             section_dirty: std::mem::replace(&mut doc.section_dirty, self.section_dirty),
             next_node_id: std::mem::replace(&mut doc.next_node_id, self.next_node_id),
             revision: std::mem::replace(&mut doc.revision, self.revision),

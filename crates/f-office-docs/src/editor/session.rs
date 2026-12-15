@@ -530,6 +530,22 @@ impl EditorSession {
             .map(|_| ())
     }
 
+    /// Inserts an inline PNG, JPEG, or WebP image at the current selection and records a single
+    /// reversible `O(1)` undo step.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditRefusal`] if `bytes` is empty, corrupt, or unsupported, or if the selection
+    /// covers a locked/opaque construct.
+    pub fn insert_image(
+        &mut self,
+        bytes: Vec<u8>,
+        filename: Option<String>,
+    ) -> Result<(), EditRefusal> {
+        self.dispatch(EditorCommand::InsertImage { bytes, filename })
+            .map(|_| ())
+    }
+
     /// Dispatches `cmd` only if the current revision equals `expected_revision`.
     ///
     /// # Errors
@@ -599,6 +615,7 @@ impl EditorSession {
             | EditorCommand::InsertColumnBreak
             | EditorCommand::InsertHorizontalLine
             | EditorCommand::InsertTable { .. }
+            | EditorCommand::InsertImage { .. }
             | EditorCommand::InsertTab
             | EditorCommand::OutdentTab
             | EditorCommand::SelectAll
@@ -680,6 +697,9 @@ impl EditorSession {
             EditorCommand::InsertColumnBreak => self.handle_insert_break(BreakKind::Column),
             EditorCommand::InsertHorizontalLine => self.handle_insert_horizontal_line(),
             EditorCommand::InsertTable { rows, cols } => self.handle_insert_table(rows, cols),
+            EditorCommand::InsertImage { bytes, filename } => {
+                self.handle_insert_image(&bytes, filename.as_deref())
+            }
             EditorCommand::InsertTab => self.handle_tab(false),
             EditorCommand::OutdentTab => self.handle_tab(true),
             EditorCommand::SelectAll => self.handle_select_all(),
@@ -1123,6 +1143,7 @@ impl EditorSession {
             EditorCommand::OpenInsertTable => {
                 self.view_state.active_dialog = Some(UiDialog::InsertTable);
             }
+            EditorCommand::OpenInsertImage => {}
             EditorCommand::OpenIndentation => {
                 self.view_state.active_dialog = Some(UiDialog::Indentation);
             }
@@ -1523,6 +1544,38 @@ impl EditorSession {
         self.pending_format = None;
         self.ime = None;
         self.commit_mutation(snap, DocRange::collapsed(cell_start), None);
+        Ok(CommandOutcome::DocumentChanged {
+            revision: self.revision,
+        })
+    }
+
+    fn handle_insert_image(
+        &mut self,
+        bytes: &[u8],
+        filename: Option<&str>,
+    ) -> Result<CommandOutcome, EditRefusal> {
+        let snap = self.begin_story_undo(self.selection, false, false);
+        let insert_at = if self.selection.is_collapsed() {
+            self.selection.focus
+        } else {
+            match self.doc.delete_range(self.selection) {
+                Ok(pos) => pos,
+                Err(err) => {
+                    self.rollback_draft(snap);
+                    return Err(err);
+                }
+            }
+        };
+        let after = match self.doc.insert_image(insert_at, bytes, filename) {
+            Ok(pos) => pos,
+            Err(err) => {
+                self.rollback_draft(snap);
+                return Err(err);
+            }
+        };
+        self.pending_format = None;
+        self.ime = None;
+        self.commit_mutation(snap, DocRange::collapsed(after), None);
         Ok(CommandOutcome::DocumentChanged {
             revision: self.revision,
         })

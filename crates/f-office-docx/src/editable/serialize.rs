@@ -15,6 +15,7 @@ use f_office_xml::{Document, Limits as XmlLimits, escaped};
 use super::defs::{
     NUMBERING_CONTENT_TYPE, STYLES_CONTENT_TYPE, split_before_root_close, update_content_types_xml,
 };
+use super::image_ops::{AddedMedia, IMAGE_REL_TYPE};
 use super::nodes::{
     BlockNode, BreakKind, HyperlinkNode, IndentSnapshot, InlineNode, LineSpacing, NumPrSnapshot,
     PageOrientation, PageSetup, ParagraphNode, ParagraphProps, PropertyChange, RunNode, RunProps,
@@ -87,6 +88,24 @@ impl ExportCtx {
         }
     }
 
+    fn reserve_rel_ids(&mut self, media_parts: &[AddedMedia], story: super::StoryId) {
+        for media in media_parts {
+            if media.story == story {
+                self.used_rel_ids.insert(media.rel_id.clone());
+            }
+        }
+    }
+
+    fn push_fixed_rel(&mut self, id: String, rel_type: &'static str, target: String) {
+        self.used_rel_ids.insert(id.clone());
+        self.new_rels.push(NewRel {
+            id,
+            rel_type,
+            target,
+            external: false,
+        });
+    }
+
     fn alloc_hyperlink_rel(&mut self, url: &str) -> String {
         self.alloc_rel(HYPERLINK_REL_TYPE, url, true)
     }
@@ -136,8 +155,9 @@ pub(super) fn serialize_docx(doc: &EditableDoc) -> Result<Vec<u8>, EditableError
     }
 
     let mut owned_parts: Vec<(String, Vec<u8>, bool)> = Vec::new();
-    let added_new_rels = collect_story_parts(doc, &mut owned_parts);
-    collect_aux_and_content_type_parts(doc, added_new_rels, &mut owned_parts)?;
+    let mut ct_defaults: Vec<(&'static str, &'static str)> = Vec::new();
+    let added_new_rels = collect_story_parts(doc, &mut owned_parts, &mut ct_defaults);
+    collect_aux_and_content_type_parts(doc, &ct_defaults, added_new_rels, &mut owned_parts)?;
 
     if owned_parts.is_empty() {
         return Ok(doc.original_bytes.to_vec());
@@ -163,9 +183,13 @@ pub(super) fn serialize_docx(doc: &EditableDoc) -> Result<Vec<u8>, EditableError
     write_package(&doc.original_bytes, &changes, &Limits::default()).map_err(EditableError::Write)
 }
 
-/// Serializes every dirty story and any updated `.rels` parts, returning whether any brand-new
-/// `.rels` part was added to the package.
-fn collect_story_parts(doc: &EditableDoc, owned_parts: &mut Vec<(String, Vec<u8>, bool)>) -> bool {
+/// Serializes every dirty story and any updated `.rels` / media parts, returning whether any
+/// brand-new `.rels` part was added to the package.
+fn collect_story_parts(
+    doc: &EditableDoc,
+    owned_parts: &mut Vec<(String, Vec<u8>, bool)>,
+    ct_defaults: &mut Vec<(&'static str, &'static str)>,
+) -> bool {
     let need_styles_rel = doc.styles_part.dirty && !doc.styles_part.has_rel_in_package;
     let need_numbering_rel = doc.numbering_part.dirty && !doc.numbering_part.has_rel_in_package;
     let mut added_new_rels = false;
@@ -177,8 +201,17 @@ fn collect_story_parts(doc: &EditableDoc, owned_parts: &mut Vec<(String, Vec<u8>
             continue;
         }
         let mut ctx = ExportCtx::for_story(story);
+        ctx.reserve_rel_ids(&doc.media_parts, story.story);
         if story_dirty {
             let xml = serialize_story(story, doc.section_dirty, &doc.page_setup, &mut ctx);
+            collect_story_media(
+                &doc.media_parts,
+                story.story,
+                &xml,
+                &mut ctx,
+                owned_parts,
+                ct_defaults,
+            );
             owned_parts.push((story.part_name.clone(), xml.into_bytes(), false));
         }
         if story.is_main_body {
@@ -198,10 +231,37 @@ fn collect_story_parts(doc: &EditableDoc, owned_parts: &mut Vec<(String, Vec<u8>
     added_new_rels
 }
 
+/// Emits referenced media parts and their `.rels` / `[Content_Types].xml` entries for `story`.
+fn collect_story_media(
+    media_parts: &[AddedMedia],
+    story: super::StoryId,
+    story_xml: &str,
+    ctx: &mut ExportCtx,
+    owned_parts: &mut Vec<(String, Vec<u8>, bool)>,
+    ct_defaults: &mut Vec<(&'static str, &'static str)>,
+) {
+    for media in media_parts {
+        if media.story != story {
+            continue;
+        }
+        let needle = format!(r#"r:embed="{}""#, media.rel_id);
+        if story_xml.contains(&needle) {
+            ctx.push_fixed_rel(
+                media.rel_id.clone(),
+                IMAGE_REL_TYPE,
+                media.rel_target.clone(),
+            );
+            owned_parts.push((media.part_name.clone(), media.data.to_vec(), true));
+            ct_defaults.push((media.ext, media.content_type));
+        }
+    }
+}
+
 /// Emits dirty `word/styles.xml` / `word/numbering.xml` parts and updates `[Content_Types].xml`
-/// when any brand-new part or `.rels` part is added.
+/// when any brand-new part, media extension, or `.rels` part is added.
 fn collect_aux_and_content_type_parts(
     doc: &EditableDoc,
+    ct_defaults: &[(&str, &str)],
     added_new_rels: bool,
     owned_parts: &mut Vec<(String, Vec<u8>, bool)>,
 ) -> Result<(), EditableError> {
@@ -221,12 +281,15 @@ fn collect_aux_and_content_type_parts(
         }
     }
 
-    if !ct_overrides.is_empty() || added_new_rels {
+    if !ct_defaults.is_empty() || !ct_overrides.is_empty() || added_new_rels {
         let pkg = Package::open(&doc.original_bytes, &Limits::default())
             .map_err(EditableError::Package)?;
-        if let Some((ct_bytes, is_new)) =
-            update_content_types_xml(pkg.part(CONTENT_TYPES_PART), &ct_overrides, added_new_rels)
-        {
+        if let Some((ct_bytes, is_new)) = update_content_types_xml(
+            pkg.part(CONTENT_TYPES_PART),
+            ct_defaults,
+            &ct_overrides,
+            added_new_rels,
+        ) {
             owned_parts.push((CONTENT_TYPES_PART.to_owned(), ct_bytes, is_new));
         }
     }

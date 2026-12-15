@@ -314,6 +314,13 @@ pub enum EditorCommand {
         /// Number of columns (`1..=20`).
         cols: usize,
     },
+    /// Insert an inline PNG, JPEG, or WebP image at the current selection.
+    InsertImage {
+        /// Raw encoded image bytes (PNG, JPEG, or WebP).
+        bytes: Vec<u8>,
+        /// Optional source filename for alt/display metadata.
+        filename: Option<String>,
+    },
     /// Handle `Tab` (list demote, first-line indent at paragraph start, or literal tab).
     InsertTab,
     /// Handle `Shift+Tab` (list promote or outdent).
@@ -546,6 +553,8 @@ pub enum EditorCommand {
     OpenLinkPopover,
     /// Open the Insert > Table grid picker.
     OpenInsertTable,
+    /// Open the platform file picker to insert an image (`Insert > Image`).
+    OpenInsertImage,
     /// Open the Indentation Options dialog.
     OpenIndentation,
     /// Open the Custom Spacing dialog.

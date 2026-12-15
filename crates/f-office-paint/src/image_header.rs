@@ -120,6 +120,72 @@ pub fn gif_pixels(data: &[u8]) -> Option<(usize, usize)> {
     (w > 0 && h > 0).then_some((usize::from(w), usize::from(h)))
 }
 
+/// The pixel size `(width, height)` from a RIFF WebP container (`VP8X`, `VP8 `, or `VP8L`) with
+/// strict bounds checks.
+#[must_use]
+pub fn webp_pixels(data: &[u8]) -> Option<(usize, usize)> {
+    (data.get(..4) == Some(b"RIFF") && data.get(8..12) == Some(b"WEBP")).then_some(())?;
+    let mut offset = 12_usize;
+    for _ in 0..64 {
+        let (tag, payload, next_offset) = next_webp_chunk(data, offset)?;
+        if let Some(dims) = webp_chunk_pixels(tag, payload) {
+            return Some(dims);
+        }
+        offset = next_offset;
+        if offset >= data.len() {
+            break;
+        }
+    }
+    None
+}
+
+fn next_webp_chunk(data: &[u8], offset: usize) -> Option<([u8; 4], &[u8], usize)> {
+    let header: [u8; 8] = data.get(offset..offset.checked_add(8)?)?.try_into().ok()?;
+    let tag = [header[0], header[1], header[2], header[3]];
+    let chunk_len = usize::try_from(u32::from_le_bytes([
+        header[4], header[5], header[6], header[7],
+    ]))
+    .ok()?;
+    let data_start = offset.checked_add(8)?;
+    let data_end = data_start.checked_add(chunk_len)?;
+    let payload = data.get(data_start..data_end)?;
+    let padded = chunk_len.checked_add(chunk_len & 1)?;
+    let next_offset = data_start.checked_add(padded)?;
+    Some((tag, payload, next_offset))
+}
+
+fn webp_chunk_pixels(tag: [u8; 4], payload: &[u8]) -> Option<(usize, usize)> {
+    match &tag {
+        b"VP8X" => {
+            let p: [u8; 10] = payload.get(..10)?.try_into().ok()?;
+            let w = (usize::from(p[4]) | (usize::from(p[5]) << 8) | (usize::from(p[6]) << 16)) + 1;
+            let h = (usize::from(p[7]) | (usize::from(p[8]) << 8) | (usize::from(p[9]) << 16)) + 1;
+            Some((w, h))
+        }
+        b"VP8 " => {
+            let p: [u8; 10] = payload.get(..10)?.try_into().ok()?;
+            // Bit 0 of byte 0 is 0 for keyframes; bytes 3..6 are the VP8 start code 9D 01 2A.
+            if (p[0] & 1) != 0 || [p[3], p[4], p[5]] != [0x9D, 0x01, 0x2A] {
+                return None;
+            }
+            let w = usize::from(u16::from_le_bytes([p[6], p[7]]) & 0x3FFF);
+            let h = usize::from(u16::from_le_bytes([p[8], p[9]]) & 0x3FFF);
+            (w > 0 && h > 0).then_some((w, h))
+        }
+        b"VP8L" => {
+            let p: [u8; 5] = payload.get(..5)?.try_into().ok()?;
+            if p[0] != 0x2F {
+                return None;
+            }
+            let bits = u32::from_le_bytes([p[1], p[2], p[3], p[4]]);
+            let w = usize::try_from((bits & 0x3FFF) + 1).ok()?;
+            let h = usize::try_from(((bits >> 14) & 0x3FFF) + 1).ok()?;
+            Some((w, h))
+        }
+        _ => None,
+    }
+}
+
 /// The pixel size `(width, height)` from a Windows BMP file (`BITMAPCOREHEADER` 12-byte header or
 /// `BITMAPINFOHEADER` >= 40-byte header and its V4/V5 extensions).
 #[must_use]
