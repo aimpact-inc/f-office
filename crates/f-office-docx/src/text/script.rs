@@ -62,22 +62,51 @@ pub(super) enum FaceSlot {
     SmallOther,
     /// A complex script character, or any character of a run with complex formatting.
     Complex,
+    /// A character of a run with complex formatting at the size of small capitals.
+    SmallComplex,
     /// An East Asian character.
     EastAsian,
+    /// An East Asian character at the size of small capitals.
+    SmallEastAsian,
+}
+
+impl FaceSlot {
+    /// Whether this slot draws at the 4/5 small-capitals size.
+    pub(super) const fn is_small(self) -> bool {
+        matches!(
+            self,
+            Self::SmallAscii | Self::SmallOther | Self::SmallComplex | Self::SmallEastAsian
+        )
+    }
+
+    /// Whether this slot uses the run's East Asian face.
+    pub(super) const fn is_east_asian(self) -> bool {
+        matches!(self, Self::EastAsian | Self::SmallEastAsian)
+    }
+
+    /// Whether this slot uses the run's complex-script face.
+    pub(super) const fn is_complex(self) -> bool {
+        matches!(self, Self::Complex | Self::SmallComplex)
+    }
 }
 
 /// The slot of the face that a character takes. Complex-script formatting (`w:cs`, `w:szCs`,
 /// `w:bCs`, `w:iCs`) applies only when the run carries `<w:rtl/>` or `<w:cs/>` (`all_complex`);
 /// complex-script characters in a run without either flag take the ASCII slot (`w:ascii`) and its
 /// normal size, bold, and italic. With the East Asian hint, the punctuation that Latin and East
-/// Asian fonts share takes the East Asian face.
+/// Asian fonts share takes the East Asian face. Small-capitals scaling (`small`) applies
+/// orthogonally across all four font slots.
 pub(super) fn face_slot(
     ch: char,
     small: bool,
     (all_complex, hint): (bool, Option<HintedSet>),
 ) -> FaceSlot {
     if all_complex {
-        FaceSlot::Complex
+        if small {
+            FaceSlot::SmallComplex
+        } else {
+            FaceSlot::Complex
+        }
     } else if complex_script(ch) {
         if small {
             FaceSlot::SmallAscii
@@ -85,7 +114,11 @@ pub(super) fn face_slot(
             FaceSlot::Ascii
         }
     } else if takes_east_asian_face(ch, hint) {
-        FaceSlot::EastAsian
+        if small {
+            FaceSlot::SmallEastAsian
+        } else {
+            FaceSlot::EastAsian
+        }
     } else {
         match (ch.is_ascii(), small) {
             (true, false) => FaceSlot::Ascii,

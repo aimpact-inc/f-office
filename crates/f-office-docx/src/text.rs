@@ -816,13 +816,19 @@ struct RunFaces {
     small_other: Option<FaceIndex>,
     /// The complex script face.
     complex: Option<FaceIndex>,
+    /// The complex script face at the size of small capitals.
+    small_complex: Option<FaceIndex>,
     /// The face of the characters of the complex script slot that are not letters of a complex
     /// script, where the target draws them, or fits them on their line, in another face than the
     /// letters because the run's complex script font is missing
     /// ([`Shaper::complex_others_face`]); `None` when they take the complex script face for both.
     complex_others: Option<OthersFace>,
+    /// Same as `complex_others` at the size of small capitals.
+    small_complex_others: Option<OthersFace>,
     /// The East Asian face.
     east_asian: Option<FaceIndex>,
+    /// The East Asian face at the size of small capitals.
+    small_east_asian: Option<FaceIndex>,
     /// The face of the digits of a run with `w:rtl`: the ASCII font with the complex script
     /// size, bold and italic.
     rtl_digits: Option<FaceIndex>,
@@ -885,7 +891,9 @@ impl RunFaces {
             FaceSlot::SmallAscii => self.small_ascii,
             FaceSlot::SmallOther => self.small_other,
             FaceSlot::Complex => self.complex,
+            FaceSlot::SmallComplex => self.small_complex,
             FaceSlot::EastAsian => self.east_asian,
+            FaceSlot::SmallEastAsian => self.small_east_asian,
         }
     }
 
@@ -897,6 +905,10 @@ impl RunFaces {
             FaceSlot::Complex if !complex_script(ch) => match self.complex_others {
                 Some(OthersFace::Drawn(face)) => Some(face),
                 Some(OthersFace::Fitted(_)) | None => self.complex,
+            },
+            FaceSlot::SmallComplex if !complex_script(ch) => match self.small_complex_others {
+                Some(OthersFace::Drawn(face)) => Some(face),
+                Some(OthersFace::Fitted(_)) | None => self.small_complex,
             },
             _ => self.get(slot),
         }
@@ -944,8 +956,12 @@ fn slot_props(props: &RunProps, slot: FaceSlot) -> (Cow<'_, RunProps>, bool, Scr
     match slot {
         FaceSlot::Ascii | FaceSlot::SmallAscii => (Cow::Borrowed(props), true, Script::Latin),
         FaceSlot::Other | FaceSlot::SmallOther => (Cow::Borrowed(props), false, Script::Latin),
-        FaceSlot::Complex => (Cow::Owned(props.complex_script()), true, Script::Complex),
-        FaceSlot::EastAsian => (Cow::Owned(props.east_asian()), true, Script::EastAsian),
+        FaceSlot::Complex | FaceSlot::SmallComplex => {
+            (Cow::Owned(props.complex_script()), true, Script::Complex)
+        }
+        FaceSlot::EastAsian | FaceSlot::SmallEastAsian => {
+            (Cow::Owned(props.east_asian()), true, Script::EastAsian)
+        }
     }
 }
 
@@ -968,8 +984,10 @@ fn block_substitutes(
 /// substitute faces.
 fn latin_substitutes(slot: FaceSlot, ch: char) -> bool {
     match slot {
-        FaceSlot::Complex => false,
-        FaceSlot::EastAsian => !CharacterClass::EastAsianFont.contains(ch),
+        FaceSlot::Complex | FaceSlot::SmallComplex => false,
+        FaceSlot::EastAsian | FaceSlot::SmallEastAsian => {
+            !CharacterClass::EastAsianFont.contains(ch)
+        }
         _ => true,
     }
 }
@@ -2380,8 +2398,13 @@ impl<'a> Shaper<'a> {
     /// Where the target's quirk says so, an italic run takes the upright face of its weight
     /// instead ([`Self::upright_for_language`]).
     pub fn complex_face(&mut self, props: &RunProps) -> Option<FaceIndex> {
+        self.complex_face_at(props, false)
+    }
+
+    /// Returns the complex-script face of a run, at 4/5 of its size when `small` is set.
+    fn complex_face_at(&mut self, props: &RunProps, small: bool) -> Option<FaceIndex> {
         let complex = props.complex_script();
-        let face = self.face_at(&complex, true, false, Script::Complex)?;
+        let face = self.face_at(&complex, true, small, Script::Complex)?;
         let settings = self.settings;
         if complex.italic == Some(true)
             && complex.math != Some(true)
@@ -2401,14 +2424,19 @@ impl<'a> Shaper<'a> {
     /// set that its entry names or the fallback of a missing font, with the target's substitute
     /// of the family first, and with three exceptions ([`OthersFamily`]); where they keep the
     /// letters' face by the third, the line's fit counts them in that face of the Latin text.
-    fn complex_others_face(&mut self, props: &RunProps, letters: FaceIndex) -> Option<OthersFace> {
+    fn complex_others_face(
+        &mut self,
+        props: &RunProps,
+        letters: FaceIndex,
+        small: bool,
+    ) -> Option<OthersFace> {
         if !self.faces().get(letters).is_some_and(|f| f.standing.font) {
             return None;
         }
         let complex = props.complex_script();
         let family = self.complex_others_family(&complex, self.label);
         let others = others_props(complex, &family);
-        let face = self.face_at(&others, true, false, Script::ComplexOthers)?;
+        let face = self.face_at(&others, true, small, Script::ComplexOthers)?;
         let font = |face: FaceIndex| self.faces().get(face).map(|f| f.font);
         (font(face) != font(letters)).then_some(if family == OthersFamily::Letters {
             OthersFace::Fitted(face)
@@ -2423,22 +2451,25 @@ impl<'a> Shaper<'a> {
     /// the difference of its advance in that face and in its own ([`Glyph::fit_difference`]).
     /// `all_complex` says whether every character of the run takes the complex script slot.
     fn count_fit_differences(&self, faces: &RunFaces, all_complex: bool, glyphs: &mut [Glyph]) {
-        let (Some(OthersFace::Fitted(fitted)), Some(letters)) =
-            (faces.complex_others, faces.complex)
-        else {
-            return;
-        };
-        for glyph in glyphs.iter_mut().filter(|g| {
-            !g.part
-                && g.face == letters
-                && !complex_script(g.ch)
-                && face_slot(g.ch, false, (all_complex, faces.hinted)) == FaceSlot::Complex
-        }) {
-            glyph.fit_face = Some(fitted);
-            if let (Some(fit), Some(own)) =
-                (self.glyph(fitted, glyph.ch), self.glyph(letters, glyph.ch))
-            {
-                glyph.fit_difference = fit.advance - own.advance;
+        for (others, letters) in [
+            (faces.complex_others, faces.complex),
+            (faces.small_complex_others, faces.small_complex),
+        ] {
+            let (Some(OthersFace::Fitted(fitted)), Some(letters)) = (others, letters) else {
+                continue;
+            };
+            for glyph in glyphs.iter_mut().filter(|g| {
+                !g.part
+                    && g.face == letters
+                    && !complex_script(g.ch)
+                    && face_slot(g.ch, false, (all_complex, faces.hinted)).is_complex()
+            }) {
+                glyph.fit_face = Some(fitted);
+                if let (Some(fit), Some(own)) =
+                    (self.glyph(fitted, glyph.ch), self.glyph(letters, glyph.ch))
+                {
+                    glyph.fit_difference = fit.advance - own.advance;
+                }
             }
         }
     }
@@ -2810,22 +2841,41 @@ impl<'a> Shaper<'a> {
         .then(|| self.face(&Self::math_font_props(props), true))
         .flatten();
         let complex_face = complex.then(|| self.complex_face(props)).flatten();
+        let small_complex_face = (small_caps && complex)
+            .then(|| self.complex_face_at(props, true))
+            .flatten();
+        let has_non_complex = text.chars().any(|ch| !complex_script(ch));
         let complex_others = complex_face
-            .filter(|_| text.chars().any(|ch| !complex_script(ch)))
+            .filter(|_| has_non_complex)
             .and_then(|letters| {
                 let settings = self.settings;
-                settings.missing_complex_others(|| self.complex_others_face(props, letters))
+                settings.missing_complex_others(|| self.complex_others_face(props, letters, false))
             });
+        let small_complex_others =
+            small_complex_face
+                .filter(|_| has_non_complex)
+                .and_then(|letters| {
+                    let settings = self.settings;
+                    settings
+                        .missing_complex_others(|| self.complex_others_face(props, letters, true))
+                });
+        let east_asian_props = east_asian.then(|| props.east_asian());
         RunFaces {
             ascii: self.face(props, true),
             other: self.face(props, false),
             small_ascii: small(self, true),
             small_other: small(self, false),
             complex: complex_face,
+            small_complex: small_complex_face,
             complex_others,
-            east_asian: east_asian
-                .then(|| self.face_at(&props.east_asian(), true, false, Script::EastAsian))
-                .flatten(),
+            small_complex_others,
+            east_asian: east_asian_props
+                .as_ref()
+                .and_then(|ea| self.face_at(ea, true, false, Script::EastAsian)),
+            small_east_asian: small_caps
+                .then_some(east_asian_props.as_ref())
+                .flatten()
+                .and_then(|ea| self.face_at(ea, true, true, Script::EastAsian)),
             rtl_digits: props
                 .has_digit_face()
                 .then(|| self.face(&props.complex_digits(), true))
@@ -2995,9 +3045,11 @@ impl<'a> Shaper<'a> {
                 continue;
             }
             let numeric = numeric_at(&chars, index);
-            // Lower-case letters and spaces are small; capitals, digits and punctuation keep
-            // the full size.
-            let small = small_caps && (original.is_lowercase() || original.is_whitespace());
+            // Lower-case letters and breaking spaces (U+0020, U+2005, U+3000) are small;
+            // capitals, digits, punctuation, and other Unicode spaces (such as U+00A0, U+2002,
+            // U+2003, U+2009) keep the full size.
+            let small = small_caps
+                && (original.is_lowercase() || matches!(original, ' ' | '\u{2005}' | '\u{3000}'));
             for ch in upper(original, caps || small) {
                 self.emit_unshaped_char(
                     &faces,
@@ -4482,7 +4534,7 @@ impl<'a> Shaper<'a> {
             );
         }
         let settings = self.settings;
-        if slot == FaceSlot::EastAsian
+        if slot.is_east_asian()
             && let Some(substitute) = settings.block_substitute(|| {
                 (!self.keeps_east_asian(face))
                     .then(|| {
@@ -4523,8 +4575,9 @@ impl<'a> Shaper<'a> {
                 None,
             );
         }
-        if slot == FaceSlot::EastAsian {
-            let (fallback, unsticky) = self.east_asian_fallback(face, props, ch, update_sticky);
+        if slot.is_east_asian() {
+            let (fallback, unsticky) =
+                self.east_asian_fallback(face, slot, props, ch, update_sticky);
             let chosen = fallback
                 .map(|sub| self.with_primary_script_rise(face, sub, props))
                 .or(Some(face));
@@ -4649,8 +4702,8 @@ impl<'a> Shaper<'a> {
             .get(face)
             .and_then(|f| self.fonts.classification(f.font));
         let (base, script) = match slot {
-            FaceSlot::Complex => (props.complex_script(), Script::Complex),
-            FaceSlot::EastAsian => (props.east_asian(), Script::Latin),
+            FaceSlot::Complex | FaceSlot::SmallComplex => (props.complex_script(), Script::Complex),
+            FaceSlot::EastAsian | FaceSlot::SmallEastAsian => (props.east_asian(), Script::Latin),
             _ => (props.clone(), Script::Latin),
         };
         let style = (base.bold.unwrap_or(false), base.italic.unwrap_or(false));
@@ -4658,7 +4711,7 @@ impl<'a> Shaper<'a> {
             let chosen = self.fonts.glyph_stand_in(
                 &FamilyName::new(name),
                 ch,
-                (like, slot == FaceSlot::EastAsian),
+                (like, slot.is_east_asian()),
                 style,
             )?;
             Some((name.clone(), chosen))
@@ -4670,7 +4723,7 @@ impl<'a> Shaper<'a> {
             font_cs: None,
             ..base
         };
-        let small = matches!(slot, FaceSlot::SmallAscii | FaceSlot::SmallOther);
+        let small = slot.is_small();
         Some(self.face_of_chosen(
             &other,
             (true, small),
@@ -4690,8 +4743,8 @@ impl<'a> Shaper<'a> {
         missed: &mut Vec<(String, FaceStyle)>,
     ) -> Option<FaceIndex> {
         let (base, script) = match slot {
-            FaceSlot::Complex => (props.complex_script(), Script::Complex),
-            FaceSlot::EastAsian => (props.east_asian(), Script::Latin),
+            FaceSlot::Complex | FaceSlot::SmallComplex => (props.complex_script(), Script::Complex),
+            FaceSlot::EastAsian | FaceSlot::SmallEastAsian => (props.east_asian(), Script::Latin),
             _ => (props.clone(), Script::Latin),
         };
         let (bold, italic) = (base.bold.unwrap_or(false), base.italic.unwrap_or(false));
@@ -4704,7 +4757,7 @@ impl<'a> Shaper<'a> {
             font_cs: None,
             ..base
         };
-        let small = matches!(slot, FaceSlot::SmallAscii | FaceSlot::SmallOther);
+        let small = slot.is_small();
         self.face_at(&other, true, small, script)
     }
 
@@ -4718,7 +4771,7 @@ impl<'a> Shaper<'a> {
         (face, slot): (FaceIndex, FaceSlot),
         numeric: bool,
     ) -> FaceIndex {
-        if slot != FaceSlot::Complex || !numeric {
+        if !slot.is_complex() || !numeric {
             return face;
         }
         faces
@@ -4773,14 +4826,19 @@ impl<'a> Shaper<'a> {
         east_asian_glyph_fallback(&family)
     }
 
-    fn fallback_face_index(&mut self, props: &RunProps, family: &str) -> Option<FaceIndex> {
+    fn fallback_face_index(
+        &mut self,
+        props: &RunProps,
+        family: &str,
+        small: bool,
+    ) -> Option<FaceIndex> {
         let named = Some(FontRef::Name(family.to_owned()));
         let other = RunProps {
             font_ascii: named.clone(),
             font_hansi: named,
             ..props.east_asian()
         };
-        self.face_at(&other, true, false, Script::Latin)
+        self.face_at(&other, true, small, Script::Latin)
     }
 
     /// The face for an East Asian character that the run's East Asian font (`primary`) has no
@@ -4790,10 +4848,12 @@ impl<'a> Shaper<'a> {
     fn east_asian_fallback(
         &mut self,
         primary: FaceIndex,
+        slot: FaceSlot,
         props: &RunProps,
         ch: char,
         update_sticky: bool,
     ) -> (Option<FaceIndex>, Option<FaceIndex>) {
+        let small = slot.is_small();
         let (bold, italic) = (props.bold.unwrap_or(false), props.italic.unwrap_or(false));
         let chain = self.east_asian_fallback_chain(primary);
         let mut missed = Vec::new();
@@ -4809,19 +4869,17 @@ impl<'a> Shaper<'a> {
                 .face(&FamilyName::from_static(prev_family), bold, italic)
                 .is_some_and(|chosen| self.fonts.glyph(chosen.font, ch).is_some())
         {
-            let chosen = self.fallback_face_index(props, prev_family);
+            let chosen = self.fallback_face_index(props, prev_family, small);
             let unsticky = fresh
                 .filter(|&f| f != prev_family)
-                .and_then(|f| self.fallback_face_index(props, f));
+                .and_then(|f| self.fallback_face_index(props, f, small));
             return (chosen, unsticky);
         }
         let Some(family) = fresh else {
             if update_sticky {
                 self.sticky_ea_fallback = None;
             }
-            if let Some(found) =
-                self.glyph_stand_in_face(&missed, primary, FaceSlot::EastAsian, props, ch)
-            {
+            if let Some(found) = self.glyph_stand_in_face(&missed, primary, slot, props, ch) {
                 return (Some(found), None);
             }
             self.record_faceless(missed);
@@ -4830,7 +4888,7 @@ impl<'a> Shaper<'a> {
         if update_sticky {
             self.sticky_ea_fallback = Some((primary, family));
         }
-        (self.fallback_face_index(props, family), None)
+        (self.fallback_face_index(props, family, small), None)
     }
 
     pub fn glyph(&self, face: FaceIndex, ch: char) -> Option<Glyph> {

@@ -3530,6 +3530,60 @@ fn draws_small_capitals_at_four_fifths_of_the_size_to_the_nearest_half_point() {
 }
 
 #[test]
+fn small_caps_scales_only_breaking_spaces_and_all_slots() {
+    let (theme, table) = (
+        crate::styles::Theme::default(),
+        crate::styles::FontTable::default(),
+    );
+    let mut shaper = super::Shaper::new(&Joining, &theme, &table, &super::ShaperSettings::base());
+    let base = RunProps {
+        font_ascii: Some(crate::props::FontRef::Name("Any".into())),
+        font_east_asia: Some(Box::new(crate::props::FontRef::Name("Any".into()))),
+        font_cs: Some(Box::new(crate::props::FontRef::Name("Any".into()))),
+        size: Some(32),    // 16 pt -> small 13 pt (33_020), full 16 pt (40_640)
+        size_cs: Some(40), // 20 pt -> small 16 pt (40_640), full 20 pt (50_800)
+        small_caps: Some(true),
+        ..RunProps::default()
+    };
+    let full = 40_640;
+    let small = 33_020;
+
+    // Only U+0020, U+2005, and U+3000 scale to 4/5; NBSP and the other Unicode spaces stay full.
+    let mut glyphs = Vec::new();
+    shaper.measure(
+        &base,
+        " \u{2005}\u{3000}\u{00A0}\u{2002}\u{2003}\u{2004}\u{2007}\u{2009}\u{200A}\u{202F}",
+        &mut glyphs,
+    );
+    assert_eq!(
+        glyphs.iter().map(|g| g.advance.units()).collect::<Vec<_>>(),
+        [
+            small, small, small, full, full, full, full, full, full, full, full
+        ]
+    );
+
+    // East Asian fullwidth lowercase and U+3000 scale to 4/5; ideographs and fullwidth uppercase keep full size.
+    glyphs.clear();
+    shaper.measure(&base, "\u{FF41}\u{FF21}\u{6F22}\u{3000}", &mut glyphs);
+    assert_eq!(
+        glyphs.iter().map(|g| g.advance.units()).collect::<Vec<_>>(),
+        [small, full, full, small]
+    );
+
+    // Complex-script runs (<w:cs/> / <w:rtl/>) scale lowercase letters and plain spaces to 4/5 of w:szCs.
+    let cs_props = RunProps {
+        rtl: Some(true),
+        ..base
+    };
+    glyphs.clear();
+    shaper.measure(&cs_props, "a A\u{00A0}", &mut glyphs);
+    assert_eq!(
+        glyphs.iter().map(|g| g.advance.units()).collect::<Vec<_>>(),
+        [40_640, 40_640, 50_800, 50_800]
+    );
+}
+
+#[test]
 fn leaves_out_the_format_characters_that_word_does_not_draw() {
     let (theme, table) = (
         crate::styles::Theme::default(),
@@ -6223,8 +6277,9 @@ fn gives_each_character_the_face_slot_of_its_script_and_size() {
         ('\u{0628}', false, plain, FaceSlot::Ascii),
         ('\u{0628}', true, plain, FaceSlot::SmallAscii),
         ('\u{0628}', false, (true, None), FaceSlot::Complex),
-        ('a', true, (true, None), FaceSlot::Complex),
-        ('\u{4E2D}', true, plain, FaceSlot::EastAsian),
+        ('a', true, (true, None), FaceSlot::SmallComplex),
+        ('\u{4E2D}', false, plain, FaceSlot::EastAsian),
+        ('\u{3000}', true, plain, FaceSlot::SmallEastAsian),
         ('\u{2019}', false, plain, FaceSlot::Other),
         ('\u{2019}', false, punctuation, FaceSlot::EastAsian),
         ('\u{03C9}', false, punctuation, FaceSlot::Other),
