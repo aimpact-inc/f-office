@@ -4243,13 +4243,15 @@ pub enum VmlPictureRoom {
     /// - status: derived
     #[default]
     AsWritten,
-    /// An upright, uncropped picture of a PNG, JPEG or EMF image in a `w:pict`, or in a
-    /// `w:object` without an `o:OLEObject`, takes as its room its image's natural size times a
-    /// scale in whole thousandths, a half up, of its CSS size in the nearest twip, across and
-    /// down, and its PNG or JPEG image is drawn at that size on the device's dots, each edge
-    /// then in the nearest twip. The natural size is the image's pixels at its own density, or at 96 dots
-    /// an inch when it has none, or an EMF image's frame, each in the nearest twip, a half up.
-    /// A picture of another image, and the preview of an embedded object, keep their CSS size.
+    /// An axis-aligned picture (upright, half-turned, or flipped; uncropped or cropped) of a PNG,
+    /// JPEG, GIF, BMP, or EMF image in a `w:pict`, or in a `w:object` without an `o:OLEObject`,
+    /// takes as its room its image's uncropped natural size times a scale in whole thousandths, a
+    /// half up, of its CSS size in the nearest twip, across and down, and its PNG, JPEG, GIF, or
+    /// BMP image is drawn at that size on the device's dots, each edge then in the nearest twip.
+    /// The natural size is the image's pixels at its own density, or at 96 dots an inch when it
+    /// has none, or an EMF image's frame, each in the nearest twip, a half up. A picture of
+    /// another image, a quarter-turned or tilted picture, and the preview of an embedded object
+    /// keep their CSS size.
     ///
     /// - class: undocumented
     /// - status: measured
@@ -4300,11 +4302,12 @@ pub enum VmlPreviewRoom {
     /// - status: derived
     #[default]
     AsWritten,
-    /// An upright, uncropped preview whose object gives its original size takes as its room
-    /// that size times a scale in whole thousandths, a half up, of its CSS size in the nearest
-    /// twip, across and down, and its PNG or JPEG image is drawn at that size on the device's
-    /// dots, each edge then in the nearest twip. A preview without an original size, and one that is
-    /// turned or cropped, keep their CSS size.
+    /// An axis-aligned preview (upright, half-turned, or flipped; uncropped or cropped) whose
+    /// object gives its original size takes as its room that size times a scale in whole
+    /// thousandths, a half up, of its CSS size in the nearest twip, across and down, and its PNG,
+    /// JPEG, GIF, or BMP image is drawn at that size on the device's dots, each edge then in the
+    /// nearest twip. A preview without an original size, and one that is quarter-turned or tilted,
+    /// keep their CSS size.
     ///
     /// - class: undocumented
     /// - status: measured

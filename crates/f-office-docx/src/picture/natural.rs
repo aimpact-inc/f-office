@@ -11,7 +11,7 @@ use f_office_paint::{Image, ImageFormat};
 use f_office_units::scale::{
     DRAWING_WHOLE, TENTHS_OF_MM_PER_CM, TENTHS_OF_MM_PER_INCH, TENTHS_OF_MM_PER_M, TWIPS_PER_INCH,
 };
-use f_office_units::{Edges, Length, div_round_i128};
+use f_office_units::{Length, div_round_i128};
 
 use super::{FillAspect, Picture};
 use crate::params::VML_PICTURE_PIXELS_PER_INCH;
@@ -110,18 +110,22 @@ pub(crate) fn scale_to_original(
     scale_to(picture, room, original, steps);
 }
 
-/// Gives an upright, uncropped picture `base` times a scale in whole `steps` of a whole, a half
-/// up, of its size in the nearest twip, across and down ([`scaled`]): as the room of its object
-/// on its line, `room`, and as its drawn size, whose image then lies on the device's dots
-/// (`Picture::on_device_dots`). A turned or cropped picture, and a base of no length, keep the
-/// size.
+/// Gives a picture whose axes are not swapped or tilted (`0°`, `180°`, or axis-aligned flips)
+/// `base` times a scale in whole `steps` of a whole, a half up, of its size in the nearest twip,
+/// across and down ([`scaled`]): as the room of its object on its line, `room`, and as its drawn
+/// size, whose image then lies on the device's dots (`Picture::on_device_dots`). Cropped pictures
+/// scale against the same uncropped `base`. A quarter-turned or tilted picture, and a base of no
+/// length, keep the size.
 fn scale_to(
     picture: &mut Picture,
     (width, height): (&mut Length, &mut Length),
     (across, down): (Length, Length),
     steps: NonZeroU16,
 ) {
-    if picture.turn.is_some() || picture.crop != Edges::default() {
+    if picture
+        .turn
+        .is_some_and(|turn| turn.yx != 0 || turn.xy != 0)
+    {
         return;
     }
     let (Some(scaled_width), Some(scaled_height)) = (
@@ -157,24 +161,18 @@ pub(crate) fn bullet_natural_size(image: &Image) -> Option<(Length, Length)> {
     if let Some(size) = natural_size(image) {
         return Some(size);
     }
-    let (w, h) = match image.format {
-        ImageFormat::Gif => parse_header(image, gif_pixels)?,
-        ImageFormat::Bmp => parse_header(image, bmp_pixels)?,
-        ImageFormat::Tiff => parse_header(image, tiff_pixels)?,
-        ImageFormat::Png
-        | ImageFormat::Jpeg
-        | ImageFormat::Emf
-        | ImageFormat::Wmf
-        | ImageFormat::Svg
-        | ImageFormat::EffectPicture
-        | ImageFormat::Unknown => return None,
-    };
-    Some((pixel_side(w, None)?, pixel_side(h, None)?))
+    if image.format == ImageFormat::Tiff {
+        let (w, h) = parse_header(image, tiff_pixels)?;
+        return Some((pixel_side(w, None)?, pixel_side(h, None)?));
+    }
+    None
 }
 
 /// The natural size of `image`, across and down, each in the nearest twip, a half up: a PNG or
 /// JPEG image's pixels at the density of its header, or at `VML_PICTURE_PIXELS_PER_INCH` when it
-/// gives none, and an EMF image's frame. Another format, a WMF image among them, has none.
+/// gives none; a GIF or BMP image's pixels at `VML_PICTURE_PIXELS_PER_INCH`; an SVG image's
+/// rounded pixel size at `VML_PICTURE_PIXELS_PER_INCH`; and an EMF image's frame. Another format,
+/// a WMF image among them, has none.
 fn natural_size(image: &Image) -> Option<(Length, Length)> {
     let header = match image.format {
         ImageFormat::Png => parse_header(image, |bytes| {
@@ -184,6 +182,14 @@ fn natural_size(image: &Image) -> Option<(Length, Length)> {
             full.then(|| png_header(bytes)).flatten()
         })?,
         ImageFormat::Jpeg => parse_header(image, jpeg_header)?,
+        ImageFormat::Gif => ImageHeader {
+            pixels: parse_header(image, gif_pixels)?,
+            density: None,
+        },
+        ImageFormat::Bmp => ImageHeader {
+            pixels: parse_header(image, bmp_pixels)?,
+            density: None,
+        },
         ImageFormat::Svg => {
             let bytes = image.load_bytes()?;
             let (w_px, h_px) = f_office_svg::inspect(&bytes).ok()?.pixels_rounded();
@@ -256,8 +262,8 @@ mod tests {
 
     use std::num::NonZeroU16;
 
-    use super::{bullet_natural_size, pixel_side, scale_to_image, scaled};
-    use crate::picture::Picture;
+    use super::{bullet_natural_size, pixel_side, scale_to_image, scale_to_original, scaled};
+    use crate::picture::{Picture, turn};
 
     /// The scale steps of the rule: whole thousandths.
     const THOUSANDTHS: Option<NonZeroU16> = NonZeroU16::new(1_000);
@@ -414,5 +420,131 @@ mod tests {
             bullet_natural_size(&tiff_image),
             Some((points(24_000), points(12_000)))
         );
+    }
+
+    /// A minimal `GIF89a` header of `width` by `height` pixels.
+    fn gif_header(width: u16, height: u16) -> Vec<u8> {
+        let mut bytes = b"GIF89a".to_vec();
+        bytes.extend_from_slice(&width.to_le_bytes());
+        bytes.extend_from_slice(&height.to_le_bytes());
+        bytes.extend_from_slice(&[0, 0, 0]);
+        bytes
+    }
+
+    /// A minimal 40-byte `BITMAPINFOHEADER` BMP header of `width` by `height` pixels.
+    fn bmp_header(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = b"BM".to_vec();
+        bytes.extend_from_slice(&54_u32.to_le_bytes());
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.extend_from_slice(&54_u32.to_le_bytes());
+        bytes.extend_from_slice(&40_u32.to_le_bytes());
+        bytes.extend_from_slice(&width.to_le_bytes());
+        bytes.extend_from_slice(&height.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&24_u16.to_le_bytes());
+        bytes.resize(54, 0);
+        bytes
+    }
+
+    #[test]
+    fn scales_cropped_picture_against_uncropped_natural_size_and_keeps_turned() {
+        // 1280x720 at 96 dpi -> 960x540 pt; CSS 335.25x280.75 pt -> 0.349*960 = 335.04 pt,
+        // 0.520*540 = 280.80 pt even with right/bottom crops.
+        let (mut w, mut h) = (points(335_250), points(280_750));
+        let mut pic = Picture {
+            image: Some(Image::new(png(1_280, 720, None))),
+            scale_steps: THOUSANDTHS,
+            crop: Edges {
+                left: 0,
+                top: 0,
+                right: 36_722,
+                bottom: 22_491,
+            },
+            ..Picture::new(
+                "word/document.xml",
+                "rId1",
+                Edges::sized(w, h),
+                Edges::default(),
+            )
+        };
+        scale_to_image(&mut pic, (&mut w, &mut h));
+        assert_eq!((w, h), (points(335_040), points(280_800)));
+        assert_eq!((pic.width, pic.height), (w, h));
+        assert!(pic.on_device_dots && pic.lies_on_device_dots());
+
+        // A 180-degree half-turn (axis-aligned) scales identically to upright.
+        let (mut hw, mut hh) = (points(335_250), points(280_750));
+        let mut half_turned = Picture {
+            image: Some(Image::new(png(1_280, 720, None))),
+            scale_steps: THOUSANDTHS,
+            turn: turn(2, [false, false]),
+            crop: Edges {
+                left: 0,
+                top: 0,
+                right: 36_722,
+                bottom: 22_491,
+            },
+            ..Picture::new(
+                "word/document.xml",
+                "rId2",
+                Edges::sized(hw, hh),
+                Edges::default(),
+            )
+        };
+        scale_to_image(&mut half_turned, (&mut hw, &mut hh));
+        assert_eq!((hw, hh), (points(335_040), points(280_800)));
+        assert!(half_turned.on_device_dots && half_turned.lies_on_device_dots());
+
+        // A quarter-turned (90-degree) picture still keeps its CSS size.
+        let (mut tw, mut th) = (points(335_250), points(280_750));
+        let mut turned = Picture {
+            image: Some(Image::new(png(1_280, 720, None))),
+            scale_steps: THOUSANDTHS,
+            turn: turn(1, [false, false]),
+            ..Picture::new(
+                "word/document.xml",
+                "rId3",
+                Edges::sized(tw, th),
+                Edges::default(),
+            )
+        };
+        scale_to_image(&mut turned, (&mut tw, &mut th));
+        assert_eq!((tw, th), (points(335_250), points(280_750)));
+        assert!(!turned.on_device_dots && !turned.lies_on_device_dots());
+    }
+
+    #[test]
+    fn scales_cropped_ole_preview_and_gif_bmp_inline_pictures() {
+        // Cropped OLE preview: 80x20.6 pt against 80x400 pt original -> 80x20.8 pt.
+        let (mut ow, mut oh) = (points(80_000), points(20_600));
+        let mut ole = Picture {
+            crop: Edges {
+                left: 0,
+                top: 0,
+                right: 20_000,
+                bottom: 20_000,
+            },
+            ..Picture::new(
+                "word/document.xml",
+                "rId1",
+                Edges::sized(ow, oh),
+                Edges::default(),
+            )
+        };
+        scale_to_original(
+            &mut ole,
+            (&mut ow, &mut oh),
+            (points(80_000), points(400_000)),
+            THOUSANDTHS.unwrap(),
+        );
+        assert_eq!((ow, oh), (points(80_000), points(20_800)));
+        assert!(ole.on_device_dots);
+
+        // 1000x1000 GIF and BMP at 96 dpi -> 750x750 pt; CSS 100.3x20.6 pt -> 100.5x20.25 pt.
+        for bytes in [gif_header(1_000, 1_000), bmp_header(1_000, 1_000)] {
+            let (pic, w, h) = attached(THOUSANDTHS, bytes, (100_300, 20_600));
+            assert_eq!((w, h), (points(100_500), points(20_250)));
+            assert!(pic.on_device_dots && pic.lies_on_device_dots());
+        }
     }
 }

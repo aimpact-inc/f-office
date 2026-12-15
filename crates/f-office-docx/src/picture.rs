@@ -681,16 +681,18 @@ impl Picture {
     }
 
     /// Whether the picture's image lies on the device's dots: the picture took a scaled size
-    /// (`on_device_dots`) and its image is a PNG or JPEG file. Its bottom then stands on its
-    /// line's baseline on the device, its width and height are in whole dots, and each edge
+    /// (`on_device_dots`) and its image is a PNG, JPEG, GIF, or BMP file. Its bottom then stands
+    /// on its line's baseline on the device, its width and height are in whole dots, and each edge
     /// then in the nearest twip. A metafile picture keeps its exact room.
     #[must_use]
     pub fn lies_on_device_dots(&self) -> bool {
         self.on_device_dots
-            && self
-                .image
-                .as_ref()
-                .is_some_and(|image| matches!(image.format, ImageFormat::Png | ImageFormat::Jpeg))
+            && self.image.as_ref().is_some_and(|image| {
+                matches!(
+                    image.format,
+                    ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::Bmp
+                )
+            })
     }
 
     /// The box of the whole image, before its crop, when the drawing's box has its top left
