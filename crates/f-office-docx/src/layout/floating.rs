@@ -452,25 +452,36 @@ impl Layout<'_> {
         (position, cell_top)
     }
 
-    /// Where a drawing `width` wide that its place puts at `(x, y)` lies: in a table cell laid
-    /// out inside the cell, inside the cell where the target keeps a drawing that wraps text
-    /// there.
+    /// Where a drawing of `size` that its place puts at `(x, y)` lies: in a table cell laid out
+    /// inside the cell, inside the cell where the target keeps a drawing that wraps text there,
+    /// using its turned visual box and `wp:effectExtent` (`left`, `right`, `top`).
     fn in_cell(
         &self,
         drawing: &Floating,
         (x, y): (Length, Length),
-        width: Length,
+        size: Size,
     ) -> (Length, Length) {
         if !self.lays_out_in_cell(drawing) {
             return (x, y);
         }
         let (quirks, wraps) = (&self.context.quirks, drawing.wrap.is_some());
+        let eff = drawing.effect;
+        let (vis_width, vis_height) =
+            visual_size(drawing, size).unwrap_or((size.width, size.height));
+        let x_off = (size.width - vis_width).div_toward_zero(2);
+        let y_off = (size.height - vis_height).div_toward_zero(2);
         let x = self.cell_sides.map_or(x, |sides| {
-            decisions::cell_drawing_left(quirks, (x, width), (sides, wraps))
+            let vis_left = decisions::cell_drawing_left(
+                quirks,
+                (x + x_off, vis_width),
+                ((sides.0 + eff.left, sides.1 - eff.right), wraps),
+            );
+            vis_left - x_off
         });
         let top = self.cell_top.filter(|_| self.on_cells_first_page());
         let y = top.map_or(y, |top| {
-            decisions::cell_drawing_top(quirks, y, (top, wraps))
+            let vis_top = decisions::cell_drawing_top(quirks, y + y_off, (top + eff.top, wraps));
+            vis_top - y_off
         });
         (x, y)
     }
@@ -559,7 +570,7 @@ impl Layout<'_> {
         } else {
             y
         };
-        let (x, y) = self.in_cell(drawing, (x, y), size.width);
+        let (x, y) = self.in_cell(drawing, (x, y), size);
         let x = self.within_page_width(drawing, x, size, s.width);
         let y = self.below_top_margin(drawing, y, size, paragraph);
         (size, x, y, p.height, cell_top.is_some())
@@ -3327,9 +3338,24 @@ const fn mirrored(rect: Edges<Length>, [across, down]: [bool; 2]) -> Edges<Lengt
 /// The visual `(width, height)` of `drawing` of `size` after whole quarter turns, or `None` when
 /// the drawing is rotated by an arbitrary non-quarter angle.
 fn visual_size(drawing: &Floating, size: Size) -> Option<(Length, Length)> {
-    if drawing.text_path.as_ref().is_some_and(|t| t.rotation != 0)
-        || drawing.picture.as_ref().is_some_and(|p| p.turn.is_some())
-    {
+    if drawing.text_path.as_ref().is_some_and(|t| t.rotation != 0) {
+        return None;
+    }
+    if let Some(turn) = drawing.picture.as_ref().and_then(|p| p.turn) {
+        if turn.xx == 0
+            && turn.yy == 0
+            && turn.yx.abs() == Turn::SCALE
+            && turn.xy.abs() == Turn::SCALE
+        {
+            return Some((size.height, size.width));
+        }
+        if turn.yx == 0
+            && turn.xy == 0
+            && turn.xx.abs() == Turn::SCALE
+            && turn.yy.abs() == Turn::SCALE
+        {
+            return Some((size.width, size.height));
+        }
         return None;
     }
     let Some(look) = &drawing.look else {

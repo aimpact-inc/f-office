@@ -52,6 +52,13 @@ fn places_a_drawing_from_the_margin_down_from_its_cells_text_top() {
 /// The wrap of a box that text does not wrap around.
 const NO_WRAP: &str = "<wp:wrapNone/>";
 
+/// Wraps `drawing` in the second cell of the two-cell 4000-twip bordered table.
+fn second_cell_table(drawing: &str) -> String {
+    let cell = format!("<w:p><w:r>{drawing}</w:r><w:r><w:t>b</w:t></w:r></w:p>");
+    let props = r#"<w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar><w:tblBorders><w:left w:val="single" w:sz="8"/><w:right w:val="single" w:sz="8"/><w:insideV w:val="single" w:sz="8"/></w:tblBorders>"#;
+    filler(2) + &table(props, &[4000, 4000], &[("", &[&p("a"), &cell])]) + &p("z")
+}
+
 /// Two lines, then a table of two cells of 4000 twips with side lines of 1 pt and side cell
 /// margins of 108 twips, whose text starts at the margin. The first cell holds "a"; the second
 /// holds a box of 1000 by 400
@@ -70,12 +77,7 @@ fn box_in_second_cell(across: i64, down: i64, wrap: &str) -> String {
             body: r#"<wps:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/>"#,
         }),
     };
-    let cell = format!(
-        "<w:p><w:r>{}</w:r><w:r><w:t>b</w:t></w:r></w:p>",
-        shape.drawing()
-    );
-    let props = r#"<w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar><w:tblBorders><w:left w:val="single" w:sz="8"/><w:right w:val="single" w:sz="8"/><w:insideV w:val="single" w:sz="8"/></w:tblBorders>"#;
-    filler(2) + &table(props, &[4000, 4000], &[("", &[&p("a"), &cell])]) + &p("z")
+    second_cell_table(&shape.drawing())
 }
 
 /// Where "d" lies in `body` on the base target with `bounds`: its x in units and its baseline
@@ -324,4 +326,142 @@ fn places_page_relative_cell_drawings_by_mode_and_layout_in_cell() {
     );
     assert!(m14_off.1 < m14_on.1);
     assert!(m15_hpage.1 > m14_off.1);
+}
+
+/// Inserts `<wp:effectExtent>` with `[left, top, right, bottom]` EMU right after `<wp:extent .../>`.
+fn with_effect_extent(xml: &str, [el, et, er, eb]: [i64; 4]) -> String {
+    let ext = xml.find("<wp:extent ").expect("wp:extent");
+    let end = ext + xml[ext..].find("/>").expect("wp:extent end") + 2;
+    format!(
+        r#"{}<wp:effectExtent l="{el}" t="{et}" r="{er}" b="{eb}"/>{}"#,
+        &xml[..end],
+        &xml[end..]
+    )
+}
+
+#[test]
+fn clamps_wrapped_cell_drawings_with_effect_extent_on_left_right_and_top() {
+    let make = |sz: (i64, i64), ax: i64, ay: i64, eff: [i64; 4], wrap: &str| {
+        let blocks = p("d");
+        let shape = AnchoredShape {
+            across: ("column", ax * 635),
+            down: ("paragraph", ay * 635),
+            size: (sz.0 * 635, sz.1 * 635),
+            wrap,
+            outline: None,
+            text: Some(ShapeText {
+                blocks: &blocks,
+                body: r#"<wps:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/>"#,
+            }),
+        };
+        with_effect_extent(&second_cell_table(&shape.drawing()), eff.map(|t| t * 635))
+    };
+    let kept = |sz, ax, ay, eff, wrap| {
+        box_place(CellDrawingBounds::InsideCell, &make(sz, ax, ay, eff, wrap))
+    };
+    let free_x = |sz, ax| {
+        box_place(
+            CellDrawingBounds::Unbounded,
+            &make(sz, ax, 200, [0, 0, 0, 0], NO_WRAP),
+        )
+        .1
+    };
+
+    // Horizontal clamping: inner cell left = -98 twips, inner right - 1000 = 2882 twips.
+    for (sz, ax, eff, expected_ax) in [
+        ((1000, 400), 3500, [0, 0, 0, 0], 2882),
+        ((1000, 400), 3500, [0, 0, 80, 0], 2882 - 80),
+        ((1000, 400), 2870, [0, 0, 80, 0], 2882 - 80),
+        ((1000, 400), -400, [0, 0, 0, 0], -98),
+        ((1000, 400), -400, [100, 0, 0, 0], -98 + 100),
+        ((3900, 400), 1000, [100, 0, 80, 0], -98 + 100),
+    ] {
+        assert_eq!(
+            kept(sz, ax, 200, eff, SQUARE_WRAP).1,
+            free_x(sz, expected_ax)
+        );
+    }
+
+    // Top clamping with eff.top = 120 twips (6 pt): pushed down both from above and from offset 0.
+    for down in [-200, 0] {
+        assert_eq!(
+            kept((1000, 400), 200, down, [0, 120, 0, 0], SQUARE_WRAP).2,
+            base(CELL_TEXT_TOP + 120)
+        );
+    }
+
+    // wrapNone and CellDrawingBounds::Unbounded are never clamped by effectExtent.
+    let rx_none = kept((1000, 400), 3500, 200, [0, 0, 80, 0], NO_WRAP).1;
+    let rx_unbounded = box_place(
+        CellDrawingBounds::Unbounded,
+        &make((1000, 400), 3500, 200, [0, 0, 80, 0], SQUARE_WRAP),
+    )
+    .1;
+    assert_eq!(rx_none, rx_unbounded);
+    assert!(rx_none > free_x((1000, 400), 2882));
+}
+
+#[test]
+fn clamps_quarter_turned_shapes_and_pictures_inside_cells_by_visual_box() {
+    use crate::ns::{A, PIC, R, WPS};
+    use f_office_paint::Item;
+
+    let blue = f_office_paint::Rgb::from_hex("5B9BD5").unwrap();
+    let target = on_base_with(|p| p.with_variant(CellDrawingBounds::InsideCell));
+    let base_anchor = AnchoredShape {
+        across: ("column", 2_540_000),
+        down: ("paragraph", -381_000),
+        size: (762_000, 254_000),
+        wrap: SQUARE_WRAP,
+        outline: None,
+        text: None,
+    }
+    .drawing();
+    let graphic_start = base_anchor.find("<a:graphic ").expect("graphic");
+    let graphic_end = base_anchor.find("</a:graphic>").expect("graphic end") + "</a:graphic>".len();
+    let bounds_of = |graphic: &str| {
+        let mut drawing = base_anchor.clone();
+        drawing.replace_range(
+            graphic_start..graphic_end,
+            &format!(r#"<a:graphic xmlns:a="{A}">{graphic}</a:graphic>"#),
+        );
+        let body = with_effect_extent(&second_cell_table(&drawing), [0, 76_200, 50_800, 0]);
+        pass_with(&body, ("", None), None, Numbering::default(), target)
+            .list
+            .pages()[0]
+            .items()
+            .iter()
+            .find_map(|item| match item {
+                Item::Path(path) if path.color == blue => {
+                    let pts: Vec<_> = path
+                        .commands
+                        .iter()
+                        .flat_map(f_office_paint::PathCommand::points)
+                        .collect();
+                    Some((
+                        pts.iter().map(|p| p.x.units()).min()?,
+                        pts.iter().map(|p| p.y.units()).min()?,
+                        pts.iter().map(|p| p.x.units()).max()?,
+                        pts.iter().map(|p| p.y.units()).max()?,
+                    ))
+                }
+                _ => None,
+            })
+            .expect("blue rotated path")
+    };
+
+    // 60 x 20 pt (1200 x 400 twips) rotated 90° clockwise -> visual box 20 x 60 pt (400 x 1200 twips).
+    let xfrm_fill = r#"<a:xfrm rot="5400000"><a:off x="0" y="0"/><a:ext cx="762000" cy="254000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="5B9BD5"/></a:solidFill>"#;
+    let shape_graphic = format!(
+        r#"<a:graphicData uri="{WPS}"><wps:wsp xmlns:wps="{WPS}"><wps:cNvSpPr/><wps:spPr>{xfrm_fill}<a:ln><a:noFill/></a:ln></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData>"#
+    );
+    let pic_graphic = format!(
+        r#"<a:graphicData uri="{PIC}"><pic:pic xmlns:pic="{PIC}"><pic:nvPicPr><pic:cNvPr id="1" name="Pic"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r="{R}" r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr>{xfrm_fill}</pic:spPr></pic:pic></a:graphicData>"#
+    );
+
+    // Cell right inner = 9322 twips, eff.r = 80 twips -> visual right = 9242 twips, visual left = 8842 twips.
+    // Cell text top = 1840 twips, eff.t = 120 twips -> visual top = 1960 twips, visual bottom = 3160 twips.
+    let expected = (8842 * 1270, 1960 * 1270, 9242 * 1270, 3160 * 1270);
+    assert_eq!(bounds_of(&shape_graphic), expected);
+    assert_eq!(bounds_of(&pic_graphic), expected);
 }
