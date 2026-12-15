@@ -1417,16 +1417,9 @@ impl Layout<'_> {
             items.extend(self.text_path_items(drawing, path, (x, y), size));
             return items;
         }
-        if let Some(picture) = &drawing.picture
-            && drawing.blocks.is_empty()
-        {
-            items.extend(self.shape_items(drawing, (x, y), size));
-            items.extend(self.picture_items(picture, x, y));
-            return items;
-        }
         // quirk: TextBoxContent::LaidOutAsText (src/quirks.rs)
         if drawing.blocks.is_empty() {
-            items.extend(self.shape_items(drawing, (x, y), size));
+            items.extend(self.shape_and_picture_items(drawing, (x, y), size));
             return items;
         }
         items.extend(self.text_box((drawing, size), (x, y), in_group));
@@ -1496,11 +1489,8 @@ impl Layout<'_> {
         let (height, shape_height, anchor_shift) =
             self.text_box_vertical(drawing, (&section, text_top), (ty, size, tsize), insets);
         text_top += anchor_shift;
-        let mut items = self.shape_items(drawing, (x, y), size.with_height(shape_height));
-        // A shape with a picture fill shows its text over the picture.
-        if let Some(picture) = &drawing.picture {
-            items.extend(self.picture_items(picture, x, y));
-        }
+        let mut items =
+            self.shape_and_picture_items(drawing, (x, y), size.with_height(shape_height));
         let area = self.text_area_with_insets(drawing, (tx, ty), tsize, height, insets);
         let story = self.text_box_story(drawing, None, area, in_group);
         let drops = drops_last_line(drawing, in_group);
@@ -1762,10 +1752,7 @@ impl Layout<'_> {
                 TextAnchor::Bottom => room,
             };
         }
-        let mut items = self.shape_items(drawing, (x, y), size);
-        if let Some(picture) = &drawing.picture {
-            items.extend(self.picture_items(picture, x, y));
-        }
+        let mut items = self.shape_and_picture_items(drawing, (x, y), size);
         let (mut text, ..) = self.placed_story(&section, &drawing.blocks, text_top, story);
         // The frame's top side turns to the side of the first line, and its start to the start
         // of the lines.
@@ -1971,6 +1958,25 @@ impl Layout<'_> {
         size: Size,
     ) -> Vec<Item> {
         self.shape_parts(drawing, (x, y), size).into_items()
+    }
+
+    /// Draws a shape's fill and outer effects, its optional picture fill over its solid fill,
+    /// and its outline and inner shadow over the picture fill.
+    fn shape_and_picture_items(
+        &mut self,
+        drawing: &Floating,
+        (x, y): (Length, Length),
+        size: Size,
+    ) -> Vec<Item> {
+        let Some(picture) = &drawing.picture else {
+            return self.shape_items(drawing, (x, y), size);
+        };
+        let parts = self.shape_parts(drawing, (x, y), size);
+        let mut items = parts.under;
+        items.extend(self.picture_items(picture, x, y));
+        items.extend(parts.line);
+        items.extend(parts.over);
+        items
     }
 
     /// The items of [`Self::shape_items`] in three parts: those under the shape's line, the

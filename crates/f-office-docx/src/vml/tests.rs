@@ -1,5 +1,5 @@
 use super::{
-    ACROSS, ALIGN_ACROSS, ALIGN_DOWN, DOWN, FILL_TYPE, FLIP, LAYOUT_FLOW, POSITION,
+    ACROSS, ALIGN_ACROSS, ALIGN_DOWN, DOWN, FILL_ASPECT, FILL_TYPE, FLIP, LAYOUT_FLOW, POSITION,
     RELATIVE_ACROSS, RELATIVE_DOWN, RULE_ALIGN, WRAP_SIDE, WRAP_TYPE, fill_opacity, read,
 };
 use crate::body::{Content, HorizontalRule, RuleAlign, RuleWidth};
@@ -475,6 +475,7 @@ fn reads_the_fill_type_through_its_table() {
         FILL_TYPE,
         "solid gradient gradientRadial tile pattern frame",
     );
+    assert_names(FILL_ASPECT, "ignore atLeast atMost");
 }
 
 #[test]
@@ -1939,4 +1940,119 @@ fn pads_top_and_bottom_wrap_by_stroked_pixel_bounds() {
         };
         assert_eq!(floating.vml_wrap_pad, expected_pad, "{xml}");
     }
+}
+
+fn read_floating_with_warnings(xml: &str) -> (Box<Floating>, crate::Warnings) {
+    let doc = parse(xml);
+    let mut reader = PartReader::new(&doc);
+    let Some(Content::Floating(f)) = super::read(&mut reader, doc.root().unwrap()) else {
+        panic!("expected floating shape for {xml}");
+    };
+    let mut warnings = crate::Warnings::new();
+    reader.finish(&mut warnings);
+    (f, warnings)
+}
+
+#[test]
+fn reads_vml_frame_picture_fill_options() {
+    use crate::picture::FillAspect;
+    use f_office_drawingml::shape::Geometry;
+    use f_office_drawingml::theme::ShapeTheme;
+    use f_office_paint::{Opacity, Rgb};
+
+    let pt = |n: i64| Length::from_units(n * Length::UNITS_PER_POINT);
+    let (f, w) = read_floating_with_warnings(
+        r##"<v:rect style="position:absolute;width:120pt;height:60pt" fillcolor="#FF0000" stroked="f"><v:fill r:id="rId1" type="frame" color="#00FF00" opacity="32768f" aspect="atLeast"/></v:rect>"##,
+    );
+    let half = Opacity::clamped(50_000);
+    let pic = f.picture.as_ref().unwrap();
+    assert_eq!(
+        (
+            w.is_empty(),
+            f.look.as_ref().unwrap().fill(&ShapeTheme::default()),
+            pic.embed.as_str(),
+            pic.opacity,
+            pic.fill_aspect,
+            (pic.width, pic.height),
+        ),
+        (
+            true,
+            Some((Rgb { r: 0, g: 255, b: 0 }, half)),
+            "rId1",
+            half,
+            FillAspect::AtLeast,
+            (pt(120), pt(60)),
+        )
+    );
+
+    let (oval, _) = read_floating_with_warnings(
+        r#"<v:oval style="position:absolute;width:120pt;height:60pt" stroked="f"><v:fill r:id="rId1" type="frame"/></v:oval>"#,
+    );
+    assert_eq!(oval.picture.unwrap().geometry, Geometry::Ellipse);
+}
+
+#[test]
+fn skips_disabled_or_relid_vml_frame_picture_fills() {
+    for off in [
+        r#"<v:rect style="position:absolute;width:120pt;height:60pt"><v:fill o:relid="rId1" type="frame"/></v:rect>"#,
+        r#"<v:rect style="position:absolute;width:120pt;height:60pt" filled="f"><v:fill r:id="rId1" type="frame"/></v:rect>"#,
+        r#"<v:rect style="position:absolute;width:120pt;height:60pt"><v:fill r:id="rId1" type="frame" on="f"/></v:rect>"#,
+    ] {
+        assert!(
+            read_floating_with_warnings(off).0.picture.is_none(),
+            "{off}"
+        );
+    }
+}
+
+#[test]
+fn rotates_and_places_vml_frame_picture_fills() {
+    use f_office_paint::Turn;
+
+    let pt = |n: i64| Length::from_units(n * Length::UNITS_PER_POINT);
+    let (rot_def, _) = read_floating_with_warnings(
+        r#"<v:rect style="position:absolute;width:120pt;height:60pt;rotation:90" stroked="f"><v:fill r:id="rId1" type="frame"/></v:rect>"#,
+    );
+    let pic_def = rot_def.picture.unwrap();
+    assert_eq!(pic_def.turn, None);
+    assert_eq!(
+        (pic_def.left, pic_def.top, pic_def.width, pic_def.height),
+        (pt(30), pt(-30), pt(60), pt(120))
+    );
+
+    let (rot_t, _) = read_floating_with_warnings(
+        r#"<v:rect style="position:absolute;width:120pt;height:60pt;rotation:90" stroked="f"><v:fill r:id="rId1" type="frame" rotate="t"/></v:rect>"#,
+    );
+    let pic_t = rot_t.picture.unwrap();
+    assert_eq!(
+        pic_t.turn,
+        Some(Turn {
+            xx: 0,
+            yx: Turn::SCALE,
+            xy: -Turn::SCALE,
+            yy: 0,
+        })
+    );
+    assert_eq!((pic_t.width, pic_t.height), (pt(120), pt(60)));
+
+    let (flipped, _) = read_floating_with_warnings(
+        r#"<v:rect style="position:absolute;width:120pt;height:60pt;flip:x" stroked="f"><v:fill r:id="rId1" type="frame"/></v:rect>"#,
+    );
+    assert_eq!(flipped.picture.unwrap().turn, None);
+
+    let inline_doc = parse(
+        r#"<v:rect style="width:80pt;height:40pt" stroked="f"><v:fill r:id="rId2" type="frame"/></v:rect>"#,
+    );
+    let Some(Content::Drawing(inline)) = super::read(
+        &mut PartReader::new(&inline_doc),
+        inline_doc.root().unwrap(),
+    ) else {
+        panic!("expected inline drawing");
+    };
+    assert_eq!(inline.shape.picture.as_ref().unwrap().embed, "rId2");
+
+    let (group, _) = read_floating_with_warnings(
+        r#"<v:group style="position:absolute;width:160pt;height:100pt" coordorigin="0,0" coordsize="1600,1000"><v:rect style="left:200;top:200;width:1200;height:600" stroked="f"><v:fill r:id="rId3" type="frame"/></v:rect></v:group>"#,
+    );
+    assert_eq!(group.parts[0].2.picture.as_ref().unwrap().embed, "rId3");
 }

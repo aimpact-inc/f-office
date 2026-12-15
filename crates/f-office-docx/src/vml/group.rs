@@ -14,9 +14,10 @@ use f_office_vml::css::{self, Style};
 use f_office_xml::{Document, NodeId};
 
 use super::{
-    DOWN, FLIP, SHAPES, UNREAD, across, apply_floating_rotation, curve_geometry, drawn,
-    floating_rotation, image_data, look, look_with_geometry, pair, picture, polyline_geometry,
-    position, rotation_of, size, text_box, wrap,
+    DOWN, FLIP, SHAPES, UNREAD, across, apply_floating_rotation, apply_frame_fill_rotation,
+    attach_frame_fill, curve_geometry, drawn, floating_rotation, image_data, look,
+    look_with_geometry, pair, picture, polyline_geometry, position, rotation_of, size, text_box,
+    wrap,
 };
 use crate::body::{Content, InlineDrawing};
 use crate::floating::Floating;
@@ -653,7 +654,22 @@ fn read_box_child(
         ..Floating::in_part(reader.part())
     };
     let rotation = floating_rotation(reader, child, style, &part);
-    apply_floating_rotation(reader, &mut part, rotation, effective_flip, effective_flip);
+    let rotate_fill = if embed.is_none() {
+        attach_frame_fill(reader, child, &mut part)
+    } else {
+        None
+    };
+    if let Some(rotate_with_shape) = rotate_fill {
+        apply_frame_fill_rotation(
+            reader,
+            &mut part,
+            rotation,
+            effective_flip,
+            rotate_with_shape,
+        );
+    } else {
+        apply_floating_rotation(reader, &mut part, rotation, effective_flip, effective_flip);
+    }
     text_box(reader, child, &mut part, rotation != 0);
     Some((left, top, part))
 }

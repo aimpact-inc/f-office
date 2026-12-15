@@ -502,6 +502,15 @@ impl DrawColor {
         self
     }
 
+    /// The color with an explicit alpha modifier `opacity`.
+    #[must_use]
+    pub(crate) fn with_opacity(mut self, opacity: Opacity) -> Self {
+        if opacity != Opacity::FULL {
+            self.modifiers.push(Modifier::Alpha(opacity.share()));
+        }
+        self
+    }
+
     /// The color in place of a style's placeholder color, with the placeholder's modifiers
     /// after its own.
     #[must_use]

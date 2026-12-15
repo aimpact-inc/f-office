@@ -9,12 +9,83 @@ use f_office_paint::image_header::{
 };
 use f_office_paint::{Image, ImageFormat};
 use f_office_units::scale::{
-    TENTHS_OF_MM_PER_CM, TENTHS_OF_MM_PER_INCH, TENTHS_OF_MM_PER_M, TWIPS_PER_INCH,
+    DRAWING_WHOLE, TENTHS_OF_MM_PER_CM, TENTHS_OF_MM_PER_INCH, TENTHS_OF_MM_PER_M, TWIPS_PER_INCH,
 };
 use f_office_units::{Edges, Length, div_round_i128};
 
-use super::Picture;
+use super::{FillAspect, Picture};
 use crate::params::VML_PICTURE_PIXELS_PER_INCH;
+
+/// Adjusts a VML `<v:fill type="frame"/>` picture's crop (`aspect="atLeast"`) or centered frame
+/// (`aspect="atMost"`) against its attached image's natural aspect ratio. Resets `fill_aspect` to
+/// [`FillAspect::Ignore`] so repeated calls are idempotent.
+pub(super) fn fit_fill_aspect(picture: &mut Picture) {
+    let aspect = std::mem::take(&mut picture.fill_aspect);
+    if aspect == FillAspect::Ignore {
+        return;
+    }
+    let Some((nat_w, nat_h)) = picture.image.as_ref().and_then(bullet_natural_size) else {
+        return;
+    };
+    let (w, h) = (picture.width.units(), picture.height.units());
+    let (nw, nh) = (nat_w.units(), nat_h.units());
+    if w <= 0 || h <= 0 || nw <= 0 || nh <= 0 {
+        return;
+    }
+    let (w_nh, h_nw) = (
+        i128::from(w) * i128::from(nh),
+        i128::from(h) * i128::from(nw),
+    );
+    match aspect {
+        FillAspect::Ignore => {}
+        FillAspect::AtLeast => fit_at_least(picture, w_nh, h_nw),
+        FillAspect::AtMost => fit_at_most(picture, (w_nh, h_nw), (nw, nh)),
+    }
+}
+
+/// Computes the symmetric edge crop in `DRAWING_WHOLE` units for `aspect="atLeast"`, returning
+/// `None` when the ratio leaves no positive cropped area.
+fn cover_crop_share(larger: i128, smaller: i128) -> Option<i64> {
+    let cut = div_round_i128((larger - smaller) * i128::from(DRAWING_WHOLE), 2 * larger);
+    i64::try_from(cut)
+        .ok()
+        .filter(|&c| c > 0 && c * 2 < DRAWING_WHOLE)
+}
+
+/// Crops `picture` symmetrically on its overhanging axis to cover its frame (`aspect="atLeast"`).
+fn fit_at_least(picture: &mut Picture, w_nh: i128, h_nw: i128) {
+    if w_nh > h_nw {
+        if let Some(cut) = cover_crop_share(w_nh, h_nw) {
+            picture.crop.top = cut;
+            picture.crop.bottom = cut;
+        }
+    } else if h_nw > w_nh
+        && let Some(cut) = cover_crop_share(h_nw, w_nh)
+    {
+        picture.crop.left = cut;
+        picture.crop.right = cut;
+    }
+}
+
+/// Shrinks and centers `picture` along one axis to fit inside its frame (`aspect="atMost"`).
+fn fit_axis(offset: &mut Length, span: &mut Length, numerator: i128, denominator: i64) {
+    if let Ok(fit) = i64::try_from(div_round_i128(numerator, i128::from(denominator))) {
+        let fit = Length::from_units(fit);
+        if fit > Length::ZERO && fit < *span {
+            *offset += (*span - fit).div_round(2);
+            *span = fit;
+        }
+    }
+}
+
+/// Shrinks and centers `picture` inside its frame preserving natural aspect (`aspect="atMost"`).
+fn fit_at_most(picture: &mut Picture, (w_nh, h_nw): (i128, i128), (nw, nh): (i64, i64)) {
+    if w_nh > h_nw {
+        fit_axis(&mut picture.left, &mut picture.width, h_nw, nh);
+    } else if h_nw > w_nh {
+        fit_axis(&mut picture.top, &mut picture.height, w_nh, nw);
+    }
+}
 
 /// Gives a picture with scale steps (`Picture::scale_steps`) whose image has a natural size
 /// ([`natural_size`]) a size from it, as [`scale_to`] does. Any other picture keeps its size.

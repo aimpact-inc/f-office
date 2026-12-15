@@ -35,6 +35,18 @@ pub(crate) fn is_svg_part(path: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("svg") || ext.eq_ignore_ascii_case("svgz"))
 }
 
+/// How a VML `<v:fill type="frame"/>` picture fits its shape box (`aspect`, ECMA-376 Part 4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FillAspect {
+    /// Stretch the image to fill the shape box (default when `aspect` is omitted or `ignore`).
+    #[default]
+    Ignore,
+    /// Scale preserving natural aspect ratio to cover the box, centered and clipped (`atLeast`).
+    AtLeast,
+    /// Scale preserving natural aspect ratio to fit inside the box, centered (`atMost`).
+    AtMost,
+}
+
 /// A picture of an inline drawing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Picture {
@@ -96,6 +108,9 @@ pub struct Picture {
     /// The shape fill (`a:solidFill`, `a:gradFill`, or inherited `a:grpFill`) on `pic:spPr` drawn
     /// behind the picture image.
     pub(crate) fill: Option<Box<ShapeLook>>,
+    /// Aspect-ratio fit mode for a VML `<v:fill type="frame"/>` picture fill, resolved once the
+    /// image is attached in [`attach_images`].
+    pub(crate) fill_aspect: FillAspect,
 }
 
 /// The outer shadow of a picture, with the part that holds the picture, which a layout that
@@ -442,6 +457,7 @@ impl Picture {
             on_device_dots: false,
             from_vml: false,
             fill: None,
+            fill_aspect: FillAspect::Ignore,
         }
     }
 
@@ -994,6 +1010,7 @@ pub fn attach_images(blocks: &mut [Block], mut find: impl FnMut(&str) -> Option<
         DrawingMut::Floating(floating) => {
             if let Some(picture) = floating.picture.as_mut() {
                 attach_image(picture, &mut find);
+                natural::fit_fill_aspect(picture);
             }
         }
     });
@@ -1523,5 +1540,103 @@ mod tests {
             panic!("no picture");
         };
         assert!(picture.image.is_some());
+    }
+
+    #[test]
+    fn fits_vml_frame_fill_aspect_modes_on_image_attach() {
+        use crate::body::{Block, Content, Paragraph, Run};
+        use crate::picture::FillAspect;
+
+        let pt = |n: i64| Length::from_units(n * Length::UNITS_PER_POINT);
+        // Minimal valid PNG header declaring 200 x 100 px (2:1 aspect ratio).
+        let mut png_200x100 = vec![
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, // PNG signature
+            0, 0, 0, 13, b'I', b'H', b'D', b'R', // IHDR length + type
+        ];
+        png_200x100.extend_from_slice(&200u32.to_be_bytes());
+        png_200x100.extend_from_slice(&100u32.to_be_bytes());
+        png_200x100.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+
+        let make = |w: i64, h: i64, aspect: FillAspect| {
+            let mut pic = Picture::new(
+                "document",
+                "rId1",
+                Edges::sized(pt(w), pt(h)),
+                Edges::default(),
+            );
+            pic.fill_aspect = aspect;
+            Block::Paragraph(Paragraph {
+                runs: vec![Run {
+                    content: vec![Content::Floating(Box::new(crate::floating::Floating {
+                        width: pt(w),
+                        height: pt(h),
+                        picture: Some(pic),
+                        ..crate::floating::Floating::default()
+                    }))],
+                    ..Run::default()
+                }],
+                ..Paragraph::empty()
+            })
+        };
+
+        let mut blocks = vec![
+            make(60, 120, FillAspect::AtLeast),
+            make(160, 40, FillAspect::AtLeast),
+            make(60, 120, FillAspect::AtMost),
+            make(160, 40, FillAspect::AtMost),
+        ];
+        let attach = |blocks: &mut [Block]| {
+            super::attach_images(blocks, |_| Some(Image::new(png_200x100.clone())));
+        };
+        attach(&mut blocks);
+        let pic_at = |blocks: &[Block], idx: usize| {
+            let Block::Paragraph(p) = &blocks[idx] else {
+                panic!("paragraph");
+            };
+            let Content::Floating(f) = &p.runs[0].content[0] else {
+                panic!("floating");
+            };
+            f.picture.clone().unwrap()
+        };
+
+        // AtLeast tall (60x120 vs 2:1): 37.5% left & right crop.
+        let p0 = pic_at(&blocks, 0);
+        assert_eq!(
+            p0.crop,
+            Edges {
+                left: 37_500,
+                top: 0,
+                right: 37_500,
+                bottom: 0
+            }
+        );
+        assert_eq!(p0.fill_aspect, FillAspect::Ignore);
+        // AtLeast wide (160x40 vs 2:1): 25% top & bottom crop.
+        let p1 = pic_at(&blocks, 1);
+        assert_eq!(
+            p1.crop,
+            Edges {
+                left: 0,
+                top: 25_000,
+                right: 0,
+                bottom: 25_000
+            }
+        );
+        // AtMost tall (60x120 vs 2:1): 60x30 centered vertically at top=45pt.
+        let p2 = pic_at(&blocks, 2);
+        assert_eq!(
+            (p2.left, p2.top, p2.width, p2.height),
+            (pt(0), pt(45), pt(60), pt(30))
+        );
+        // AtMost wide (160x40 vs 2:1): 80x40 centered horizontally at left=40pt.
+        let p3 = pic_at(&blocks, 3);
+        assert_eq!(
+            (p3.left, p3.top, p3.width, p3.height),
+            (pt(40), pt(0), pt(80), pt(40))
+        );
+
+        // Re-attaching is idempotent.
+        attach(&mut blocks);
+        assert_eq!(pic_at(&blocks, 2).top, pt(45));
     }
 }

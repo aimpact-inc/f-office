@@ -33,7 +33,9 @@ use crate::params::{
     VML_ROUND_RECT_TYPE_ADJUST, VML_SHADOW_COLOR, VML_SHADOW_OFFSET, VML_STROKE_WEIGHT,
     VML_TEXT_BOX_INSETS, VML_TEXT_PATH_ALPHA_STEPS, VML_WRAP_DISTANCE,
 };
-use crate::picture::{Picture, VML_IMAGE, any_turn, embedded_image, scale_to_original, turn};
+use crate::picture::{
+    FillAspect, Picture, VML_IMAGE, any_turn, embedded_image, scale_to_original, turn,
+};
 use crate::props::Align;
 use crate::reader::settings::{InlineVml, InlineVmlKind, VmlHolder};
 use crate::reader::{PartReader, attribute};
@@ -282,11 +284,25 @@ fn read_inline_shape(reader: &mut PartReader, shape: NodeId, style: &Style) -> O
         look: Some(look(reader, shape, (drawn_width, drawn_height))),
         ..Floating::in_part(reader.part())
     };
-    if let Some(flip) = reader.style_keyword(shape, style, "flip", FLIP) {
+    let flip = reader
+        .style_keyword(shape, style, "flip", FLIP)
+        .unwrap_or([false; 2]);
+    if flip != [false; 2] {
         floating.look = floating.look.take().map(|look| look.flipped(flip));
     }
     let quarters = quarter_turns_of(reader, shape, style);
-    turn_drawing(&mut floating, quarters);
+    let rotate_fill = attach_frame_fill(reader, shape, &mut floating);
+    if rotate_fill.is_some() {
+        apply_frame_fill_rotation(
+            reader,
+            &mut floating,
+            quarters * QUARTER_TURN,
+            flip,
+            rotate_fill == Some(true),
+        );
+    } else {
+        turn_drawing(&mut floating, quarters);
+    }
     text_box(reader, shape, &mut floating, quarters != 0);
     Some(Content::Drawing(Rc::new(InlineDrawing {
         width,
@@ -815,7 +831,16 @@ fn read_floating(reader: &mut PartReader, shape: NodeId, style: &Style) -> Optio
             .unwrap_or([false; 2])
     };
     let rotation = floating_rotation(reader, shape, style, &floating);
-    apply_floating_rotation(reader, &mut floating, rotation, css_flip, css_flip);
+    let rotate_fill = if embed.is_none() && !doc.is(shape, V, "line") {
+        attach_frame_fill(reader, shape, &mut floating)
+    } else {
+        None
+    };
+    if let Some(rotate_with_shape) = rotate_fill {
+        apply_frame_fill_rotation(reader, &mut floating, rotation, css_flip, rotate_with_shape);
+    } else {
+        apply_floating_rotation(reader, &mut floating, rotation, css_flip, css_flip);
+    }
     floating.wrap = wrap(reader, shape, style);
     text_box(reader, shape, &mut floating, rotation != 0);
     apply_floating_effects(reader, shape, &mut floating);
@@ -1307,19 +1332,127 @@ fn on_unless_off(value: Option<&str>) -> bool {
 enum FillType {
     /// One color, the shape's `fillcolor`.
     Solid,
+    /// A picture fill (`v:fill type="frame"`).
+    Frame,
 }
 
-/// The fill types of VML (`ST_FillType` of `v:fill type`, ECMA-376 Part 4). F-Office draws
-/// each as a solid fill of the shape's `fillcolor`: a gradient, a radial gradient, a tile, a
-/// pattern and a picture (`frame`) are drawn as another value, with a warning.
+/// The fill types of VML (`ST_FillType` of `v:fill type`, ECMA-376 Part 4). `solid` draws the
+/// shape's `fillcolor` and `frame` draws the embedded picture of `r:id` over it; `gradient`,
+/// `gradientRadial`, `tile` and `pattern` are drawn as a solid fill, with a warning.
 const FILL_TYPE: &Values<FillType> = &Values::new(&[
     own("solid", FillType::Solid),
     another("gradient", FillType::Solid),
     another("gradientRadial", FillType::Solid),
     another("tile", FillType::Solid),
     another("pattern", FillType::Solid),
-    another("frame", FillType::Solid),
+    own("frame", FillType::Frame),
 ]);
+
+/// How a VML `<v:fill type="frame"/>` picture fits its shape box (`aspect`, ECMA-376 Part 4).
+const FILL_ASPECT: &Values<FillAspect> = &Values::new(&[
+    own("ignore", FillAspect::Ignore),
+    own("atLeast", FillAspect::AtLeast),
+    own("atMost", FillAspect::AtMost),
+]);
+
+/// Whether the fill of `shape` (inheriting from `kind`) is turned on (`filled`, `v:fill on`,
+/// and `v:path fillok`).
+fn fill_is_on(doc: &Document, shape: NodeId, kind: Option<NodeId>) -> bool {
+    let nodes = [shape, kind.unwrap_or(shape)];
+    let filled = doc
+        .attribute(shape, None, "filled")
+        .or_else(|| kind.and_then(|k| doc.attribute(k, None, "filled")));
+    let fill_on = doc
+        .child(shape, V, "fill")
+        .and_then(|f| doc.attribute(f, None, "on"));
+    on_unless_off(filled)
+        && on_unless_off(fill_on)
+        && on_unless_off(path_attribute(doc, nodes, "fillok"))
+}
+
+/// Attaches a `<v:fill type="frame" r:id="..."/>` picture fill to `floating` when `shape` has an
+/// active picture fill and no `v:imagedata` or `v:textpath`. Returns `Some(rotate_with_shape)`
+/// when a picture fill was attached, or `None` otherwise.
+pub(super) fn attach_frame_fill(
+    reader: &mut PartReader,
+    shape: NodeId,
+    floating: &mut Floating,
+) -> Option<bool> {
+    if floating.picture.is_some() || floating.text_path.is_some() {
+        return None;
+    }
+    let look = floating.look.as_ref()?;
+    let doc = reader.doc;
+    let kind = doc
+        .attribute(shape, None, "type")
+        .and_then(|id| reader.shape_type(id.trim().trim_start_matches('#')));
+    if !fill_is_on(doc, shape, kind) {
+        return None;
+    }
+    let fill = doc.child(shape, V, "fill")?;
+    if doc.attribute(fill, None, "type") != Some("frame") {
+        return None;
+    }
+    let embed = embedded_image(reader, fill, VML_IMAGE)?;
+    let aspect = reader
+        .enumeration_in(fill, (None, "aspect"), FILL_ASPECT)
+        .unwrap_or(FillAspect::Ignore);
+    let opacity = doc
+        .attribute(fill, None, "opacity")
+        .and_then(vml_color_fraction)
+        .map_or(Opacity::FULL, Opacity::clamped);
+    let rotate_with_shape = doc
+        .attribute(fill, None, "rotate")
+        .and_then(vml_true_false)
+        .unwrap_or(false);
+    let mut pic = Picture::new(
+        reader.part(),
+        embed,
+        Edges::sized(floating.width, floating.height),
+        Edges::default(),
+    );
+    pic.opacity = opacity;
+    pic.from_vml = true;
+    pic.fill_aspect = aspect;
+    if look.geometry.is_closed_shape() && aspect != FillAspect::AtMost {
+        pic.geometry = look.geometry.clone();
+    }
+    floating.picture = Some(pic);
+    Some(rotate_with_shape)
+}
+
+/// Applies shape rotation to a floating or inline VML shape that carries a `<v:fill type="frame"/>`
+/// picture fill. When `rotate_with_shape` is true (`rotate="t"`), the picture rotates with the
+/// shape; otherwise (`rotate="f"` or omitted) the picture stays upright inside the rotated box
+/// (standing its box on end about its center for odd quarter turns) and does not mirror on CSS
+/// `flip`.
+pub(super) fn apply_frame_fill_rotation(
+    reader: &mut PartReader,
+    floating: &mut Floating,
+    raw_rotation: i64,
+    css_flip: [bool; 2],
+    rotate_with_shape: bool,
+) {
+    if rotate_with_shape {
+        apply_floating_rotation(reader, floating, raw_rotation, css_flip, [false; 2]);
+        return;
+    }
+    let dml_rot = vml_to_drawingml_rotation(raw_rotation, css_flip);
+    floating.look = floating.look.take().map(|look| look.turned(dml_rot));
+    let Some(picture) = &mut floating.picture else {
+        return;
+    };
+    if quarter_turns(dml_rot).is_some_and(|quarters| quarters % 2 != 0) {
+        let (w, h) = (picture.width, picture.height);
+        picture.left = (w - h).div_round(2);
+        picture.top = (h - w).div_round(2);
+        picture.width = h;
+        picture.height = w;
+        if matches!(picture.geometry, Geometry::Custom(_)) {
+            picture.geometry = Geometry::Rect;
+        }
+    }
+}
 
 /// Reads the geometry of a VML shape, warning on [`Feature::VmlGeometry`] for unsupported types
 /// or unreadable custom paths.
@@ -1579,23 +1712,37 @@ pub(super) fn look_with_geometry(
     let doc = reader.doc;
     let nodes = [shape, kind.unwrap_or(shape)];
     let attribute = |name: &str| doc.attribute(shape, None, name);
-    let inherited =
-        |name: &str| attribute(name).or_else(|| kind.and_then(|k| doc.attribute(k, None, name)));
     let fill_child = doc.child(shape, V, "fill");
-    let fill_on = on_unless_off(inherited("filled"))
-        && on_unless_off(fill_child.and_then(|f| doc.attribute(f, None, "on")))
-        && on_unless_off(path_attribute(doc, nodes, "fillok"));
-    // The type of a fill that is drawn: each is drawn as a solid fill of `fillcolor`, and the
-    // table warns of the others.
-    let fill = fill_on.then(|| {
+    let fill_on = fill_is_on(doc, shape, kind);
+    // The type of a fill that is drawn: `solid` uses `fillcolor`, `frame` uses `v:fill color`
+    // (falling back to `fillcolor`) and `v:fill opacity` beneath its picture, and the table warns
+    // of the others.
+    let (fill, fill_opacity) = if fill_on {
         let fill_type =
             fill_child.and_then(|fill| reader.enumeration_in(fill, (None, "type"), FILL_TYPE));
         match fill_type {
-            Some(FillType::Solid) | None => reader
-                .or_missing_in(shape, (None, "fillcolor"), css::color)
-                .unwrap_or(Rgb::WHITE),
+            Some(FillType::Frame) => {
+                let color = fill_child
+                    .and_then(|f| reader.or_missing_in(f, (None, "color"), css::color))
+                    .or_else(|| reader.or_missing_in(shape, (None, "fillcolor"), css::color))
+                    .unwrap_or(Rgb::WHITE);
+                let opacity = fill_child
+                    .and_then(|f| reader.or_missing_in(f, (None, "opacity"), vml_color_fraction))
+                    .map_or(Opacity::FULL, Opacity::clamped);
+                (Some(color), opacity)
+            }
+            Some(FillType::Solid) | None => (
+                Some(
+                    reader
+                        .or_missing_in(shape, (None, "fillcolor"), css::color)
+                        .unwrap_or(Rgb::WHITE),
+                ),
+                Opacity::FULL,
+            ),
         }
-    });
+    } else {
+        (None, Opacity::FULL)
+    };
     // A `v:stroke` child gives the line's color and weight too, and wins over the shape's
     // attributes (ECMA-376 Part 4, 14.1.2.21). A color that does not read counts as missing,
     // with a warning.
@@ -1617,7 +1764,7 @@ pub(super) fn look_with_geometry(
             .unwrap_or(VML_STROKE_WEIGHT);
         (color, width)
     });
-    ShapeLook::plain(geometry, fill, line)
+    ShapeLook::plain(geometry, fill, line).with_fill_opacity(fill_opacity)
 }
 
 /// Parses a VML `v:stroke weight` or `v:shape strokeweight` value. Explicit units (`pt`, `px`,

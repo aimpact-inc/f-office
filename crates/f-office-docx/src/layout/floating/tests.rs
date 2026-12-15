@@ -3150,3 +3150,51 @@ fn clipped_chart_shape_keeps_and_clips_overflowing_first_line() {
     let expected_clip = GroupClip::rect(Length::ZERO, pt(300), Section::default().width, pt(100));
     assert_eq!(clip, Some(&expected_clip));
 }
+
+#[test]
+fn paints_shape_picture_fill_between_solid_fill_and_stroke() {
+    use f_office_drawingml::shape::{Geometry, ShapeLook};
+    use f_office_paint::{Image, Item, Rgb};
+    use f_office_units::Edges;
+
+    let pt = |n: i64| Length::from_units(n * Length::UNITS_PER_POINT);
+    let mut pic = crate::picture::Picture::new(
+        "document",
+        "rId1",
+        Edges::sized(pt(120), pt(60)),
+        Edges::default(),
+    );
+    pic.image = Some(Image::new(vec![0xFF, 0xD8, 0xFF]));
+    let shape = Floating {
+        width: pt(120),
+        height: pt(60),
+        look: Some(ShapeLook::plain(
+            Geometry::Rect,
+            Some(Rgb::WHITE),
+            Some((Rgb { r: 204, g: 0, b: 0 }, pt(6))),
+        )),
+        picture: Some(pic),
+        ..Floating::default()
+    };
+    let (styles, settings) = (Styles::default(), Settings::default());
+    let (theme, fonts) = (Theme::default(), FontTable::default());
+    let context = base_context(&styles, &settings);
+    let stories = context.for_stories();
+    let sections = Sections::one(SectionLayout::plain(&Section::default(), 0));
+    let mut layout = Layout::new(
+        (&context, &stories),
+        &sections,
+        Shaper::new(&Fake, &theme, &fonts, &ShaperSettings::base()),
+    );
+    let items = layout.draw_sized((&shape, Size::of(&shape)), pt(108), pt(108));
+    let kinds: Vec<&str> = items
+        .iter()
+        .map(|item| match item {
+            Item::Path(path) if path.color == Rgb::WHITE => "fill",
+            Item::Image(_) => "image",
+            Item::Path(path) if path.color == (Rgb { r: 204, g: 0, b: 0 }) => "stroke",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, vec!["fill", "image", "stroke"]);
+}

@@ -806,6 +806,15 @@ impl ShapeLook {
         }
     }
 
+    /// Applies `opacity` to this shape's solid fill, if present.
+    #[must_use]
+    pub fn with_fill_opacity(mut self, opacity: Opacity) -> Self {
+        if opacity != Opacity::FULL {
+            self.fill = self.fill.map(|color| color.with_opacity(opacity));
+        }
+        self
+    }
+
     /// The shape mirrored across (`flip[0]`) and down (`flip[1]`), such as a line that runs up
     /// to the right.
     #[must_use]
