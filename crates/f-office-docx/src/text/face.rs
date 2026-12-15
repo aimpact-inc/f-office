@@ -818,13 +818,19 @@ pub enum SpaceKind {
     /// line end, and a justified line neither stretches nor shrinks it, while the adjacent mark
     /// itself receives its own Phase-3 East Asian gap shares on each side.
     InlineEdge,
+    /// A space code (`U+F020` or `U+0020`) in a symbol font (`Symbol`, `Wingdings`, `Wingdings 2`,
+    /// `Wingdings 3`, `Webdings`) whose extracted text is `' '`: an ordinary symbol glyph that
+    /// neither breaks words, strips or hangs at line end, nor stretches under justification, and
+    /// sizes its line by its face.
+    Symbol,
 }
 
 impl SpaceKind {
-    /// Whether a space of this kind is fixed: a [`Self::Fixed`] space or a [`Self::FormBlank`].
+    /// Whether a space of this kind is fixed: a [`Self::Fixed`], [`Self::FormBlank`], or
+    /// [`Self::Symbol`] space.
     #[must_use]
     pub(crate) const fn is_fixed(self) -> bool {
-        matches!(self, Self::Fixed | Self::FormBlank)
+        matches!(self, Self::Fixed | Self::FormBlank | Self::Symbol)
     }
 
     /// Whether a line may break at and strip/hang a space of this kind.

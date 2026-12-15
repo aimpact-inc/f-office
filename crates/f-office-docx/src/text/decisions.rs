@@ -924,7 +924,7 @@ impl ShaperSettings {
     /// otherwise the character of the low byte.
     pub(super) fn symbol_text(self, ch: char, font: Option<SymbolFont>, id: u32) -> char {
         let (start, end) = SYMBOL_AREA.map(u32::from).into();
-        let one_byte = font.is_some() && ('!'..='\u{FF}').contains(&ch);
+        let one_byte = font.is_some() && (' '..='\u{FF}').contains(&ch);
         let code = if one_byte {
             start + u32::from(ch)
         } else {

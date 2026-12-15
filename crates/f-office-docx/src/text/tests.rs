@@ -4739,8 +4739,8 @@ fn symbol_characters_read_as_the_table_gives_them_where_the_target_says_so() {
         ('a', None, 1, 'a'),
         // A character that draws the missing glyph keeps the character of the area too.
         ('\u{F07F}', symbol, 0, '\u{F07F}'),
-        // A non-space character of one byte in any symbol font resolves through U+F000 + byte:
-        // a table entry when present, and U+F000 + byte otherwise. Space keeps U+0020.
+        // A character of one byte (0x20..=0xFF, including U+0020) in any symbol font resolves
+        // through U+F000 + byte: a table entry when present, and U+F000 + byte otherwise.
         ('\u{B7}', symbol, 1, '\u{2022}'),
         ('\u{E8}', wingdings, 1, '\u{2794}'),
         ('\u{A7}', wingdings, 1, '\u{25AA}'),
@@ -4750,7 +4750,10 @@ fn symbol_characters_read_as_the_table_gives_them_where_the_target_says_so() {
         ('R', Some(SymbolFont::Wingdings2), 1, '\u{F052}'),
         ('p', Some(SymbolFont::Wingdings3), 1, '\u{F070}'),
         ('a', Some(SymbolFont::Webdings), 1, '\u{F061}'),
-        (' ', Some(SymbolFont::Wingdings2), 1, ' '),
+        (' ', symbol, 1, ' '),
+        (' ', wingdings, 1, ' '),
+        (' ', Some(SymbolFont::Wingdings2), 1, '\u{F020}'),
+        (' ', Some(SymbolFont::Webdings), 1, '\u{F020}'),
         ('\u{E8}', None, 1, '\u{E8}'),
     ];
     for (ch, font, id, text) in cases {
@@ -4759,6 +4762,55 @@ fn symbol_characters_read_as_the_table_gives_them_where_the_target_says_so() {
                 .symbol_text(ch, font, id);
         assert_eq!(written, text, "{ch:?}");
     }
+}
+
+#[test]
+fn symbol_font_space_codes_are_non_breaking_symbol_glyphs() {
+    let (theme, table) = (
+        crate::styles::Theme::default(),
+        crate::styles::FontTable::default(),
+    );
+    let settings = super::ShaperSettings::base_with(|p| p.with_variant(SymbolText::TableOrSymbol));
+    let mut shaper = super::Shaper::new(&Joining, &theme, &table, &settings);
+
+    let measure_spaces = |shaper: &mut super::Shaper<'_>, family: &str| {
+        let props = RunProps {
+            font_ascii: Some(crate::props::FontRef::Name(family.into())),
+            font_hansi: Some(crate::props::FontRef::Name(family.into())),
+            ..RunProps::default()
+        };
+        let mut glyphs = Vec::new();
+        shaper.measure(&props, "\u{F020} ", &mut glyphs);
+        glyphs
+    };
+
+    for family in ["Symbol", "Wingdings"] {
+        let glyphs = measure_spaces(&mut shaper, family);
+        let summary: Vec<_> = glyphs
+            .into_iter()
+            .map(|g| {
+                let p = crate::lines::Piece::Glyph(g);
+                (
+                    g.ch,
+                    g.space,
+                    g.space.is_fixed(),
+                    crate::lines::is_space(&p),
+                    crate::lines::is_trailing_space(&p),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![(' ', SpaceKind::Symbol, true, false, false); 2],
+            "{family}"
+        );
+    }
+
+    let webdings: Vec<char> = measure_spaces(&mut shaper, "Webdings")
+        .into_iter()
+        .map(|g| g.ch)
+        .collect();
+    assert_eq!(webdings, vec!['\u{F020}', '\u{F020}']);
 }
 
 #[test]

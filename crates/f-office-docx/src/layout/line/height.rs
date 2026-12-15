@@ -3428,7 +3428,7 @@ fn blank_line_end_face(end: LineEnd, mark: Option<FaceIndex>, last: bool) -> Opt
 /// the spaces of a label are not blank; the tab after it is. Continuation glyphs of math
 /// assemblies carry `' '` for text extraction but draw ink and are not blank.
 pub(super) fn is_blank(placed: &Placed) -> bool {
-    matches!(placed.piece, Piece::Glyph(g) if crate::lines::is_trailing_space_char(g.ch) && !g.label && !matches!(g.space, crate::text::SpaceKind::Assembly | crate::text::SpaceKind::FormBlank))
+    matches!(placed.piece, Piece::Glyph(g) if crate::lines::is_trailing_space_char(g.ch) && !g.label && !matches!(g.space, crate::text::SpaceKind::Assembly | crate::text::SpaceKind::FormBlank | crate::text::SpaceKind::Symbol))
         || matches!(
             placed.piece,
             Piece::Tab(_) | Piece::LabelTab(_) | Piece::PositionTab(..)
@@ -3450,7 +3450,10 @@ pub(in crate::layout) fn holds_glyph_besides_white_space(line: &Line) -> bool {
     line.placed.iter().any(|p| {
         matches!(
             p.piece,
-            Piece::Glyph(g) if !g.ch.is_whitespace() || g.ch == '\u{00A0}'
+            Piece::Glyph(g)
+                if !g.ch.is_whitespace()
+                    || g.ch == '\u{00A0}'
+                    || g.space == crate::text::SpaceKind::Symbol
         )
     })
 }

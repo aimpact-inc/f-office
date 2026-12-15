@@ -2241,6 +2241,7 @@ fn is_word_body_glyph(piece: Option<&Piece>) -> bool {
                         | SpaceKind::Assembly
                         | SpaceKind::Fixed
                         | SpaceKind::FormBlank
+                        | SpaceKind::Symbol
                 )
     )
 }
@@ -4062,6 +4063,7 @@ fn word_end_with_joined(
                             | SpaceKind::Assembly
                             | SpaceKind::Fixed
                             | SpaceKind::FormBlank
+                            | SpaceKind::Symbol
                     ) =>
             {
                 j += 1;

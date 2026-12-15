@@ -3109,6 +3109,9 @@ impl<'a> Shaper<'a> {
                 glyph.symbol_source = Some(ch);
                 glyph.ch = mapped;
             }
+            if (symbol_font.is_some() || ch == '\u{F020}') && glyph.ch == ' ' {
+                glyph.space = SpaceKind::Symbol;
+            }
             self.mark_bracket(&mut glyph, right_to_left, unit_brackets);
             out.push(glyph);
         }
