@@ -403,7 +403,8 @@ pub fn render_page(page: &Page, fonts: &FontDb, dpi: u32) -> Result<Warned<Pixma
 /// draws the region from a corner on its own grid of 256 columns and 4 rows, so it draws at most
 /// 255 more columns and 3 more rows on each side of the region, within the page, and its memory
 /// follows the region's size rather than the page's. Images that lie wholly outside that
-/// drawing are not decoded.
+/// drawing are not decoded, and a glyph run whose ink lies wholly outside it reads no glyph
+/// outline: the font database's glyph boxes bound it.
 ///
 /// # Errors
 ///
@@ -883,6 +884,11 @@ impl<'a> Painter<'a> {
     /// that a pixel on the clip's edge gets the coverage of the overlap; a glyph wholly outside
     /// it is left out. The line along the outlines is not cut: when the overlap does not hold
     /// every glyph, it is the line's mask, and else the line is drawn whole, as the glyphs are.
+    ///
+    /// In the drawing of a region, a run that [`Painter::run_misses`] reads no outline of its
+    /// glyphs and draws nothing. A run with a line along its outlines inside a clip measures
+    /// each glyph all the same, since whether the clip holds every glyph decides the line's
+    /// mask.
     fn fill_glyphs(
         &mut self,
         run: &GlyphRun,
@@ -896,6 +902,15 @@ impl<'a> Painter<'a> {
             .metrics(run.font)
             .ok_or(RasterError::UnknownFont(run.font))?;
         let scale = self.pixels(run.size) / f64::from(metrics.units_per_em);
+        let line = run.outline.filter(|line| line.width > Length::ZERO);
+        if !run.filled && line.is_none() {
+            return Ok(());
+        }
+        // A miter reaches at most half the miter limit's widths from the outline.
+        let reach = line.map_or(0.0, |line| self.pixels(line.width) / 2.0 * MITER_LIMIT);
+        if (clip.is_none() || line.is_none()) && self.run_misses(run, scale, reach)? {
+            return Ok(());
+        }
         let level = self.canvas.context.render_settings().level;
         let room = self.pixels(paint::CLIP_ROOM);
         let mut held = run.filled;
@@ -915,7 +930,7 @@ impl<'a> Painter<'a> {
         let mask = clip.filter(|_| !held);
         // The line along the outlines goes over the fill of every glyph in the run. Its width
         // is in pixels, and the glyph transform scales it, so it is given in font units.
-        if let Some(line) = run.outline.filter(|line| line.width > Length::ZERO) {
+        if let Some(line) = line {
             let width = self.pixels(line.width) / scale;
             let stroke = match line.join {
                 Join::Round => kurbo::Stroke::new(width).with_join(kurbo::Join::Round),
@@ -928,8 +943,6 @@ impl<'a> Painter<'a> {
             }
             self.canvas.context.set_stroke(stroke);
             self.canvas.context.set_paint(color(line.color));
-            // A miter reaches at most half the miter limit's widths from the outline.
-            let reach = self.pixels(line.width) / 2.0 * MITER_LIMIT;
             let stroked = self.glyph_paths(
                 run,
                 (scale, GlyphPoints::InFontUnits),
@@ -942,6 +955,68 @@ impl<'a> Painter<'a> {
             stroked?;
         }
         Ok(())
+    }
+
+    /// Whether no glyph of `run`, with ink `reach` pixels past its outline, can show in the
+    /// drawing of a region, from the glyph boxes of the run's font and the glyphs' places, so
+    /// that the answer reads no outline. On the page every run can show.
+    ///
+    /// # Errors
+    ///
+    /// As [`Painter::glyph_paths`], for a glyph that the run's font does not have.
+    fn run_misses(&self, run: &GlyphRun, scale: f64, reach: f64) -> Result<bool, RasterError> {
+        let Some(drawing) = self.canvas.drawing() else {
+            return Ok(false);
+        };
+        // A point of an outline moves by up to half a half-EMU when it is placed on the page.
+        let room = reach + self.pixels(Length::from_units(1));
+        Ok(match self.run_ink(run, scale)? {
+            RunInk::Nothing => true,
+            RunInk::Within(ink) => misses(drawing, ink.inflate(room, room)),
+            RunInk::Unread => false,
+        })
+    }
+
+    /// Where the outlines of the glyphs of `run` lie on the page in pixels, from the glyph
+    /// boxes of its font: within the box of the glyphs' places, grown by the run's turn and
+    /// scale of the box of their glyph boxes.
+    fn run_ink(&self, run: &GlyphRun, scale: f64) -> Result<RunInk, RasterError> {
+        let mut places: Option<kurbo::Rect> = None;
+        let mut boxes: Option<kurbo::Rect> = None;
+        for glyph in &run.glyphs {
+            let found = match self.fonts.glyph_box(run.font, glyph.id) {
+                Ok(Some(found)) => found,
+                Ok(None) => continue,
+                Err(cause) => {
+                    return outline_fault(run.font, glyph.id, cause)
+                        .map_or(Ok(RunInk::Unread), Err);
+                }
+            };
+            let place = kurbo::Point::new(self.pixels(glyph.x), self.pixels(glyph.y));
+            let own = kurbo::Rect::new(
+                f64::from(found.min.x),
+                f64::from(found.min.y),
+                f64::from(found.max.x),
+                f64::from(found.max.y),
+            );
+            places = Some(places.map_or_else(
+                || kurbo::Rect::from_points(place, place),
+                |held| held.union_pt(place),
+            ));
+            boxes = Some(boxes.map_or(own, |held| held.union(own)));
+        }
+        let (Some(places), Some(boxes)) = (places, boxes) else {
+            return Ok(RunInk::Nothing);
+        };
+        let [xx, yx, xy, yy] = turn_of(run);
+        let turned = Affine::new([xx * scale, yx * scale, -xy * scale, -yy * scale, 0.0, 0.0])
+            .transform_rect_bbox(boxes);
+        Ok(RunInk::Within(kurbo::Rect::new(
+            places.x0 + turned.x0,
+            places.y0 + turned.y0,
+            places.x1 + turned.x1,
+            places.y1 + turned.y1,
+        )))
     }
 
     /// Calls `paint` with the outline of each glyph of a run, in font units, and the transform
@@ -1070,14 +1145,10 @@ fn glyph_outline_entry<'a>(
         Entry::Vacant(new) => {
             let commands = match fonts.outline(font, glyph_id) {
                 Ok(commands) => commands,
-                Err(OutlineError::UnknownFont) => return Err(RasterError::UnknownFont(font)),
-                Err(OutlineError::UnknownGlyph) => {
-                    return Err(RasterError::UnknownGlyph {
-                        font,
-                        glyph: glyph_id,
-                    });
-                }
                 Err(cause) => {
+                    if let Some(error) = outline_fault(font, glyph_id, cause) {
+                        return Err(error);
+                    }
                     warnings.push(Warning::GlyphSkipped {
                         font,
                         glyph: glyph_id,
@@ -1090,6 +1161,28 @@ fn glyph_outline_entry<'a>(
             let bbox = path.bounding_box();
             Ok(new.insert((path, bbox)))
         }
+    }
+}
+
+/// Where the outlines of a glyph run's glyphs lie on the page, as the glyph boxes of its font
+/// say.
+enum RunInk {
+    /// No glyph of the run has contours.
+    Nothing,
+    /// Every outline lies within this box, in pixels.
+    Within(kurbo::Rect),
+    /// The outline of a glyph does not read, so the run is drawn as on the page, which leaves
+    /// the glyph out with its warning.
+    Unread,
+}
+
+/// The error that stops a page for a glyph run that names a font or a glyph that the font
+/// database lacks, or `None` for another cause, for which the glyph is left out.
+fn outline_fault(font: FontId, glyph: u32, cause: OutlineError) -> Option<RasterError> {
+    match cause {
+        OutlineError::UnknownFont => Some(RasterError::UnknownFont(font)),
+        OutlineError::UnknownGlyph => Some(RasterError::UnknownGlyph { font, glyph }),
+        _ => None,
     }
 }
 

@@ -32,6 +32,63 @@ pub enum PathCommand {
     Close,
 }
 
+/// The box of every point of a glyph's outline, on and off the curve, in font units, as the
+/// header of a TrueType glyph gives it. Each part of the outline lies within it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct GlyphBox {
+    /// The lowest x and the lowest y of the points.
+    pub min: Point,
+    /// The highest x and the highest y of the points.
+    pub max: Point,
+}
+
+impl GlyphBox {
+    /// The box of the points of `outline`, or `None` when it has none.
+    fn of(outline: &[PathCommand]) -> Option<Self> {
+        let mut found: Option<Self> = None;
+        let mut take = |point: Point| {
+            let grown = found.map_or(
+                Self {
+                    min: point,
+                    max: point,
+                },
+                |held| Self {
+                    min: Point {
+                        x: held.min.x.min(point.x),
+                        y: held.min.y.min(point.y),
+                    },
+                    max: Point {
+                        x: held.max.x.max(point.x),
+                        y: held.max.y.max(point.y),
+                    },
+                },
+            );
+            found = Some(grown);
+        };
+        for command in outline {
+            match *command {
+                PathCommand::MoveTo(point) | PathCommand::LineTo(point) => take(point),
+                PathCommand::QuadTo(control, point) => {
+                    take(control);
+                    take(point);
+                }
+                PathCommand::CubicTo(first, second, point) => {
+                    take(first);
+                    take(second);
+                    take(point);
+                }
+                PathCommand::Close => {}
+            }
+        }
+        found
+    }
+}
+
+/// What [`FontDb::glyph_box`] gives for one glyph that a face has: the glyph box, `None` for a
+/// glyph without contours, or why the glyph's outline does not read.
+pub(crate) type GlyphBoxRead = Result<Option<GlyphBox>, OutlineError>;
+
 /// Why [`FontDb::outline`] gives no outline of a glyph. It is ordered, so that a set of the
 /// causes, such as the notes of a layout, keeps one order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -150,6 +207,30 @@ impl FontDb {
             .draw(DrawMemory::Scratch, &mut sink)
             .map_err(|_| OutlineError::Unreadable)?;
         Ok(sink.commands)
+    }
+
+    /// Returns the glyph box of the outline that [`FontDb::outline`] gives of a glyph, or `None`
+    /// for a glyph without contours, such as a space.
+    ///
+    /// The face keeps the answer for each of its glyphs, and the clones of the database share
+    /// it, so a later call for the same glyph reads no outline.
+    ///
+    /// # Errors
+    ///
+    /// As [`FontDb::outline`].
+    pub fn glyph_box(&self, id: FontId, glyph: u32) -> Result<Option<GlyphBox>, OutlineError> {
+        let boxes = self
+            .face(id)
+            .and_then(Face::glyph_boxes)
+            .ok_or(OutlineError::UnknownFont)?;
+        let slot = usize::try_from(glyph)
+            .ok()
+            .and_then(|index| boxes.get(index))
+            .ok_or(OutlineError::UnknownGlyph)?;
+        *slot.get_or_init(|| {
+            self.outline(id, glyph)
+                .map(|outline| GlyphBox::of(&outline))
+        })
     }
 }
 

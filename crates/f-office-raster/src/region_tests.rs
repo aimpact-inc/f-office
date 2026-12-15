@@ -363,6 +363,66 @@ fn group_page(steps: &mut Steps) -> Page {
     a4(items)
 }
 
+/// Short glyph runs in groups cut by a rectangle that cuts some of their glyphs: filled, some
+/// with a line along their outlines and some with that line only, some turned, at an opacity
+/// or not.
+fn clipped_glyph_page(font: FontId, steps: &mut Steps) -> Page {
+    let items = (0..60)
+        .map(|index| {
+            let origin = steps.point(60 * POINT);
+            let mut x = origin.x.units() - 30 * POINT;
+            let glyphs = (0..6)
+                .map(|_| {
+                    x += 9 * POINT + steps.within(0, 4 * POINT);
+                    Glyph {
+                        id: u32::try_from(steps.within(3, 90)).expect("a glyph ID"),
+                        x: units(x),
+                        y: units(origin.y.units() + steps.within(0, 400)),
+                        text_start: 0,
+                        text_end: 0,
+                    }
+                })
+                .collect();
+            let outline = (index % 2 == 0).then(|| Outline {
+                width: units(steps.within(2_000, 40_000)),
+                color: steps.color(),
+                join: if index % 4 == 0 {
+                    Join::Miter
+                } else {
+                    Join::Round
+                },
+            });
+            let run = Item::Glyphs(GlyphRun {
+                font,
+                size: units(12 * POINT + steps.within(0, 30 * POINT)),
+                color: steps.color(),
+                text: String::new(),
+                glyphs,
+                outline,
+                filled: index % 6 != 4,
+                effect: false,
+                turn: (index % 3 == 1).then_some(TURN),
+            });
+            Item::Group(Group {
+                items: vec![run],
+                clip: Some(GroupClip::rect(
+                    units(origin.x.units() - steps.within(0, 30 * POINT)),
+                    units(origin.y.units() - steps.within(0, 30 * POINT)),
+                    units(steps.within(5 * POINT, 60 * POINT)),
+                    units(steps.within(5 * POINT, 40 * POINT)),
+                )),
+                places: GroupPlaces::Own,
+                opacity: if index % 2 == 1 {
+                    Opacity::clamped(steps.within(10_000, 90_000))
+                } else {
+                    Opacity::FULL
+                },
+            })
+        })
+        .collect();
+    a4(items)
+}
+
 /// The regions of the page `width` by `height` pixels that the tests draw: full-width strips of
 /// 256 and 512 rows, bands of 173 rows at odd offsets, tiles away from the left edge, and a tile
 /// at the far corner, which ends at the page's right and bottom edges.
@@ -447,7 +507,7 @@ fn pages() -> Vec<(&'static str, Page, FontDb)> {
     let (fonts, font) = carlito().expect("Carlito");
     let mut steps = Steps(20_261_215);
     vec![
-        ("glyphs", glyph_page(font, &mut steps), fonts),
+        ("glyphs", glyph_page(font, &mut steps), fonts.clone()),
         ("rects", rect_page(&mut steps), FontDb::new()),
         ("straight paths", line_page(&mut steps), FontDb::new()),
         ("curved paths", curve_page(&mut steps), FontDb::new()),
@@ -455,6 +515,11 @@ fn pages() -> Vec<(&'static str, Page, FontDb)> {
         ("gradients", gradient_page(&mut steps), FontDb::new()),
         ("tilings", tiling_page(&mut steps), FontDb::new()),
         ("groups and clips", group_page(&mut steps), FontDb::new()),
+        (
+            "glyphs in clips",
+            clipped_glyph_page(font, &mut steps),
+            fonts,
+        ),
     ]
 }
 

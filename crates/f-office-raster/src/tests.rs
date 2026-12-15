@@ -1509,6 +1509,60 @@ fn render_region_culls_off_strip_glyph_runs_bit_exact() {
     }
 }
 
+/// A region off a glyph run warns of each glyph of the run without an outline, once, as the
+/// page does: the region draws a run whose glyph boxes do not read as the page draws it.
+#[test]
+fn a_region_warns_of_a_glyph_without_an_outline_off_it_as_the_page_does() {
+    let (fonts, font) = carlito_without_outlines();
+    let glyphs = [(CARLITO_H, 10, 350), (3, 30, 350), (CARLITO_H, 50, 350)];
+    let p = page(200, 400, vec![run(font, 20, Rgb::BLACK, &glyphs)]);
+    let whole = render_warned(&p, &fonts, 72).unwrap();
+    let region = crate::PixelRegion {
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 48,
+    };
+    let tile = crate::Rasterizer::new()
+        .render_region(&p, &fonts, region, 72)
+        .unwrap();
+    let skipped = |glyph| Warning::GlyphSkipped {
+        font,
+        glyph,
+        cause: OutlineError::NoOutlines,
+    };
+    let expected = [(&skipped(CARLITO_H), 1), (&skipped(3), 1)];
+    assert_eq!(whole.warnings.iter().collect::<Vec<_>>(), expected);
+    assert_eq!(tile.warnings.iter().collect::<Vec<_>>(), expected);
+    assert_eq!(painted(&tile.value), NOTHING);
+}
+
+/// A region off a glyph run that names a glyph that its font does not have stops with the
+/// error that the page gives, so that a page gives one answer however it is drawn.
+#[test]
+fn a_region_rejects_a_run_off_it_with_a_glyph_that_its_font_does_not_have() {
+    let (fonts, font) = carlito().unwrap();
+    let glyphs = [
+        (CARLITO_H, 10, 350),
+        (60_000, 30, 350),
+        (CARLITO_H, 50, 350),
+    ];
+    let p = page(200, 400, vec![run(font, 20, Rgb::BLACK, &glyphs)]);
+    let region = crate::PixelRegion {
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 48,
+    };
+    let unknown = RasterError::UnknownGlyph {
+        font,
+        glyph: 60_000,
+    };
+    assert_eq!(render_page(&p, &fonts, 72), Err(unknown));
+    let tile = crate::Rasterizer::new().render_region(&p, &fonts, region, 72);
+    assert_eq!(tile.map(|drawn| drawn.value), Err(unknown));
+}
+
 /// The filled outline of the ink of a line `width` points wide with round corners along the
 /// rectangle from `left` and `top` to `right` and `bottom` points, drawn from its bottom left
 /// corner as a PDF's `re` draws it, in `color`.

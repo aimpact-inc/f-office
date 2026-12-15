@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::{
-    FontDb, FontId, KerningSource, MathCorner, PathCommand, ScriptLevel, ShapeRequest,
-    ShapedScript, StretchDirection,
+    FontDb, FontId, KerningSource, MathCorner, ScriptLevel, ShapeRequest, ShapedScript,
+    StretchDirection,
 };
 
 mod compare;
@@ -24,7 +24,7 @@ pub enum ValueKind {
     /// Each character's advance ([`FontDb::advance`]).
     Advance,
     /// Each character's box: the least and greatest x and y of all points of its outline,
-    /// control points too ([`FontDb::outline`]), as the layout takes a glyph's ink.
+    /// control points too ([`FontDb::glyph_box`]), as the layout takes a glyph's ink.
     Box,
     /// The kerning of each pair from the face's own source ([`FontDb::kerning`]), and the
     /// source that [`FontDb::kerning_source`] chooses.
@@ -685,28 +685,15 @@ fn font_units(value: f32) -> i64 {
 /// font units, as the layout takes a glyph's ink; none for a glyph without points or whose
 /// outline does not read. A TrueType glyph's points are whole font units already.
 fn glyph_box(db: &FontDb, id: FontId, glyph: u32) -> Values {
-    let Ok(outline) = db.outline(id, glyph) else {
+    let Ok(Some(found)) = db.glyph_box(id, glyph) else {
         return Vec::new();
     };
-    let points = outline.iter().flat_map(|command| match *command {
-        PathCommand::MoveTo(p) | PathCommand::LineTo(p) => vec![p],
-        PathCommand::QuadTo(c, p) => vec![c, p],
-        PathCommand::CubicTo(c, d, p) => vec![c, d, p],
-        PathCommand::Close => Vec::new(),
-    });
-    let mut bounds: Option<[f32; 4]> = None;
-    for p in points {
-        let [x0, y0, x1, y1] = bounds.unwrap_or([p.x, p.y, p.x, p.y]);
-        bounds = Some([x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)]);
-    }
-    bounds.map_or_else(Vec::new, |[x0, y0, x1, y1]| {
-        vec![
-            font_units(x0.floor()),
-            font_units(y0.floor()),
-            font_units(x1.ceil()),
-            font_units(y1.ceil()),
-        ]
-    })
+    vec![
+        font_units(found.min.x.floor()),
+        font_units(found.min.y.floor()),
+        font_units(found.max.x.ceil()),
+        font_units(found.max.y.ceil()),
+    ]
 }
 
 /// The sequences of characters whose glyphs are `glyphs`, each glyph by each of its

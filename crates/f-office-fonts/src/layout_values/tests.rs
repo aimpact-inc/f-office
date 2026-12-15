@@ -490,7 +490,7 @@ fn keeps_the_characters_of_a_range() {
 
 /// The public methods of the database that give no layout value of a face, each with the
 /// reason.
-const NOT_LAYOUT_VALUES: [(&str, &str); 22] = [
+const NOT_LAYOUT_VALUES: [(&str, &str); 23] = [
     ("new", "makes an empty database"),
     (
         "add_description",
@@ -548,6 +548,10 @@ const NOT_LAYOUT_VALUES: [(&str, &str); 22] = [
     (
         "vertical_origin_y",
         "reads OpenType vertical origin metrics (VORG/vmtx) for upright East Asian vertical text",
+    ),
+    (
+        "outline",
+        "gives the drawing of a glyph; the layout values hold its glyph box (`glyph_box`)",
     ),
 ];
 

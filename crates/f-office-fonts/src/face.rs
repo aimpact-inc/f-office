@@ -12,6 +12,7 @@ use skrifa::raw::tables::os2::SelectionFlags;
 
 use crate::bilevel::KeptHinters;
 use crate::file::{FaceOrigin, FaceSource};
+use crate::glyph::GlyphBoxRead;
 use crate::ligature::Lookups;
 use crate::script_glyphs::{FigureGlyphs, ScriptGlyphs};
 use crate::{FamilyName, FontBytes, FontError, FontMetrics};
@@ -259,6 +260,9 @@ pub(crate) struct Face {
     /// The hinters in the device-width mode that the face keeps, for the glyphs that
     /// [`Face::device`] lacks.
     pub(crate) device_hinters: Mutex<KeptHinters>,
+    /// The glyph boxes read so far, one slot for each glyph of the face, made at the first
+    /// read of a box, or `None` when the face's file did not load.
+    glyph_boxes: OnceLock<Option<Box<[OnceLock<GlyphBoxRead>]>>>,
 }
 
 impl Face {
@@ -296,7 +300,19 @@ impl Face {
             device: Mutex::default(),
             bi_level_hinters: Mutex::default(),
             device_hinters: Mutex::default(),
+            glyph_boxes: OnceLock::new(),
         }
+    }
+
+    /// The slots of the face's glyph boxes, one for each of its glyphs, or `None` when its file
+    /// did not load.
+    pub(crate) fn glyph_boxes(&self) -> Option<&[OnceLock<GlyphBoxRead>]> {
+        self.glyph_boxes
+            .get_or_init(|| {
+                let count = self.font()?.num_glyphs();
+                Some((0..count).map(|_| OnceLock::new()).collect())
+            })
+            .as_deref()
     }
 
     /// The scaler of the face, which draws its outlines in font units without hinting and

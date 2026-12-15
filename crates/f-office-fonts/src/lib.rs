@@ -55,7 +55,7 @@ pub use crate::file::{FaceOrigin, FileNotRead, FontBytes, NotReadCause};
 use crate::file::{FaceSource, LoadedFile};
 #[cfg(not(target_arch = "wasm32"))]
 pub use crate::folder::{FileNotAdded, NotAddedCause, is_font_file};
-pub use crate::glyph::{OutlineError, PathCommand, Point};
+pub use crate::glyph::{GlyphBox, OutlineError, PathCommand, Point};
 pub use crate::kerning::KerningSource;
 pub use crate::layout_values::{
     Comparison, Difference, KindComparison, LayoutValues, Place, ValueKind, Values,

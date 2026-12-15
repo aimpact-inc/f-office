@@ -722,6 +722,39 @@ fn outlines_of_empty_and_missing_glyphs() {
     );
 }
 
+#[test]
+fn glyph_boxes_hold_every_point_of_the_outline() {
+    let db = database(&[CARLITO.to_vec()]);
+    let id = FontId::from_index(0);
+    // Lines, two contours, quadratic curves and a composite glyph.
+    for glyph in [15, 3, 93, 2007] {
+        let outline = db.outline(id, glyph).unwrap();
+        let found = db.glyph_box(id, glyph).unwrap().unwrap();
+        assert_eq!(
+            (found.min.x, found.min.y, found.max.x, found.max.y),
+            bounds(&outline),
+            "glyph {glyph}"
+        );
+    }
+    let clone = db.clone();
+    assert_eq!(clone.glyph_box(id, 93), db.glyph_box(id, 93));
+    assert_eq!(db.glyph_box(id, 2), Ok(None));
+    assert_eq!(db.glyph_box(id, 2783), Err(OutlineError::UnknownGlyph));
+    assert_eq!(
+        db.glyph_box(FontId::from_index(1), 15),
+        Err(OutlineError::UnknownFont)
+    );
+}
+
+#[test]
+fn glyph_boxes_name_why_a_glyph_has_no_outline() {
+    let db = database(&[without_table(*b"glyf"), with_unreadable_glyph(15)]);
+    let (bare, broken) = (FontId::from_index(0), FontId::from_index(1));
+    assert_eq!(db.glyph_box(bare, 15), Err(OutlineError::NoOutlines));
+    assert_eq!(db.glyph_box(broken, 15), Err(OutlineError::Unreadable));
+    assert!(matches!(db.glyph_box(broken, 3), Ok(Some(_))));
+}
+
 /// Writes `name` into every record of `name_id` in the `name` table. The new name must not be
 /// longer than the old one.
 fn rename(data: &mut [u8], name_id: u16, name: &str) {
