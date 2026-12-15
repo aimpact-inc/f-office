@@ -4367,10 +4367,9 @@ impl EdgeGlyphs {
         out: &mut RightToLeftPlaces,
     ) -> SteppedBidi {
         let is_rtl = glyph.level % 2 == 1;
-        // A right-to-left glyph's own mirrored span excludes its trailing character spacing, and
-        // under `RightToLeftJustifiedLine::EndsAtEdge` a stretched space spans its own step
-        // without its justified share. A glyph with room in its line can take the move to the
-        // right that the font's layout tables give it into its span.
+        // A glyph's own span excludes its trailing extras (character spacing, grid pitch, and
+        // justified stretch where `after_extra` adds it separately to `pending`); a right-to-left
+        // glyph with room in its line can also take its font-table rightward move into its span.
         let spanned = if is_rtl {
             let moved = if glyph.advance == Length::ZERO {
                 Length::ZERO
@@ -4387,7 +4386,7 @@ impl EdgeGlyphs {
                     Length::ZERO
                 }
         } else {
-            glyph.advance
+            glyph.advance - glyph.spacing - glyph.grid_pitch - glyph.stretch
         };
         let own = device.snap(spanned + numbers.0) + glyph.device.widens(device, numbers.0);
         let mut stepped_device = glyph.device;
@@ -4425,6 +4424,7 @@ impl EdgeGlyphs {
         device: &Device,
         numbers: (Length, Length, Length),
         next: After,
+        last_stretched: bool,
         (read, last, width, pending): (Length, Length, Length, Length),
     ) -> (Length, Length) {
         let end = match (next, self.word_steps) {
@@ -4451,23 +4451,25 @@ impl EdgeGlyphs {
             // A tab stop at the stretch's visual right edge snaps from the column's exact right
             // edge on right-edge-anchored RTL lines, invariant to `aligned_start` shifts.
             (After::Tab, _) => device.right_to_left_tab_stop(read, self.rtl_tab_anchor),
-            // A stretched space that ends the reading spans its share too, as the step to a
-            // glyph after it would count it; otherwise the stretch's visual right edge ends where
-            // the line's own steps end (`EdgeSteps::end`), matching `aligned_start`.
+            // A stretched space of a right-to-left run in a left-to-right paragraph spans its
+            // share on its own (`last + width + pending`), as the step to a glyph after it would
+            // count it; otherwise the stretch's visual right edge ends where the line's own steps
+            // end (`EdgeSteps::end`), matching `aligned_start`.
             (After::Other, _) => {
-                if pending == Length::ZERO {
-                    self.edge.end(device, read).unwrap_or(last + width)
-                } else {
+                if last_stretched {
                     last + width + pending
+                } else {
+                    self.edge
+                        .end(device, read)
+                        .unwrap_or(last + width + pending)
                 }
             }
         };
         let tail_end = match (next, self.word_steps) {
-            (After::Mark | After::Tab | After::Other, WordSteps::Off)
-                if pending == Length::ZERO =>
-            {
-                self.edge.end(device, read).unwrap_or(last + width)
-            }
+            (After::Mark | After::Tab | After::Other, WordSteps::Off) if !last_stretched => self
+                .edge
+                .end(device, read)
+                .unwrap_or(last + width + pending),
             (After::Glyph(..), _) => end,
             _ => last + width + pending,
         };
@@ -4493,7 +4495,7 @@ impl EdgeGlyphs {
             };
             unstretched_adv - glyph.spacing - glyph.grid_pitch - moved_span
         } else {
-            unstretched_adv
+            unstretched_adv - glyph.spacing - glyph.grid_pitch
         };
         let own = device.snap(spanned + numbers.0) + glyph.device.widens(device, numbers.0);
         let mut stepped_device = glyph.device;
@@ -4646,10 +4648,14 @@ impl EdgeGlyphs {
         };
         let (last, width) = (last_stepped.at, last_stepped.own);
         let pending = self.edge.pending_extra(device);
+        let last_stretched = reading
+            .last()
+            .is_some_and(|(_, glyph)| glyph.stretch != Length::ZERO && glyph.level % 2 == 1);
         let (end, tail_end) = self.stretch_ends(
             device,
             numbers,
             stretch.next,
+            last_stretched,
             (exact_read, last, width, pending),
         );
         if matches!(stretch.next, After::Mark) {
@@ -6870,5 +6876,118 @@ mod tests {
         assert_eq!(out.place(2), Some(dot * 320));
         assert_eq!(out.place(1), Some(dot * 310));
         assert_eq!(out.place(0), Some(dot * 299));
+    }
+
+    fn embedded_ltr_test_device() -> (Device, super::DeviceStep) {
+        use super::DeviceStep;
+        use crate::quirks::RightToLeftJustifiedLine;
+
+        let device = Device::per_inch_with(600, |p| {
+            p.with_variant(RightToLeftJustifiedLine::EndsAtEdge)
+        })
+        .with_advances(crate::grid::Advances::RightEdge {
+            bias: Length::ZERO,
+            limit: Length::from_units(4_000),
+            segment: Length::from_units(10_000_000),
+            point_steps: None,
+            start: f_office_paint::WriterOffset::NONE,
+        });
+        let step = DeviceStep {
+            size: Length::from_points(12).unwrap(),
+            measured: None,
+            without_bias: false,
+            rounding: None,
+            spacing: Length::ZERO,
+            counted_extra: None,
+            short_ease: Length::ZERO,
+        };
+        (device, step)
+    }
+
+    #[test]
+    fn place_stretch_excludes_extra_from_embedded_ltr_own_span() {
+        use super::{After, EdgeGlyphs, RightToLeftPlaces, Stretch};
+
+        let (device, step) = embedded_ltr_test_device();
+        let dot = device.dots(1);
+
+        // Case 1: Embedded LTR trailing stretched/shrunk space at reading end (`After::Other`).
+        // Visual order: [0] LTR 'a' (10d, logical 1), [1] LTR space (10d + stretch, logical 2),
+        // [2] RTL glyph (10d, logical 0). Total exact span = 30d + stretch.
+        for stretch_dots in [2_i64, -4_i64] {
+            let s = dot * stretch_dots;
+            let first_x = dot * 100;
+            let ltr_a = test_stretch_glyph(0, 1, 2, first_x, dot * 10, step);
+            let mut ltr_sp = test_stretch_glyph(1, 2, 2, first_x + dot * 10, dot * 10 + s, step);
+            ltr_sp.stretch = s;
+            ltr_sp.is_space = true;
+            let rtl_g = test_stretch_glyph(2, 0, 1, first_x + dot * 20 + s, dot * 10, step);
+            let stretch = Stretch {
+                glyphs: vec![ltr_a, ltr_sp, rtl_g],
+                next: After::Other,
+            };
+            let mut edge = EdgeGlyphs::new(&device);
+            let mut out = RightToLeftPlaces::of(3);
+            edge.place_stretch(&device, &stretch, &mut out);
+            // Rightmost RTL glyph lands at (100 + 30 + stretch_dots) - 10 = 120 + stretch_dots
+            // (counting stretch once, not twice), while LTR 'a' stays at 100d.
+            assert_eq!(out.place(2), Some(dot * (120 + stretch_dots)));
+            assert_eq!(out.place(0), Some(dot * 100));
+        }
+
+        // Case 2: Embedded LTR glyph with non-zero w:spacing at reading end (`After::Other`).
+        let spacing = dot * 3;
+        let first_x = dot * 100;
+        let mut ltr_end = test_stretch_glyph(0, 1, 2, first_x, dot * 10 + spacing, step);
+        ltr_end.spacing = spacing;
+        let mut rtl_first =
+            test_stretch_glyph(1, 0, 1, first_x + dot * 10 + spacing, dot * 10, step);
+        rtl_first.spacing = Length::ZERO;
+        let stretch = Stretch {
+            glyphs: vec![ltr_end, rtl_first],
+            next: After::Other,
+        };
+        let mut edge = EdgeGlyphs::new(&device);
+        let mut out = RightToLeftPlaces::of(2);
+        edge.place_stretch(&device, &stretch, &mut out);
+        // Total span is 10d + 13d = 23d -> RTL glyph at 123d - 10d = 113d (not 116d!).
+        assert_eq!(out.place(1), Some(dot * 113));
+        assert_eq!(out.place(0), Some(dot * 100));
+    }
+
+    #[test]
+    fn place_stretch_uses_edge_steps_end_for_fractional_embedded_ltr_spacing() {
+        use super::{After, EdgeGlyphs, RightToLeftPlaces, Stretch};
+
+        let (device, step) = embedded_ltr_test_device();
+        let dot = device.dots(1);
+
+        // Fractional-dot w:spacing on trailing embedded LTR glyphs uses `EdgeSteps::end`
+        // rather than `last + width + pending` on both `After::Other` and `After::Mark`, so
+        // accumulated sub-dot spacing drift does not shift the stretch by 1 dot.
+        let frac_sp = Length::from_units(1_000); // 1/3 of a 600-dpi dot (3_048 units/dot) -> 0d each
+        let mut glyphs = Vec::new();
+        let mut cur_x = dot * 100;
+        for i in 0..4_usize {
+            let mut g = test_stretch_glyph(i, i + 1, 2, cur_x, dot * 10 + frac_sp, step);
+            g.spacing = frac_sp;
+            cur_x += dot * 10 + frac_sp;
+            glyphs.push(g);
+        }
+        // Visual last is the RTL prefix (logical 0); total exact span = 50d + 4_000u = 51.312d -> 51d.
+        glyphs.push(test_stretch_glyph(4, 0, 1, cur_x, dot * 10, step));
+        for next in [After::Other, After::Mark] {
+            let stretch = Stretch {
+                glyphs: glyphs.clone(),
+                next,
+            };
+            let mut edge = EdgeGlyphs::new(&device);
+            let mut out = RightToLeftPlaces::of(5);
+            edge.place_stretch(&device, &stretch, &mut out);
+            // EdgeSteps::end rounds 100d + 50d + 4_000u = 151.312d -> 151d; RTL glyph lands at
+            // 151d - 10d = 141d and first LTR glyph stays at 100d (no 1-dot drift).
+            assert_eq!(out.place(4), Some(dot * 141));
+            assert_eq!(out.place(0), Some(dot * 100));
+        }
     }
 }
