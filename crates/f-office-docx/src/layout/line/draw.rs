@@ -309,6 +309,8 @@ impl Layout<'_> {
         edge_steps.left_ends = self.left_end_spaces(line, (order, &exact), origin, &edge_steps);
         let trailing = self.trailing_space(line, (&exact, rtl), origin);
         let stretches = self.right_to_left_stretches(line, &exact, order, origin.mark);
+        let mut device_stretches =
+            self.ltr_device_stretches(line, order, origin, &exact, (&edge_steps, &stretches));
         let marks = self.object_marks(line, (rtl, &stretches), origin, &edge_steps);
         let mut stretches = stretches.into_iter().peekable();
         let mut from_right = RightToLeftPlaces::of(line.placed.len());
@@ -317,6 +319,7 @@ impl Layout<'_> {
         // a piece of the text.
         let mut before: Option<(bool, bool)> = None;
         for (index, (placed, &(x, stretch))) in line.placed.iter().zip(&exact).enumerate() {
+            device_stretches.note_piece(placed.piece);
             let adjusted = origin.space_extra != Length::ZERO
                 && order.is_adjusted(&placed.piece, index, origin.space_extra < Length::ZERO);
             steps.piece(placed, adjusted);
@@ -360,28 +363,19 @@ impl Layout<'_> {
             let previous = drawn.filter(|_| !stand_in || !off_grid);
             let stepped = edge_steps.numbers.is_some() && from_right.place(index).is_none();
             let pdf_steps = drawn_x(&self.device, previous, (x, placed.advance), (size, em));
-            // A glyph of right-to-left text took its device step in its stretch's steps.
-            if from_right.place(index).is_none() {
-                self.tell_glyph_step(&mut edge_steps, line, origin, (&glyph, size, index));
-            }
-            edge_steps.last_glyph = steps.trailing(&glyph, index, trailing);
-            self.set_scaled_glyph(&mut edge_steps, &glyph, size);
-            self.step_glyph_start(&mut edge_steps, &glyph);
-            let at = edge_steps
-                .place(
-                    &self.device,
-                    (x, placed.advance, size, stretch),
-                    (
-                        self.glyph_chars(&placed.piece, &glyph),
-                        glyph.side,
-                        starts,
-                        self.shaper.drawn_id(&glyph).1,
-                        self.glyph_extra(line, origin, (&glyph, index, stretch)),
-                    ),
-                    (index, from_right.place(index), marks.is_off_baseline(index)),
-                    run.as_mut(),
-                )
-                .unwrap_or(pdf_steps.at);
+            let at = self.place_line_glyph(
+                (line, origin, index, placed, &glyph),
+                (x, size, stretch, starts, &marks),
+                (
+                    &mut edge_steps,
+                    &mut steps,
+                    &mut device_stretches,
+                    &from_right,
+                    trailing,
+                ),
+                run.as_mut(),
+                pdf_steps.at,
+            );
             let records = edge_steps.records(stepped, from_right.take_check(index));
             drawn = Some(Drawn { at, ..pdf_steps });
             if stepped {
@@ -704,6 +698,193 @@ impl Layout<'_> {
         }
     }
 
+    /// Computes exact whole-dot space stretches for a pre-Mode-15 non-last script-justified LTR
+    /// line (`LineSteps::WordStartsDeviceSpaces`) wrapped in a [`DeviceStretchCursor`].
+    fn ltr_device_stretches(
+        &self,
+        line: &Line,
+        order: VisualOrder<'_>,
+        origin: &Origin,
+        exact: &[(Length, Length)],
+        (edge_steps, stretches): (&EdgeGlyphs, &[Stretch]),
+    ) -> DeviceStretchCursor {
+        let Some(numbers) = edge_steps.numbers else {
+            return DeviceStretchCursor::new(Vec::new());
+        };
+        if origin.line_steps != super::LineSteps::WordStartsDeviceSpaces
+            || origin.space_extra == Length::ZERO
+            || !stretches.is_empty()
+            || order.written == 0
+        {
+            return DeviceStretchCursor::new(Vec::new());
+        }
+        let (spaces, natural_end_dot, exact_end) =
+            self.measure_ltr_natural_spaces(line, order, origin, exact, numbers);
+        let Some(exact_end) = exact_end else {
+            return DeviceStretchCursor::new(Vec::new());
+        };
+        if spaces.is_empty() {
+            return DeviceStretchCursor::new(Vec::new());
+        }
+        let target_end_dot = self.device.snap(exact_end + origin.space_rest);
+        let total_dots = self
+            .device
+            .count(target_end_dot - natural_end_dot, Rounding::HalfUp);
+        let dots = script_justified_space_dots(&self.device, total_dots, &spaces, false);
+        let mut out = vec![None; line.placed.len()];
+        for (&(piece_index, _, _), &extra_dots) in spaces.iter().zip(&dots) {
+            if let Some(slot) = out.get_mut(piece_index) {
+                *slot = Some(self.device.dots(extra_dots));
+            }
+        }
+        DeviceStretchCursor::new(out)
+    }
+
+    /// Tells `edge_steps` about `glyph` at piece `index` and places it on the device grid,
+    /// falling back to `fallback_at` when the line keeps the PDF writer's steps.
+    fn place_line_glyph(
+        &self,
+        (line, origin, index, placed, glyph): (&Line, &Origin, usize, &Placed, &crate::text::Glyph),
+        (x, size, stretch, starts, marks): (Length, Length, Length, bool, &ObjectMarks),
+        (edge_steps, steps, device_stretches, from_right, trailing): (
+            &mut EdgeGlyphs,
+            &mut Steps,
+            &mut DeviceStretchCursor,
+            &RightToLeftPlaces,
+            Option<(usize, TrailingSpace)>,
+        ),
+        run: Option<&mut RunBuilder>,
+        fallback_at: Length,
+    ) -> Length {
+        let ltr_stepped = from_right.place(index).is_none();
+        // A glyph of right-to-left text took its device step in its stretch's steps.
+        if ltr_stepped {
+            self.tell_glyph_step(edge_steps, line, origin, (glyph, size, index));
+        }
+        edge_steps.last_glyph = steps.trailing(glyph, index, trailing);
+        self.set_scaled_glyph(edge_steps, glyph, size);
+        self.step_glyph_start(edge_steps, glyph);
+        let (step_x, step_stretch) = device_stretches.step(index, x, stretch, ltr_stepped);
+        edge_steps
+            .place(
+                &self.device,
+                (step_x, placed.advance, size, step_stretch),
+                (
+                    self.glyph_chars(&placed.piece, glyph),
+                    glyph.side,
+                    starts,
+                    self.shaper.drawn_id(glyph).1,
+                    self.glyph_extra(line, origin, (glyph, index, step_stretch)),
+                ),
+                (index, from_right.place(index), marks.is_off_baseline(index)),
+                run,
+            )
+            .unwrap_or(fallback_at)
+    }
+
+    /// Simulates pure unchecked device steps (with stretched spaces unstretched) across
+    /// `0..order.written` to measure each stretched space's natural post-space dot and unstretched
+    /// exact end, plus the natural device end dot and exact end of the written line.
+    fn measure_ltr_natural_spaces(
+        &self,
+        line: &Line,
+        order: VisualOrder<'_>,
+        origin: &Origin,
+        exact: &[(Length, Length)],
+        numbers: (Length, Length, Length),
+    ) -> (Vec<(usize, Length, Length)>, Length, Option<Length>) {
+        let mut edge = crate::grid::EdgeSteps::default();
+        edge.hands_on_start(origin.starts_at_indent);
+        let mut after_label = false;
+        let mut cum_stretch = Length::ZERO;
+        let mut spaces = Vec::new();
+        let mut last_exact_end = None;
+        for (index, (placed, &(x, stretch))) in line
+            .placed
+            .iter()
+            .take(order.written)
+            .zip(exact)
+            .enumerate()
+        {
+            last_exact_end = Some(x + placed.advance + stretch);
+            let Some(glyph) = self.drawn_glyph(placed.piece) else {
+                self.step_natural_gap(&mut edge, placed, origin, &mut after_label);
+                continue;
+            };
+            if glyph.part {
+                continue;
+            }
+            if after_label && !glyph.label {
+                edge.tab();
+            }
+            after_label = glyph.label;
+            let (size, _, _) = self.face_numbers(&glyph);
+            edge.at_size(size, self.device.snap(size));
+            self.device_step(&glyph, size).tell(&mut edge);
+            edge.with_leading_shift(inner_mark_shrink_leading(
+                line,
+                index,
+                origin.mark_shrink,
+                origin.mark_sides,
+            ));
+            let unstretched_x = x - cum_stretch;
+            let adjusted =
+                order.is_adjusted(&placed.piece, index, origin.space_extra < Length::ZERO);
+            let step_stretch = if adjusted { Length::ZERO } else { stretch };
+            let extra = self.glyph_extra(line, origin, (&glyph, index, step_stretch));
+            edge.with_extra(extra);
+            let _ = edge.place(
+                &self.device,
+                numbers,
+                unstretched_x,
+                placed.advance + step_stretch,
+            );
+            if extra != crate::grid::GlyphExtra::NONE {
+                edge.after_extra(extra);
+            }
+            if adjusted {
+                let mut probe = edge;
+                let exact_after = unstretched_x + placed.advance;
+                let after_dot = probe.place(&self.device, numbers, exact_after, Length::ZERO);
+                spaces.push((index, after_dot, exact_after));
+                cum_stretch += stretch;
+            }
+        }
+        let natural_end_dot = last_exact_end.map_or(Length::ZERO, |end| {
+            let mut probe = edge;
+            probe.place(&self.device, numbers, end - cum_stretch, Length::ZERO)
+        });
+        (spaces, natural_end_dot, last_exact_end)
+    }
+
+    /// Steps a non-glyph gap piece during the natural device-width pre-pass.
+    fn step_natural_gap(
+        &self,
+        edge: &mut crate::grid::EdgeSteps,
+        placed: &Placed,
+        origin: &Origin,
+        after_label: &mut bool,
+    ) {
+        if placed.advance == Length::ZERO {
+            return;
+        }
+        let is_tab = std::mem::take(after_label)
+            || matches!(
+                placed.piece,
+                Piece::Tab(_) | Piece::LabelTab(_) | Piece::PositionTab(..)
+            );
+        if is_tab {
+            edge.tab();
+            edge.with_stop_nudge(
+                stop_nudge(&self.device, (origin.start, origin.own), placed) + origin.segment_rest,
+            );
+        } else if let Some(step) = self.drawingml_object_step(placed) {
+            edge.after_inline_object(&self.device, step);
+        } else {
+            edge.gap(&self.device);
+        }
+    }
+
     /// The index of the line's last visible piece and the space after it, by which the device
     /// draws that piece's glyph (`AlignedEnds::OnDots`, or
     /// `SpacedLastGlyph::EdgeLimit` after stretched spaces): on a target with one of those
@@ -719,7 +900,8 @@ impl Layout<'_> {
     ) -> Option<(usize, TrailingSpace)> {
         let justified = origin.space_extra != Length::ZERO
             && origin.right_to_left.is_none()
-            && origin.narrowing.is_none();
+            && origin.narrowing.is_none()
+            && origin.line_steps != super::LineSteps::WordStartsDeviceSpaces;
         let index = self
             .device
             .last_glyph_to_move(line.last_visible())
@@ -3140,6 +3322,7 @@ impl After {
 }
 
 /// A drawn glyph of a stretch of right-to-left text (or an embedded left-to-right run within it).
+#[derive(Clone, Copy)]
 struct StretchGlyph {
     /// The index of its piece on the line (in visual order).
     piece: usize,
@@ -3307,6 +3490,93 @@ struct SteppedBidi {
     legacy_dash: bool,
 }
 
+/// Tracks per-piece whole-dot space stretch overrides and cumulative exact-x shift for a
+/// pre-Mode-15 non-last script-justified LTR line (`LineSteps::WordStartsDeviceSpaces`).
+struct DeviceStretchCursor {
+    overrides: Vec<Option<Length>>,
+    shift: Length,
+}
+
+impl DeviceStretchCursor {
+    const fn new(overrides: Vec<Option<Length>>) -> Self {
+        Self {
+            overrides,
+            shift: Length::ZERO,
+        }
+    }
+
+    const fn note_piece(&mut self, piece: Piece) {
+        if matches!(
+            piece,
+            Piece::Tab(_) | Piece::LabelTab(_) | Piece::PositionTab(..)
+        ) {
+            self.shift = Length::ZERO;
+        }
+    }
+
+    fn step(
+        &mut self,
+        index: usize,
+        x: Length,
+        stretch: Length,
+        ltr_stepped: bool,
+    ) -> (Length, Length) {
+        let step_stretch = self
+            .overrides
+            .get(index)
+            .copied()
+            .flatten()
+            .unwrap_or(stretch);
+        let step_x = x + self.shift;
+        if ltr_stepped {
+            self.shift += step_stretch - stretch;
+        }
+        (step_x, step_stretch)
+    }
+}
+
+/// Distributes `total_dots` whole device dots across `spaces.len()` stretched spaces for a
+/// pre-Mode-15 non-last script-justified line. When `total_dots >= 0`, distributes evenly via
+/// Bresenham floor (`((k+1)*D)/N - (k*D)/N`) for LTR spaces or front-loaded (`D/N + (k < D%N)`)
+/// for RTL stretches; when `total_dots < 0`, absorbs the overflow word-by-word in reading order
+/// up to each word's positive device-width overshoot.
+fn script_justified_space_dots(
+    device: &Device,
+    total_dots: i64,
+    spaces: &[(usize, Length, Length)],
+    front_loaded: bool,
+) -> Vec<i64> {
+    let n = i64::try_from(spaces.len()).unwrap_or(i64::MAX).max(1);
+    if total_dots >= 0 {
+        if front_loaded {
+            let base = total_dots / n;
+            let rem = total_dots % n;
+            return (0..n).map(|k| base + i64::from(k < rem)).collect();
+        }
+        return (0..n)
+            .map(|k| ((k + 1) * total_dots) / n - (k * total_dots) / n)
+            .collect();
+    }
+    let mut remaining = -total_dots;
+    let mut pulled = 0_i64;
+    let mut out = Vec::with_capacity(spaces.len());
+    for &(_, after_dot, exact_end) in spaces {
+        if remaining <= 0 {
+            out.push(0);
+            continue;
+        }
+        let cur_dot = after_dot - device.dots(pulled);
+        let overshoot = device
+            .count(cur_dot - device.snap(exact_end), Rounding::HalfUp)
+            .max(0);
+        let pull = remaining.min(overshoot);
+        out.push(-pull);
+        pulled += pull;
+        remaining -= pull;
+    }
+    out
+}
+
 /// Places the reading-order `stepped` slots of a bidi stretch into `out` in visual order,
 /// walking from `end` leftward by each glyph's stepped slot width (`next_at - at`, using
 /// `tail_end` after the reading-order last glyph). When `excess_dots` is non-zero (from a
@@ -3390,9 +3660,13 @@ enum WordSteps {
     /// Last line of a script-justified paragraph: word starts snap forward only, and `ltr` marks
     /// whether the paragraph is left-to-right (so RTL stretches anchor their visual left edge).
     Forward { after_space: bool, ltr: bool },
-    /// Non-last justified line of a script-justified paragraph: word starts snap to the nearest
-    /// exact dot in either direction.
+    /// Non-last justified line of a Mode 15+ script-justified paragraph: word starts snap to the
+    /// nearest exact dot in either direction.
     Nearest { after_space: bool },
+    /// Non-last justified line of a pre-Mode-15 script-justified paragraph: words step by pure
+    /// device widths without word-start snapping, and whole-dot device free space is distributed
+    /// directly across stretched spaces.
+    DeviceSpaces,
 }
 
 impl WordSteps {
@@ -3403,6 +3677,7 @@ impl WordSteps {
                 ltr,
             },
             super::LineSteps::WordStartsNearest => Self::Nearest { after_space: false },
+            super::LineSteps::WordStartsDeviceSpaces => Self::DeviceSpaces,
             super::LineSteps::Checked | super::LineSteps::Alone => Self::Off,
         }
     }
@@ -3412,7 +3687,7 @@ impl WordSteps {
             Self::Forward { after_space, .. } | Self::Nearest { after_space } => {
                 *after_space = false;
             }
-            Self::Off => {}
+            Self::Off | Self::DeviceSpaces => {}
         }
     }
 
@@ -3420,7 +3695,7 @@ impl WordSteps {
         let (after_space, forward) = match self {
             Self::Forward { after_space, .. } => (after_space, true),
             Self::Nearest { after_space } => (after_space, false),
-            Self::Off => return,
+            Self::Off | Self::DeviceSpaces => return,
         };
         if is_space {
             *after_space = true;
@@ -3735,7 +4010,12 @@ impl EdgeGlyphs {
         let mut edge_steps = Self::new(device).right_to_left(origin.right_to_left);
         edge_steps.tabs = tabs;
         edge_steps.note_marks = note_mark_starts(line);
-        edge_steps.share_excesses = counted_share_excesses(line, order, origin);
+        edge_steps.share_excesses = if origin.line_steps == super::LineSteps::WordStartsDeviceSpaces
+        {
+            Vec::new()
+        } else {
+            counted_share_excesses(line, order, origin)
+        };
         edge_steps.narrowing = device
             .aligns_on_dots()
             .then_some(origin.narrowing)
@@ -4187,6 +4467,115 @@ impl EdgeGlyphs {
         (end, tail_end)
     }
 
+    /// Steps one glyph of an RTL stretch with zero space stretch during the natural pre-pass,
+    /// returning `(at, own, unstretched_adv)`.
+    fn step_rtl_natural_glyph(
+        dry_edge: &mut crate::grid::EdgeSteps,
+        device: &Device,
+        numbers: (Length, Length, Length),
+        unstretched_read: Length,
+        glyph: &StretchGlyph,
+    ) -> (Length, Length, Length) {
+        let unstretched_adv = glyph.advance - glyph.stretch;
+        let is_rtl = glyph.level % 2 == 1;
+        let spanned = if is_rtl {
+            let moved_span = if glyph.advance == Length::ZERO {
+                Length::ZERO
+            } else {
+                device.right_to_left_span_move(glyph.right)
+            };
+            unstretched_adv - glyph.spacing - glyph.grid_pitch - moved_span
+        } else {
+            unstretched_adv
+        };
+        let own = device.snap(spanned + numbers.0) + glyph.device.widens(device, numbers.0);
+        let mut stepped_device = glyph.device;
+        if is_rtl {
+            (stepped_device.measured, stepped_device.without_bias) = device
+                .right_to_left_step(dry_edge, (glyph.device.measured, glyph.device.without_bias));
+        }
+        let extra = crate::grid::GlyphExtra::of(Length::ZERO, glyph.spacing)
+            .with_grid_pitch(glyph.grid_pitch);
+        dry_edge.with_extra(extra);
+        let at = stepped_device.place(
+            dry_edge,
+            device,
+            numbers,
+            (unstretched_read, unstretched_adv),
+        );
+        if extra != crate::grid::GlyphExtra::NONE {
+            dry_edge.after_extra(extra);
+        }
+        (at, own, unstretched_adv)
+    }
+
+    /// Computes exact whole-dot space stretch overrides for a pre-Mode-15 script-justified RTL
+    /// stretch (`WordSteps::DeviceSpaces`): front-loads `D % N` extra dots in reading order when
+    /// `D >= 0`, or absorbs device-grid overflow word-by-word up to each word's positive device
+    /// drift when `D < 0`.
+    fn rtl_script_justified_stretches(
+        &self,
+        device: &Device,
+        numbers: (Length, Length, Length),
+        (first_x, moved): (Length, Length),
+        reading: &[(usize, &StretchGlyph)],
+    ) -> Vec<Option<Length>> {
+        if !matches!(self.word_steps, WordSteps::DeviceSpaces)
+            || !reading
+                .iter()
+                .any(|(_, glyph)| glyph.stretch != Length::ZERO)
+        {
+            return Vec::new();
+        }
+        let start_read = first_x + moved;
+        let mut dry_edge = self.edge;
+        let mut unstretched_read = start_read;
+        let mut exact_read = start_read;
+        let mut spaces = Vec::new();
+        let mut first_at = None;
+        let mut last_at = start_read;
+        let mut last_own = Length::ZERO;
+        for (pos, &(_, glyph)) in reading.iter().enumerate() {
+            let (at, own, unstretched_adv) = Self::step_rtl_natural_glyph(
+                &mut dry_edge,
+                device,
+                numbers,
+                unstretched_read,
+                glyph,
+            );
+            first_at.get_or_insert(at);
+            unstretched_read += unstretched_adv;
+            exact_read += glyph.advance;
+            last_at = at;
+            last_own = own;
+            if glyph.stretch != Length::ZERO {
+                let mut probe = dry_edge;
+                let after_dot = probe.place(device, numbers, unstretched_read, Length::ZERO);
+                spaces.push((pos, after_dot, unstretched_read));
+            }
+        }
+        let Some(first_at) = first_at else {
+            return Vec::new();
+        };
+        let pending = dry_edge.pending_extra(device);
+        let natural_span = (last_at + last_own + pending) - first_at;
+        let start_dot = if moved == Length::ZERO {
+            first_at
+        } else {
+            device.snap(first_x)
+        };
+        let end_dot = device.snap(exact_read - moved);
+        let total_dots = device.count((end_dot - start_dot) - natural_span, Rounding::HalfUp);
+        let dots = script_justified_space_dots(device, total_dots, &spaces, true);
+        let mut out = vec![None; reading.len()];
+        for (&(pos, _, _), &extra_dots) in spaces.iter().zip(&dots) {
+            if let Some(slot) = out.get_mut(pos) {
+                *slot = Some(device.dots(extra_dots));
+            }
+        }
+        out
+    }
+
     /// Places the glyphs of a bidi stretch (right-to-left text and any embedded left-to-right
     /// runs at bidi level `>= 1` within it), given in visual order from the left, into `out` by
     /// the index of their pieces. The line's steps run in reading order: they sort the stretch's
@@ -4212,29 +4601,50 @@ impl EdgeGlyphs {
         let moved = self
             .edge
             .when_starting(device.right_to_left_origin(first.x) - first.x);
-        let mut read = first.x + moved;
+        let mut step_read = first.x + moved;
+        let mut exact_read = first.x + moved;
         let mut reading: Vec<(usize, &StretchGlyph)> = glyphs.iter().enumerate().collect();
         reading.sort_by_key(|&(_, glyph)| glyph.logical);
+        let rtl_overrides =
+            self.rtl_script_justified_stretches(device, numbers, (first.x, moved), &reading);
         let mut stepped = Vec::with_capacity(reading.len());
         let mut visual_to_stepped = vec![0usize; glyphs.len()];
-        for (visual_idx, glyph) in reading {
-            let entry = self.step_stretch_glyph(device, numbers, own_steps, read, glyph, out);
-            read += glyph.advance;
+        for (pos, &(visual_idx, glyph)) in reading.iter().enumerate() {
+            let entry = if let Some(over) = rtl_overrides.get(pos).copied().flatten() {
+                let adjusted = StretchGlyph {
+                    advance: glyph.advance - glyph.stretch + over,
+                    stretch: over,
+                    ..*glyph
+                };
+                let e =
+                    self.step_stretch_glyph(device, numbers, own_steps, step_read, &adjusted, out);
+                step_read += adjusted.advance;
+                e
+            } else {
+                let e = self.step_stretch_glyph(device, numbers, own_steps, step_read, glyph, out);
+                step_read += glyph.advance;
+                e
+            };
+            exact_read += glyph.advance;
             if let Some(slot) = visual_to_stepped.get_mut(visual_idx) {
                 *slot = stepped.len();
             }
             stepped.push(entry);
         }
-        let left_ends = self.step_left_end_spaces(device, (numbers, own_steps), read, glyphs);
-        self.edge.move_exact(Length::ZERO - moved);
-        read -= moved;
+        let left_ends = self.step_left_end_spaces(device, (numbers, own_steps), step_read, glyphs);
+        self.edge.move_exact(exact_read - step_read - moved);
+        exact_read -= moved;
         let Some(last_stepped) = stepped.last() else {
             return;
         };
         let (last, width) = (last_stepped.at, last_stepped.own);
         let pending = self.edge.pending_extra(device);
-        let (end, tail_end) =
-            self.stretch_ends(device, numbers, stretch.next, (read, last, width, pending));
+        let (end, tail_end) = self.stretch_ends(
+            device,
+            numbers,
+            stretch.next,
+            (exact_read, last, width, pending),
+        );
         if matches!(stretch.next, After::Mark) {
             self.rtl_mark_end = Some(end);
         }
@@ -6332,5 +6742,54 @@ mod tests {
         }
         assert_eq!(builder.text, "\u{0640} ");
         assert_eq!(builder.glyphs.len(), 2);
+    }
+
+    #[test]
+    fn script_justified_space_dots_distributes_ltr_bresenham_and_rtl_front_loaded() {
+        let device = Device::per_inch(600).unwrap();
+        let dummy = vec![(0, Length::ZERO, Length::ZERO); 5];
+        // LTR: Bresenham floor `((k+1)*D)/N - (k*D)/N` for D=17, N=5 -> [3, 3, 4, 3, 4]
+        let ltr = super::script_justified_space_dots(&device, 17, &dummy, false);
+        assert_eq!(ltr, vec![3, 3, 4, 3, 4]);
+        assert_eq!(ltr.iter().sum::<i64>(), 17);
+        // RTL: front-loaded `D/N + (k < D%N)` for D=17, N=5 -> [4, 4, 3, 3, 3]
+        let rtl = super::script_justified_space_dots(&device, 17, &dummy, true);
+        assert_eq!(rtl, vec![4, 4, 3, 3, 3]);
+        assert_eq!(rtl.iter().sum::<i64>(), 17);
+        // Zero free dots: all zeros in both directions.
+        assert_eq!(
+            super::script_justified_space_dots(&device, 0, &dummy, false),
+            vec![0; 5]
+        );
+        assert_eq!(
+            super::script_justified_space_dots(&device, 0, &dummy, true),
+            vec![0; 5]
+        );
+    }
+
+    #[test]
+    fn script_justified_space_dots_absorbs_negative_device_overflow_word_by_word() {
+        let device = Device::per_inch(600).unwrap();
+        // Three words with cumulative natural device overshoots +3d, +5d, +7d (+3, +2, +2 per word).
+        let spaces = vec![
+            (1, device.dots(103), device.dots(100)),
+            (2, device.dots(205), device.dots(200)),
+            (3, device.dots(307), device.dots(300)),
+        ];
+        // Overflow D = -5d: first space absorbs 3d, second absorbs 2d, third absorbs 0d.
+        assert_eq!(
+            super::script_justified_space_dots(&device, -5, &spaces, false),
+            vec![-3, -2, 0]
+        );
+        // Overflow D = -4d: first absorbs 3d, second absorbs 1d, third absorbs 0d.
+        assert_eq!(
+            super::script_justified_space_dots(&device, -4, &spaces, false),
+            vec![-3, -1, 0]
+        );
+        // Overflow D = -9d exceeds total overshoot (+7d): capped at each word's overshoot.
+        assert_eq!(
+            super::script_justified_space_dots(&device, -9, &spaces, false),
+            vec![-3, -2, -2]
+        );
     }
 }

@@ -85,12 +85,15 @@ enum LineSteps {
     /// forward to the nearest dot of their exact place (kashida/Thai-distributed last lines).
     WordStartsForward,
     /// Pure device steps inside words, moving only word starts (first glyph after a space) to
-    /// the nearest dot of their exact place (non-last kashida/Thai-distributed justified lines).
+    /// the nearest dot of their exact place (Mode 15+ non-last kashida/Thai-distributed lines).
     WordStartsNearest,
+    /// Pure device steps inside words with whole-dot device-grid free space distributed across
+    /// stretched spaces directly (pre-Mode-15 non-last kashida/Thai-distributed justified lines).
+    WordStartsDeviceSpaces,
 }
 
 impl LineSteps {
-    fn for_paragraph(props: &ParaProps, last: bool) -> Self {
+    fn for_paragraph(props: &ParaProps, last: bool, mode_rules: crate::mode::ModeRules) -> Self {
         let script_justified = props
             .kashidas
             .is_some_and(|k| k != crate::props::Kashidas::None)
@@ -99,6 +102,8 @@ impl LineSteps {
             Self::Checked
         } else if last {
             Self::WordStartsForward
+        } else if mode_rules.lengthens_last_words() {
+            Self::WordStartsDeviceSpaces
         } else {
             Self::WordStartsNearest
         }
@@ -1299,7 +1304,7 @@ impl Layout<'_> {
             starts_at_indent: alignment.starts_at_indent(),
             centered: alignment == Alignment::Center,
             segment_rest: Length::ZERO,
-            line_steps: LineSteps::for_paragraph(props, last),
+            line_steps: LineSteps::for_paragraph(props, last, self.settings.mode_rules),
             rtl_end_excess: 0,
         };
         let (free_space, free_rounding_thousandths) =
