@@ -62,6 +62,10 @@ pub(crate) struct SourceParts {
     /// The keys of the names of every part of the package as read, which a new part's name
     /// must not take.
     package: Arc<BTreeSet<String>>,
+    /// The IDs of the main part's relationships that an edit stopped naming in one place, such
+    /// as the relationship of a removed hyperlink's address. The relationships part keeps them,
+    /// and the parts as written leave out each that no attribute of the main part names.
+    released: Arc<BTreeSet<String>>,
 }
 
 /// A part of a document's source that its edits changed or added, with its new bytes
@@ -114,6 +118,7 @@ impl SourceParts {
             touched: Vec::new(),
             types: RELATIONSHIP_TYPES.to_owned(),
             package: Arc::new(BTreeSet::new()),
+            released: Arc::new(BTreeSet::new()),
         }
     }
 
@@ -430,28 +435,74 @@ impl SourceParts {
             .map_or(1, |largest| largest.saturating_add(1))
     }
 
-    /// Removes the relationship `id` of the main part, when it has one.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Refusal::Xml`] when the relationships part refuses the change.
-    pub(crate) fn remove_relationship(&mut self, id: &str) -> Result<(), Refusal> {
+    /// Records that an edit stopped naming the relationship `id` of the main part in one place.
+    /// The relationships part keeps it, so that no new relationship takes its ID, and the
+    /// parts as written leave it out when no attribute of the main part names it
+    /// ([`Self::written`]).
+    pub(crate) fn release_relationship(&mut self, id: &str) {
+        Arc::make_mut(&mut self.released).insert(id.to_owned());
+    }
+
+    /// The parts that the edits changed or added, as [`Self::changed`] gives them, but the
+    /// relationships part without each released relationship whose ID is not among `named`,
+    /// which gives the IDs that the attributes of the main part name and is called only when
+    /// an edit released one.
+    pub(crate) fn written(&self, named: impl FnOnce() -> BTreeSet<String>) -> Vec<ChangedPart> {
+        let mut parts = self.changed();
+        if self.released.is_empty() {
+            return parts;
+        }
+        let named = named();
+        let unused: BTreeSet<&str> = self
+            .released
+            .iter()
+            .filter(|id| !named.contains(*id))
+            .map(String::as_str)
+            .collect();
+        let Some(relationships) = self.relationships_without(&unused) else {
+            return parts;
+        };
+        parts.retain(|part| key(&part.name) != key(&relationships.name));
+        let at = parts.partition_point(|part| key(&part.name) < key(&relationships.name));
+        parts.insert(at, relationships);
+        parts
+    }
+
+    /// The relationships part of the main part without the relationships whose IDs are among
+    /// `ids`; none when it holds none of them.
+    fn relationships_without(&self, ids: &BTreeSet<&str>) -> Option<ChangedPart> {
         let name = self.relationships_name();
-        let Some(part) = self.xml(&name) else {
-            return Ok(());
+        let entry = self.parts.get(&key(&name))?;
+        let Stored::Xml(part) = &entry.part else {
+            return None;
         };
-        let Ok(root) = part.root_element() else {
-            return Ok(());
-        };
-        let Some(index) = part.children(root).position(|child| {
-            part.is(child, RELATIONSHIPS_NAMESPACE, "Relationship")
-                && part.attribute(child, None, "Id") == Some(id)
-        }) else {
-            return Ok(());
-        };
-        let part = self.xml_mut(&name).ok_or(Refusal::NoSuchPart)?;
-        part.replace_children(root, index..index + 1, "")?;
-        Ok(())
+        let root = part.root_element().ok()?;
+        let left_out: Vec<usize> = part
+            .children(root)
+            .enumerate()
+            .filter(|(_, child)| {
+                part.is(*child, RELATIONSHIPS_NAMESPACE, "Relationship")
+                    && part
+                        .attribute(*child, None, "Id")
+                        .is_some_and(|id| ids.contains(id))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if left_out.is_empty() {
+            return None;
+        }
+        let mut written = part.clone();
+        for index in left_out.into_iter().rev() {
+            // A child of the root of the current version, at an index among its children,
+            // which its removal cannot refuse.
+            let removed = written.replace_children(root, index..index + 1, "");
+            debug_assert!(removed.is_ok());
+        }
+        Some(ChangedPart {
+            name: entry.name.clone(),
+            bytes: Arc::from(written.to_bytes()),
+            added: !entry.read,
+        })
     }
 
     /// Gives the extension `extension` the content type `content_type` in the content types

@@ -1,6 +1,7 @@
 //! Tests of the edits of breaks, hyperlinks, pictures and sections: a page break in a run of its
 //! own; a hyperlink made of a range with its relationship, one with the tip that its edit names,
-//! and one removed with its relationship; a picture with its file, relationship and content type, also a WebP file that
+//! and one removed with its relationship, which a written package keeps while another
+//! hyperlink names it; a picture with its file, relationship and content type, also a WebP file that
 //! the display list has no format for; and the page setup of a section in the order of the
 //! schema.
 
@@ -146,6 +147,31 @@ fn a_removed_hyperlink_keeps_its_text_and_releases_its_relationship() {
     );
     let relationships = part_text(&applied.bytes, "word/_rels/document.xml.rels").unwrap();
     assert!(!relationships.contains("rIdLink"));
+    // The edit changes no part beside the main part: the package writer leaves the
+    // relationship out.
+    assert_eq!(applied.source.changed_parts(), []);
+}
+
+#[test]
+fn a_removed_hyperlink_keeps_a_relationship_that_another_hyperlink_names() {
+    let link = concat!(
+        r#"<w:p><w:hyperlink r:id="rIdLink" w:history="1">"#,
+        r#"<w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>the site</w:t></w:r></w:hyperlink></w:p>"#,
+    );
+    let original = word_package(&format!("{link}{link}"), |builder| {
+        builder.external_relationship(DOCUMENT, "rIdLink", "hyperlink", "https://example.com/")
+    });
+    let applied = apply_checked(&original, |source| {
+        let paragraph = all_paragraphs(source)[0];
+        let caret = EditPosition::new(paragraph, 3, Affinity::Before);
+        vec![Edit::RemoveHyperlink {
+            range: EditRange::caret(caret),
+            style: Some("Hyperlink".to_owned()),
+        }]
+    });
+    assert_eq!(body(&applied.source).matches("rIdLink").count(), 1);
+    let relationships = part_text(&applied.bytes, "word/_rels/document.xml.rels").unwrap();
+    assert!(relationships.contains("rIdLink"));
 }
 
 /// The bytes of a PNG file of one pixel's header, which the picture's part holds.

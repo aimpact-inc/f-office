@@ -4,13 +4,82 @@
 
 use std::cmp::Ordering;
 
-use f_office_xml::{NodeKey, XmlPart};
+use f_office_xml::{ChildKeys, NodeKey, XmlPart};
 
 use super::lower::joins_next_in;
 use super::markup::w_child;
-use super::{EditPosition, EditRange, FirstLine, ListPlace, SourceDocument};
+use super::{EditPosition, EditRange, FirstLine, ListPlace, Refusal, SourceDocument};
 use crate::ns::W;
 use crate::text_source::{Affinity, is_other_story};
+
+/// What a node is to [`SourceDocument::paragraphs`] when the elements that hold it hold
+/// paragraphs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// A paragraph (`w:p`) of no other story whose deleted mark does not join it to the next
+    /// one: one of the paragraphs.
+    Paragraph,
+    /// An element of no other story that is no paragraph itself: the paragraphs within it are
+    /// among them.
+    Holder,
+    /// Any other node, whose paragraphs are not among them.
+    Neither,
+}
+
+/// The paragraphs of [`SourceDocument::paragraphs`] from a place on, in reading order. The walk
+/// keeps the children still to read of each element from the outermost to the innermost, so
+/// that each step looks only at the nodes between one paragraph and the next.
+struct ReadingOrder<'a> {
+    document: &'a SourceDocument,
+    /// The children still to read of each element on the path to the place, the innermost
+    /// last.
+    levels: Vec<ChildKeys<'a>>,
+}
+
+impl<'a> ReadingOrder<'a> {
+    /// The paragraphs within `node`.
+    fn within(document: &'a SourceDocument, node: NodeKey) -> Self {
+        Self {
+            document,
+            levels: vec![document.main().children(node)],
+        }
+    }
+
+    /// The paragraphs after `paragraph` within `outer`; none when `outer` does not hold
+    /// `paragraph`.
+    fn after(document: &'a SourceDocument, outer: NodeKey, paragraph: NodeKey) -> Option<Self> {
+        let part = document.main();
+        let mut levels = Vec::new();
+        let mut node = paragraph;
+        while node != outer {
+            let parent = part.parent(node)?;
+            let mut rest = part.children(parent);
+            rest.find(|child| *child == node)?;
+            levels.push(rest);
+            node = parent;
+        }
+        levels.reverse();
+        Some(Self { document, levels })
+    }
+}
+
+impl Iterator for ReadingOrder<'_> {
+    type Item = NodeKey;
+
+    fn next(&mut self) -> Option<NodeKey> {
+        loop {
+            let Some(child) = self.levels.last_mut()?.next() else {
+                self.levels.pop();
+                continue;
+            };
+            match self.document.reading(child) {
+                Reading::Paragraph => return Some(child),
+                Reading::Holder => self.levels.push(self.document.main().children(child)),
+                Reading::Neither => {}
+            }
+        }
+    }
+}
 
 impl SourceDocument {
     /// The paragraphs of the body in reading order, those of the cells of its tables among
@@ -19,35 +88,135 @@ impl SourceDocument {
     /// markup mode, whose text the next one reads.
     #[must_use]
     pub fn paragraphs(&self) -> Vec<NodeKey> {
-        let part = self.main();
-        part.root_element()
-            .ok()
-            .and_then(|root| part.children(root).find(|child| part.is(*child, W, "body")))
+        self.body()
             .map_or_else(Vec::new, |body| self.paragraphs_in(body))
     }
 
     /// The paragraphs within `node` in reading order, as [`Self::paragraphs`] gives those of
     /// the body.
     fn paragraphs_in(&self, node: NodeKey) -> Vec<NodeKey> {
-        let part = self.main();
-        let mut found = Vec::new();
-        let mut stack: Vec<NodeKey> = part.children(node).collect();
-        stack.reverse();
-        while let Some(node) = stack.pop() {
-            if part.name(node).is_none() || is_other_story(part, node) {
-                continue;
-            }
-            if part.is(node, W, "p") {
-                if !joins_next_in(part, node, self.markup()) {
-                    found.push(node);
-                }
-                continue;
-            }
-            let mut children: Vec<NodeKey> = part.children(node).collect();
-            children.reverse();
-            stack.extend(children);
+        ReadingOrder::within(self, node).collect()
+    }
+
+    /// The paragraphs of [`Self::paragraphs`] from the paragraph where `range` starts to the
+    /// paragraph where it ends. The walk reads only the nodes between the two, so its work
+    /// grows with the range and the depth of its ends, not with the document.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refusal::NoSuchParagraph`] when an end names no paragraph of the body, and
+    /// [`Refusal::Backward`] when the range ends in a paragraph before the one where it starts.
+    pub fn paragraphs_of(&self, range: EditRange) -> Result<Vec<NodeKey>, Refusal> {
+        let (first, last) = (range.start.paragraph, range.end.paragraph);
+        let body = self.body().ok_or(Refusal::NoSuchParagraph)?;
+        if !self.is_paragraph_in(body, first) || !self.is_paragraph_in(body, last) {
+            return Err(Refusal::NoSuchParagraph);
         }
-        found
+        let part = self.main();
+        if path(part, first) > path(part, last) {
+            return Err(Refusal::Backward);
+        }
+        let mut found = vec![first];
+        if first != last {
+            let after = ReadingOrder::after(self, body, first).ok_or(Refusal::NoSuchParagraph)?;
+            for paragraph in after {
+                found.push(paragraph);
+                if paragraph == last {
+                    return Ok(found);
+                }
+            }
+            return Err(Refusal::NoSuchParagraph);
+        }
+        Ok(found)
+    }
+
+    /// Whether `node` is one of [`Self::paragraphs`], from `node` and the elements that hold it
+    /// alone.
+    pub(super) fn is_paragraph(&self, node: NodeKey) -> bool {
+        self.body()
+            .is_some_and(|body| self.is_paragraph_in(body, node))
+    }
+
+    /// Whether `node` is a paragraph that the body `body` reads: a paragraph whose text reads,
+    /// within `body` through elements that hold paragraphs.
+    fn is_paragraph_in(&self, body: NodeKey, node: NodeKey) -> bool {
+        if self.reading(node) != Reading::Paragraph {
+            return false;
+        }
+        let part = self.main();
+        let mut at = node;
+        while let Some(parent) = part.parent(at) {
+            if parent == body {
+                return true;
+            }
+            if self.reading(parent) != Reading::Holder {
+                return false;
+            }
+            at = parent;
+        }
+        false
+    }
+
+    /// The body of the main part (`w:body`): the first of its kind among the children of the
+    /// root.
+    fn body(&self) -> Option<NodeKey> {
+        let part = self.main();
+        let root = part.root_element().ok()?;
+        part.children(root).find(|child| part.is(*child, W, "body"))
+    }
+
+    /// What `node` is to [`Self::paragraphs`] when the elements that hold it hold paragraphs.
+    fn reading(&self, node: NodeKey) -> Reading {
+        let part = self.main();
+        if part.name(node).is_none() || is_other_story(part, node) {
+            return Reading::Neither;
+        }
+        if !part.is(node, W, "p") {
+            return Reading::Holder;
+        }
+        if joins_next_in(part, node, self.markup()) {
+            Reading::Neither
+        } else {
+            Reading::Paragraph
+        }
+    }
+
+    /// The last of [`Self::paragraphs`] at or within `node`, when the elements that hold it
+    /// hold paragraphs.
+    fn last_paragraph_of(&self, node: NodeKey) -> Option<NodeKey> {
+        match self.reading(node) {
+            Reading::Paragraph => return Some(node),
+            Reading::Neither => return None,
+            Reading::Holder => {}
+        }
+        let children: Vec<NodeKey> = self.main().children(node).collect();
+        children
+            .into_iter()
+            .rev()
+            .find_map(|child| self.last_paragraph_of(child))
+    }
+
+    /// The paragraph of [`Self::paragraphs`] right before `paragraph`, one of them, within
+    /// `body`.
+    fn previous_paragraph(&self, body: NodeKey, paragraph: NodeKey) -> Option<NodeKey> {
+        let part = self.main();
+        let mut node = paragraph;
+        while node != body {
+            let parent = part.parent(node)?;
+            let before: Vec<NodeKey> = part
+                .children(parent)
+                .take_while(|child| *child != node)
+                .collect();
+            let found = before
+                .into_iter()
+                .rev()
+                .find_map(|child| self.last_paragraph_of(child));
+            if found.is_some() {
+                return found;
+            }
+            node = parent;
+        }
+        None
     }
 
     /// The table cell (`w:tc`) that holds `paragraph` most closely, if any.
@@ -118,7 +287,7 @@ impl SourceDocument {
     /// The place at the start of the text of the body's first paragraph.
     #[must_use]
     pub fn start(&self) -> Option<EditPosition> {
-        let first = *self.paragraphs().first()?;
+        let first = ReadingOrder::within(self, self.body()?).next()?;
         Some(EditPosition::new(first, 0, Affinity::After))
     }
 
@@ -126,8 +295,10 @@ impl SourceDocument {
     /// end of its last.
     #[must_use]
     pub fn whole(&self) -> Option<EditRange> {
-        let paragraphs = self.paragraphs();
-        self.span_of(&paragraphs)
+        let body = self.body()?;
+        let first = ReadingOrder::within(self, body).next()?;
+        let last = self.last_paragraph_of(body)?;
+        self.span_of(&[first, last])
     }
 
     /// The range from the start of the first of `paragraphs` to the end of the last.
@@ -145,9 +316,11 @@ impl SourceDocument {
     /// paragraph right after a table.
     #[must_use]
     pub fn paragraph_before(&self, paragraph: NodeKey) -> Option<NodeKey> {
-        let paragraphs = self.paragraphs();
-        let at = paragraphs.iter().position(|own| *own == paragraph)?;
-        let before = *paragraphs.get(at.checked_sub(1)?)?;
+        let body = self.body()?;
+        if !self.is_paragraph_in(body, paragraph) {
+            return None;
+        }
+        let before = self.previous_paragraph(body, paragraph)?;
         self.adjacent(before, paragraph).then_some(before)
     }
 
@@ -156,9 +329,11 @@ impl SourceDocument {
     /// paragraph right before a table.
     #[must_use]
     pub fn paragraph_after(&self, paragraph: NodeKey) -> Option<NodeKey> {
-        let paragraphs = self.paragraphs();
-        let at = paragraphs.iter().position(|own| *own == paragraph)?;
-        let after = *paragraphs.get(at + 1)?;
+        let body = self.body()?;
+        if !self.is_paragraph_in(body, paragraph) {
+            return None;
+        }
+        let after = ReadingOrder::after(self, body, paragraph)?.next()?;
         self.adjacent(paragraph, after).then_some(after)
     }
 

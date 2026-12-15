@@ -529,23 +529,6 @@ impl<H: SourceHost> EditorSession<H> {
     fn paragraph_text(&self, paragraph: NodeKey) -> Result<String, EditRefusal> {
         Ok(self.source().text(paragraph)?.text().to_owned())
     }
-
-    /// The paragraphs of the body from that of `range`'s start to that of its end.
-    fn paragraphs_of(&self, range: EditRange) -> Vec<NodeKey> {
-        let paragraphs = self.source().paragraphs();
-        let first = paragraphs
-            .iter()
-            .position(|&paragraph| paragraph == range.start.paragraph);
-        let last = paragraphs
-            .iter()
-            .position(|&paragraph| paragraph == range.end.paragraph);
-        match (first, last) {
-            (Some(first), Some(last)) if first <= last => {
-                paragraphs.get(first..=last).unwrap_or_default().to_vec()
-            }
-            _ => Vec::new(),
-        }
-    }
 }
 
 /// The caret at `offset` of `paragraph`, which text typed there joins: the text before it, or

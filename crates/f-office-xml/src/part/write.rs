@@ -34,6 +34,16 @@ impl XmlPart {
         std::mem::take(out)
     }
 
+    /// The bytes of the node `key` in the current version, with all that it holds, as
+    /// [`Self::to_bytes`] writes them; none for a key of no node. The declarations of the
+    /// namespaces that its ancestors bind are not among them.
+    #[must_use]
+    pub fn node_bytes(&self, key: NodeKey) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.write_node(key, &mut out);
+        out
+    }
+
     pub(super) fn write_node(&self, key: NodeKey, out: &mut Vec<u8>) {
         let Some(view) = self.view(key) else { return };
         if !view.changed {

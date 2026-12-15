@@ -126,6 +126,29 @@ fn replace_takes_the_current_match_and_selects_the_next() {
 }
 
 #[test]
+fn replace_keeps_the_matches_that_a_new_find_gives() {
+    let mut session = session_of(concat!(
+        "<w:p><w:r><w:t>a cat</w:t></w:r></w:p>",
+        "<w:p><w:r><w:t>cat and cat</w:t></w:r></w:p>",
+        "<w:p><w:r><w:t>no cat</w:t></w:r></w:p>",
+    ));
+    let query = FindQuery::new("cat".to_owned());
+    run(&mut session, EditorCommand::SetFindQuery(query.clone()));
+    run(&mut session, EditorCommand::FindNext);
+    run(
+        &mut session,
+        EditorCommand::ReplaceCurrent("cat cat".to_owned()),
+    );
+    assert_eq!(text(&session), "a cat\ncat cat and cat\nno cat");
+    assert_eq!(
+        session.find_matches(),
+        session.source().find(&query, None).as_slice(),
+        "the matches of the changed paragraph come back in the order of the body"
+    );
+    assert_eq!(session.find_matches().len(), 5);
+}
+
+#[test]
 fn replace_all_is_one_step_and_counts_the_matches() {
     let mut session = session_of(concat!(
         "<w:p><w:r><w:t>one cat</w:t></w:r></w:p>",

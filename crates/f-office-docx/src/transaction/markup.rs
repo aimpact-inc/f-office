@@ -13,6 +13,19 @@ pub(super) fn w_name(part: &XmlPart, at: NodeKey, local: &str) -> Result<String,
         .ok_or_else(|| Refusal::Xml(f_office_xml::Error::UnboundNamespace(W.to_owned())))
 }
 
+/// Every element of `part` once, from its root on.
+pub(super) fn elements(part: &XmlPart) -> impl Iterator<Item = NodeKey> + '_ {
+    let mut stack: Vec<NodeKey> = part.root_element().ok().into_iter().collect();
+    std::iter::from_fn(move || {
+        let node = stack.pop()?;
+        stack.extend(
+            part.children(node)
+                .filter(|child| part.name(*child).is_some()),
+        );
+        Some(node)
+    })
+}
+
 /// The index of `node` among the children of its parent.
 pub(super) fn index_in_parent(part: &XmlPart, node: NodeKey) -> Option<usize> {
     let parent = part.parent(node)?;

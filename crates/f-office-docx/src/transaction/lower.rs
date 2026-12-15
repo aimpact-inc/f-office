@@ -8,6 +8,7 @@ pub(super) mod clipboard;
 pub(super) mod definitions;
 pub(super) mod format;
 pub(super) mod lists;
+pub(super) mod numbers;
 mod order;
 pub(super) mod rich;
 pub(super) mod table;
@@ -28,6 +29,7 @@ use super::{
 use crate::ns::{W, W14, XML};
 use crate::revisions::MarkupMode;
 use crate::text_source::{Affinity, Changes, Piece, SourcePosition, Stop, TextSourceMap};
+use numbers::NextNumbers;
 
 /// A transaction at work on its copy of the version.
 pub(super) struct Work<'d> {
@@ -36,7 +38,7 @@ pub(super) struct Work<'d> {
     parts: SourceParts,
     markup_mode: MarkupMode,
     definitions: &'d EditDefinitions,
-    next_annotation: Option<u64>,
+    numbers: NextNumbers,
     changes: ChangeSet,
     positions: PositionMap,
     selection: Option<EditRange>,
@@ -47,7 +49,7 @@ pub(super) struct Done {
     pub(super) changes: ChangeSet,
     pub(super) positions: PositionMap,
     pub(super) selection: Option<EditRange>,
-    pub(super) next_annotation: Option<u64>,
+    pub(super) numbers: NextNumbers,
 }
 
 /// The text of the paragraph `paragraph` of `part` in the markup mode `markup`.
@@ -327,14 +329,14 @@ impl<'d> Work<'d> {
     pub(super) fn new(
         (part, parts): (XmlPart, SourceParts),
         (markup, definitions): (MarkupMode, &'d EditDefinitions),
-        next_annotation: Option<u64>,
+        numbers: NextNumbers,
     ) -> Self {
         Self {
             part,
             parts,
             markup_mode: markup,
             definitions,
-            next_annotation,
+            numbers,
             changes: ChangeSet::new(),
             positions: PositionMap::default(),
             selection: None,
@@ -350,7 +352,7 @@ impl<'d> Work<'d> {
                 changes: self.changes,
                 positions: self.positions,
                 selection: self.selection,
-                next_annotation: self.next_annotation,
+                numbers: self.numbers,
             },
         )
     }
@@ -1130,7 +1132,7 @@ impl<'d> Work<'d> {
             self.part.copy_node(property, true, copy, place)?;
         }
         if self.part.attribute(element, Some(W), "id").is_some() {
-            let number = self.next_annotation().to_string();
+            let number = self.numbers.take_annotation().to_string();
             self.part.set_attribute(copy, Some(W), "id", &number)?;
         }
         let moving: Vec<NodeKey> = self.part.children(element).skip(index).collect();
@@ -1139,31 +1141,6 @@ impl<'d> Work<'d> {
             self.part.move_node(child, copy, count)?;
         }
         Ok(())
-    }
-
-    /// The next number of an annotation (`w:id`) that no element of the part has.
-    fn next_annotation(&mut self) -> u64 {
-        let next = match self.next_annotation {
-            Some(next) => next,
-            None => self.largest_annotation(self.part.root_element().ok()) + 1,
-        };
-        self.next_annotation = Some(next + 1);
-        next
-    }
-
-    /// The largest number of an annotation (`w:id`) of an element within `node`.
-    fn largest_annotation(&self, node: Option<NodeKey>) -> u64 {
-        let mut largest = 0;
-        let mut stack: Vec<NodeKey> = node.into_iter().collect();
-        while let Some(at) = stack.pop() {
-            let number = self
-                .part
-                .attribute(at, Some(W), "id")
-                .and_then(|id| id.parse::<u64>().ok());
-            largest = largest.max(number.unwrap_or(0));
-            stack.extend(self.part.children(at));
-        }
-        largest
     }
 
     /// Adds a paragraph after `paragraph` with its attributes, its properties without their

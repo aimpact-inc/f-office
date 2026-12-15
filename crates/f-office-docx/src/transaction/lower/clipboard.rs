@@ -115,7 +115,7 @@ impl SourceDocument {
         let mut work = Work::new(
             (self.main.clone(), self.parts.clone()),
             (self.markup_mode, &self.definitions),
-            self.next_annotation,
+            self.numbers,
         );
         let paragraphs = work.range_paragraphs(range)?;
         validate_endpoints(&work, range)?;
@@ -127,7 +127,7 @@ impl SourceDocument {
         let mut refs = CopiedRefs::default();
         collect_subtree_refs(&work.part, fo_body, &mut refs);
         let html = render_body_html(&work.part, &self.parts, fo_body);
-        let body_xml = serialize_child_element(&work.part, fo_body, "fo:body")?;
+        let body_xml = element_xml(&work.part, fo_body)?;
         let styles_xml = extract_referenced_styles(&self.parts, &mut refs);
         let numbering_xml = extract_referenced_numbering(&self.parts, &refs.nums);
         let rels_xml = serialize_external_rels(&self.parts, &refs.hyperlinks);
@@ -656,10 +656,9 @@ impl Work<'_> {
         num_map: &HashMap<String, String>,
         rel_map: &HashMap<String, String>,
     ) -> Result<(), Refusal> {
-        let mut next_drawing = self.next_drawing();
         let mut stack = vec![staged];
         while let Some(node) = stack.pop() {
-            self.rewrite_one_staged_node(node, num_map, rel_map, &mut next_drawing)?;
+            self.rewrite_one_staged_node(node, num_map, rel_map)?;
             stack.extend(self.part.children(node));
         }
         Ok(())
@@ -671,7 +670,6 @@ impl Work<'_> {
         node: NodeKey,
         num_map: &HashMap<String, String>,
         rel_map: &HashMap<String, String>,
-        next_drawing: &mut u64,
     ) -> Result<(), Refusal> {
         if self.part.is(node, W, "p") {
             self.part.remove_attribute(node, Some(W14), "paraId")?;
@@ -697,15 +695,14 @@ impl Work<'_> {
         {
             self.part.set_attribute(node, Some(R), "embed", new)?;
         } else if self.part.is(node, WP, "docPr") || self.part.is(node, PIC, "cNvPr") {
-            let id = (*next_drawing).to_string();
-            *next_drawing = next_drawing.saturating_add(1);
+            let id = self.numbers.take_drawing().to_string();
             self.part.set_attribute(node, None, "id", &id)?;
         } else if ANNOTATION_ELEMENTS
             .iter()
             .any(|local| self.part.is(node, W, local))
             && self.part.attribute(node, Some(W), "id").is_some()
         {
-            let id = self.next_annotation().to_string();
+            let id = self.numbers.take_annotation().to_string();
             self.part.set_attribute(node, Some(W), "id", &id)?;
         }
         Ok(())
@@ -819,34 +816,14 @@ fn collect_subtree_refs(part: &XmlPart, root: NodeKey, refs: &mut CopiedRefs) {
     }
 }
 
-/// Serializes `element` (a direct child of `part`'s root) by isolating it on a cloned `XmlPart`
-/// and extracting `<tag ...>...</tag>`.
-fn serialize_child_element(
-    part: &XmlPart,
-    element: NodeKey,
-    tag_name: &str,
-) -> Result<String, Refusal> {
-    let mut clone = part.clone();
-    let root = clone.root_element()?;
-    let others: Vec<NodeKey> = clone
-        .children(root)
-        .filter(|&child| child != element)
-        .collect();
-    for other in others.into_iter().rev() {
-        if let Some(idx) = index_in_parent(&clone, other) {
-            clone.replace_children(root, idx..idx + 1, "")?;
-        }
+/// The XML of the element `element` of `part`, with all that it holds, as the part writes it.
+fn element_xml(part: &XmlPart, element: NodeKey) -> Result<String, Refusal> {
+    let bytes = part.node_bytes(element);
+    if bytes.is_empty() {
+        return Err(Refusal::NoSuchElement);
     }
-    let xml = String::from_utf8(clone.to_bytes())
-        .map_err(|_| Refusal::Xml(f_office_xml::Error::NotUtf8("UTF-8".to_owned())))?;
-    let start_pat = format!("<{tag_name}");
-    let start = xml.find(&start_pat).ok_or(Refusal::NoSuchElement)?;
-    let close_pat = format!("</{tag_name}>");
-    if let Some(close) = xml.rfind(&close_pat) {
-        return Ok(xml[start..close + close_pat.len()].to_owned());
-    }
-    let self_close = xml[start..].find("/>").ok_or(Refusal::NoSuchElement)?;
-    Ok(xml[start..start + self_close + 2].to_owned())
+    String::from_utf8(bytes)
+        .map_err(|_| Refusal::Xml(f_office_xml::Error::NotUtf8("UTF-8".to_owned())))
 }
 
 /// Extracts `<w:styles ...>...</w:styles>` containing all styles referenced by `refs.styles`
@@ -1139,13 +1116,11 @@ fn extract_clipboard_envelope(part: &XmlPart, root: NodeKey) -> Result<ParsedFra
 
     for child in part.children(root) {
         if part.is(child, CLIPBOARD_NS, "body") {
-            body_xml = Some(serialize_child_element(part, child, "fo:body")?);
+            body_xml = Some(element_xml(part, child)?);
         } else if part.is(child, W, "styles") {
-            let tag = element_qualified_tag(part, child, "w:styles");
-            styles_xml = Some(serialize_child_element(part, child, &tag)?);
+            styles_xml = Some(element_xml(part, child)?);
         } else if part.is(child, W, "numbering") {
-            let tag = element_qualified_tag(part, child, "w:numbering");
-            numbering_xml = Some(serialize_child_element(part, child, &tag)?);
+            numbering_xml = Some(element_xml(part, child)?);
         } else if part.is(child, CLIPBOARD_NS, "relationships") {
             read_external_rels(part, child, &mut external_rels);
         } else if part.is(child, CLIPBOARD_NS, "mediaList") {
@@ -1190,7 +1165,7 @@ fn extract_raw_wml(part: &XmlPart) -> Result<ParsedFragment, Refusal> {
         let end = clone.child_count(fo_body);
         clone.copy_node(para, true, fo_body, end)?;
     }
-    let body_xml = serialize_child_element(&clone, fo_body, "fo:body")?;
+    let body_xml = element_xml(&clone, fo_body)?;
     Ok(ParsedFragment {
         body_xml,
         styles_xml: None,
@@ -1198,18 +1173,6 @@ fn extract_raw_wml(part: &XmlPart) -> Result<ParsedFragment, Refusal> {
         external_rels: Vec::new(),
         media: Vec::new(),
     })
-}
-
-/// Returns the written start-tag name of `node`, falling back to `fallback`.
-fn element_qualified_tag(part: &XmlPart, node: NodeKey, fallback: &str) -> String {
-    let Some(name) = part.name(node) else {
-        return fallback.to_owned();
-    };
-    let Some(namespace) = name.namespace else {
-        return name.local.to_owned();
-    };
-    part.qualified_name(node, namespace, name.local)
-        .unwrap_or_else(|| fallback.to_owned())
 }
 
 /// Reads `<fo:rel id="..." target="..."/>` entries from `<fo:relationships>`.

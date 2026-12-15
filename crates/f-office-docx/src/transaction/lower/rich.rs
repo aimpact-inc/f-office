@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use f_office_xml::{NodeKey, XmlPart, escaped};
+use f_office_xml::{NodeKey, escaped};
 
 use super::super::markup::{check_unlocked, index_in_parent, w_child, w_name};
 use super::super::{BlockChange, Edit, EditPosition, EditRange, Refusal};
@@ -142,29 +142,6 @@ fn check_target(target: &LinkTarget) -> Result<(), Refusal> {
     } else {
         Ok(())
     }
-}
-
-/// The largest drawing ID (`wp:docPr/@id`) of `part`.
-fn largest_drawing(part: &XmlPart) -> u64 {
-    let Ok(root) = part.root_element() else {
-        return 0;
-    };
-    let mut largest = 0;
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
-        if part.is(node, WP, "docPr") {
-            let id = part
-                .attribute(node, None, "id")
-                .and_then(|id| id.trim().parse::<u64>().ok())
-                .unwrap_or(0);
-            largest = largest.max(id);
-        }
-        stack.extend(
-            part.children(node)
-                .filter(|child| part.name(*child).is_some()),
-        );
-    }
-    largest
 }
 
 impl Work<'_> {
@@ -307,7 +284,7 @@ impl Work<'_> {
             .map_err(|_| Refusal::InvalidValue)?;
         let map = self.text_map(at.paragraph)?;
         check_range(&map, &(at.offset..at.offset))?;
-        let id = self.next_drawing();
+        let id = self.numbers.take_drawing();
         let (extension, content_type) = picture.file.extension_and_type();
         let name = self.add_media(picture.file.data(), extension, content_type)?;
         let relationship = self.parts.add_relationship("image", &name, false)?;
@@ -345,18 +322,6 @@ impl Work<'_> {
             at.offset + width,
             Affinity::Before,
         ))
-    }
-
-    /// The first drawing ID above those of the main part and of the other XML parts of the
-    /// source.
-    pub(super) fn next_drawing(&self) -> u64 {
-        let others = self
-            .parts
-            .xml_parts()
-            .map(largest_drawing)
-            .max()
-            .unwrap_or(0);
-        largest_drawing(&self.part).max(others).saturating_add(1)
     }
 
     /// Adds the file `bytes` to the media folder beside the main part under a free name of the
@@ -496,7 +461,7 @@ impl Work<'_> {
             }
         }
         if let Some(old) = old {
-            self.release_relationship(&old)?;
+            self.parts.release_relationship(&old);
         }
         Ok(())
     }
@@ -584,7 +549,7 @@ impl Work<'_> {
         }
         self.remove(link)?;
         if let Some(relationship) = relationship {
-            self.release_relationship(&relationship)?;
+            self.parts.release_relationship(&relationship);
         }
         Ok(moved)
     }
@@ -642,31 +607,6 @@ impl Work<'_> {
             }
         }
         runs
-    }
-
-    /// Removes the relationship `id` of the main part when no attribute of the main part in
-    /// the namespace of the relationships names it any more.
-    fn release_relationship(&mut self, id: &str) -> Result<(), Refusal> {
-        let Ok(root) = self.part.root_element() else {
-            return Ok(());
-        };
-        let mut stack = vec![root];
-        while let Some(node) = stack.pop() {
-            let named = self
-                .part
-                .attributes(node)
-                .iter()
-                .any(|attribute| attribute.name.namespace == Some(R) && attribute.value == id);
-            if named {
-                return Ok(());
-            }
-            stack.extend(
-                self.part
-                    .children(node)
-                    .filter(|child| self.part.name(*child).is_some()),
-            );
-        }
-        self.parts.remove_relationship(id)
     }
 
     /// The properties of the section of `paragraph` (`w:sectPr`): those of the first paragraph

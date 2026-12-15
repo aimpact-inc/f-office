@@ -836,3 +836,19 @@ fn adds_an_attribute_of_the_xml_namespace_with_its_own_prefix() {
     .unwrap();
     assert_eq!(written(&part), "<a><t xml:space=\"preserve\">x</t></a>");
 }
+
+#[test]
+fn writes_one_node_as_the_whole_part_writes_it() {
+    let mut part = read(MAIN);
+    let paragraph = nth(&part, "p", 0);
+    let span = part.source_span(paragraph).unwrap();
+    let own = |part: &XmlPart| String::from_utf8(part.node_bytes(paragraph)).unwrap();
+    assert_eq!(own(&part), &MAIN[span.clone()]);
+    let text = first_text(&part, nth(&part, "t", 0));
+    part.replace_text(text, 0..4, "Cod").unwrap();
+    let edited = own(&part);
+    holds(&edited, "Cod &amp; chips ");
+    let whole = written(&part);
+    assert_eq!(&whole[..span.start], &MAIN[..span.start]);
+    assert!(whole[span.start..].starts_with(&edited));
+}

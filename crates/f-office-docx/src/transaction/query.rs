@@ -154,24 +154,34 @@ impl SourceDocument {
         counts
     }
 
-    /// The ranges of the body's paragraphs, in reading order, whose text `query` finds: none
-    /// for an empty needle. A match lies in one paragraph.
+    /// The ranges of the body's paragraphs, in reading order, whose text `query` finds, or of
+    /// those that lie wholly in `within`, as Word finds in a selection: none for an empty
+    /// needle, or for a range whose ends name no paragraph of the body. A match lies in one
+    /// paragraph, and the text around it decides whether it is a whole word.
     #[must_use]
-    pub fn find(&self, query: &FindQuery) -> Vec<EditRange> {
+    pub fn find(&self, query: &FindQuery, within: Option<EditRange>) -> Vec<EditRange> {
         if query.needle.is_empty() {
             return Vec::new();
         }
+        let paragraphs = match within {
+            None => self.paragraphs(),
+            Some(range) => self.paragraphs_of(range).unwrap_or_default(),
+        };
         let mut found = Vec::new();
-        for paragraph in self.paragraphs() {
+        for paragraph in paragraphs {
             let Ok(map) = self.text(paragraph) else {
                 continue;
             };
-            for (start, end) in find_in_text(map.text(), query) {
-                found.push(EditRange::new(
-                    EditPosition::new(paragraph, start, Affinity::After),
-                    EditPosition::new(paragraph, end, Affinity::Before),
-                ));
-            }
+            let matches = find_in_text(map.text(), query)
+                .into_iter()
+                .map(|(start, end)| {
+                    EditRange::new(
+                        EditPosition::new(paragraph, start, Affinity::After),
+                        EditPosition::new(paragraph, end, Affinity::Before),
+                    )
+                })
+                .filter(|found| within.is_none_or(|range| lies_in(*found, range)));
+            found.extend(matches);
         }
         found
     }
@@ -195,22 +205,22 @@ impl SourceDocument {
     /// The text of each paragraph that `range` covers, in reading order, cut at its ends; of
     /// every paragraph of the body without a range.
     fn texts(&self, range: Option<EditRange>) -> Vec<String> {
-        let paragraphs = self.paragraphs();
-        let (first, last) = match range {
-            None => (0, paragraphs.len()),
-            Some(range) => match range_indices(&paragraphs, range) {
-                (Some(first), Some(last)) if first <= last => (first, last + 1),
-                _ => return Vec::new(),
+        let paragraphs = match range {
+            None => self.paragraphs(),
+            Some(range) => match self.paragraphs_of(range) {
+                Ok(paragraphs) => paragraphs,
+                Err(_) => return Vec::new(),
             },
         };
+        let last = paragraphs.len();
         let mut texts = Vec::new();
-        for (index, &paragraph) in paragraphs.iter().enumerate().take(last).skip(first) {
+        for (index, &paragraph) in paragraphs.iter().enumerate() {
             let Ok(map) = self.text(paragraph) else {
                 continue;
             };
             let text = map.text();
             let start = range
-                .filter(|_| index == first)
+                .filter(|_| index == 0)
                 .map_or(0, |range| range.start.offset);
             let end = range
                 .filter(|_| index + 1 == last)
@@ -238,16 +248,6 @@ impl WordCount {
         self.chars_no_spaces += text.chars().filter(|c| !c.is_whitespace()).count();
         self.lines += text.chars().filter(|&c| c == '\n').count() + 1;
     }
-}
-
-/// The places among `paragraphs` of the paragraphs where `range` starts and ends; none for an
-/// end in a paragraph outside them.
-pub(super) fn range_indices(
-    paragraphs: &[NodeKey],
-    range: EditRange,
-) -> (Option<usize>, Option<usize>) {
-    let index = |key| paragraphs.iter().position(|&paragraph| paragraph == key);
-    (index(range.start.paragraph), index(range.end.paragraph))
 }
 
 /// The byte ranges `(start, end)` of `text` that `query` finds, in order and apart.
@@ -325,6 +325,13 @@ fn match_ci_at(
     Some(char_starts.get(idx).map_or(total_len, |&(b, _)| b))
 }
 
+/// Whether the range `found`, which lies in one paragraph of `range`, lies wholly in `range`.
+fn lies_in(found: EditRange, range: EditRange) -> bool {
+    let paragraph = found.start.paragraph;
+    (paragraph != range.start.paragraph || found.start.offset >= range.start.offset)
+        && (paragraph != range.end.paragraph || found.end.offset <= range.end.offset)
+}
+
 /// Whether no letter or digit stands right before `start` or right after `end` in `text`.
 fn is_word_boundary(text: &str, start: usize, end: usize) -> bool {
     let left_ok = text
@@ -340,38 +347,77 @@ fn is_word_boundary(text: &str, start: usize, end: usize) -> bool {
 
 /// The section properties (`w:sectPr`) of the section that holds `paragraph`: those of the
 /// first paragraph at or after it in the body, outside tables and other stories, that ends a
-/// section, or else the body's own; none for a part without a body.
+/// section, or else the body's own; none for a part without a body. The walk starts at the
+/// paragraph, or at the outermost table that holds it, and reads only the blocks after it.
 fn section_of(part: &XmlPart, paragraph: NodeKey) -> Option<NodeKey> {
     let root = part.root_element().ok()?;
     let body = part
         .children(root)
         .find(|&child| part.is(child, W, "body"))?;
-    let mut reached = false;
-    let mut stack: Vec<NodeKey> = part.children(body).collect();
-    stack.reverse();
+    let Some(start) = section_walk_start(part, body, paragraph) else {
+        return part
+            .children(body)
+            .find(|&child| part.is(child, W, "sectPr"));
+    };
+    if let Some(section) = section_within(part, body, start) {
+        return Some(section);
+    }
+    let mut node = start;
+    while node != body {
+        let parent = part.parent(node)?;
+        let mut after = part.children(parent);
+        after.find(|&child| child == node)?;
+        if let Some(section) = after.find_map(|sibling| section_within(part, body, sibling)) {
+            return Some(section);
+        }
+        node = parent;
+    }
+    None
+}
+
+/// Where the search for the section of `paragraph` within `body` starts: the outermost table
+/// that holds it, or else the paragraph; none when another story holds it or `body` does not.
+fn section_walk_start(part: &XmlPart, body: NodeKey, paragraph: NodeKey) -> Option<NodeKey> {
+    let mut start = paragraph;
+    let mut node = paragraph;
+    loop {
+        let parent = part.parent(node)?;
+        if parent == body {
+            return Some(start);
+        }
+        if is_other_story(part, parent) {
+            return None;
+        }
+        if part.is(parent, W, "tbl") {
+            start = parent;
+        }
+        node = parent;
+    }
+}
+
+/// The first section properties at or within `node` in reading order, outside tables and other
+/// stories: those of a paragraph that ends a section, or the body's own when `node` is them.
+fn section_within(part: &XmlPart, body: NodeKey, node: NodeKey) -> Option<NodeKey> {
+    let mut stack = vec![node];
     while let Some(node) = stack.pop() {
-        if part.name(node).is_none() || is_other_story(part, node) {
+        let Some(name) = part.name(node) else {
             continue;
-        }
-        if node == paragraph {
-            reached = true;
-        }
-        if part.is(node, W, "tbl") {
-            reached |= contains(part, node, paragraph);
-            continue;
-        }
-        if part.is(node, W, "p") {
-            if reached && let Some(section) = paragraph_section(part, node) {
-                return Some(section);
+        };
+        match (name.namespace == Some(W)).then_some(name.local) {
+            Some("p") => {
+                if let Some(section) = paragraph_section(part, node) {
+                    return Some(section);
+                }
             }
-            continue;
+            Some("tbl") => {}
+            Some("sectPr") if part.parent(node) == Some(body) => return Some(node),
+            _ if is_other_story(part, node) => {}
+            _ => {
+                let mut children: Vec<NodeKey> = part.children(node).collect();
+                children.reverse();
+                stack.extend(children);
+            }
         }
-        if part.is(node, W, "sectPr") && part.parent(node) == Some(body) {
-            return Some(node);
-        }
-        let mut children: Vec<NodeKey> = part.children(node).collect();
-        children.reverse();
-        stack.extend(children);
     }
     None
 }
@@ -383,18 +429,6 @@ fn paragraph_section(part: &XmlPart, paragraph: NodeKey) -> Option<NodeKey> {
         .find(|&child| part.is(child, W, "pPr"))?;
     part.children(properties)
         .find(|&child| part.is(child, W, "sectPr"))
-}
-
-/// Whether `node` is `ancestor` or lies within it.
-fn contains(part: &XmlPart, ancestor: NodeKey, node: NodeKey) -> bool {
-    let mut at = Some(node);
-    while let Some(key) = at {
-        if key == ancestor {
-            return true;
-        }
-        at = part.parent(key);
-    }
-    false
 }
 
 /// The page setup that the section properties `section` give.

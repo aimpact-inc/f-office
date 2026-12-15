@@ -330,21 +330,17 @@ impl SourceDocument {
     /// for a source made without its reader, which knows no styles of its target.
     pub fn selection_format(&self, range: EditRange) -> Result<SelectionFormat, Refusal> {
         let context = self.formats.0.as_deref().ok_or(Refusal::NoSuchPart)?;
-        let paragraphs = self.paragraphs();
-        let (first, last) = match super::range_indices(&paragraphs, range) {
-            (Some(first), Some(last)) if first <= last => (first, last),
-            (Some(_), Some(_)) => return Err(Refusal::Backward),
-            _ => return Err(Refusal::NoSuchParagraph),
-        };
-        let caret = first == last && range.start.offset == range.end.offset;
+        let paragraphs = self.paragraphs_of(range)?;
+        let last = paragraphs.len().saturating_sub(1);
+        let caret = last == 0 && range.start.offset == range.end.offset;
         let part = self.main();
         let mut texts = Vec::new();
         let mut shown = Vec::new();
         let mut link = None;
-        for (at, &paragraph) in paragraphs.iter().enumerate().take(last + 1).skip(first) {
+        for (at, &paragraph) in paragraphs.iter().enumerate() {
             let map = self.text(paragraph)?;
             let text = map.text();
-            let from = if at == first { range.start.offset } else { 0 };
+            let from = if at == 0 { range.start.offset } else { 0 };
             let to = if at == last {
                 range.end.offset
             } else {
@@ -383,7 +379,7 @@ impl SourceDocument {
         let Some(context) = self.formats.0.as_deref() else {
             return Vec::new();
         };
-        if !self.paragraphs().contains(&paragraph) {
+        if !self.is_paragraph(paragraph) {
             return Vec::new();
         }
         tab_stops(&context.paragraph(self.main(), paragraph).props)
@@ -446,7 +442,7 @@ impl SourceDocument {
     /// hyperlink, and for a place that names no paragraph of the body.
     #[must_use]
     pub fn link_range(&self, at: EditPosition) -> Option<EditRange> {
-        if !self.paragraphs().contains(&at.paragraph) {
+        if !self.is_paragraph(at.paragraph) {
             return None;
         }
         let part = self.main();

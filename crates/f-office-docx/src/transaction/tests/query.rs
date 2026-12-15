@@ -95,38 +95,76 @@ fn the_word_count_counts_the_body_or_the_range() {
     assert_eq!(source.word_count(Some(caret)), whole);
 }
 
+/// The matches of `query` in `source`, inside `within` when it is given, each as the index of
+/// its paragraph in the body and its two offsets.
+fn found(
+    source: &SourceDocument,
+    query: &FindQuery,
+    within: Option<EditRange>,
+) -> Vec<(Option<usize>, usize, usize)> {
+    let paragraphs = source.paragraphs();
+    source
+        .find(query, within)
+        .into_iter()
+        .map(|range| {
+            let paragraph = paragraphs.iter().position(|&p| p == range.start.paragraph);
+            (paragraph, range.start.offset, range.end.offset)
+        })
+        .collect()
+}
+
+fn fish() -> FindQuery {
+    FindQuery::new("fish".to_owned())
+}
+
 #[test]
 fn find_matches_by_case_and_word() {
     let source = source(BODY);
-    let paragraphs = source.paragraphs();
-    let found = |query: FindQuery| {
-        source
-            .find(&query)
-            .into_iter()
-            .map(|range| {
-                let paragraph = paragraphs.iter().position(|&p| p == range.start.paragraph);
-                (paragraph, range.start.offset, range.end.offset)
-            })
-            .collect::<Vec<_>>()
-    };
-    let fish = || FindQuery::new("fish".to_owned());
     assert_eq!(
-        found(fish()),
+        found(&source, &fish(), None),
         vec![(Some(0), 4, 8), (Some(1), 4, 8), (Some(2), 4, 8)]
     );
     assert_eq!(
-        found(fish().with_match_case(true)),
+        found(&source, &fish().with_match_case(true), None),
         vec![(Some(0), 4, 8), (Some(2), 4, 8)]
     );
     assert_eq!(
-        found(fish().with_whole_word(true)),
+        found(&source, &fish().with_whole_word(true), None),
         vec![(Some(0), 4, 8), (Some(1), 4, 8)]
     );
-    assert_eq!(source.find(&FindQuery::new(String::new())), Vec::new());
-    let first = source.find(&fish())[0];
+    assert_eq!(
+        source.find(&FindQuery::new(String::new()), None),
+        Vec::new()
+    );
+    let first = source.find(&fish(), None)[0];
     assert_eq!(
         (first.start.affinity, first.end.affinity),
         (Affinity::After, Affinity::Before)
+    );
+}
+
+#[test]
+fn find_in_a_range_keeps_the_matches_that_lie_wholly_in_it() {
+    let source = source(BODY);
+    let paragraphs = source.paragraphs();
+    let between = |first: usize, start: usize, last: usize, end: usize| {
+        Some(EditRange::new(
+            at(paragraphs[first], start, Affinity::After),
+            at(paragraphs[last], end, Affinity::Before),
+        ))
+    };
+    assert_eq!(
+        found(&source, &fish(), between(0, 5, 2, 10)),
+        vec![(Some(1), 4, 8), (Some(2), 4, 8)]
+    );
+    assert_eq!(
+        found(&source, &fish(), between(0, 0, 2, 7)),
+        vec![(Some(0), 4, 8), (Some(1), 4, 8)]
+    );
+    // The text around a match decides whether it is a whole word, also outside the range.
+    assert_eq!(
+        found(&source, &fish().with_whole_word(true), between(2, 0, 2, 8)),
+        vec![]
     );
 }
 
@@ -185,6 +223,35 @@ fn the_page_setup_is_that_of_the_section_that_holds_the_place() {
         ),
         (12_240, 720)
     );
+}
+
+#[test]
+fn the_page_setup_of_a_place_in_a_content_control_or_a_text_box() {
+    let source = source(concat!(
+        "<w:sdt><w:sdtContent><w:p><w:r><w:t>held</w:t></w:r></w:p>",
+        r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="1000" w:h="2000"/></w:sectPr></w:pPr></w:p>"#,
+        "</w:sdtContent></w:sdt>",
+        "<w:p><w:r><w:pict><w:p><w:r><w:t>boxed</w:t></w:r></w:p></w:pict></w:r></w:p>",
+        r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="3000" w:h="4000"/></w:sectPr></w:pPr></w:p>"#,
+        r#"<w:sectPr><w:pgSz w:w="5000" w:h="6000"/></w:sectPr>"#,
+    ));
+    let paragraphs = source.paragraphs();
+    let width = |paragraph| {
+        source
+            .page_setup(at(paragraph, 0, Affinity::After))
+            .width_twips
+    };
+    assert_eq!(width(paragraphs[0]), 1000);
+    assert_eq!(width(paragraphs[2]), 3000);
+    let part = source.main();
+    let pict = part
+        .children(paragraphs[2])
+        .flat_map(|run| part.children(run))
+        .find(|&child| part.is(child, crate::ns::W, "pict"))
+        .unwrap();
+    let boxed = part.children(pict).next().unwrap();
+    // A paragraph of another story is in no section of the body: it takes the body's own.
+    assert_eq!(width(boxed), 5000);
 }
 
 #[test]

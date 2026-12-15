@@ -3,7 +3,9 @@
 
 use std::cmp::Ordering;
 
-use f_office::transaction::{Edit, EditRange, HistoryMode};
+use f_office::transaction::{
+    Affinity, BlockChange, ChangeSet, Edit, EditPosition, EditRange, HistoryMode,
+};
 
 use super::{EditorSession, Find};
 use crate::editor::commands::{CommandOutcome, EditorCommand, UiDialog};
@@ -50,9 +52,60 @@ impl<H: SourceHost> EditorSession<H> {
     /// Finds the matches of the query again in the current version.
     fn refresh_matches(&mut self) {
         self.find.matches = match &self.find.query {
-            Some(query) => self.source().find(query),
+            Some(query) => self.source().find(query, None),
             None => Vec::new(),
         };
+    }
+
+    /// Finds the matches of the query again after a commit that made `changes`: in each
+    /// paragraph whose content it changed, keeping the matches of every other paragraph, whose
+    /// text it left as it was; in the whole body when it added or removed an element or changed
+    /// one that is no paragraph of the body.
+    fn refresh_matches_after(&mut self, changes: &ChangeSet) {
+        let Some(edited) = self.changed_paragraphs(changes) else {
+            self.refresh_matches();
+            return;
+        };
+        let mut matches = std::mem::take(&mut self.find.matches);
+        match &self.find.query {
+            Some(query) => {
+                let source = self.source();
+                matches.retain(|found| {
+                    edited
+                        .iter()
+                        .all(|whole| whole.start.paragraph != found.start.paragraph)
+                });
+                for whole in edited {
+                    let at = matches.partition_point(|other| {
+                        source.order(other.start, whole.start) == Ordering::Less
+                    });
+                    matches.splice(at..at, source.find(query, Some(whole)));
+                }
+            }
+            None => matches.clear(),
+        }
+        self.find.matches = matches;
+    }
+
+    /// The range of the whole text of each paragraph whose content `changes` changed; none when
+    /// they add or remove an element or change one that is no paragraph of the body.
+    fn changed_paragraphs(&self, changes: &ChangeSet) -> Option<Vec<EditRange>> {
+        let source = self.source();
+        changes
+            .blocks
+            .iter()
+            .map(|change| {
+                let BlockChange::Changed { node } = *change else {
+                    return None;
+                };
+                let end = source.text(node).ok()?.text().len();
+                let whole = EditRange::new(
+                    EditPosition::new(node, 0, Affinity::After),
+                    EditPosition::new(node, end, Affinity::Before),
+                );
+                source.paragraphs_of(whole).ok().map(|_| whole)
+            })
+            .collect()
     }
 
     /// Makes the match `index` current and selects it; without an index, no match is current.
@@ -99,7 +152,7 @@ impl<H: SourceHost> EditorSession<H> {
             HistoryMode::New,
         )?;
         self.caret_after(&commit);
-        self.refresh_matches();
+        self.refresh_matches_after(&commit.changes);
         let next = (!self.find.matches.is_empty()).then(|| index % self.find.matches.len());
         self.select_match(next);
         Ok(self.changed())

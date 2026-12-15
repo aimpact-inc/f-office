@@ -21,7 +21,7 @@ pub(crate) mod styles;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
@@ -45,6 +45,7 @@ pub use positions::PositionMap;
 
 use history::{History, HistoryStep};
 use lower::Work;
+use lower::numbers::NextNumbers;
 pub(crate) use parts::SourceParts;
 
 mod query;
@@ -622,7 +623,7 @@ struct Replaced {
     version: VersionId,
     next_version: u64,
     revision: PublicationRevision,
-    next_annotation: Option<u64>,
+    numbers: NextNumbers,
 }
 
 /// The name of the main part of a source whose parts are not known.
@@ -642,8 +643,8 @@ pub struct SourceDocument {
     next_version: u64,
     revision: PublicationRevision,
     history: History,
-    /// The next number of an annotation (`w:id`) that no element of the part has, once known.
-    next_annotation: Option<u64>,
+    /// The next drawing ID and annotation number that its edits give.
+    numbers: NextNumbers,
     /// The styles, the theme, the numbering and the settings that its text's formatting is read
     /// with.
     formats: Formats,
@@ -656,6 +657,7 @@ impl SourceDocument {
     /// a new list or a hyperlink, is refused.
     #[must_use]
     pub fn new(main: XmlPart, markup: MarkupMode, definitions: EditDefinitions) -> Self {
+        let numbers = NextNumbers::of_main(&main);
         Self {
             main,
             parts: SourceParts::new(MAIN_PART, f_office_xml::Limits::default()),
@@ -665,29 +667,36 @@ impl SourceDocument {
             next_version: 1,
             revision: PublicationRevision(0),
             history: History::new(HistoryLimits::default()),
-            next_annotation: None,
+            numbers,
             formats: Formats::default(),
         }
     }
 
-    /// The source with the parts `parts` beside its main part, before any transaction.
+    /// The source with the parts `parts` beside its main part, before any transaction: the
+    /// drawing IDs that its edits give are above those of the XML parts among them too.
     #[must_use]
     pub(crate) fn with_parts(mut self, parts: SourceParts) -> Self {
+        self.numbers = parts
+            .xml_parts()
+            .fold(self.numbers, NextNumbers::with_drawings_of);
         self.parts = parts;
         self
     }
 
     /// The parts beside the main part that the transactions of the current version changed or
-    /// added, with their bytes, in the order of their names: with the main part's bytes, what
-    /// a writer of the package writes.
+    /// added, with their bytes, in the order of their names. The relationships part keeps the
+    /// relationship of an address that an edit stopped naming, such as that of a removed
+    /// hyperlink, which [`Self::write_package`] leaves out when no attribute of the main part
+    /// names it.
     #[must_use]
     pub fn changed_parts(&self) -> Vec<ChangedPart> {
         self.parts.changed()
     }
 
     /// The package `original`, from which the source was read, written with the main part and
-    /// the changed parts of the current version ([`Self::changed_parts`]); every other part
-    /// keeps its bytes. A main part that differs from the main part as read in no node keeps
+    /// the changed parts of the current version ([`Self::changed_parts`]), the relationships
+    /// part without each relationship that an edit stopped naming and no attribute of the main
+    /// part names; every other part keeps its bytes. A main part that differs from the main part as read in no node keeps
     /// its entry, so that a source that no transaction changed, or whose transactions are all
     /// undone, writes `original` byte for byte.
     ///
@@ -701,7 +710,7 @@ impl SourceDocument {
         limits: &f_office_opc::Limits,
     ) -> Result<Vec<u8>, f_office_opc::WriteError> {
         let main = self.main.is_edited().then(|| self.main.to_bytes());
-        let parts = self.changed_parts();
+        let parts = self.parts.written(|| named_relationships(&self.main));
         let mut changes: Vec<f_office_opc::PartChange<'_>> = main
             .iter()
             .map(|main| f_office_opc::PartChange::Replace {
@@ -817,7 +826,7 @@ impl SourceDocument {
         let mut work = Work::new(
             (self.main.clone(), self.parts.clone()),
             (self.markup_mode, &self.definitions),
-            self.next_annotation,
+            self.numbers,
         );
         for edit in edits {
             work.edit(edit)?;
@@ -828,7 +837,7 @@ impl SourceDocument {
         let before_root = self.main.root().clone();
         let before_parts = std::mem::replace(&mut self.parts, parts);
         self.main = part;
-        self.next_annotation = done.next_annotation;
+        self.numbers = done.numbers;
         self.version = VersionId(self.next_version);
         self.next_version += 1;
         self.revision = PublicationRevision(self.revision.0 + 1);
@@ -916,7 +925,7 @@ impl SourceDocument {
         self.version = replaced.version;
         self.next_version = replaced.next_version;
         self.revision = replaced.revision;
-        self.next_annotation = replaced.next_annotation;
+        self.numbers = replaced.numbers;
         self.history.take_back(history);
     }
 
@@ -929,7 +938,7 @@ impl SourceDocument {
             version: self.version,
             next_version: self.next_version,
             revision: self.revision,
-            next_annotation: self.next_annotation,
+            numbers: self.numbers,
         }
     }
 
@@ -996,4 +1005,18 @@ impl SourceDocument {
             std::mem::replace(&mut self.definitions, definitions)
         })
     }
+}
+
+/// The IDs that the attributes of `part` in the namespace of relationships name.
+fn named_relationships(part: &XmlPart) -> BTreeSet<String> {
+    let mut named = BTreeSet::new();
+    for node in markup::elements(part) {
+        named.extend(
+            part.attributes(node)
+                .into_iter()
+                .filter(|attribute| attribute.name.namespace == Some(crate::ns::R))
+                .map(|attribute| attribute.value.to_string()),
+        );
+    }
+    named
 }
