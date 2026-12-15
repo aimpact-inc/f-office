@@ -19,7 +19,8 @@ use f_office_units::Length;
 use crate::body::{Block, Content, Paragraph, ParagraphId, all_paragraphs};
 use crate::font_choice::FontChoice;
 use crate::layout::{
-    Context, ConvergenceTarget, EarlierPass, Layout, PageCheckpoint, ParagraphSlot, RecordedNotes,
+    Context, ConvergenceTarget, EarlierPass, FlowPlace, Layout, PageCheckpoint, ParagraphSlot,
+    RecordedNotes,
 };
 use crate::parts::{self, Reading};
 use crate::pass_loop::{PassDecision, PassLoop};
@@ -31,6 +32,7 @@ use crate::{
     ArtPictures, Error, Fonts as _, Options, ParsedDocx, Warnings, profile, text_addresses,
 };
 
+mod table_edit;
 mod tail;
 
 use tail::{PassOutcome, TailReflow};
@@ -38,13 +40,25 @@ use tail::{PassOutcome, TailReflow};
 /// The blocks that an edit changed, for the reflow after it.
 #[derive(Clone, Copy, Debug)]
 struct DirtyBlocks {
-    /// The last block that the edit replaced or added.
-    last_spliced: usize,
-    /// The last block whose layout may differ from the cached layout, such as a block whose text
-    /// buffer start marks the edit moved; at or after `last_spliced`.
-    last_dirty: usize,
+    /// The place through which the edit replaced or added blocks or rows.
+    last_spliced: FlowPlace,
+    /// The place through which the layout may differ from the cached layout, such as through a
+    /// block whose text buffer start marks the edit moved; at or after `last_spliced`.
+    last_dirty: FlowPlace,
     /// The blocks that the edit added, less those that it removed.
     block_delta: isize,
+}
+
+impl DirtyBlocks {
+    /// The blocks of an edit that replaced or added the blocks through `last_spliced`, and moved
+    /// the text buffer start marks of the blocks through `moved`, if any.
+    fn through(last_spliced: usize, moved: Option<usize>, block_delta: isize) -> Self {
+        Self {
+            last_spliced: FlowPlace::through(last_spliced),
+            last_dirty: FlowPlace::through(moved.map_or(last_spliced, |m| m.max(last_spliced))),
+            block_delta,
+        }
+    }
 }
 
 /// Dirty region reported for one laid-out page after an incremental edit.
@@ -345,12 +359,8 @@ impl EditableLayoutEngine {
         {
             return Ok(update);
         }
-        let dirty = DirtyBlocks {
-            last_spliced: block_idx,
-            last_dirty: moved.map_or(block_idx, |moved| moved.max(block_idx)),
-            block_delta: 0,
-        };
-        Ok(self.reflow_dirty_range(block_idx, dirty, (fonts, art)))
+        let dirty = DirtyBlocks::through(block_idx, moved, 0);
+        Ok(self.reflow_dirty_range(FlowPlace::start(block_idx), dirty, (fonts, art)))
     }
 
     /// Splices `removed_count` top-level body blocks starting at `start_block` with newly
@@ -434,12 +444,8 @@ impl EditableLayoutEngine {
         self.keep_section_ends(start_block..start_block + added);
         self.update_spliced_paragraph_meta(start_block, added, block_delta, had_open_links);
         let last_spliced = start_block.saturating_add(added.saturating_sub(1));
-        let dirty = DirtyBlocks {
-            last_spliced,
-            last_dirty: moved.map_or(last_spliced, |moved| moved.max(last_spliced)),
-            block_delta,
-        };
-        Ok(self.reflow_dirty_range(start_block, dirty, (fonts, art)))
+        let dirty = DirtyBlocks::through(last_spliced, moved, block_delta);
+        Ok(self.reflow_dirty_range(FlowPlace::start(start_block), dirty, (fonts, art)))
     }
 
     /// Re-lays out the document after new fonts were added to `fonts`, marking any newly loaded
@@ -573,7 +579,7 @@ impl EditableLayoutEngine {
                 .any(crate::buffers::block_has_text_boxes);
             return self.mark_buffers_with_text_boxes(start_block, removed, added);
         }
-        let target = |id: &str| self.rel_target_lens.get(id).copied().unwrap_or(0);
+        let target = |id: &str| rel_target_len(&self.rel_target_lens, id);
         let counting = crate::buffers::Counting {
             settings: self.parsed.reader,
             target: &target,
@@ -723,13 +729,30 @@ impl EditableLayoutEngine {
             .map_or_else(|| fonts.clone(), |embedded| fonts.with_embedded(embedded))
     }
 
+    /// The paragraph that the serialized `<w:p>` element `para_xml` holds, read as the body
+    /// reads it, with the ID `keep_id` when given.
     fn parse_single_paragraph(
         &self,
         para_xml: &str,
         keep_id: Option<ParagraphId>,
     ) -> Result<Option<Paragraph>, Error> {
+        match self.parse_single_block(para_xml, "p")? {
+            Some(Block::Paragraph(mut para)) => {
+                if let Some(id) = keep_id {
+                    para.id = id;
+                }
+                Ok(Some(para))
+            }
+            Some(Block::Table(_)) | None => Ok(None),
+        }
+    }
+
+    /// The block that the serialized element `xml`, a `w:p` or `w:tbl` element named
+    /// `element`, holds, read as the body reads it; `None` when `xml` holds no such element or
+    /// the reader puts other blocks before it.
+    fn parse_single_block(&self, xml: &str, element: &str) -> Result<Option<Block>, Error> {
         let wrapped = format!(
-            "<w:document xmlns:w=\"{}\" xmlns:r=\"{}\" xmlns:w14=\"{}\" xmlns:m=\"{}\"><w:body>{para_xml}</w:body></w:document>",
+            "<w:document xmlns:w=\"{}\" xmlns:r=\"{}\" xmlns:w14=\"{}\" xmlns:m=\"{}\"><w:body>{xml}</w:body></w:document>",
             crate::ns::W,
             crate::ns::R,
             crate::ns::W14,
@@ -754,24 +777,15 @@ impl EditableLayoutEngine {
         let Some(body_node) = doc.child(root, crate::ns::W, "body") else {
             return Ok(None);
         };
-        let Some(p_node) = doc.child(body_node, crate::ns::W, "p") else {
+        let Some(node) = doc.child(body_node, crate::ns::W, element) else {
             return Ok(None);
         };
-        let blocks = parts::read_with(&doc, (&self.parsed.main, p_node), &mut reading, |r, n| {
-            crate::body::read_paragraph(r, n)
+        let blocks = parts::read_with(&doc, (&self.parsed.main, node), &mut reading, |r, n| {
+            crate::body::read_block(r, n)
         });
-        if !blocks.before.is_empty() {
-            return Ok(None);
-        }
-        match blocks.own {
-            Block::Paragraph(mut para) => {
-                if let Some(id) = keep_id {
-                    para.id = id;
-                }
-                Ok(Some(para))
-            }
-            Block::Table(_) => Ok(None),
-        }
+        Ok(blocks
+            .filter(|blocks| blocks.before.is_empty())
+            .map(|blocks| blocks.own))
     }
 
     fn try_fast_update(
@@ -916,14 +930,14 @@ impl EditableLayoutEngine {
 
     fn reflow_dirty_range(
         &mut self,
-        first_dirty_block: usize,
+        first_dirty: FlowPlace,
         dirty: DirtyBlocks,
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> IncrementalEditUpdate {
         if !self.checkpoint_safe || self.checkpoints.is_empty() {
             return self.run_full_layout((fonts, art));
         }
-        let Some(start_page) = self.choose_reflow_start_page(first_dirty_block) else {
+        let Some(start_page) = self.choose_reflow_start_page(first_dirty) else {
             return self.run_full_layout((fonts, art));
         };
         let Some(ckpt) = self.checkpoints.get(start_page).cloned() else {
@@ -957,8 +971,8 @@ impl EditableLayoutEngine {
                 let convergence = ConvergenceTarget {
                     old_checkpoints: ckpts,
                     old_notes: recorded_notes,
-                    last_dirty_block: dirty.last_dirty,
-                    last_spliced_block: dirty.last_spliced,
+                    last_dirty: dirty.last_dirty,
+                    last_spliced: dirty.last_spliced,
                     waiting_blocks: &waiting_blocks,
                     block_delta: dirty.block_delta,
                     start_page,
@@ -975,16 +989,16 @@ impl EditableLayoutEngine {
         );
         let reflowed_pages = drawn_pages.len();
         let converged_early = reflow.converged_old_page.is_some() && reflow.paused.is_none();
-        let waiting = self.waiting_paragraphs(reflow.paused.as_ref(), reflow.converged_block_idx);
+        let waiting = self.waiting_paragraphs(reflow.paused.as_ref(), reflow.converged_place);
         // The reflow lays out the blocks from its checkpoint's first block through the block
         // before the page at which it paused, or before the cached page at which it converged,
-        // which starts with a whole paragraph, or through the body's end.
+        // with the table that such a page starts inside, or through the body's end.
         let laid_out_end = reflow
             .paused
             .as_ref()
-            .map(|paused| paused.first_block_idx)
-            .or(reflow.converged_block_idx)
-            .unwrap_or(self.parsed.body.blocks.len());
+            .map(PageCheckpoint::place)
+            .or(reflow.converged_place)
+            .map_or(self.parsed.body.blocks.len(), FlowPlace::first_whole_block);
         let laid_out_blocks = ckpt.first_block_idx..laid_out_end.max(ckpt.first_block_idx);
 
         let (page_delta, line_delta) = self.apply_reflow_result(
@@ -996,7 +1010,7 @@ impl EditableLayoutEngine {
             reflow.slots,
             reflow.checkpoints,
             reflow.converged_old_page,
-            reflow.converged_block_idx,
+            reflow.converged_place.map(FlowPlace::first_whole_block),
             reflow.ended_from,
         );
         if let Some(notes) = reflow.recorded_notes {
@@ -1008,7 +1022,7 @@ impl EditableLayoutEngine {
             span: start_page..start_page + reflowed_pages,
             stop: reflow.converged_old_page,
             paused: reflow.paused,
-            last_dirty_block: dirty.last_dirty,
+            last_dirty: dirty.last_dirty,
             deltas: (dirty.block_delta, page_delta, line_delta),
             pages_before: old_total_pages,
             chrome: reflow.has_headers_or_footers,
@@ -1025,49 +1039,50 @@ impl EditableLayoutEngine {
     }
 
     /// The paragraphs that wait after a reflow that paused at the page that `paused` starts and
-    /// kept the cached pages from block `kept_from` on: those of the blocks between, also those
-    /// in the cells of their tables. None for a reflow that did not pause.
+    /// kept the cached pages from the place `kept_from` on: those of the blocks and rows between,
+    /// also those in the cells of their tables. None for a reflow that did not pause.
     fn waiting_paragraphs(
         &self,
         paused: Option<&PageCheckpoint>,
-        kept_from: Option<usize>,
+        kept_from: Option<FlowPlace>,
     ) -> HashSet<ParagraphId> {
         let (Some(paused), Some(kept_from)) = (paused, kept_from) else {
             return HashSet::new();
         };
-        let blocks = self
-            .parsed
-            .body
-            .blocks
-            .get(paused.first_block_idx..kept_from)
-            .unwrap_or_default();
-        all_paragraphs(blocks)
+        paragraphs_between(&self.parsed.body.blocks, paused.place(), kept_from)
             .into_iter()
             .map(|paragraph| paragraph.id)
             .collect()
     }
 
-    fn choose_reflow_start_page(&self, first_dirty_block: usize) -> Option<usize> {
-        let mut page = self
-            .slots
-            .get(first_dirty_block)
-            .and_then(|s| s.as_ref().map(|slot| slot.start_page))
-            .or_else(|| {
-                self.checkpoints
-                    .iter()
-                    .rposition(|c| c.first_block_idx <= first_dirty_block)
-            })?;
-        // Walk back one page if editing the very first block of a page (in case shrinking pulls it
-        // back onto the preceding page!).
+    fn choose_reflow_start_page(&self, first_dirty: FlowPlace) -> Option<usize> {
+        let slot_page = || {
+            let slot = self.slots.get(first_dirty.block)?.as_ref()?;
+            first_dirty.row.is_none().then_some(slot.start_page)
+        };
+        let mut page = slot_page().or_else(|| {
+            self.checkpoints
+                .iter()
+                .rposition(|c| c.place() <= first_dirty)
+        })?;
+        // Walk back one page if editing the very first block or row of a page (in case shrinking
+        // pulls it back onto the preceding page!), and then past each page from which no reflow
+        // resumes or that starts with a row of a chain of kept rows, whose place the page before
+        // decided.
         if page > 0
             && self
                 .checkpoints
                 .get(page)
-                .is_some_and(|c| c.first_block_idx == first_dirty_block)
+                .is_some_and(|c| c.place() == first_dirty)
         {
             page -= 1;
         }
-        while page > 0 && !self.checkpoints.get(page).is_some_and(|c| c.resumable) {
+        while page > 0
+            && !self
+                .checkpoints
+                .get(page)
+                .is_some_and(|c| c.resumable && !c.starts_in_kept_chain())
+        {
             page -= 1;
         }
         Some(page)
@@ -1389,6 +1404,38 @@ fn paragraph_top_address(before: usize) -> Address {
     ))
 }
 
+/// The paragraphs of the body's `blocks` from the place `from` to the place `to`: those of the
+/// blocks between, also those in the cells of their tables, and those of the rows between the
+/// places of a table that holds either place.
+fn paragraphs_between(blocks: &[Block], from: FlowPlace, to: FlowPlace) -> Vec<&Paragraph> {
+    let mut out = Vec::new();
+    let span = blocks.iter().enumerate().take(to.block.saturating_add(1));
+    for (index, block) in span.skip(from.block) {
+        let first = if index == from.block { from.row } else { None };
+        let end = if index == to.block {
+            to.row.unwrap_or(0)
+        } else {
+            usize::MAX
+        };
+        match block {
+            Block::Paragraph(paragraph) => {
+                if first.is_none() && end > 0 {
+                    out.push(paragraph);
+                }
+            }
+            Block::Table(table) => {
+                let rows = table.rows.iter().enumerate();
+                for (_, row) in rows.filter(|(at, _)| first.unwrap_or(0) <= *at && *at < end) {
+                    for cell in &row.cells {
+                        out.extend(all_paragraphs(&cell.blocks));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The paragraphs among the body's `blocks` before the block at `idx`.
 fn body_paragraphs_before(blocks: &[Block], idx: usize) -> usize {
     blocks
@@ -1427,12 +1474,18 @@ fn compute_buffer_fills(
     settings: crate::reader::settings::ReaderSettings,
     rel_target_lens: &HashMap<String, usize>,
 ) -> Vec<usize> {
-    let target = |id: &str| rel_target_lens.get(id).copied().unwrap_or(0);
+    let target = |id: &str| rel_target_len(rel_target_lens, id);
     let counting = crate::buffers::Counting {
         settings,
         target: &target,
     };
     crate::buffers::mark_with_fills(blocks, &counting)
+}
+
+/// The characters of the target of relationship `id` of the body's part, by `rel_target_lens`:
+/// none for an ID that the part does not have.
+fn rel_target_len(rel_target_lens: &HashMap<String, usize>, id: &str) -> usize {
+    rel_target_lens.get(id).copied().unwrap_or(0)
 }
 
 fn body_or_stories_have_page_count(parsed: &ParsedDocx) -> bool {
@@ -1497,6 +1550,7 @@ mod tests {
     use crate::editable::{DocPosition, EditableDoc, StoryId};
     use f_office_opc::write_new_package;
 
+    mod table_rows;
     mod tail;
 
     fn make_multi_page_docx(paragraph_count: usize) -> Vec<u8> {

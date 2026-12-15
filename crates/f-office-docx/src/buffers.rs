@@ -230,8 +230,20 @@ fn mark_table(
     filled: &mut usize,
     counting: &Counting<'_>,
 ) -> bool {
-    let mut changed = false;
-    for row in &mut table.rows {
+    mark_table_rows_from(table, filled, counting).is_some()
+}
+
+/// Marks each run of the rows of `table`, whose text starts where the buffer holds `*filled`
+/// characters, as [`mark`] does, and returns the last row in which a mark that the layout reads
+/// changed, as [`mark_block_from`] tells it.
+pub(crate) fn mark_table_rows_from(
+    table: &mut crate::table::Table,
+    filled: &mut usize,
+    counting: &Counting<'_>,
+) -> Option<usize> {
+    let mut last = None;
+    for (index, row) in table.rows.iter_mut().enumerate() {
+        let mut changed = false;
         for cell in &mut row.cells {
             changed |= mark_blocks(&mut cell.blocks, filled, counting);
             // The end of a cell is a mark of its own, after the end of the cell's last paragraph.
@@ -239,8 +251,11 @@ fn mark_table(
         }
         // The end of a row is a mark of its own in Word's text.
         *filled += TEXT_BUFFER_MARK_LENGTH;
+        if changed {
+            last = Some(index);
+        }
     }
-    changed
+    last
 }
 
 fn mark_paragraph(paragraph: &mut Paragraph, filled: &mut usize, counting: &Counting<'_>) -> bool {

@@ -5,10 +5,12 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 
 use crate::body::{Block, Content, Notes, Paragraph, ParagraphId, Sections};
 use crate::floating::Floating;
 use crate::layout::{PartStory, SectionLayout, Stories};
+use crate::table::Table;
 use crate::text_blocks::{Address, AddressStep, number};
 use crate::text_links::{OpenLink, RunMarks};
 
@@ -43,6 +45,36 @@ pub(crate) fn story_paragraphs(
     walk.notes(notes, AddressStep::Footnote);
     walk.notes(endnotes, AddressStep::Endnote);
     (walk.addresses, walk.marks)
+}
+
+/// The address of each paragraph of the rows `rows` of `table`, the table of the body's top
+/// level whose number among the tables there is `table_number`, also of those in its nested
+/// tables and text boxes, with the hyperlinks and bookmarks of those that have some, as
+/// [`story_paragraphs`] gives them where no hyperlink is open at the table's start; and whether
+/// a hyperlink is open after the last of these rows.
+pub(crate) fn table_rows_paragraphs(
+    table: &Table,
+    table_number: usize,
+    rows: Range<usize>,
+) -> (StoryParagraphs, bool) {
+    let table_address = Address::within(None, AddressStep::Table(number(table_number)));
+    let mut walk = Walk::default();
+    for row in table.rows.iter().take(rows.start) {
+        walk.carry_open_row(row);
+    }
+    walk.rows(table, &table_address, rows);
+    let open = !walk.open.is_empty();
+    ((walk.addresses, walk.marks), open)
+}
+
+/// Whether a hyperlink is open after the first `rows` rows of `table`, where none is open at
+/// its start.
+pub(crate) fn table_rows_leave_link_open(table: &Table, rows: usize) -> bool {
+    let mut walk = Walk::default();
+    for row in table.rows.iter().take(rows) {
+        walk.carry_open_row(row);
+    }
+    !walk.open.is_empty()
 }
 
 /// The parts of the stories that `stories` gives of each of `sections`, each once, in the order
@@ -125,13 +157,42 @@ impl Walk {
                 Block::Table(table) => {
                     tables += 1;
                     let table_address = Address::within(within, AddressStep::Table(number(tables)));
-                    for (row_index, row) in table.rows.iter().enumerate() {
-                        let row_address =
-                            table_address.then(AddressStep::Row(number(row_index + 1)));
-                        for (cell_index, cell) in row.cells.iter().enumerate() {
-                            let step = AddressStep::Cell(number(cell_index + 1));
-                            self.blocks(&cell.blocks, Some(&row_address.then(step)));
-                        }
+                    self.rows(table, &table_address, 0..table.rows.len());
+                }
+            }
+        }
+    }
+
+    /// Gives addresses to the paragraphs of the rows `rows` of `table`, whose address is
+    /// `table_address`.
+    fn rows(&mut self, table: &Table, table_address: &Address, rows: Range<usize>) {
+        let laid = table
+            .rows
+            .iter()
+            .enumerate()
+            .take(rows.end)
+            .skip(rows.start);
+        for (row_index, row) in laid {
+            let row_address = table_address.then(AddressStep::Row(number(row_index + 1)));
+            for (cell_index, cell) in row.cells.iter().enumerate() {
+                let step = AddressStep::Cell(number(cell_index + 1));
+                self.blocks(&cell.blocks, Some(&row_address.then(step)));
+            }
+        }
+    }
+
+    /// Carries the hyperlinks open at the walk's place through the paragraphs of the cells of
+    /// `row`, also those of its nested tables, without giving them addresses. The text boxes of
+    /// a paragraph are stories of their own, whose links the paragraph's do not continue.
+    fn carry_open_row(&mut self, row: &crate::table::Row) {
+        for block in row.cells.iter().flat_map(|cell| &cell.blocks) {
+            match block {
+                Block::Paragraph(paragraph) => {
+                    let _ = RunMarks::of(paragraph, &mut self.open);
+                }
+                Block::Table(table) => {
+                    for inner in &table.rows {
+                        self.carry_open_row(inner);
                     }
                 }
             }

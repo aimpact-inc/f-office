@@ -7,6 +7,7 @@ mod floating;
 mod keeps;
 mod merges;
 mod nested;
+mod row_starts;
 mod rows;
 mod shape;
 mod split;
@@ -29,6 +30,7 @@ use crate::table::{Cell, HeightRule, Row, Table, TableAlignment, TablePlacement,
 pub(super) use clips::CellClips;
 use keeps::Around;
 use merges::{FirstPart, Merges};
+pub(super) use row_starts::{RowStart, RowStarts, RowVia};
 pub(super) use rows::CellFloor;
 use shape::{Shape, TableGrid};
 
@@ -668,6 +670,7 @@ impl Layout<'_> {
         self.place_column_top();
         let outer_table_prev = std::mem::replace(&mut self.table_prev_style, table_prev);
         let outer = self.column.clone();
+        let numbering = self.numbering.clone();
         let least = self.least_widths_for(table, &style);
         let mut table_column = outer.clone();
         let mut shape = Shape::new(
@@ -677,7 +680,9 @@ impl Layout<'_> {
             &self.shape_context(),
             &least,
         );
-        if self.page.is_none() && self.clear_table_wraps(&mut shape, &outer, &mut table_column) {
+        let narrowed =
+            self.page.is_none() && self.clear_table_wraps(&mut shape, &outer, &mut table_column);
+        if narrowed {
             shape = Shape::new(table, style, &table_column, &self.shape_context(), &least);
         }
         let around = Around {
@@ -692,12 +697,43 @@ impl Layout<'_> {
             Paging::Whole
         };
         let start_area = (self.output.pages.len(), self.column_index);
+        let start = row_starts::TableStart {
+            column: &outer,
+            least: &least,
+            shape: &shape,
+            numbering: &numbering,
+            kept_before,
+            table_prev: self.table_prev_style.as_ref(),
+            outer_table_prev: outer_table_prev.as_ref(),
+        };
+        let hides_rows = matches!(shown, Cow::Owned(_));
+        let frame = self.table_frame((&shown, hides_rows), &start, narrowed);
+        let rows = self.enter_table_rows(frame);
         self.rows(&mut shape, (paging, paginate.then_some(around)));
+        self.leave_table_rows(rows);
+        // The rows stopped at the start of a page, from which the layout goes on with them.
+        if self.row_starts.stopped() {
+            return;
+        }
+        let moved = (self.output.pages.len(), self.column_index) != start_area;
+        self.end_table(table, &shape, (outer, outer_table_prev), moved);
+    }
+
+    /// Ends a table that stood in the column `outer`, with `outer_table_prev` the style of the
+    /// paragraph before the table that holds it, if any, after its rows, which `moved` to
+    /// another column or page: the blocks after it go on in the column, and a chain of kept
+    /// blocks goes on from its last row when that row is kept.
+    fn end_table(
+        &mut self,
+        table: &Table,
+        shape: &Shape,
+        (outer, outer_table_prev): (Column, Option<String>),
+        moved: bool,
+    ) {
+        let paginate = outer.cell.is_none();
         self.table_prev_style = outer_table_prev;
         self.column = outer;
-        if (self.output.pages.len(), self.column_index) != start_area
-            && let Some(&(left, width)) = self.columns.get(self.column_index)
-        {
+        if moved && let Some(&(left, width)) = self.columns.get(self.column_index) {
             self.column.left = left;
             self.column.origin = left;
             self.column.width = width;
@@ -708,7 +744,7 @@ impl Layout<'_> {
             .rows
             .len()
             .checked_sub(1)
-            .is_some_and(|last| self.row_kept(&shape, last));
+            .is_some_and(|last| self.row_kept(shape, last));
         self.table_chain = if paginate && kept_last {
             super::TableChain::GoesOn
         } else {
@@ -1153,28 +1189,59 @@ impl Layout<'_> {
         });
         // A table in a cell of a row that splits breaks between the parts of the cell as a
         // table of the body breaks between pages.
-        let mut holder = if paginate { None } else { self.take_holder() };
-        for index in 0..shape.grid.table.rows.len() {
-            if let Some(fragment) = holder.as_mut() {
-                self.carried_row(shape, index, merges, fragment);
-                continue;
+        if !paginate && let Some(mut holder) = self.take_holder() {
+            for index in 0..shape.grid.table.rows.len() {
+                self.carried_row(shape, index, merges, &mut holder);
             }
+            self.advance_space(shape.bottom_border(shape.grid.table.rows.len().saturating_sub(1)));
+            self.give_holder_back(holder);
+            self.table_number = outer;
+            return;
+        }
+        self.rows_from(shape, around, merges, 0);
+        // The rows stopped at the start of a page, from which the layout goes on with them.
+        if self.row_starts.stopped() {
+            return;
+        }
+        self.end_rows(shape, outer);
+    }
+
+    /// Lays out the rows of `shape`'s table from row `first` on, as [`Self::laid_rows`] does,
+    /// until they end, stop at the end of their first column or page, or stop at the start of
+    /// a page for a row checkpoint.
+    fn rows_from(
+        &mut self,
+        shape: &mut Shape,
+        around: Option<Around<'_>>,
+        merges: &mut Merges,
+        first: usize,
+    ) {
+        let paginate = merges.paginate;
+        for index in first..shape.grid.table.rows.len() {
             // A chain of kept rows that does not fit starts the next page.
             if let Some(around) = around
                 && self.chain_moves(shape, index, around)
             {
                 merges.cut_turned();
-                self.row_to_next_page(shape, (index, self.y), merges);
+                self.row_to_next_page(shape, (index, self.y), merges, RowVia::Chain);
+                if self.row_starts.stopped() {
+                    return;
+                }
             }
             if merges.first_part.stopped() {
                 break;
             }
             self.row(shape, index, paginate, merges);
+            if self.row_starts.stopped() {
+                return;
+            }
         }
+    }
+
+    /// Ends the rows of `shape`'s table: the line below the last of them, and the number of
+    /// the table that holds it, `outer`, back.
+    fn end_rows(&mut self, shape: &Shape, outer: usize) {
         self.advance_space(shape.bottom_border(shape.grid.table.rows.len().saturating_sub(1)));
-        if let Some(holder) = holder {
-            self.give_holder_back(holder);
-        }
         self.table_number = outer;
     }
 

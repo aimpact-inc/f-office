@@ -1051,6 +1051,10 @@ impl Layout<'_> {
             hyphen_runs: _,
             measured: _,
             table_number: _,
+            // A table sets the frame around its rows and gives back what it found; the stop is
+            // set only where a page starts outside a trial, and the layout takes it before any
+            // mark; the row start to go on from waits before the first table.
+            row_starts: _,
             table_prev_style: _,
             pre_wrap_column_end: _,
             cell_place: _,

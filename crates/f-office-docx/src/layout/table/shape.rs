@@ -124,6 +124,8 @@ pub(super) struct Shape<'t> {
     column_left: Length,
     /// Whether the table follows `self.column` across column/page breaks (inline body table).
     follows_column: bool,
+    /// Whether the grid lines moved from the column where the table started.
+    moved: bool,
 }
 
 /// What the start of a cell's text takes from its table.
@@ -257,12 +259,18 @@ impl<'t> Shape<'t> {
             slots: table.rows.iter().map(|_| OnceCell::new()).collect(),
             column_left: column.left,
             follows_column: table.props.placement.is_none() && column.cell.is_none(),
+            moved: false,
         }
     }
 
     /// Whether this table follows the body's column across column and page breaks.
     pub(super) const fn follows_column(&self) -> bool {
         self.follows_column
+    }
+
+    /// Whether the grid lines moved from the column where the table started to another.
+    pub(super) const fn moved(&self) -> bool {
+        self.moved
     }
 
     /// Realigns an inline body table's grid lines and cached slots to `column` after moving to a
@@ -279,6 +287,7 @@ impl<'t> Shape<'t> {
             cell.take();
         }
         self.column_left = column.left;
+        self.moved = true;
         self.grid.left_edge() - old_left
     }
 

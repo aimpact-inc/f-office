@@ -361,6 +361,17 @@ impl EditorSession {
         self.doc.serialize_paragraph_xml(story, id)
     }
 
+    /// Serializes the `<w:tbl>...</w:tbl>` XML of the top-level table at `block_idx` of `story` for
+    /// live display, including any active IME pre-edit text in its cells, without mutating
+    /// document state or undo.
+    #[must_use]
+    pub fn display_table_xml(&self, story: StoryId, block_idx: usize) -> Option<String> {
+        if let Some(display_doc) = self.build_display_doc() {
+            return display_doc.serialize_table_xml(story, block_idx);
+        }
+        self.doc.serialize_table_xml(story, block_idx)
+    }
+
     /// Returns the [`DocRange`] covered by active IME pre-edit text inside the display document
     /// produced by [`Self::display_docx_bytes`], for drawing composition underlines.
     #[must_use]

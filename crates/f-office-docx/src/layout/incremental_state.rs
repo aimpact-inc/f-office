@@ -370,6 +370,8 @@ impl<'a> Layout<'a> {
             number_start: state.number_start,
             pending: state.pending,
             table_number: state.table_number,
+            // The incremental layout stops at no row start.
+            row_starts: super::table::RowStarts::default(),
             cell_place: state.cell_place,
             east_asian_text: state.east_asian_text,
         }

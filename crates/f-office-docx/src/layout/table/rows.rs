@@ -8,7 +8,9 @@ use f_office_units::{Edges, Length};
 use super::borders::{OutlineEnd, OutlinePart, RowTop};
 use super::merges::{Carried, Merges, Open, RegionStart, Regions};
 use super::shape::{Above, HeaderRoom, PageEdges};
-use super::{Shape, Sides, Slot, align, exact_row_margin, least_row_height, row_height, width};
+use super::{
+    RowVia, Shape, Sides, Slot, align, exact_row_margin, least_row_height, row_height, width,
+};
 use crate::body::Block;
 use crate::layout::decisions;
 use crate::layout::floating::Square;
@@ -260,18 +262,40 @@ impl Layout<'_> {
         }
         self.back_to_row_mark(&mark);
         if !first {
-            self.row_to_next_page(shape, (index, top), merges);
-            if index == 0 && merges.whole_overflow_offset > Length::ZERO {
-                let shifted = self.column_top + merges.whole_overflow_offset;
-                self.move_to(shifted);
-                merges.moved_whole = Some(((self.output.pages.len(), self.column_index), shifted));
+            self.row_to_next_page(shape, (index, top), merges, RowVia::Moved);
+            // The rows stopped at the start of the new page, from which the layout goes on.
+            if self.row_starts.stopped() {
+                return;
             }
-            // A row that is taller than the page splits at the top of the new page, also
-            // with `w:cantSplit`.
-            if self.page_has_no_line() {
-                return self.row(shape, index, paginate, merges);
-            }
+            return self.row_on_new_page(shape, index, paginate, merges);
         }
+        self.row_here(shape, index, merges);
+    }
+
+    /// Lays out row `index`, which did not fit at the foot of the page before and moved to the
+    /// page that starts with it.
+    pub(super) fn row_on_new_page(
+        &mut self,
+        shape: &mut Shape,
+        index: usize,
+        paginate: bool,
+        merges: &mut Merges,
+    ) {
+        if index == 0 && merges.whole_overflow_offset > Length::ZERO {
+            let shifted = self.column_top + merges.whole_overflow_offset;
+            self.move_to(shifted);
+            merges.moved_whole = Some(((self.output.pages.len(), self.column_index), shifted));
+        }
+        // A row that is taller than the page splits at the top of the new page, also
+        // with `w:cantSplit`.
+        if self.page_has_no_line() {
+            return self.row(shape, index, paginate, merges);
+        }
+        self.row_here(shape, index, merges);
+    }
+
+    /// Lays out row `index` at the current place, where it stays whole.
+    fn row_here(&mut self, shape: &Shape, index: usize, merges: &mut Merges) {
         let top = self.y;
         let height = self.row_at(shape, index, top, merges, false);
         self.move_to(top + height);
@@ -473,13 +497,16 @@ impl Layout<'_> {
         })
     }
 
-    /// Ends the page at `top`, above row `index`, and starts the next page with the header
-    /// rows and the content that the open regions carry, so that the row starts there.
+    /// Ends the page at `top`, above row `index`, which comes to the next page `via` a chain of
+    /// kept rows or by itself, and starts the next page with the header rows and the content
+    /// that the open regions carry, so that the row starts there. A recorded layout may stop
+    /// the rows at the start of the page ([`Self::stops_at_row_start`]).
     pub(super) fn row_to_next_page(
         &mut self,
         shape: &mut Shape,
         (index, top): (usize, Length),
         merges: &mut Merges,
+        via: RowVia,
     ) {
         if merges.part_ends_at(top + shape.foot_border(index.saturating_sub(1))) {
             return;
@@ -519,6 +546,15 @@ impl Layout<'_> {
         self.end_turned_regions(shape, merges, top);
         self.move_to(top);
         self.next_column();
+        if self.stops_at_row_start(shape, (index, via), merges) {
+            return;
+        }
+        self.start_row_part(shape, index, merges);
+    }
+
+    /// Starts the part of `shape`'s table on the page or column that starts now with row
+    /// `index`: the header rows, and the content that the open regions carry.
+    pub(super) fn start_row_part(&mut self, shape: &mut Shape, index: usize, merges: &mut Merges) {
         let at_page_top = self.page_has_no_line();
         let cont_height = self.continuation_floating_height(shape, index, Length::ZERO);
         let dx = self

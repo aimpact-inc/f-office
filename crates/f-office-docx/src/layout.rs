@@ -43,7 +43,9 @@ mod text_path;
 
 pub(crate) use chart::chart_text_looks;
 pub(crate) use decisions::{break_texts, run_format, take_border_sides};
-pub(crate) use edit_cache::{ConvergenceTarget, PageCheckpoint, ParagraphSlot, RecordedNotes};
+pub(crate) use edit_cache::{
+    ConvergenceTarget, FlowPlace, PageCheckpoint, ParagraphSlot, RecordedNotes,
+};
 pub use floating::{LaterAnchors, NoteHeights};
 pub(crate) use incremental_state::{BodyCursor, LayoutState};
 pub(crate) use line_text::RunSpan;
@@ -1711,6 +1713,10 @@ pub struct Layout<'a> {
     pending: Option<usize>,
     /// The number of the table whose rows the layout places, or 0 outside tables.
     table_number: usize,
+    /// Where the layout stands with the pages that start between two rows of a table of the
+    /// body: whether a recorded layout stops there, the frame of the table whose rows it lays
+    /// out, the stop, and the row start from which it goes on.
+    row_starts: table::RowStarts,
     /// The table cell whose content the layout places, for the line records.
     cell_place: Option<CellPlace>,
     /// Whether the body contains an East Asian character in a run that inherits or names an
@@ -1961,6 +1967,7 @@ impl<'a> Layout<'a> {
             number_start: section.first_page_number,
             pending: None,
             table_number: 0,
+            row_starts: table::RowStarts::default(),
             cell_place: None,
             east_asian_text: BodyEastAsian::Absent,
         }
@@ -2199,7 +2206,8 @@ impl<'a> Layout<'a> {
 
     /// Walks paragraph and table chunks of `blocks` starting at `start_chunk`, carrying
     /// floating-table continuation (`joined`) across chunks. Calls `on_chunk` for each paragraph
-    /// chunk (returning `false` stops early) and after each table chunk.
+    /// chunk, before each table chunk whose table lays out alone, and after each table chunk;
+    /// a call that returns `false` stops the walk.
     pub(super) fn walk_block_chunks(
         &mut self,
         blocks: &[Block],
@@ -2232,15 +2240,49 @@ impl<'a> Layout<'a> {
                 ) {
                     return false;
                 }
-            } else {
-                let _ = self.step_table_chunk(chunk, next, rest, &mut joined);
-                if !on_chunk(self, ChunkStep::Table) {
-                    return false;
-                }
+            } else if !self.walk_table_chunk(
+                chunk,
+                (next, rest),
+                offset,
+                &mut joined,
+                &mut on_chunk,
+            ) {
+                return false;
             }
             offset += chunk.len();
         }
         true
+    }
+
+    /// The table chunk `chunk` of [`Self::walk_block_chunks`], at `offset` among the blocks,
+    /// with the block after it and the chunks after it: calls `on_chunk` before the chunk when
+    /// its table lays out alone, lays the chunk out, and calls `on_chunk` after it; returns
+    /// `false` when a call does.
+    fn walk_table_chunk(
+        &mut self,
+        chunk: &[Block],
+        (next, rest): (Option<&Block>, Rest<'_>),
+        offset: usize,
+        joined: &mut Option<Table>,
+        on_chunk: &mut impl FnMut(&mut Self, ChunkStep<'_>) -> bool,
+    ) -> bool {
+        let alone = joined.is_none()
+            && matches!(chunk.first(), Some(Block::Table(table)) if !goes_on(table, next));
+        if alone && !on_chunk(self, ChunkStep::TableAhead { offset }) {
+            return false;
+        }
+        let _ = self.step_table_chunk(chunk, next, rest, joined);
+        match chunk.first() {
+            Some(Block::Table(table)) => on_chunk(
+                self,
+                ChunkStep::Table {
+                    table,
+                    offset,
+                    rest,
+                },
+            ),
+            _ => true,
+        }
     }
 
     /// Lays out `blocks` from `start`, as [`Self::blocks`] does, when the blocks before it are
@@ -2273,7 +2315,16 @@ pub(super) enum ChunkStep<'a> {
         offset: usize,
         rest: Rest<'a>,
     },
-    Table,
+    /// A table chunk about to be laid out, whose table lays out alone, not as rows of a
+    /// floating table before it or after it: its offset among the blocks.
+    TableAhead { offset: usize },
+    /// A table chunk, laid out already: its table, its offset among the blocks, and the
+    /// blocks after it.
+    Table {
+        table: &'a Table,
+        offset: usize,
+        rest: Rest<'a>,
+    },
 }
 
 /// Extracts paragraph references from a paragraph chunk produced by [`paragraph_chunks`].
@@ -2288,7 +2339,7 @@ pub(super) fn paragraphs_in_chunk(chunk: &[Block]) -> Vec<&crate::body::Paragrap
 }
 
 /// Groups consecutive paragraphs into chunks while keeping each table in a chunk of its own.
-fn paragraph_chunks(blocks: &[Block]) -> Vec<&[Block]> {
+pub(super) fn paragraph_chunks(blocks: &[Block]) -> Vec<&[Block]> {
     blocks
         .chunk_by(|a, b| matches!((a, b), (Block::Paragraph(_), Block::Paragraph(_))))
         .collect()

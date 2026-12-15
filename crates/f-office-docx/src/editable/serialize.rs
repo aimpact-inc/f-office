@@ -309,6 +309,20 @@ pub(super) fn serialize_single_paragraph(story: &StoryTree, para: &ParagraphNode
     out
 }
 
+/// Serializes a single table node into `<w:tbl>...</w:tbl>` XML for incremental layout updates,
+/// as the story's part holds it.
+pub(super) fn serialize_single_table(story: &StoryTree, table: &TableNode) -> String {
+    if !table.is_dirty()
+        && let Some(raw) = &table.raw_xml
+    {
+        return raw.clone();
+    }
+    let mut ctx = ExportCtx::for_story(story);
+    let mut out = String::new();
+    write_table(table, &mut ctx, &mut out);
+    out
+}
+
 /// Serializes paragraphs as a standalone OOXML fragment for internal clipboard export.
 pub(super) fn serialize_ooxml_fragment(paragraphs: &[ParagraphNode]) -> String {
     let mut ctx = ExportCtx {

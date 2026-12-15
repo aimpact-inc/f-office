@@ -224,7 +224,7 @@ fn body_heads(text_map: &TextMap) -> Vec<ParagraphHead> {
 /// Checks the engine's state while paragraphs may wait: a checkpoint for each page, a slot place
 /// for each block, every text map line and slot on a page that exists, and the first page that
 /// waits among the pages.
-fn assert_coherent(engine: &EditableLayoutEngine) {
+pub(super) fn assert_coherent(engine: &EditableLayoutEngine) {
     let pages = engine.pages().len();
     assert_eq!(
         engine.checkpoints.len(),

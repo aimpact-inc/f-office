@@ -974,6 +974,27 @@ impl EditableDoc {
         self.stories.get(&StoryId::Body)?.top_block_index(id)
     }
 
+    /// Returns the 0-based top-level block index of the table of the main body story whose cell
+    /// holds paragraph `id` (returns `None` for a top-level paragraph).
+    #[must_use]
+    pub fn body_table_index(&self, id: NodeId) -> Option<usize> {
+        match self.stories.get(&StoryId::Body)?.node_loc(id)? {
+            NodeLoc::Cell { block_idx, .. } => Some(block_idx),
+            NodeLoc::Top(_) => None,
+        }
+    }
+
+    /// Serializes the top-level table at `block_idx` of `story` into `<w:tbl>...</w:tbl>` XML for
+    /// incremental layout updates (returns `None` when that block is no table).
+    #[must_use]
+    pub fn serialize_table_xml(&self, story: StoryId, block_idx: usize) -> Option<String> {
+        let tree = self.stories.get(&story)?;
+        let BlockNode::Table(table) = tree.blocks.get(block_idx)? else {
+            return None;
+        };
+        Some(serialize::serialize_single_table(tree, table))
+    }
+
     /// Number of top-level blocks in the main body story.
     #[must_use]
     pub fn body_block_count(&self) -> usize {

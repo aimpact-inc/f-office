@@ -17,20 +17,20 @@ use f_office_units::Length;
 
 use super::{DirtyBlocks, DirtyPage, EditableLayoutEngine, IncrementalEditUpdate};
 use crate::ArtPictures;
-use crate::layout::PageCheckpoint;
+use crate::layout::{FlowPlace, PageCheckpoint};
 
 /// How many pages each reflow lays out that lays out the waiting paragraphs before an edit of a
 /// later paragraph.
 const SETTLE_PAGES: usize = 2;
 
 /// A page at which a reflow paused: the checkpoint of the page, from which the layout of the
-/// paragraphs that wait goes on, and the last block whose layout the edits changed, before which
-/// the layout from it cannot converge with the cached pages.
+/// paragraphs that wait goes on, and the place through which the edits changed the layout,
+/// before which the layout from it cannot converge with the cached pages.
 #[derive(Clone, Debug)]
 struct TailResume {
     page: usize,
     checkpoint: PageCheckpoint,
-    dirty_through: usize,
+    dirty_through: FlowPlace,
 }
 
 impl TailResume {
@@ -38,7 +38,7 @@ impl TailResume {
     /// kept, by the blocks, pages and text map lines that the reflow added before them.
     fn shift(&mut self, stop: usize, (block_delta, page_delta, line_delta): (isize, isize, isize)) {
         self.page = self.page.saturating_add_signed(page_delta);
-        self.dirty_through = self.dirty_through.saturating_add_signed(block_delta);
+        self.dirty_through = self.dirty_through.shifted(block_delta);
         let checkpoint = &mut self.checkpoint;
         checkpoint.first_block_idx = checkpoint
             .first_block_idx
@@ -73,20 +73,18 @@ pub(super) struct TailReflow {
 }
 
 impl TailReflow {
-    /// The blocks of the cached pages after each resume point whose layout the edits before the
-    /// paused reflows changed, from the first block of the resume point's page through the last
-    /// changed block, moved by `block_delta` blocks: a reflow that converged inside them would
-    /// keep their cached layout and leave the paragraphs that wait, so no reflow converges there.
-    pub(super) fn waiting_blocks(&self, block_delta: isize) -> Vec<RangeInclusive<usize>> {
+    /// The places of the cached pages after each resume point whose layout the edits before the
+    /// paused reflows changed, from the place where the resume point's page starts through the
+    /// last changed place, moved by `block_delta` blocks: a reflow that converged inside them
+    /// would keep their cached layout and leave the paragraphs that wait, so no reflow converges
+    /// there.
+    pub(super) fn waiting_blocks(&self, block_delta: isize) -> Vec<RangeInclusive<FlowPlace>> {
         self.resumes
             .iter()
-            .filter(|resume| resume.dirty_through >= resume.checkpoint.first_block_idx)
+            .filter(|resume| resume.dirty_through >= resume.checkpoint.place())
             .map(|resume| {
-                resume
-                    .checkpoint
-                    .first_block_idx
-                    .saturating_add_signed(block_delta)
-                    ..=resume.dirty_through.saturating_add_signed(block_delta)
+                resume.checkpoint.place().shifted(block_delta)
+                    ..=resume.dirty_through.shifted(block_delta)
             })
             .collect()
     }
@@ -111,8 +109,8 @@ pub(super) struct PassOutcome {
     pub(super) stop: Option<usize>,
     /// The checkpoint of the page at which the reflow paused.
     pub(super) paused: Option<PageCheckpoint>,
-    /// The last block whose layout the edit changed.
-    pub(super) last_dirty_block: usize,
+    /// The place through which the edit changed the layout.
+    pub(super) last_dirty: FlowPlace,
     /// The blocks, pages and text map lines that the reflow added before the pages that stay.
     pub(super) deltas: (isize, isize, isize),
     /// The page count before the reflow.
@@ -212,12 +210,23 @@ impl EditableLayoutEngine {
         block: usize,
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> Option<IncrementalEditUpdate> {
+        self.reflow_through_place(FlowPlace::through(block), (fonts, art))
+    }
+
+    /// Lays out the paragraphs that wait through the place `place`, as
+    /// [`Self::reflow_through_block`] does through a whole block, such as before an edit of the
+    /// rows of a table from `place` on.
+    pub(super) fn reflow_through_place(
+        &mut self,
+        place: FlowPlace,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> Option<IncrementalEditUpdate> {
         let mut merged = None;
         while let Some(first) = self
             .tail
             .resumes
             .first()
-            .filter(|resume| resume.checkpoint.first_block_idx <= block)
+            .filter(|resume| resume.checkpoint.place() <= place)
             .cloned()
         {
             let last_page = first.page + SETTLE_PAGES - 1;
@@ -236,10 +245,10 @@ impl EditableLayoutEngine {
         last_page: Option<usize>,
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> IncrementalEditUpdate {
-        let first_block = resume.checkpoint.first_block_idx;
+        let first = resume.checkpoint.place();
         let dirty = DirtyBlocks {
-            last_spliced: first_block,
-            last_dirty: resume.dirty_through.max(first_block),
+            last_spliced: first,
+            last_dirty: resume.dirty_through.max(first),
             block_delta: 0,
         };
         self.reflow_pass(
@@ -278,8 +287,8 @@ impl EditableLayoutEngine {
             checkpoint,
             dirty_through: overtaken
                 .iter()
-                .map(|resume| resume.dirty_through.saturating_add_signed(block_delta))
-                .fold(outcome.last_dirty_block, usize::max),
+                .map(|resume| resume.dirty_through.shifted(block_delta))
+                .fold(outcome.last_dirty, FlowPlace::max),
         });
         let kept = kept.into_iter().map(|mut resume| {
             resume.shift(stop, outcome.deltas);
