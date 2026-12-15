@@ -189,11 +189,12 @@ impl Layout<'_> {
                 self.section_top = super::columns::SectionTop::Placed;
                 return;
             }
-            // The margins, columns, document grid, and line numbering change at once; the page
-            // size and the headers change on the next page.
+            // The margins, columns, right-to-left column direction, document grid, and line
+            // numbering change at once; the page size and the headers change on the next page.
             if let Some(next) = self.sections.get(index).map(|s| s.section) {
                 self.take_side_margins(&next);
                 self.section.columns = next.columns;
+                self.section.right_to_left = next.right_to_left;
                 self.section.line_pitch = next.line_pitch;
                 self.section.spacing_line_pitch = next.spacing_line_pitch;
                 self.section.char_pitch = next.char_pitch;
@@ -518,22 +519,25 @@ mod tests {
         );
     }
 
-    fn flow_body<R>(xml: &str, read: impl FnOnce(&Layout<'_>) -> R) -> R {
+    fn flow_body_with_quirks<R>(
+        xml: &str,
+        quirks: &crate::quirks::Quirks,
+        read: impl FnOnce(&Layout<'_>) -> R,
+    ) -> R {
         let doc = parse(xml);
-        let quirks = crate::profile::Profile::base().quirks();
         let settings = Settings::default();
         let body = Body::read(
             &mut PartReader::new(&doc),
             doc.root().unwrap(),
             (
-                crate::reader::settings::ReaderSettings::of(&quirks),
+                crate::reader::settings::ReaderSettings::of(quirks),
                 settings.mode_rules,
             ),
         );
         let styles = Styles::default();
         let sections = sections_of(&body, &Stories::default());
         let context = Context {
-            quirks,
+            quirks: *quirks,
             ..base_context(&styles, &settings)
         };
         let stories = context.for_stories();
@@ -545,6 +549,10 @@ mod tests {
         );
         layout.sections_flow(&body.blocks);
         read(&layout)
+    }
+
+    fn flow_body<R>(xml: &str, read: impl FnOnce(&Layout<'_>) -> R) -> R {
+        flow_body_with_quirks(xml, &crate::profile::Profile::base().quirks(), read)
     }
 
     #[test]
@@ -765,5 +773,46 @@ mod tests {
             ),
             (Some(pt(18)), Some(pt(18)), Some(pt(2)), Some(pt(2))),
         );
+    }
+
+    #[test]
+    fn continuous_section_adopts_and_reverts_bidi_columns() {
+        let page = r#"<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>"#;
+        let s1 = format!(r#"<w:sectPr>{page}<w:cols w:space="720"/></w:sectPr>"#);
+        let s2 = format!(
+            r#"<w:sectPr><w:type w:val="continuous"/>{page}<w:cols w:num="2" w:space="720"/><w:bidi/></w:sectPr>"#
+        );
+        let s3 = format!(
+            r#"<w:sectPr><w:type w:val="continuous"/>{page}<w:cols w:num="2" w:space="720"/></w:sectPr>"#
+        );
+        let br = r#"<w:r><w:br w:type="column"/></w:r>"#;
+        let xml = format!(
+            r#"<w:body xmlns:w="{W}">
+                <w:p><w:pPr>{s1}</w:pPr><w:r><w:t>HEAD</w:t></w:r></w:p>
+                <w:p><w:r><w:t>RTL_C1</w:t></w:r></w:p>
+                <w:p><w:pPr>{s2}</w:pPr>{br}<w:r><w:t>RTL_C2</w:t></w:r></w:p>
+                <w:p><w:r><w:t>LTR_C1</w:t></w:r></w:p>
+                <w:p>{br}<w:r><w:t>LTR_C2</w:t></w:r></w:p>
+                {s3}
+            </w:body>"#
+        );
+        let run = |mode: crate::quirks::RightToLeftSectionColumns| {
+            let mut quirks = crate::profile::Profile::base().quirks();
+            quirks.right_to_left_section_columns = mode;
+            flow_body_with_quirks(&xml, &quirks, |layout| {
+                (layout.section.right_to_left, glyph_positions(layout))
+            })
+        };
+        let pt = |n: i64| f_office_units::Length::from_points(n).unwrap();
+        let (rtl_flag, mirrored) = run(crate::quirks::RightToLeftSectionColumns::FromRight);
+        assert!(!rtl_flag);
+        assert_eq!(mirrored["RTL_C1"].0, pt(324));
+        assert_eq!(mirrored["RTL_C2"].0, pt(72));
+        assert_eq!(mirrored["LTR_C1"].0, pt(72));
+        assert_eq!(mirrored["LTR_C2"].0, pt(324));
+
+        let (_, unmirrored) = run(crate::quirks::RightToLeftSectionColumns::FromLeft);
+        assert_eq!(unmirrored["RTL_C1"].0, pt(72));
+        assert_eq!(unmirrored["RTL_C2"].0, pt(324));
     }
 }
