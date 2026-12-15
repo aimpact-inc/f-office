@@ -855,7 +855,7 @@ impl EditableLayoutEngine {
     }
 
     /// Lays out the paragraphs that wait for their layout before the last block that `splice`
-    /// replaces, then puts its blocks in place.
+    /// replaces, then puts its blocks in place, without the unchanged blocks at its start.
     fn splice_settled(
         &mut self,
         splice: BlockSplice,
@@ -864,6 +864,7 @@ impl EditableLayoutEngine {
         if splice.removed == 0 && splice.blocks.is_empty() {
             return self.unchanged_update();
         }
+        let splice = splice.without_unchanged_start(&self.parsed.body.blocks);
         let last_touched = splice.start + splice.removed.max(1) - 1;
         let settled = self.reflow_through_block(last_touched, (fonts, art));
         let update = self.splice_blocks_settled(splice, (fonts, art));

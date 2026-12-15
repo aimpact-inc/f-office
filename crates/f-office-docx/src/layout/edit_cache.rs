@@ -581,6 +581,10 @@ pub(crate) struct ReflowResult {
     /// page at which it paused, from which a later reflow resumes. `converged_old_page` then names
     /// the cached page after which the old pages stay, and `converged_place` where it starts.
     pub(crate) paused: Option<PageCheckpoint>,
+    /// What the reflow found on its pages that a pass after it would show, which a reflow does
+    /// not lay out: the wraps of drawings placed from a page or its margins, and the drawings
+    /// anchored after their page. Empty when it found neither.
+    pub(crate) needs_pass: CheckpointDisabled,
 }
 
 /// Internal pre-block snapshot captured before stepping one body paragraph.
@@ -983,8 +987,9 @@ impl Layout<'_> {
             (&header_prefixes, &body_prefixes),
             final_pages,
         );
+        // Wraps leave the checkpoints of the pages before their last page only: the engine asks
+        // the earlier pass whether a reflow can start on a page.
         let checkpoint_disabled = CheckpointDisabled::NONE
-            .with(CheckpointDisabled::WRAPS, !pass.wraps.is_empty())
             .with(
                 CheckpointDisabled::LATER_ANCHORS,
                 !pass.later_anchors.is_empty(),
@@ -1343,6 +1348,12 @@ impl Layout<'_> {
         for (local_p, ckpt_out) in rec.checkpoints.iter_mut().enumerate() {
             ckpt_out.header_prefix_len = header_prefixes.get(local_p).copied().unwrap_or(0);
         }
+        let needs_pass = CheckpointDisabled::NONE
+            .with(CheckpointDisabled::WRAPS, !self.output.found.is_empty())
+            .with(
+                CheckpointDisabled::LATER_ANCHORS,
+                !self.output.found_later.is_empty(),
+            );
         ReflowResult {
             pages: stamped_pages,
             lines,
@@ -1355,6 +1366,7 @@ impl Layout<'_> {
             ended_from,
             recorded_notes,
             paused,
+            needs_pass,
         }
     }
 

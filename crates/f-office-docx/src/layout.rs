@@ -199,6 +199,30 @@ pub struct EarlierPass {
     pub note_heights: NoteHeights,
 }
 
+impl EarlierPass {
+    /// This earlier pass as a layout sees it whose first page is page `first` of the pass, as a
+    /// reflow from the checkpoint of that page: what it found on each page counts from page
+    /// `first`. A layout from a later page meets no wrap when none lies on page `first` or
+    /// after it; else, and for the styled text of headers and footers, which the pass found
+    /// for every page, it gives the reason why such a layout cannot start there.
+    pub(crate) fn seen_from_page(&self, first: usize) -> Result<Self, CheckpointDisabled> {
+        if first == 0 {
+            return Ok(self.clone());
+        }
+        if self.wraps.end_page() > first {
+            return Err(CheckpointDisabled::WRAPS);
+        }
+        if self.header_styles.0.is_some() {
+            return Err(CheckpointDisabled::HEADER_STYLES);
+        }
+        Ok(Self {
+            wraps: PageWraps::default(),
+            note_heights: self.note_heights.seen_from_page(first),
+            ..self.clone()
+        })
+    }
+}
+
 /// The styled text of the pages of a layout pass, which `STYLEREF` fields in the headers and
 /// footers of a later pass show while that pass sizes its pages.
 #[derive(Clone, Default)]
@@ -496,6 +520,22 @@ impl PageWraps {
     /// wrap.
     pub fn is_empty(&self) -> bool {
         self.bands.is_empty() && self.squares.is_empty() && self.upward.is_empty()
+    }
+
+    /// The page after the last page that a band, a square, an upward wrap or a held anchor
+    /// names; 0 when they name none. A layout that starts on this page or a later one meets
+    /// none of them.
+    pub(crate) fn end_page(&self) -> usize {
+        let bands = self.bands.iter().map(|(page, _)| *page);
+        let squares = self.squares.iter().map(|(page, _)| *page);
+        let upward = self.upward.iter().map(|wrap| wrap.page);
+        let held = self.held.bands.iter().chain(&self.held.squares).copied();
+        bands
+            .chain(squares)
+            .chain(upward)
+            .chain(held)
+            .max()
+            .map_or(0, |last| last + 1)
     }
 
     /// The wraps for the pass after one that started its pages with these wraps and found

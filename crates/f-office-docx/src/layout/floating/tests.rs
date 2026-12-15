@@ -3198,3 +3198,36 @@ fn paints_shape_picture_fill_between_solid_fill_and_stroke() {
         .collect();
     assert_eq!(kinds, vec!["fill", "image", "stroke"]);
 }
+
+/// An earlier pass seen from a later page, as a reflow from that page's checkpoint sees it,
+/// gives the note heights of the pages from there on as pages 0, 1 and on, and no wraps; a page
+/// that a wrap names at or after the first page refuses the view, and a view from page 0 is the
+/// pass itself.
+#[test]
+fn an_earlier_pass_seen_from_a_page_counts_the_pages_from_there() {
+    use crate::layout::{CheckpointDisabled, EarlierPass, HeldPages, PageWraps};
+    let heights: Vec<Length> = (1..=4)
+        .map(|points| Length::from_points(points).unwrap())
+        .collect();
+    let wraps = PageWraps {
+        held: HeldPages {
+            bands: vec![1],
+            squares: Vec::new(),
+        },
+        ..PageWraps::default()
+    };
+    let pass = EarlierPass {
+        note_heights: super::NoteHeights(heights.clone()),
+        wraps,
+        ..EarlierPass::default()
+    };
+    assert_eq!(pass.wraps.end_page(), 2);
+    let seen = pass.seen_from_page(2).unwrap();
+    assert_eq!(seen.note_heights, super::NoteHeights(heights[2..].to_vec()));
+    assert!(seen.wraps.is_empty() && seen.wraps.end_page() == 0);
+    for first in [1, 2] {
+        let expected = (first < 2).then_some(CheckpointDisabled::WRAPS);
+        assert_eq!(pass.seen_from_page(first).err(), expected, "page {first}");
+    }
+    assert_eq!(pass.seen_from_page(0).unwrap().wraps.end_page(), 2);
+}

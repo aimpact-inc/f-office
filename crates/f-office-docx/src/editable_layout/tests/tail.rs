@@ -6,12 +6,14 @@ use crate::text_blocks::{Address, AddressStep};
 use crate::text_map::{ParagraphHead, StoryParagraph, TextMap, TextStory};
 
 /// A paragraph of a test document's body: its paragraph properties as markup (a `w:pPr` element
+/// or nothing), the markup of the runs before its text (such as the run of a floating drawing,
 /// or nothing) and the text of each of its runs, which keep their spaces. The session's edits
 /// change it as an editor changes the paragraph, and its markup is what the engine and a layout
 /// from scratch read.
 #[derive(Clone, Debug, Default)]
 struct Paragraph {
     properties: String,
+    lead: String,
     runs: Vec<String>,
 }
 
@@ -20,6 +22,7 @@ impl Paragraph {
     fn new(properties: &str, runs: &[&str]) -> Self {
         Self {
             properties: properties.to_owned(),
+            lead: String::new(),
             runs: runs.iter().map(|&text| text.to_owned()).collect(),
         }
     }
@@ -29,7 +32,7 @@ impl Paragraph {
         let runs: String = (self.runs.iter())
             .map(|text| [r#"<w:r><w:t xml:space="preserve">"#, text, "</w:t></w:r>"].concat())
             .collect();
-        format!("<w:p>{}{runs}</w:p>", self.properties)
+        format!("<w:p>{}{}{runs}</w:p>", self.properties, self.lead)
     }
 
     /// Types `text` at the start of the paragraph's first run.
@@ -41,11 +44,14 @@ impl Paragraph {
     }
 
     /// The two paragraphs that Enter after `offset` bytes of the text makes: both keep the
-    /// paragraph's properties, and the run that holds the place gives its text before the place
-    /// to the first and the rest to the second.
+    /// paragraph's properties, the first keeps the runs before the text, and the run that holds
+    /// the place gives its text before the place to the first and the rest to the second.
     fn split(&self, offset: usize) -> (Self, Self) {
-        let mut before = Self::new(&self.properties, &[]);
-        let mut after = before.clone();
+        let mut after = Self::new(&self.properties, &[]);
+        let mut before = Self {
+            lead: self.lead.clone(),
+            ..after.clone()
+        };
         let mut left = offset;
         for run in &self.runs {
             let (head, tail) = run.split_at(left.min(run.len()));
@@ -824,5 +830,75 @@ fn a_footer_that_shows_the_styled_text_of_its_page_lays_out_the_whole_document()
         Some(ReflowReason::CheckpointsDisabled(disabled)),
         "{update:?}"
     );
+    session.assert_cold();
+}
+
+/// The run of a rectangle of 2 by 1 inches placed from the top left corner of the margins,
+/// which the text beside it wraps around: a drawing placed from its page's margins, whose wrap
+/// the layout finds in a first pass and shows on the lines of its page in the next.
+fn margin_drawing() -> String {
+    use crate::ns::{A, WP, WPS};
+    format!(
+        r#"<w:r><w:drawing><wp:anchor xmlns:wp="{WP}" distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="1828800" cy="914400"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="1" name="B"/><a:graphic xmlns:a="{A}"><a:graphicData><wps:wsp xmlns:wps="{WPS}"><wps:spPr><a:prstGeom prst="rect"/></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#
+    )
+}
+
+/// A document of 200 short paragraphs whose paragraph `anchor` holds [`margin_drawing`].
+fn short_paragraphs_with_drawing(anchor: usize) -> Vec<Paragraph> {
+    let mut body = short_paragraphs(200, |_| false);
+    body[anchor].lead = margin_drawing();
+    body
+}
+
+/// An edit after the last page that a wrap of the earlier pass lies on lays out from a page
+/// checkpoint: the reflow meets no wrap, as the final pass of a whole layout meets none there.
+#[test]
+fn an_edit_after_the_last_page_of_the_wraps_reflows_from_a_checkpoint() {
+    let mut session = Session::open(short_paragraphs_with_drawing(50), docx_of_body, None);
+    let wraps_end = (session.engine.kept_earlier.as_ref()).map(|kept| kept.wraps.end_page());
+    assert!(
+        wraps_end.is_some_and(|end| end > 0 && end < 3),
+        "{wraps_end:?}"
+    );
+    assert_eq!(session.engine.checkpoint_disabled, CheckpointDisabled::NONE);
+    let update = session.type_at(190, &MANY_LINES.repeat(10));
+    assert_eq!(
+        update.reflow_reason,
+        Some(ReflowReason::Checkpoint),
+        "{update:?}"
+    );
+    session.assert_shown();
+    session.flush();
+    session.assert_cold();
+}
+
+/// An edit on a page before the last page that a wrap of the earlier pass lies on lays out the
+/// whole document, as a reflow from there would meet the wrap.
+#[test]
+fn an_edit_before_the_last_page_of_the_wraps_lays_out_the_whole_document() {
+    let mut session = Session::open(short_paragraphs_with_drawing(50), docx_of_body, None);
+    let update = session.type_at(5, &MANY_LINES.repeat(10));
+    assert_eq!(
+        update.reflow_reason,
+        Some(ReflowReason::CheckpointsDisabled(CheckpointDisabled::WRAPS)),
+        "{update:?}"
+    );
+    session.assert_cold();
+}
+
+/// An edit that adds a drawing whose wrap needs a pass after the first, to a document of one
+/// pass, lays out the whole document: the reflow that found the wrap does not show it.
+#[test]
+fn a_reflow_that_finds_a_wrap_lays_out_the_whole_document() {
+    let mut session = Session::open(short_paragraphs(200, |_| false), docx_of_body, None);
+    assert!(session.engine.kept_earlier.is_none());
+    session.body[150].lead = margin_drawing();
+    let update = session.splice(150..151, 1);
+    assert_eq!(
+        update.reflow_reason,
+        Some(ReflowReason::CheckpointsDisabled(CheckpointDisabled::WRAPS)),
+        "{update:?}"
+    );
+    assert!(session.engine.kept_earlier.is_some());
     session.assert_cold();
 }

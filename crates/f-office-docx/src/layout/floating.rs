@@ -2382,6 +2382,11 @@ impl NoteHeights {
     pub(super) fn of(&self, page: usize) -> Option<Length> {
         self.0.get(page).copied()
     }
+
+    /// The note heights of the pages from page `first` on, the first of them as page 0.
+    pub(super) fn seen_from_page(&self, first: usize) -> Self {
+        Self(self.0.get(first..).unwrap_or_default().to_vec())
+    }
 }
 
 /// The drawings placed down from their paragraph whose anchor a pass found on a later page

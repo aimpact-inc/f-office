@@ -248,6 +248,32 @@ fn typing_lays_out_the_paragraph_in_place() {
     check_fresh(&mut engine, (&fonts, &art));
 }
 
+/// A letter typed in a paragraph after empty paragraphs, in a body that the reader reads as a
+/// tree, lays out that paragraph in place: no reading window starts at an empty paragraph, so
+/// the window of the edit takes the empty paragraphs again, and the splice leaves them out as
+/// they did not change.
+#[test]
+fn typing_after_empty_paragraphs_of_a_tree_lays_out_the_paragraph_in_place() {
+    let body = format!(
+        "{}<w:p/><w:p/>{}{}",
+        tree_body(),
+        paragraph(90, 12),
+        paragraphs_body(10)
+    );
+    let (mut engine, fonts, art) = open(&body);
+    let index = paragraphs(engine.source().main()).len() - 11;
+    let (key, _) = paragraph_of(&mut engine, index);
+    let block = engine.body_block_of(key).unwrap();
+    let typed = Edit::ReplaceText {
+        range: EditRange::caret(at(key, 4)),
+        text: "X".to_owned(),
+    };
+    let update = edit(&mut engine, &[typed], (&fonts, &art));
+    assert!(update.fast_path, "{update:?}");
+    assert_eq!(update.laid_out_blocks, block..block + 1);
+    check_fresh(&mut engine, (&fonts, &art));
+}
+
 /// A body of `count` paragraphs of different lengths whose paragraph 25 holds a highlighted
 /// word and a hyperlink to a bookmark.
 fn marked_words_body(count: usize) -> String {

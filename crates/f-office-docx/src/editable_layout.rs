@@ -110,6 +110,31 @@ struct BlockSplice {
     ends: Vec<(usize, usize)>,
 }
 
+impl BlockSplice {
+    /// The splice without the blocks at its start that are equal to the blocks of the body
+    /// `body` that they replace, keeping at least one block on each side: a reading window can
+    /// take unchanged blocks before the changed one again, such as empty paragraphs, at which no
+    /// reading window starts in a body that the reader reads as a tree. The blocks after the
+    /// changed one stay, as the flags of a paragraph that ends a section follow the block before
+    /// it.
+    fn without_unchanged_start(mut self, body: &[Block]) -> Self {
+        let old = body
+            .get(self.start..self.start + self.removed)
+            .unwrap_or_default();
+        let same = old
+            .iter()
+            .zip(&self.blocks)
+            .take_while(|(old, new)| old == new)
+            .count()
+            .min(self.removed.saturating_sub(1))
+            .min(self.blocks.len().saturating_sub(1));
+        self.blocks.drain(..same);
+        self.start += same;
+        self.removed -= same;
+        self
+    }
+}
+
 /// Dirty region reported for one laid-out page after an incremental edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DirtyPage {
@@ -1155,10 +1180,22 @@ impl EditableLayoutEngine {
         (dirty, pause_after_page): (DirtyBlocks, Option<usize>),
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> IncrementalEditUpdate {
+        // The reflow lays out its first page as page 0, and sees the kept earlier pass from it.
+        let earlier = match self
+            .kept_earlier
+            .as_ref()
+            .map(|kept| kept.seen_from_page(start_page))
+        {
+            None => EarlierPass::default(),
+            Some(Ok(seen)) => seen,
+            Some(Err(reasons)) => {
+                return self
+                    .run_full_layout(ReflowReason::CheckpointsDisabled(reasons), (fonts, art));
+            }
+        };
         let waiting_blocks = self.tail.waiting_blocks(dirty.block_delta);
         let old_total_pages = self.pages.len();
         let has_bookmark_refs = self.doc_flags.bookmark_refs;
-        let earlier = self.kept_earlier.clone().unwrap_or_default();
         let (effective, _, (drawn_pages, reflow)) = self.with_layout(
             (fonts, art),
             earlier,
@@ -1182,6 +1219,12 @@ impl EditableLayoutEngine {
                 (drawn_pages, reflow)
             },
         );
+        // A wrap or a later anchor that the reflow found asks for a pass after it, which only a
+        // whole layout runs.
+        if !reflow.needs_pass.is_empty() {
+            let reason = ReflowReason::CheckpointsDisabled(reflow.needs_pass);
+            return self.run_full_layout(reason, (fonts, art));
+        }
         let reflowed_pages = drawn_pages.len();
         let converged_early = reflow.converged_old_page.is_some() && reflow.paused.is_none();
         let waiting = self.waiting_paragraphs(reflow.paused.as_ref(), reflow.converged_place);

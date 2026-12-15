@@ -256,9 +256,9 @@ impl fmt::Display for FastPathBailout {
     }
 }
 
-/// The reasons why the document's page checkpoints cannot start a reflow, so that each edit that
-/// leaves the fast path lays out the whole document again (**Checkpoint disabled**). A set of
-/// reasons; empty when the checkpoints can start a reflow.
+/// The reasons why the document's page checkpoints, or the checkpoint from which a reflow would
+/// start, cannot start a reflow, so that the edit lays out the whole document again
+/// (**Checkpoint disabled**). A set of reasons; empty when the checkpoints can start a reflow.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CheckpointDisabled(u16);
 
@@ -284,7 +284,9 @@ impl DisabledBit {
 impl CheckpointDisabled {
     /// No reason: the checkpoints can start a reflow.
     pub const NONE: Self = Self(0);
-    /// Text wraps around a floating object.
+    /// Text wraps around a floating object placed from a page or its margins, or one that reaches
+    /// above its anchor, on the page of the checkpoint or a later page, which the earlier pass
+    /// found; or the reflow found such a wrap, which asks for a pass after it.
     pub const WRAPS: Self = DisabledBit::Wraps.set();
     /// A floating object is anchored after the page that it lies on.
     pub const LATER_ANCHORS: Self = DisabledBit::LaterAnchors.set();
