@@ -241,6 +241,7 @@ impl PageCheckpoint {
         old_notes: &RecordedNotes,
         start_counts: (usize, usize),
     ) -> bool {
+        crate::work::count(crate::work::Counter::CheckpointsInspected, 1);
         let base_match = self.resumable
             && live.resumable
             && live.first_block_idx == self.first_block_idx.saturating_add_signed(block_delta)

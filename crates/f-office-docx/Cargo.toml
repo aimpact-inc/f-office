@@ -61,6 +61,9 @@ timing = []
 # The DOCX package builder of the tests of the crates that lay out DOCX files (`testing`); off
 # by default.
 testing = ["f-office-opc/testing"]
+# The work counters of the layout (`layout_work`), of packages and of XML, for the tests that
+# bound the work of an edit; off by default, when each count is a no-op.
+work-counters = ["f-office-opc/work-counters", "f-office-xml/work-counters"]
 # Preview non-Windows targets (`word-mac`, `word-web`) not yet included in stable releases;
 # off by default.
 preview-targets = []

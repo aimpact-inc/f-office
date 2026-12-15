@@ -27,6 +27,7 @@ use crate::text::{Shaper, ShaperSettings};
 use crate::text_blocks::TextBlock;
 use crate::text_map::{TextMap, turned_apart};
 use crate::web_settings::{HtmlDivs, HtmlDivsCache};
+use crate::work::{self, Counter};
 use crate::{
     ArtPictures, Error, Fonts as _, Options, ParsedDocx, Warnings, profile, text_addresses,
 };
@@ -952,6 +953,7 @@ impl EditableLayoutEngine {
         self.shift_slots_after_fast_splice(block_idx, page_idx, items_delta, lines_delta);
         if lines_delta != 0 {
             for ckpt in self.checkpoints.iter_mut().skip(page_idx + 1) {
+                work::count(Counter::CheckpointsInspected, 1);
                 ckpt.first_line_idx = ckpt.first_line_idx.saturating_add_signed(lines_delta);
             }
             self.tail.shift_lines_after(page_idx, lines_delta);
@@ -966,6 +968,7 @@ impl EditableLayoutEngine {
         lines_delta: isize,
     ) {
         for slot in self.slots.iter_mut().skip(block_idx + 1).flatten() {
+            work::count(Counter::BlocksVisited, 1);
             if slot.page == page_idx && items_delta != 0 {
                 slot.items_range = slot.items_range.start.saturating_add_signed(items_delta)
                     ..slot.items_range.end.saturating_add_signed(items_delta);
@@ -1112,9 +1115,10 @@ impl EditableLayoutEngine {
             first_dirty.row.is_none().then_some(slot.start_page)
         };
         let mut page = slot_page().or_else(|| {
-            self.checkpoints
-                .iter()
-                .rposition(|c| c.place() <= first_dirty)
+            self.checkpoints.iter().rposition(|c| {
+                work::count(Counter::CheckpointsInspected, 1);
+                c.place() <= first_dirty
+            })
         })?;
         // Walk back one page if editing the very first block or row of a page (in case shrinking
         // pulls it back onto the preceding page!), and then past each page from which no reflow
@@ -1134,6 +1138,7 @@ impl EditableLayoutEngine {
                 .get(page)
                 .is_some_and(|c| c.resumable && !c.starts_in_kept_chain())
         {
+            work::count(Counter::CheckpointsInspected, 1);
             page -= 1;
         }
         Some(page)
@@ -1235,6 +1240,7 @@ impl EditableLayoutEngine {
         };
         self.checkpoints.truncate(start_page);
         self.checkpoints.extend(new_checkpoints);
+        work::count(Counter::CheckpointsInspected, tail_ckpts.len());
         for ckpt in &mut tail_ckpts {
             ckpt.first_block_idx = ckpt.first_block_idx.saturating_add_signed(block_delta);
             ckpt.first_line_idx = ckpt.first_line_idx.saturating_add_signed(line_delta);
@@ -1275,6 +1281,7 @@ impl EditableLayoutEngine {
             && (block_delta != 0 || page_delta != 0 || line_delta != 0)
         {
             for slot in self.slots.iter_mut().skip(conv_block).flatten() {
+                work::count(Counter::BlocksVisited, 1);
                 slot.block_idx = slot.block_idx.saturating_add_signed(block_delta);
                 slot.start_page = slot.start_page.saturating_add_signed(page_delta);
                 slot.page = slot.page.saturating_add_signed(page_delta);

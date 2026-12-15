@@ -18,9 +18,9 @@ mod tests;
 mod words;
 
 pub use commands::{
-    BulletChoice, CommandOutcome, EditorCommand, EditorViewState, ImeComposition,
-    LineSpacingPreset, MeasurementUnit, NumberingChoice, PaginationFlag, TableEdit, ThemeMode,
-    UiDialog, ZoomLevel,
+    BulletChoice, CommandOutcome, EditorCommand, EditorCommandKind, EditorViewState,
+    ImeComposition, LineSpacingPreset, MeasurementUnit, NumberingChoice, PaginationFlag, TableEdit,
+    ThemeMode, UiDialog, ZoomLevel,
 };
 pub use host::{DocHost, HostAction, HostActionKind, HostCapabilities, NullHost, SyncStatus};
 pub use layout_host::LayoutHost;

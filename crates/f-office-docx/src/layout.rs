@@ -1977,6 +1977,7 @@ impl<'a> Layout<'a> {
 
     /// Prepares the layout for stepping or running through `body`.
     pub(crate) fn begin_body(&mut self, body: &Body) {
+        crate::work::count(crate::work::Counter::WholeLayouts, 1);
         self.body_part = std::rc::Rc::clone(&body.part);
         let needs_ea_scan = self.settings.full_width_spacing
             == crate::styles::FullWidthSpacing::Twice

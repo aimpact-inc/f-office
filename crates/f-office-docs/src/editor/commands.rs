@@ -577,6 +577,61 @@ pub enum EditorCommand {
     CloseDialog,
 }
 
+/// Makes [`EditorCommandKind`], with one kind for each variant of [`EditorCommand`] named in its
+/// list, and [`EditorCommand::kind`], whose match names each variant: a variant of the command
+/// that the list leaves out stops the build at that match.
+macro_rules! command_kinds {
+    ($($kind:ident),+ $(,)?) => {
+        /// The kind of an [`EditorCommand`] (**Command kind**): its variant without its data.
+        ///
+        /// It is not `#[non_exhaustive]`: a match on it in another crate names every kind, so
+        /// that a new command stops the build of each table of commands until the table has it.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum EditorCommandKind {
+            $(
+                #[doc = concat!("[`EditorCommand::", stringify!($kind), "`].")]
+                $kind,
+            )+
+        }
+
+        impl EditorCommandKind {
+            /// Every kind, in the order of the variants of [`EditorCommand`].
+            pub const ALL: &'static [Self] = &[$(Self::$kind),+];
+        }
+
+        impl EditorCommand {
+            /// The command's kind.
+            #[must_use]
+            pub const fn kind(&self) -> EditorCommandKind {
+                match self {
+                    $(Self::$kind { .. } => EditorCommandKind::$kind,)+
+                }
+            }
+        }
+    };
+}
+
+command_kinds! {
+    Undo, Redo, SaveNow, InsertText, ReplaceRange, DeleteBackward, DeleteForward,
+    DeleteWordBackward, DeleteWordForward, DeleteSelection, SplitParagraph, InsertLineBreak,
+    InsertPageBreak, InsertColumnBreak, InsertHorizontalLine, InsertTable, InsertImage, EditTable,
+    InsertTab, OutdentTab, InsertTabCharacter, SelectAll, SetSelection, ImePreedit, ImeCommit,
+    ImeCancel, Copy, Cut, Paste, PasteTextOnly, ToggleBold, ToggleItalic, ToggleUnderline,
+    ToggleStrikethrough, ToggleSuperscript, ToggleSubscript, SetFontFamily, SetFontSize, GrowFont,
+    ShrinkFont, GrowFontOnePoint, ShrinkFontOnePoint, SetTextColor, SetHighlight,
+    ResetCharacterFormatting, ResetParagraphFormatting, ClearFormatting, CopyFormatting,
+    PasteFormatting, TogglePaintFormat, CancelPaintFormat, ApplyStyle, Align, IncreaseIndent,
+    DecreaseIndent, SetIndents, SetLineSpacing, SetCustomSpacing, SetParagraphSpacing,
+    ToggleSpaceBefore, ToggleSpaceAfter, TogglePagination, ToggleBulletedList, ToggleNumberedList,
+    ApplyBullets, ApplyNumbering, AddTabStop, MoveTabStop, RemoveTabStop, InsertOrEditLink,
+    ApplyLink, RemoveLink, CopyLink, SetPageSetup, SetMargins, SetColumns, SetFindQuery, FindNext,
+    FindPrevious, ReplaceCurrent, ReplaceAll, CloseFind, ToggleRuler, ToggleFormattingMarks,
+    ToggleCompactChrome, ToggleWordCountPill, SetZoom, ZoomIn, ZoomOut, GoToPage, SetTheme,
+    SetMeasurementUnit, FocusTitle, OpenPageSetup, OpenFind, OpenReplace, OpenLinkPopover,
+    OpenInsertTable, OpenInsertImage, OpenIndentation, OpenSpacing, OpenWordCount, OpenMenuSearch,
+    OpenShortcuts, CloseDialog,
+}
+
 /// A paragraph's property of pagination that a command turns on or off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PaginationFlag {

@@ -25,6 +25,7 @@ mod error;
 mod source;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod work;
 mod write;
 
 pub use check::{PackageFinding, PackageFindingKind};
@@ -33,6 +34,8 @@ pub use error::{CompoundFile, Error, Limit, ZipFault};
 /// The limits of each XML part, which [`Limits::xml`] holds.
 pub use f_office_xml::Limits as XmlLimits;
 pub use source::RandomAccessRead;
+#[cfg(feature = "work-counters")]
+pub use work::{PackageWork, package_work};
 pub use write::{LayoutFault, PartChange, WriteError, write_new_package, write_package};
 
 use source::{Backing, BackingReader};
@@ -265,6 +268,7 @@ impl Package {
 
     /// Indexes the ZIP central directory of `backing` without inflating any entries.
     fn open_backing(backing: Arc<Backing>, limits: &Limits) -> Result<Self, Error> {
+        work::opened();
         let reader = BackingReader::new(backing);
         let mut archive = zip::ZipArchive::new(reader.clone()).map_err(|_| unreadable(reader))?;
         if archive.len() > limits.max_entries {

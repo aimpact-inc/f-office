@@ -148,6 +148,12 @@ impl Budget {
         if left == 0 { 1 } else { left }
     }
 
+    /// Counts `blocks` blocks that the walk stepped through.
+    fn spend(&mut self, blocks: usize) {
+        self.spent += blocks;
+        crate::work::count(crate::work::Counter::BlocksVisited, blocks);
+    }
+
     /// Whether the walk pauses now, with `pages` finished pages.
     fn reached(&self, pages: usize) -> bool {
         self.stop_pages.is_some_and(|stop| pages >= stop) || self.spent >= self.max_blocks
@@ -308,7 +314,7 @@ impl Layout<'_> {
             SectionFlow::Balanced { end, block_count } => {
                 observer.balanced_section();
                 cursor.blocks_done += block_count;
-                budget.spent += block_count.max(1);
+                budget.spend(block_count.max(1));
                 cursor.advance_section(Some(end));
             }
             SectionFlow::Paused => return false,
@@ -431,7 +437,7 @@ impl Layout<'_> {
             budget.remaining()
         };
         let (done, count) = self.flow_step(run.group, run.rest, state, budget.stop_pages, most);
-        budget.spent += count;
+        budget.spend(count);
         if !observer.after_paragraph(self, state, (run.group, index), (place, pages)) {
             return false;
         }
@@ -452,14 +458,14 @@ impl Layout<'_> {
         observer: &mut O,
     ) -> bool {
         let stop = if let Some(start) = walk.row_start.take() {
-            budget.spent += 1;
+            budget.spend(1);
             Some(start)
         } else {
             let alone = walk.joined_table.is_none() && !goes_on(table, next);
             if alone && !observer.before_table(self, place) {
                 return false;
             }
-            budget.spent += self.step_table_chunk(chunk, next, rest, &mut walk.joined_table);
+            budget.spend(self.step_table_chunk(chunk, next, rest, &mut walk.joined_table));
             self.stopped_rows(observer)
         };
         self.go_on_rows((table, rest), place, stop, walk, observer)

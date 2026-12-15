@@ -140,6 +140,16 @@ impl History {
         !self.undone.is_empty()
     }
 
+    /// The entries that the history keeps, done and undone.
+    pub(super) fn entries(&self) -> usize {
+        self.done.len() + self.undone.len()
+    }
+
+    /// The estimated cost of the entries that the history keeps, in bytes.
+    pub(super) const fn bytes(&self) -> usize {
+        self.bytes
+    }
+
     /// Adds the entry of a new transaction, which joins the last entry under
     /// [`HistoryMode::Join`] when that entry made the version before it. A new transaction
     /// ends the redo of every undone one.

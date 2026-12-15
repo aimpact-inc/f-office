@@ -18,6 +18,7 @@ impl XmlPart {
     pub fn to_bytes(&self) -> Vec<u8> {
         let original = &self.shared.original;
         if !self.is_edited() {
+            crate::work::written(original.bytes.len());
             return original.bytes.to_vec();
         }
         let mut out = Vec::with_capacity(original.bytes.len());
@@ -95,6 +96,7 @@ impl XmlPart {
 /// `bytes`, which an edit put after it: it is written as a reference to the line feed that it
 /// reads as.
 pub(super) fn push(out: &mut Vec<u8>, bytes: &[u8]) {
+    crate::work::written(bytes.len());
     if out.last() == Some(&b'\r') && bytes.first() == Some(&b'\n') {
         out.pop();
         out.extend_from_slice(b"&#10;");

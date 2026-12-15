@@ -1909,6 +1909,7 @@ impl Layout<'_> {
     }
 
     fn paragraph(&mut self, paragraph: &Paragraph, resolved: &Resolved, group: &Group) {
+        crate::work::count(crate::work::Counter::ParagraphsVisited, 1);
         self.note_format_changes(paragraph, resolved);
         self.note_comment_ranges(paragraph);
         let mut props = ParaProps::clone(&resolved.props);

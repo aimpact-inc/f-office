@@ -15,6 +15,9 @@ workspace = true
 [features]
 # The package builder of the tests of the crates that read packages (`testing`); off by default.
 testing = []
+# The work counters of packages (`package_work`) and of XML, for the tests that bound the work of
+# an edit; off by default, when each count is a no-op.
+work-counters = ["f-office-xml/work-counters"]
 
 [dependencies]
 zip = { version = "9.3", default-features = false, features = ["deflate"] }

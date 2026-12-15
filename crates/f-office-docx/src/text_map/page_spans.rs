@@ -15,6 +15,7 @@ use std::ops::Range;
 use super::{CompactLine, TextStory};
 use crate::body::ParagraphId;
 use crate::layout::CellPlace;
+use crate::work::{self, Counter};
 
 /// The page span of one page (**Page span**).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +77,7 @@ pub(super) struct Repair {
 impl PageSpans {
     /// The page spans of the body lines of `lines`.
     pub(super) fn build(lines: &[CompactLine]) -> Self {
+        work::count(Counter::TextMapEntriesVisited, lines.len());
         let mut builder = Builder::new((None, 0), None);
         for (index, line) in lines.iter().enumerate() {
             builder.visit(index, line);
@@ -139,6 +141,7 @@ impl PageSpans {
         if !self.contiguous {
             return true;
         }
+        work::count(Counter::TextMapEntriesVisited, self.spans.len());
         for span in &mut self.spans {
             if span.lines.end <= lines.start || span.lines.start >= lines.end {
                 continue;
@@ -159,6 +162,10 @@ impl PageSpans {
             return None;
         }
         let window = self.window_of(lines.len(), replaced);
+        work::count(
+            Counter::TextMapEntriesVisited,
+            self.spans.len() + window.len(),
+        );
         let before = self
             .spans
             .iter()
@@ -266,6 +273,10 @@ impl Repair {
             window_other_lines,
         } = self;
         let end = window.end.checked_add_signed(moved)?;
+        work::count(
+            Counter::TextMapEntriesVisited,
+            end.saturating_sub(window.start) + spans.spans.len(),
+        );
         let builder = Builder::read(
             seed,
             &spans.members,

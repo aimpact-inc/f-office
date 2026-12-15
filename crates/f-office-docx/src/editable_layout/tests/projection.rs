@@ -577,18 +577,15 @@ fn type_in(
     engine: &mut EditableLayoutEngine,
     marker: &str,
     fonts: (&FontDb, &ArtPictures),
-) -> (IncrementalEditUpdate, usize) {
+) -> (IncrementalEditUpdate, u64) {
     let (key, text) = paragraph_marked(engine, marker);
     let typed = Edit::ReplaceText {
         range: EditRange::caret(at(key, text.len() / 2)),
         text: "x".to_owned(),
     };
-    let before = crate::editable_layout::projection::whole_reads();
+    let before = crate::work::layout_work().whole_reads;
     let update = edit(engine, &[typed], fonts);
-    (
-        update,
-        crate::editable_layout::projection::whole_reads() - before,
-    )
+    (update, crate::work::layout_work().whole_reads - before)
 }
 
 /// In a body that the reader reads as a tree, typing reads only the children around the letter,

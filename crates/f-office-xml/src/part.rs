@@ -466,6 +466,7 @@ impl XmlPart {
 
     /// A node of the current version.
     fn view(&self, key: NodeKey) -> Option<NodeView<'_>> {
+        crate::work::visited();
         if let Some(entry) = self.root.entries.get(key.0) {
             return Some(NodeView {
                 source: &entry.source,

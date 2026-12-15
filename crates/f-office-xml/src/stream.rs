@@ -68,6 +68,7 @@ pub fn scan_body_children(
     limits: &Limits,
 ) -> Result<Option<StreamedBody>, Error> {
     u32::try_from(bytes.len()).map_err(|_| Error::TooLarge)?;
+    crate::work::parsed(bytes.len());
     if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
         return Ok(None);
     }

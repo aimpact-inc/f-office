@@ -350,6 +350,15 @@ pub struct VersionId(u64);
 #[non_exhaustive]
 pub struct PublicationRevision(u64);
 
+impl PublicationRevision {
+    /// The number of the publication: 0 for the source as it was read, and one more for each
+    /// transaction, undo and redo after it.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
 /// What a transaction, an undo or a redo did (**Commit**).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -753,6 +762,20 @@ impl SourceDocument {
     /// Returns [`Refusal::NoSuchParagraph`] for an element that is no paragraph of the text.
     pub fn text(&self, paragraph: NodeKey) -> Result<TextSourceMap, Refusal> {
         lower::text_map(&self.main, paragraph, self.markup_mode)
+    }
+
+    /// The entries that the undo history keeps, done and undone, each with the versions before
+    /// and after its transaction.
+    #[must_use]
+    pub fn history_entry_count(&self) -> usize {
+        self.history.entries()
+    }
+
+    /// The bytes that the entries of the undo history keep, by the estimate that
+    /// [`HistoryLimits::bytes`] limits.
+    #[must_use]
+    pub const fn retained_history_bytes(&self) -> usize {
+        self.history.bytes()
     }
 
     /// Whether an undo can make an earlier version current.

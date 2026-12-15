@@ -19,6 +19,7 @@ use crate::lines::EndHyphen;
 use crate::source_span::ParagraphSpans;
 use crate::text_blocks::Address;
 use crate::text_links::RunMarks;
+use crate::work::{self, Counter};
 
 mod page_spans;
 
@@ -355,6 +356,14 @@ pub struct TextMap {
     breaks: BreakTexts,
 }
 
+/// The lines `lines` of a text map in their order, each counted as read when its reader takes
+/// it (**Work counter**).
+fn counted_lines(lines: &[CompactLine]) -> impl DoubleEndedIterator<Item = &CompactLine> {
+    lines
+        .iter()
+        .inspect(|_| work::count(Counter::TextMapEntriesVisited, 1))
+}
+
 impl TextMap {
     /// Initializes an empty [`TextMap`] from precomputed paragraph addresses and marks, ready to
     /// receive [`TextMapDelta`] batches during incremental layout, whose text shows page and
@@ -411,10 +420,7 @@ impl TextMap {
         let kept: Vec<CompactLine> = if waiting.is_empty() {
             Vec::new()
         } else {
-            self.lines
-                .get(start..end)
-                .unwrap_or_default()
-                .iter()
+            counted_lines(self.lines.get(start..end).unwrap_or_default())
                 .filter(|line| {
                     waiting.contains(&line.paragraph)
                         && TextStory::of_compact(line) == TextStory::Body
@@ -442,14 +448,11 @@ impl TextMap {
     ) -> usize {
         let end = range.end.min(self.lines.len());
         let start = range.start.min(end);
-        let preserved: Vec<CompactLine> = self
-            .lines
-            .get(start..end)
-            .unwrap_or_default()
-            .iter()
-            .filter(|line| !(line.story == LineStory::Body && line.part == StoryPart::Own))
-            .cloned()
-            .collect();
+        let preserved: Vec<CompactLine> =
+            counted_lines(self.lines.get(start..end).unwrap_or_default())
+                .filter(|line| !(line.story == LineStory::Body && line.part == StoryPart::Own))
+                .cloned()
+                .collect();
         let split = new_lines
             .iter()
             .position(|line| line.page > start_page)
@@ -468,6 +471,7 @@ impl TextMap {
     fn replace_lines(&mut self, range: Range<usize>, replacement: Vec<CompactLine>) -> usize {
         let count = replacement.len();
         let removed = range.len();
+        work::count(Counter::TextMapEntriesVisited, count + removed);
         let repair = self
             .page_spans
             .take()
@@ -494,6 +498,7 @@ impl TextMap {
             self.page_spans.take();
             return;
         };
+        work::count(Counter::TextMapEntriesVisited, moved.len());
         for line in moved {
             line.page = line.page.saturating_add_signed(page_delta);
         }
@@ -532,8 +537,7 @@ impl TextMap {
     /// The page of each line that lies on a page, in the map's order.
     #[cfg(test)]
     pub(crate) fn line_pages(&self) -> impl Iterator<Item = usize> + '_ {
-        self.lines
-            .iter()
+        counted_lines(&self.lines)
             .filter(|line| !line.waits)
             .map(|line| line.page)
     }
@@ -633,9 +637,7 @@ impl TextMap {
             self.read_body_pages(spans, &slots, &mut maps);
             return maps;
         }
-        let mut stories: Vec<TextStory> = self
-            .lines
-            .iter()
+        let mut stories: Vec<TextStory> = counted_lines(&self.lines)
             .filter(|line| {
                 !line.waits
                     && line.page >= min_page
@@ -682,11 +684,7 @@ impl TextMap {
         let mut bytes = 0usize;
         // The line that the page reads last and that ends its paragraph in a cell.
         let mut ending: Option<(usize, CellPlace)> = None;
-        for line in self
-            .lines
-            .get(span.lines.clone())
-            .unwrap_or_default()
-            .iter()
+        for line in counted_lines(self.lines.get(span.lines.clone()).unwrap_or_default())
             .filter(|line| TextStory::of_compact(line) == TextStory::Body)
         {
             match current {
@@ -735,11 +733,7 @@ impl TextMap {
         let mut lengths: Vec<usize> = Vec::new();
         let mut cells: Vec<Option<CellPlace>> = Vec::new();
         let mut cell_candidates: Vec<(usize, usize, usize)> = Vec::new();
-        for line in self
-            .lines
-            .iter()
-            .filter(|line| TextStory::of_compact(line) == story)
-        {
+        for line in counted_lines(&self.lines).filter(|line| TextStory::of_compact(line) == story) {
             let (paragraph, is_new) = tracker.visit(line.paragraph);
             if is_new {
                 lengths.push(0);
@@ -777,9 +771,7 @@ impl TextMap {
     /// Whether `story` has any laid-out line in this text map.
     #[must_use]
     pub fn has_story(&self, story: TextStory) -> bool {
-        self.lines
-            .iter()
-            .any(|line| TextStory::of_compact(line) == story)
+        counted_lines(&self.lines).any(|line| TextStory::of_compact(line) == story)
     }
 
     /// The total number of paragraphs in `story` together with the `(story_index, StoryParagraph)`
@@ -839,10 +831,7 @@ impl TextMap {
         span: &PageSpan,
     ) -> impl Iterator<Item = (ParagraphId, usize)> + 's {
         let mut last: Option<ParagraphId> = None;
-        self.lines
-            .get(span.lines.clone())
-            .unwrap_or_default()
-            .iter()
+        counted_lines(self.lines.get(span.lines.clone()).unwrap_or_default())
             .filter(|line| TextStory::of_compact(line) == TextStory::Body)
             .filter_map(move |line| {
                 let starts = last != Some(line.paragraph);
@@ -881,11 +870,7 @@ impl TextMap {
         let mut tracker = ParagraphTracker::new();
         let mut matched: Vec<Option<MatchedParagraph>> = vec![None; addresses.len()];
         let mut para_to_slot: HashMap<usize, usize> = HashMap::new();
-        for line in self
-            .lines
-            .iter()
-            .filter(|line| TextStory::of_compact(line) == story)
-        {
+        for line in counted_lines(&self.lines).filter(|line| TextStory::of_compact(line) == story) {
             let (paragraph, is_new) = tracker.visit(line.paragraph);
             if is_new
                 && !addresses.is_empty()
@@ -955,11 +940,7 @@ impl TextMap {
         let wanted: HashSet<usize> = pages.iter().copied().collect();
         let mut tracker = ParagraphTracker::new();
         let mut found: Option<Range<usize>> = None;
-        for line in self
-            .lines
-            .iter()
-            .filter(|line| TextStory::of_compact(line) == story)
-        {
+        for line in counted_lines(&self.lines).filter(|line| TextStory::of_compact(line) == story) {
             let (paragraph, _) = tracker.visit(line.paragraph);
             if !line.waits && wanted.contains(&line.page) {
                 found = Some(found.map_or(paragraph..paragraph + 1, |known| {
@@ -985,11 +966,7 @@ impl TextMap {
         let (from_line, from_paragraph, ordered) = self.read_start(story, range.start);
         let mut tracker = ParagraphTracker::new();
         let mut found: Vec<Option<MatchedParagraph>> = vec![None; range.len()];
-        for line in self
-            .lines
-            .get(from_line..)
-            .unwrap_or_default()
-            .iter()
+        for line in counted_lines(self.lines.get(from_line..).unwrap_or_default())
             .filter(|line| TextStory::of_compact(line) == story)
         {
             let (own, _) = tracker.visit(line.paragraph);
@@ -1056,11 +1033,7 @@ impl TextMap {
         }
         let mut out = vec![None; paragraphs.len()];
         let mut tracker = ParagraphTracker::new();
-        for line in self
-            .lines
-            .iter()
-            .filter(|line| TextStory::of_compact(line) == story)
-        {
+        for line in counted_lines(&self.lines).filter(|line| TextStory::of_compact(line) == story) {
             let (paragraph, _) = tracker.visit(line.paragraph);
             if let Some(slots) = wanted.remove(&paragraph) {
                 let info = (!line.waits)
@@ -1143,11 +1116,7 @@ impl TextMap {
         let mut indices: HashMap<ParagraphId, usize> = HashMap::new();
         // The paragraph and the run spans of each paragraph of `read`, in its text.
         let mut spans: Vec<(ParagraphId, Vec<RunSpan>)> = Vec::new();
-        for line in self
-            .lines
-            .iter()
-            .filter(|line| TextStory::of_compact(line) == story)
-        {
+        for line in counted_lines(&self.lines).filter(|line| TextStory::of_compact(line) == story) {
             let text = &line.text;
             let paragraph = match indices.entry(line.paragraph) {
                 Entry::Occupied(entry) => *entry.get(),

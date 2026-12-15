@@ -227,6 +227,7 @@ pub fn write_package(
         (size, central),
     )?;
     out.push(&end)?;
+    crate::work::written(out.bytes.len());
     Ok(out.bytes)
 }
 

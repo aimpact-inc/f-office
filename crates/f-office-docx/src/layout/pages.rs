@@ -1152,6 +1152,7 @@ impl<'a> Layout<'a> {
             section.orientation,
             items,
         ));
+        crate::work::count(crate::work::Counter::PagesLaidOut, 1);
         if let Some(index) = self.pending.take() {
             let saved = self.output.line_count;
             self.adopt(index);

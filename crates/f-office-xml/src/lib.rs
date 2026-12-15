@@ -24,12 +24,15 @@ mod part;
 #[cfg(test)]
 mod span_tests;
 mod stream;
+mod work;
 
 pub use compare::Equality;
 pub use escape::{empty_element, escaped, qualified};
 pub use fragment::Fragment;
 pub use part::{ChildKeys, NodeKey, ResolvedAttribute, ResolvedName, XmlPart, XmlRoot};
 pub use stream::{CROSS_BLOCK_ELEMENTS, StreamedBody, scan_body_children};
+#[cfg(feature = "work-counters")]
+pub use work::{XmlWork, xml_work};
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -1027,6 +1030,7 @@ impl Builder {
     }
 
     fn run(mut self, bytes: &[u8]) -> Result<Document, Error> {
+        work::parsed(bytes.len());
         u32::try_from(
             u64::try_from(bytes.len())
                 .unwrap_or(u64::MAX)

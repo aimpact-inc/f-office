@@ -80,6 +80,7 @@ pub mod transaction;
 mod vml;
 pub mod warnings;
 mod web_settings;
+mod work;
 
 #[cfg(test)]
 mod tests;
@@ -104,6 +105,8 @@ pub use crate::font_choice::{compatifont_word_families, is_compatifont_stand_in}
 use crate::image_loader::PackageImageLoader;
 pub use crate::incremental::{IncrementalLayout, LayoutStep, PreparedDocx};
 pub use crate::text_map::TextMapDelta;
+#[cfg(feature = "work-counters")]
+pub use crate::work::{LayoutWork, layout_work};
 pub use f_office_hyphenate::{
     HyphenationPatterns, Language as HyphenationLanguage, LoadError as HyphenationLoadError,
 };

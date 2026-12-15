@@ -129,18 +129,6 @@ impl Projection {
 
 #[cfg(test)]
 thread_local! {
-    /// The readings of the whole body on this thread, which the tests count.
-    static WHOLE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// The readings of the whole body on this thread so far.
-#[cfg(test)]
-pub(super) fn whole_reads() -> usize {
-    WHOLE_READS.with(std::cell::Cell::get)
-}
-
-#[cfg(test)]
-thread_local! {
     /// Whether the readings of a version on this thread fail, as the tests ask.
     static FAIL_READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -600,8 +588,7 @@ impl EditableLayoutEngine {
     /// the reading states and the owners of the blocks, the comments when they changed, and
     /// the sections when a section or a comment changed.
     fn read_whole(&self) -> Result<WholeRead, Error> {
-        #[cfg(test)]
-        WHOLE_READS.with(|reads| reads.set(reads.get() + 1));
+        crate::work::count(crate::work::Counter::WholeReads, 1);
         let projection = &self.projection;
         let part = projection.source.main();
         let root = part.root_element().map_err(Error::Xml)?;
