@@ -208,6 +208,8 @@ pub struct EditorViewState {
     pub compact_chrome: bool,
     /// Whether the word count status pill is shown while typing.
     pub show_word_count_pill: bool,
+    /// Whether one-shot Format Painter mode is armed (next click/selection applies copied format).
+    pub paint_format_active: bool,
     /// Active canvas zoom setting.
     pub zoom: ZoomLevel,
     /// Active UI theme mode.
@@ -225,6 +227,7 @@ impl Default for EditorViewState {
             show_formatting_marks: false,
             compact_chrome: false,
             show_word_count_pill: true,
+            paint_format_active: false,
             zoom: ZoomLevel::Actual,
             theme: ThemeMode::System,
             unit: MeasurementUnit::Inches,
@@ -300,6 +303,10 @@ pub enum EditorCommand {
     InsertLineBreak,
     /// Insert an explicit page break (`Ctrl+Enter`).
     InsertPageBreak,
+    /// Insert an explicit column break (`Ctrl+Shift+Enter`).
+    InsertColumnBreak,
+    /// Insert a standard horizontal rule paragraph (`Insert > Horizontal line`).
+    InsertHorizontalLine,
     /// Insert an editable `rows` x `cols` table at the current selection.
     InsertTable {
         /// Number of rows (`1..=20`).
@@ -372,6 +379,14 @@ pub enum EditorCommand {
     ResetParagraphFormatting,
     /// Clear both character and paragraph direct formatting.
     ClearFormatting,
+    /// Copy run and paragraph formatting at the caret/selection (`Alt+Ctrl+C`).
+    CopyFormatting,
+    /// Apply previously copied formatting to the active selection or word/paragraph (`Alt+Ctrl+V`).
+    PasteFormatting,
+    /// Toggle one-shot Format Painter toolbar mode (copies format when turning on, cancels when off).
+    TogglePaintFormat,
+    /// Cancel armed Format Painter mode (`Escape`) without modifying the document.
+    CancelPaintFormat,
 
     // --- Paragraph, Lists & Tabs ---
     /// Apply a built-in paragraph style (`Normal`, `Title`, `Subtitle`, `Heading1`..`Heading6`, `ListBullet`).
@@ -475,6 +490,8 @@ pub enum EditorCommand {
         /// Right margin in twips.
         right_twips: Option<i32>,
     },
+    /// Set equal-width section column count (`1`, `2`, or `3` columns with 0.5 in / 720 twip spacing).
+    SetColumns(u8),
 
     // --- Tracked Changes ---
     /// Enable or disable first-class OOXML tracked changes.

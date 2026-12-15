@@ -2259,3 +2259,168 @@ fn the_measurement_unit_is_a_view_setting() {
     assert_eq!(session.revision(), revision, "no edit of the document");
     assert!(!session.can_undo(), "no undo step");
 }
+
+#[test]
+fn column_break_horizontal_line_and_columns_support_undo_redo_and_package_check() {
+    let mut session = EditorSession::blank().unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("Col one".to_owned()))
+        .unwrap();
+    session.dispatch(EditorCommand::InsertColumnBreak).unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("Col two".to_owned()))
+        .unwrap();
+    session
+        .dispatch(EditorCommand::InsertHorizontalLine)
+        .unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("After rule".to_owned()))
+        .unwrap();
+    session.dispatch(EditorCommand::SetColumns(2)).unwrap();
+    assert_eq!(session.doc().page_setup().columns, 2);
+
+    let saved = session.to_docx_bytes().unwrap();
+    let findings = f_office::package_check::check(
+        &saved,
+        f_office::Target::default(),
+        &f_office::Limits::default(),
+    )
+    .unwrap();
+    assert!(findings.is_empty(), "PackageCheck findings: {findings:?}");
+
+    // Undo SetColumns(2) -> 1, Redo -> 2.
+    session.dispatch(EditorCommand::Undo).unwrap();
+    assert_eq!(session.doc().page_setup().columns, 1);
+    session.dispatch(EditorCommand::Redo).unwrap();
+    assert_eq!(session.doc().page_setup().columns, 2);
+
+    // Undo down through horizontal line and column break.
+    session.dispatch(EditorCommand::Undo).unwrap(); // SetColumns(2)
+    session.dispatch(EditorCommand::Undo).unwrap(); // "After rule"
+    session.dispatch(EditorCommand::Undo).unwrap(); // InsertHorizontalLine
+    assert_eq!(session.doc().body_block_count(), 1);
+    session.dispatch(EditorCommand::Redo).unwrap(); // InsertHorizontalLine
+    assert!(session.doc().body_block_count() >= 2);
+}
+
+fn build_two_para_styled_session() -> (
+    EditorSession,
+    f_office::editable::NodeId,
+    f_office::editable::NodeId,
+) {
+    let mut session = EditorSession::blank().unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("Styled heading".to_owned()))
+        .unwrap();
+    let p0 = session.selection().focus.node_id;
+    session.dispatch(EditorCommand::SplitParagraph).unwrap();
+    let p1 = session.selection().focus.node_id;
+    session
+        .dispatch(EditorCommand::InsertText("Plain target".to_owned()))
+        .unwrap();
+    for cmd in [
+        EditorCommand::SetSelection(DocRange::new(
+            DocPosition::new(StoryId::Body, p0, 0),
+            DocPosition::new(StoryId::Body, p0, 14),
+        )),
+        EditorCommand::ToggleBold,
+        EditorCommand::ToggleItalic,
+        EditorCommand::SetTextColor(Some("CC0000".to_owned())),
+        EditorCommand::Align(Alignment::Center),
+        EditorCommand::SetSelection(DocRange::collapsed(DocPosition::new(StoryId::Body, p1, 8))),
+    ] {
+        session.dispatch(cmd).unwrap();
+    }
+    (session, p0, p1)
+}
+
+#[test]
+fn format_painter_copies_applies_cancels_and_undoes_in_one_step() {
+    let (mut session, p0, p1) = build_two_para_styled_session();
+    let before = session.selection_format();
+    let noop_before = (
+        session.has_copied_formatting(),
+        session.dispatch(EditorCommand::PasteFormatting).unwrap(),
+    );
+
+    // Arm on p0, then Escape cancels without editing.
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::collapsed(
+            DocPosition::new(StoryId::Body, p0, 2),
+        )))
+        .unwrap();
+    session.dispatch(EditorCommand::TogglePaintFormat).unwrap();
+    let armed = (
+        session.has_copied_formatting(),
+        session.is_paint_format_active(),
+    );
+    let rev_before = session.revision();
+    session.dispatch(EditorCommand::CancelPaintFormat).unwrap();
+    let cancelled = (
+        session.is_paint_format_active(),
+        session.revision() == rev_before,
+    );
+
+    // Re-arm and apply at caret inside "target" on p1: paints whole word + center alignment.
+    session.dispatch(EditorCommand::TogglePaintFormat).unwrap();
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::collapsed(
+            DocPosition::new(StoryId::Body, p1, 8),
+        )))
+        .unwrap();
+    session.dispatch(EditorCommand::PasteFormatting).unwrap();
+    let painted = session.selection_format();
+    let disarmed = (
+        session.is_paint_format_active(),
+        session.has_copied_formatting(),
+    );
+
+    // Single Undo reverts both run and paragraph formatting cleanly.
+    session.dispatch(EditorCommand::Undo).unwrap();
+    let undone = session.selection_format();
+    let saved = session.to_docx_bytes().unwrap();
+    let findings = f_office::package_check::check(
+        &saved,
+        f_office::Target::default(),
+        &f_office::Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            before.bold,
+            before.alignment,
+            noop_before,
+            armed,
+            cancelled,
+            disarmed,
+        ),
+        (
+            TriState::Off,
+            Some(Alignment::Left),
+            (false, CommandOutcome::NoOp),
+            (true, true),
+            (false, true),
+            (false, true),
+        ),
+    );
+    assert_eq!(
+        (
+            painted.bold,
+            painted.italic,
+            painted.text_color_hex.as_deref(),
+            painted.alignment,
+            undone.bold,
+            undone.alignment,
+            findings.len(),
+        ),
+        (
+            TriState::On,
+            TriState::On,
+            Some("CC0000"),
+            Some(Alignment::Center),
+            TriState::Off,
+            Some(Alignment::Left),
+            0,
+        ),
+    );
+}

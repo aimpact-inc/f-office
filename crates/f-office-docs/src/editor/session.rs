@@ -53,12 +53,61 @@ struct UndoDraft {
     selection: DocRange,
 }
 
+/// Captured run and paragraph formatting held by Format Painter / Copy Formatting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CopiedFormatting {
+    run: RunProps,
+    style: Option<f_office::editable::BuiltInStyle>,
+    list_kind: Option<ListKind>,
+    para: ParagraphProps,
+}
+
+impl CopiedFormatting {
+    fn from_selection_format(fmt: &SelectionFormat) -> Self {
+        let mut run = RunProps::default();
+        run.bold = Some(fmt.bold == TriState::On);
+        run.italic = Some(fmt.italic == TriState::On);
+        run.underline = Some(fmt.underline == TriState::On);
+        run.strike = Some(fmt.strike == TriState::On);
+        run.vertical_align = Some(if fmt.superscript == TriState::On {
+            VerticalAlign::Superscript
+        } else if fmt.subscript == TriState::On {
+            VerticalAlign::Subscript
+        } else {
+            VerticalAlign::Baseline
+        });
+        run.font_family.clone_from(&fmt.font_family);
+        run.font_size_half_pt = fmt.font_size_half_pt;
+        run.set_color_hex(fmt.text_color_hex.clone());
+        run.set_highlight(fmt.highlight);
+        let mut para = ParagraphProps::default();
+        para.alignment = fmt.alignment;
+        para.line_spacing = fmt.line_spacing;
+        para.space_before_twips = fmt.space_before_twips;
+        para.space_after_twips = fmt.space_after_twips;
+        para.indent_left_twips = fmt.indent_left_twips;
+        para.indent_right_twips = fmt.indent_right_twips;
+        para.indent_first_line_twips = fmt.indent_first_line_twips;
+        para.keep_with_next = fmt.keep_with_next;
+        para.keep_lines_together = fmt.keep_lines_together;
+        para.widow_control = Some(fmt.widow_control);
+        para.page_break_before = fmt.page_break_before;
+        Self {
+            run,
+            style: fmt.style,
+            list_kind: fmt.list_kind,
+            para,
+        }
+    }
+}
+
 /// Single-threaded document editing session mediating all typed commands and queries.
 #[derive(Clone, Debug)]
 pub struct EditorSession {
     doc: EditableDoc,
     selection: DocRange,
     pending_format: Option<RunProps>,
+    copied_format: Option<CopiedFormatting>,
     ime: Option<ImeComposition>,
     undo_stack: VecDeque<HistoryEntry>,
     redo_stack: Vec<HistoryEntry>,
@@ -86,6 +135,7 @@ impl EditorSession {
             doc,
             selection: DocRange::collapsed(start),
             pending_format: None,
+            copied_format: None,
             ime: None,
             undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
@@ -170,6 +220,18 @@ impl EditorSession {
     #[must_use]
     pub fn can_redo(&self) -> bool {
         !self.redo_stack.is_empty()
+    }
+
+    /// Whether formatting has been copied for [`EditorCommand::PasteFormatting`].
+    #[must_use]
+    pub const fn has_copied_formatting(&self) -> bool {
+        self.copied_format.is_some()
+    }
+
+    /// Whether one-shot Format Painter toolbar mode is currently armed.
+    #[must_use]
+    pub const fn is_paint_format_active(&self) -> bool {
+        self.view_state.paint_format_active
     }
 
     /// Active search matches across stories.
@@ -534,6 +596,8 @@ impl EditorSession {
             | EditorCommand::SplitParagraph
             | EditorCommand::InsertLineBreak
             | EditorCommand::InsertPageBreak
+            | EditorCommand::InsertColumnBreak
+            | EditorCommand::InsertHorizontalLine
             | EditorCommand::InsertTable { .. }
             | EditorCommand::InsertTab
             | EditorCommand::OutdentTab
@@ -558,7 +622,11 @@ impl EditorSession {
             | EditorCommand::SetHighlight(_)
             | EditorCommand::ResetCharacterFormatting
             | EditorCommand::ResetParagraphFormatting
-            | EditorCommand::ClearFormatting => self.dispatch_format(cmd),
+            | EditorCommand::ClearFormatting
+            | EditorCommand::CopyFormatting
+            | EditorCommand::PasteFormatting
+            | EditorCommand::TogglePaintFormat
+            | EditorCommand::CancelPaintFormat => self.dispatch_format(cmd),
             EditorCommand::ApplyStyle(_)
             | EditorCommand::Align(_)
             | EditorCommand::IncreaseIndent
@@ -581,7 +649,8 @@ impl EditorSession {
             | EditorCommand::ApplyLink { .. }
             | EditorCommand::RemoveLink
             | EditorCommand::SetPageSetup(_)
-            | EditorCommand::SetMargins { .. } => self.dispatch_paragraph_and_page(cmd),
+            | EditorCommand::SetMargins { .. }
+            | EditorCommand::SetColumns(_) => self.dispatch_paragraph_and_page(cmd),
             EditorCommand::SetFindQuery(_)
             | EditorCommand::FindNext
             | EditorCommand::FindPrevious
@@ -608,6 +677,8 @@ impl EditorSession {
             EditorCommand::SplitParagraph => self.handle_split_paragraph(),
             EditorCommand::InsertLineBreak => self.handle_insert_break(BreakKind::Line),
             EditorCommand::InsertPageBreak => self.handle_insert_break(BreakKind::Page),
+            EditorCommand::InsertColumnBreak => self.handle_insert_break(BreakKind::Column),
+            EditorCommand::InsertHorizontalLine => self.handle_insert_horizontal_line(),
             EditorCommand::InsertTable { rows, cols } => self.handle_insert_table(rows, cols),
             EditorCommand::InsertTab => self.handle_tab(false),
             EditorCommand::OutdentTab => self.handle_tab(true),
@@ -761,6 +832,40 @@ impl EditorSession {
                     revision: self.revision,
                 })
             }
+            EditorCommand::CopyFormatting
+            | EditorCommand::TogglePaintFormat
+            | EditorCommand::CancelPaintFormat
+            | EditorCommand::PasteFormatting => self.dispatch_paint_format(&cmd),
+            _ => Ok(CommandOutcome::NoOp),
+        }
+    }
+
+    fn dispatch_paint_format(
+        &mut self,
+        cmd: &EditorCommand,
+    ) -> Result<CommandOutcome, EditRefusal> {
+        match cmd {
+            EditorCommand::CopyFormatting => {
+                self.capture_format_painter(false);
+                Ok(CommandOutcome::ViewUpdated)
+            }
+            EditorCommand::TogglePaintFormat => {
+                if self.view_state.paint_format_active {
+                    self.view_state.paint_format_active = false;
+                } else {
+                    self.capture_format_painter(true);
+                }
+                Ok(CommandOutcome::ViewUpdated)
+            }
+            EditorCommand::CancelPaintFormat => {
+                if self.view_state.paint_format_active {
+                    self.view_state.paint_format_active = false;
+                    Ok(CommandOutcome::ViewUpdated)
+                } else {
+                    Ok(CommandOutcome::NoOp)
+                }
+            }
+            EditorCommand::PasteFormatting => self.handle_paste_formatting(),
             _ => Ok(CommandOutcome::NoOp),
         }
     }
@@ -771,7 +876,9 @@ impl EditorSession {
     ) -> Result<CommandOutcome, EditRefusal> {
         let is_page = matches!(
             cmd,
-            EditorCommand::SetPageSetup(_) | EditorCommand::SetMargins { .. }
+            EditorCommand::SetPageSetup(_)
+                | EditorCommand::SetMargins { .. }
+                | EditorCommand::SetColumns(_)
         );
         let snap = if is_page {
             self.begin_page_setup_undo()
@@ -781,6 +888,10 @@ impl EditorSession {
         let next_sel = match cmd {
             EditorCommand::SetPageSetup(setup) => {
                 self.doc.set_page_setup(setup)?;
+                self.selection
+            }
+            EditorCommand::SetColumns(cols) => {
+                self.doc.set_columns(cols)?;
                 self.selection
             }
             EditorCommand::SetMargins {
@@ -1274,6 +1385,117 @@ impl EditorSession {
         })
     }
 
+    fn handle_insert_horizontal_line(&mut self) -> Result<CommandOutcome, EditRefusal> {
+        let snap = self.begin_story_undo(self.selection, false, false);
+        let caret = if self.selection.is_collapsed() {
+            self.selection.focus
+        } else {
+            self.doc.delete_range(self.selection)?
+        };
+        let next = self.doc.insert_horizontal_line(caret)?;
+        self.pending_format = None;
+        self.commit_mutation(snap, DocRange::collapsed(next), None);
+        Ok(CommandOutcome::DocumentChanged {
+            revision: self.revision,
+        })
+    }
+
+    fn capture_format_painter(&mut self, arm: bool) {
+        let sample_range = if self.selection.is_collapsed() {
+            self.selection
+        } else {
+            DocRange::collapsed(self.ordered_range_start(self.selection))
+        };
+        let mut fmt = self.doc.selection_format(sample_range).unwrap_or_default();
+        if self.selection.is_collapsed()
+            && let Some(pending) = &self.pending_format
+        {
+            overlay_pending_format(&mut fmt, pending);
+        }
+        self.copied_format = Some(CopiedFormatting::from_selection_format(&fmt));
+        self.view_state.paint_format_active = arm;
+    }
+
+    fn paint_char_target(&self) -> DocRange {
+        self.word_range_at_caret(false)
+    }
+
+    fn handle_paste_formatting(&mut self) -> Result<CommandOutcome, EditRefusal> {
+        let Some(copied) = self.copied_format.clone() else {
+            self.view_state.paint_format_active = false;
+            return Ok(CommandOutcome::NoOp);
+        };
+        let char_target = self.paint_char_target();
+        let snap = self.begin_story_undo(self.selection, false, false);
+        if let Err(err) = self.apply_copied_formatting(&copied, char_target) {
+            self.rollback_draft(snap);
+            return Err(err);
+        }
+        self.view_state.paint_format_active = false;
+        self.commit_mutation(snap, self.selection, None);
+        Ok(CommandOutcome::DocumentChanged {
+            revision: self.revision,
+        })
+    }
+
+    fn apply_copied_formatting(
+        &mut self,
+        copied: &CopiedFormatting,
+        char_target: DocRange,
+    ) -> Result<(), EditRefusal> {
+        if let Some(style) = copied.style {
+            self.doc.apply_style(self.selection, style)?;
+        }
+        match copied.list_kind {
+            Some(ListKind::Bulleted) => {
+                self.doc.apply_bullets(self.selection, BulletChoice::Disc)?;
+            }
+            Some(ListKind::Numbered) => self
+                .doc
+                .apply_numbering(self.selection, NumberingChoice::Decimal)?,
+            None => {
+                if self
+                    .doc
+                    .selection_format(self.selection)?
+                    .list_kind
+                    .is_some()
+                {
+                    self.doc.apply_list(self.selection, None, 0)?;
+                }
+            }
+        }
+        self.doc.apply_paragraph_format(self.selection, |p| {
+            p.alignment = copied.para.alignment;
+            p.line_spacing = copied.para.line_spacing;
+            p.space_before_twips = copied.para.space_before_twips;
+            p.space_after_twips = copied.para.space_after_twips;
+            p.indent_left_twips = copied.para.indent_left_twips;
+            p.indent_right_twips = copied.para.indent_right_twips;
+            p.indent_first_line_twips = copied.para.indent_first_line_twips;
+            p.keep_with_next = copied.para.keep_with_next;
+            p.keep_lines_together = copied.para.keep_lines_together;
+            p.widow_control = copied.para.widow_control;
+            p.page_break_before = copied.para.page_break_before;
+        })?;
+        if char_target.is_collapsed() {
+            self.pending_format = Some(copied.run.clone());
+        } else {
+            self.doc.apply_run_format(char_target, |r| {
+                r.bold = copied.run.bold;
+                r.italic = copied.run.italic;
+                r.underline = copied.run.underline;
+                r.strike = copied.run.strike;
+                r.vertical_align = copied.run.vertical_align;
+                r.font_family.clone_from(&copied.run.font_family);
+                r.font_size_half_pt = copied.run.font_size_half_pt;
+                r.set_color_hex(copied.run.color_hex.clone());
+                r.set_highlight(copied.run.highlight);
+            })?;
+            self.pending_format = None;
+        }
+        Ok(())
+    }
+
     fn handle_insert_table(
         &mut self,
         rows: usize,
@@ -1452,6 +1674,10 @@ impl EditorSession {
     /// Word rule (E40/E41): if caret is collapsed strictly inside a word, format that whole word;
     /// at a word boundary, keep collapsed so pending format applies to next typed characters.
     fn char_format_target(&self) -> DocRange {
+        self.word_range_at_caret(true)
+    }
+
+    fn word_range_at_caret(&self, interior_only: bool) -> DocRange {
         if !self.selection.is_collapsed() {
             return self.selection;
         }
@@ -1468,13 +1694,20 @@ impl EditorSession {
             .get(pos.offset..)
             .and_then(|s| s.chars().next())
             .is_some_and(char::is_alphanumeric);
-        if left_word && right_word {
+        let hits_word = if interior_only {
+            left_word && right_word
+        } else {
+            left_word || right_word
+        };
+        if hits_word {
             let start = word_start_at(&text, pos.offset);
             let end = word_end_at(&text, pos.offset);
-            return DocRange::new(
-                DocPosition::new(pos.story, pos.node_id, start),
-                DocPosition::new(pos.story, pos.node_id, end),
-            );
+            if start < end {
+                return DocRange::new(
+                    DocPosition::new(pos.story, pos.node_id, start),
+                    DocPosition::new(pos.story, pos.node_id, end),
+                );
+            }
         }
         self.selection
     }

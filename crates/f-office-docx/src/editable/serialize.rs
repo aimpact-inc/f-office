@@ -1079,7 +1079,44 @@ fn write_prop_change(tag: &str, change: &PropertyChange, ctx: &mut ExportCtx, ou
     let _ = write!(out, ">{}</{tag}>", change.prior_xml);
 }
 
-/// Serializes `<w:sectPr>`, keeping untouched XML byte-identical or preserving child order.
+/// Partition of preserved `<w:sectPr>` children in ECMA-376 `CT_SectPr` order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SectPrGroup {
+    BeforePgSz,
+    BeforeCols,
+    Cols,
+    AfterCols,
+}
+
+/// Writes all preserved `<w:sectPr>` extras matching schema partition `group`.
+fn write_sect_extras(extras: &[String], group: SectPrGroup, out: &mut String) {
+    for extra in extras {
+        if sect_pr_group(extra) == group {
+            out.push_str(extra);
+        }
+    }
+}
+
+/// Writes `<w:cols>` from preserved untouched extras or `PageSetup::columns`.
+fn write_sect_cols(setup: &PageSetup, out: &mut String) {
+    if let Some(cols_xml) = setup
+        .raw_extras
+        .iter()
+        .find(|extra| xml_local_name(extra) == "cols")
+    {
+        out.push_str(cols_xml);
+    } else if setup.columns > 1 {
+        let _ = write!(
+            out,
+            r#"<w:cols w:num="{}" w:space="{}"/>"#,
+            setup.columns, setup.column_space_twips
+        );
+    } else {
+        let _ = write!(out, r#"<w:cols w:space="{}"/>"#, setup.column_space_twips);
+    }
+}
+
+/// Serializes `<w:sectPr>`, keeping untouched XML byte-identical or preserving `CT_SectPr` order.
 fn write_sect_pr(setup: &PageSetup, section_dirty: bool, out: &mut String) {
     if !section_dirty {
         if let Some(raw) = &setup.raw_xml {
@@ -1088,11 +1125,7 @@ fn write_sect_pr(setup: &PageSetup, section_dirty: bool, out: &mut String) {
         return;
     }
     out.push_str("<w:sectPr>");
-    for extra in &setup.raw_extras {
-        if is_pre_pgsz_sect_child(extra) {
-            out.push_str(extra);
-        }
-    }
+    write_sect_extras(&setup.raw_extras, SectPrGroup::BeforePgSz, out);
     let orient = if setup.orientation == PageOrientation::Landscape {
         r#" w:orient="landscape""#
     } else {
@@ -1110,20 +1143,19 @@ fn write_sect_pr(setup: &PageSetup, section_dirty: bool, out: &mut String) {
         setup.header_twips,
         setup.footer_twips,
     );
-    for extra in &setup.raw_extras {
-        if !is_pre_pgsz_sect_child(extra) {
-            out.push_str(extra);
-        }
-    }
+    write_sect_extras(&setup.raw_extras, SectPrGroup::BeforeCols, out);
+    write_sect_cols(setup, out);
+    write_sect_extras(&setup.raw_extras, SectPrGroup::AfterCols, out);
     out.push_str("</w:sectPr>");
 }
 
-/// Returns whether a preserved `<w:sectPr>` child must appear before `<w:pgSz>` in `CT_SectPr`.
-fn is_pre_pgsz_sect_child(xml: &str) -> bool {
-    let trimmed = xml.trim_start();
-    trimmed.starts_with("<w:headerReference")
-        || trimmed.starts_with("<w:footerReference")
-        || trimmed.starts_with("<w:footnotePr")
-        || trimmed.starts_with("<w:endnotePr")
-        || trimmed.starts_with("<w:type")
+fn sect_pr_group(xml: &str) -> SectPrGroup {
+    match xml_local_name(xml) {
+        "headerReference" | "footerReference" | "footnotePr" | "endnotePr" | "type" => {
+            SectPrGroup::BeforePgSz
+        }
+        "paperSrc" | "pgBorders" | "lnNumType" | "pgNumType" => SectPrGroup::BeforeCols,
+        "cols" => SectPrGroup::Cols,
+        _ => SectPrGroup::AfterCols,
+    }
 }

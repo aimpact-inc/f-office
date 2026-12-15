@@ -1209,6 +1209,8 @@ fn parse_sect_pr(doc: &Document, raw: &str, sect_pr: XmlNodeId) -> PageSetup {
             parse_pg_sz(doc, child, &mut setup);
         } else if doc.is(child, W, "pgMar") {
             parse_pg_mar(doc, child, &mut setup);
+        } else if doc.is(child, W, "cols") {
+            parse_cols(doc, raw, child, &mut setup);
         } else {
             let xml = node_raw_xml(doc, raw, child);
             if !xml.is_empty() {
@@ -1256,6 +1258,34 @@ fn parse_pg_mar(doc: &Document, node: XmlNodeId, setup: &mut PageSetup) {
     parse_attr("right", &mut setup.margin_right_twips);
     parse_attr("header", &mut setup.header_twips);
     parse_attr("footer", &mut setup.footer_twips);
+}
+
+/// Parses `<w:cols>` into [`PageSetup`], preserving custom column specs in `raw_extras`.
+fn parse_cols(doc: &Document, raw: &str, node: XmlNodeId, setup: &mut PageSetup) {
+    let explicit_cols: Vec<XmlNodeId> = doc
+        .child_elements(node)
+        .filter(|&c| doc.is(c, W, "col"))
+        .collect();
+    if let Some(num) = doc
+        .attribute(node, Some(W), "num")
+        .and_then(|v| v.parse::<u8>().ok())
+        .filter(|&n| n >= 1)
+    {
+        setup.columns = num;
+    } else if !explicit_cols.is_empty() {
+        setup.columns = u8::try_from(explicit_cols.len()).unwrap_or(u8::MAX).max(1);
+    }
+    if let Some(space) = doc
+        .attribute(node, Some(W), "space")
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|&s| s >= 0)
+    {
+        setup.column_space_twips = space;
+    }
+    let xml = node_raw_xml(doc, raw, node);
+    if !xml.is_empty() {
+        setup.raw_extras.push(xml);
+    }
 }
 
 /// Parses a WordprocessingML on/off toggle element (`<w:b/>`, `<w:b w:val="0"/>`, etc.).

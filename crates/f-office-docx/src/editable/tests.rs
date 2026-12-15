@@ -1940,3 +1940,104 @@ fn note_blocks_hold_the_laid_out_notes_through_separators_and_a_repeated_id() {
         assert_eq!(heads, read, "the heads of {story:?} are those of its text");
     }
 }
+
+#[test]
+fn insert_column_break_and_horizontal_line_pass_package_check_and_round_trip() {
+    let mut doc = EditableDoc::blank().unwrap();
+    let p0 = doc.start_position(StoryId::Body).unwrap();
+    let end = doc.insert_text(p0, "AlphaBeta", None).unwrap();
+
+    // Column break in the middle of paragraph 0.
+    let mid = DocPosition::new(StoryId::Body, p0.node_id, 5);
+    let after_break = doc.insert_break(mid, BreakKind::Column).unwrap();
+    assert_eq!(after_break.offset, 6);
+
+    // Horizontal line splits mid-paragraph and places caret on clean trailing paragraph.
+    let after_rule = doc.insert_horizontal_line(after_break).unwrap();
+    let after_end_rule = doc
+        .insert_horizontal_line(DocPosition::new(StoryId::Body, after_rule.node_id, 4))
+        .unwrap();
+    assert_eq!(after_end_rule.offset, 0);
+    // Horizontal line on an empty paragraph converts it and moves caret to a fresh paragraph.
+    let after_empty_rule = doc.insert_horizontal_line(after_end_rule).unwrap();
+    assert_eq!(after_empty_rule.offset, 0);
+
+    let out = doc.to_docx_bytes().unwrap();
+    assert_clean_package(&out);
+    let xml = read_part_utf8(&out, "word/document.xml");
+    assert!(xml.contains(r#"<w:br w:type="column"/>"#));
+    assert_eq!(
+        xml.matches(
+            r#"<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="auto"/></w:pBdr>"#
+        )
+        .count(),
+        3
+    );
+
+    // Round-trip re-open preserves BreakKind::Column and horizontal rule borders.
+    let reopened = EditableDoc::from_docx_bytes(&out).unwrap();
+    let body = reopened.story(StoryId::Body).unwrap();
+    let BlockNode::Paragraph(first) = &body.blocks[0] else {
+        panic!("expected paragraph");
+    };
+    assert!(first.children.iter().any(|node| matches!(
+        node,
+        InlineNode::Break {
+            kind: BreakKind::Column,
+            ..
+        }
+    )));
+    let _ = end;
+}
+
+fn export_columns_xml(doc: &mut EditableDoc, columns: u8) -> (Vec<u8>, String) {
+    doc.set_columns(columns).unwrap();
+    let out = doc.to_docx_bytes().unwrap();
+    assert_clean_package(&out);
+    let xml = read_part_utf8(&out, "word/document.xml");
+    (out, xml)
+}
+
+#[test]
+fn set_columns_updates_sect_pr_in_schema_order_and_passes_package_check() {
+    let raw = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Multi column text</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:pgNumType w:start="1"/><w:docGrid w:linePitch="360"/></w:sectPr></w:body></w:document>"#;
+    let mut parts = BlankDocument::default().parts().unwrap();
+    for (name, xml) in &mut parts {
+        if *name == "word/document.xml" {
+            *xml = raw.to_owned();
+        }
+    }
+    let slices: Vec<(&str, &[u8])> = parts
+        .iter()
+        .map(|(name, xml)| (*name, xml.as_bytes()))
+        .collect();
+    let bytes = write_new_package(&slices, &Limits::default()).unwrap();
+    let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+    assert_eq!(doc.page_setup().columns, 1);
+
+    // Reject invalid counts cleanly.
+    let rejected = [0_u8, 46]
+        .into_iter()
+        .all(|n| matches!(doc.set_columns(n), Err(EditRefusal::InvalidArgument(_))));
+    assert!(rejected);
+
+    // Switch to 2 columns -> verify schema order (pgNumType < cols < docGrid) + PackageCheck 0.
+    let (two_bytes, two_xml) = export_columns_xml(&mut doc, 2);
+    let reopened_two = EditableDoc::from_docx_bytes(&two_bytes).unwrap();
+    let (_, three_xml) = export_columns_xml(&mut doc, 3);
+    let (one_bytes, one_xml) = export_columns_xml(&mut doc, 1);
+    let reopened_one = EditableDoc::from_docx_bytes(&one_bytes).unwrap();
+    assert_eq!(
+        (
+            two_xml.contains(r#"<w:cols w:num="2" w:space="720"/>"#),
+            two_xml.find("<w:pgNumType") < two_xml.find("<w:cols"),
+            two_xml.find("<w:cols") < two_xml.find("<w:docGrid"),
+            reopened_two.page_setup().columns,
+            reopened_two.page_setup().column_space_twips,
+            three_xml.contains(r#"<w:cols w:num="3" w:space="720"/>"#),
+            !one_xml.contains(r#"w:num=""#),
+            reopened_one.page_setup().columns,
+        ),
+        (true, true, true, 2, 720, true, true, 1),
+    );
+}

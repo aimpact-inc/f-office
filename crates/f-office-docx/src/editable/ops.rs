@@ -60,7 +60,174 @@ impl EditableDoc {
         ))
     }
 
-    /// Inserts an inline break (`Line`, `Page`, or `Tab`) at `pos`.
+    /// Inserts a standard Word horizontal rule paragraph (`<w:pBdr><w:bottom .../></w:pBdr>`)
+    /// at `pos` and returns the caret position on the clean paragraph immediately following it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditRefusal`] if `pos` is invalid or targets an opaque construct.
+    pub fn insert_horizontal_line(&mut self, pos: DocPosition) -> Result<DocPosition, EditRefusal> {
+        const HORIZONTAL_RULE_PBDR: &str =
+            r#"<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="auto"/></w:pBdr>"#;
+
+        let loc = self.validate_editable_pos(pos)?;
+        let (para_len, has_children, props_snapshot) = {
+            let p = self.paragraph_at_loc(pos.story, loc)?;
+            (p.text_len(), !p.children.is_empty(), p.props.clone())
+        };
+        let make_rule = |id: NodeId| ParagraphNode {
+            id,
+            props: ParagraphProps {
+                raw_extras: vec![HORIZONTAL_RULE_PBDR.to_owned()],
+                ..ParagraphProps::default()
+            },
+            children: Vec::new(),
+            raw_xml: None,
+            dirty: true,
+        };
+        let caret_id = if para_len == 0 && !has_children {
+            let next_id = self.alloc_node_id();
+            let sect_extras = self.take_loc_sect_pr(pos.story, loc);
+            {
+                let para = self.paragraph_mut_at_loc(pos.story, loc)?;
+                para.props = ParagraphProps {
+                    raw_extras: vec![HORIZONTAL_RULE_PBDR.to_owned()],
+                    ..ParagraphProps::default()
+                };
+                para.raw_xml = None;
+                para.dirty = true;
+            }
+            let next_para = ParagraphNode {
+                id: next_id,
+                props: ParagraphProps {
+                    raw_extras: sect_extras,
+                    ..ParagraphProps::default()
+                },
+                children: Vec::new(),
+                raw_xml: None,
+                dirty: true,
+            };
+            self.insert_paragraphs_after(pos.story, loc, vec![next_para]);
+            next_id
+        } else if pos.offset == 0 {
+            let rule_id = self.alloc_node_id();
+            self.insert_paragraph_before(pos.story, loc, make_rule(rule_id));
+            pos.node_id
+        } else if pos.offset == para_len {
+            let rule_id = self.alloc_node_id();
+            let next_id = self.alloc_node_id();
+            let sect_extras = self.take_loc_sect_pr(pos.story, loc);
+            let next_para = ParagraphNode {
+                id: next_id,
+                props: ParagraphProps {
+                    raw_extras: sect_extras,
+                    ..ParagraphProps::default()
+                },
+                children: Vec::new(),
+                raw_xml: None,
+                dirty: true,
+            };
+            self.insert_paragraphs_after(pos.story, loc, vec![make_rule(rule_id), next_para]);
+            next_id
+        } else {
+            let rule_id = self.alloc_node_id();
+            let right_id = self.alloc_node_id();
+            let next_props = next_paragraph_props(&props_snapshot, false);
+            let right_children = {
+                let para = self.paragraph_mut_at_loc(pos.story, loc)?;
+                para.props.raw_extras.retain(|x| !is_section_break(x));
+                let (left, right) = split_inlines_at(&para.children, pos.offset)?;
+                para.children = normalize_inlines(left);
+                para.dirty = true;
+                normalize_inlines(right)
+            };
+            let right_para = ParagraphNode {
+                id: right_id,
+                props: next_props,
+                children: right_children,
+                raw_xml: None,
+                dirty: true,
+            };
+            self.insert_paragraphs_after(pos.story, loc, vec![make_rule(rule_id), right_para]);
+            right_id
+        };
+        self.mark_story_dirty(pos.story);
+        Ok(DocPosition::new(pos.story, caret_id, 0))
+    }
+
+    fn take_loc_sect_pr(&mut self, story: StoryId, loc: NodeLoc) -> Vec<String> {
+        let Ok(para) = self.paragraph_mut_at_loc(story, loc) else {
+            return Vec::new();
+        };
+        let mut moved = Vec::new();
+        let mut kept = Vec::new();
+        for extra in std::mem::take(&mut para.props.raw_extras) {
+            if is_section_break(&extra) {
+                moved.push(extra);
+            } else {
+                kept.push(extra);
+            }
+        }
+        para.props.raw_extras = kept;
+        if !moved.is_empty() {
+            para.dirty = true;
+        }
+        moved
+    }
+
+    fn insert_paragraph_before(&mut self, story: StoryId, loc: NodeLoc, para: ParagraphNode) {
+        let Some(tree) = self.stories.get_mut(&story) else {
+            return;
+        };
+        match loc {
+            NodeLoc::Top(block_idx) => tree.insert_block(block_idx, BlockNode::Paragraph(para)),
+            NodeLoc::Cell {
+                block_idx,
+                row,
+                col,
+                para_idx,
+            } => {
+                if let Some(BlockNode::Table(table)) = tree.blocks.get_mut(block_idx)
+                    && let Some(cell) = table.rows.get_mut(row).and_then(|tr| tr.cells.get_mut(col))
+                {
+                    cell.paragraphs.insert(para_idx, para);
+                    table.dirty = true;
+                }
+                tree.reindex_from(block_idx);
+            }
+        }
+    }
+
+    fn insert_paragraphs_after(&mut self, story: StoryId, loc: NodeLoc, paras: Vec<ParagraphNode>) {
+        let Some(tree) = self.stories.get_mut(&story) else {
+            return;
+        };
+        match loc {
+            NodeLoc::Top(block_idx) => {
+                for (offset, para) in paras.into_iter().enumerate() {
+                    tree.insert_block(block_idx + 1 + offset, BlockNode::Paragraph(para));
+                }
+            }
+            NodeLoc::Cell {
+                block_idx,
+                row,
+                col,
+                para_idx,
+            } => {
+                if let Some(BlockNode::Table(table)) = tree.blocks.get_mut(block_idx)
+                    && let Some(cell) = table.rows.get_mut(row).and_then(|tr| tr.cells.get_mut(col))
+                {
+                    for (offset, para) in paras.into_iter().enumerate() {
+                        cell.paragraphs.insert(para_idx + 1 + offset, para);
+                    }
+                    table.dirty = true;
+                }
+                tree.reindex_from(block_idx);
+            }
+        }
+    }
+
+    /// Inserts an inline break (`Line`, `Page`, `Column`, or `Tab`) at `pos`.
     ///
     /// # Errors
     ///
@@ -261,23 +428,7 @@ impl EditableDoc {
     }
 
     fn take_paragraph_sect_pr(&mut self, story: StoryId, block_idx: usize) -> Vec<String> {
-        let Ok(para) = self.paragraph_mut_at_loc(story, NodeLoc::Top(block_idx)) else {
-            return Vec::new();
-        };
-        let mut moved = Vec::new();
-        let mut kept = Vec::new();
-        for extra in std::mem::take(&mut para.props.raw_extras) {
-            if extra.trim_start().starts_with("<w:sectPr") {
-                moved.push(extra);
-            } else {
-                kept.push(extra);
-            }
-        }
-        para.props.raw_extras = kept;
-        if !moved.is_empty() {
-            para.dirty = true;
-        }
-        moved
+        self.take_loc_sect_pr(story, NodeLoc::Top(block_idx))
     }
 
     /// Deletes the text covered by `range`, collapsing the selection to its start position.
@@ -862,15 +1013,52 @@ impl EditableDoc {
         self.reset_para_formatting(range)
     }
 
-    /// Updates section page dimensions, orientation, and margins after validating printable area.
+    /// Updates section page dimensions, orientation, margins, and columns after validating
+    /// printable area.
     ///
     /// # Errors
     ///
-    /// Returns [`EditRefusal::InvalidPageSetup`] if margins or dimensions are invalid.
+    /// Returns [`EditRefusal::InvalidPageSetup`] if margins, dimensions, or columns are invalid.
     pub fn set_page_setup(&mut self, mut setup: PageSetup) -> Result<(), EditRefusal> {
         setup.validate()?;
+        let cols_changed = setup.columns != self.page_setup.columns
+            || setup.column_space_twips != self.page_setup.column_space_twips;
         setup.raw_xml = None;
         setup.raw_extras.clone_from(&self.page_setup.raw_extras);
+        if cols_changed {
+            setup
+                .raw_extras
+                .retain(|extra| xml_local_name(extra) != "cols");
+        }
+        self.page_setup = setup;
+        self.section_dirty = true;
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Sets equal-width section columns (`1..=45`, `Format > Columns` offers `1`, `2`, or `3`)
+    /// with standard 0.5 in (`720` twips) inter-column spacing in `<w:sectPr><w:cols .../>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditRefusal::InvalidArgument`] if `columns` is outside Word's `1..=45` limit, or
+    /// [`EditRefusal::InvalidPageSetup`] if the resulting column width is too narrow.
+    pub fn set_columns(&mut self, columns: u8) -> Result<(), EditRefusal> {
+        let max_cols = crate::params::MAX_COLUMN_COUNT;
+        if columns == 0 || usize::from(columns) > max_cols {
+            return Err(EditRefusal::InvalidArgument(format!(
+                "Column count must be between 1 and {max_cols}."
+            )));
+        }
+        let mut setup = self.page_setup.clone();
+        setup.columns = columns;
+        setup.column_space_twips =
+            super::nodes::length_to_twips_i32(crate::params::DEFAULT_HEADER_DISTANCE);
+        setup.validate()?;
+        setup.raw_xml = None;
+        setup
+            .raw_extras
+            .retain(|extra| xml_local_name(extra) != "cols");
         self.page_setup = setup;
         self.section_dirty = true;
         self.revision += 1;

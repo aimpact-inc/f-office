@@ -599,6 +599,10 @@ pub struct PageSetup {
     pub header_twips: i32,
     /// Footer distance from bottom edge in twips (default 720).
     pub footer_twips: i32,
+    /// Number of equal-width section columns (`1` = single column, `2..=3` multi-column).
+    pub columns: u8,
+    /// Space between adjacent columns in twips (default 720 = 0.5 in).
+    pub column_space_twips: i32,
     /// Original `<w:sectPr>` XML preserved verbatim when unmodified.
     pub raw_xml: Option<String>,
     /// Preserved child elements inside `<w:sectPr>` (e.g. `headerReference`, `footerReference`).
@@ -619,6 +623,8 @@ impl Default for PageSetup {
             margin_right_twips: margin,
             header_twips: hf,
             footer_twips: hf,
+            columns: 1,
+            column_space_twips: hf,
             raw_xml: None,
             raw_extras: Vec::new(),
         }
@@ -626,11 +632,11 @@ impl Default for PageSetup {
 }
 
 impl PageSetup {
-    /// Validates that margins leave positive printable width and height.
+    /// Validates that margins and column gutters leave positive printable width and height.
     ///
     /// # Errors
     ///
-    /// Returns [`EditRefusal::InvalidPageSetup`] if page size or margins are invalid.
+    /// Returns [`EditRefusal::InvalidPageSetup`] if page size, margins, or columns are invalid.
     pub fn validate(&self) -> Result<(), EditRefusal> {
         let min_page = length_to_twips_i32(params::DEFAULT_MARGIN);
         if self.width_twips < min_page || self.height_twips < min_page {
@@ -647,6 +653,11 @@ impl PageSetup {
                 "margins cannot be negative".to_owned(),
             ));
         }
+        if self.columns == 0 || self.column_space_twips < 0 {
+            return Err(EditRefusal::InvalidPageSetup(
+                "column count must be at least 1 and column spacing cannot be negative".to_owned(),
+            ));
+        }
         let min_printable = length_to_twips_i32(params::DEFAULT_HEADER_DISTANCE);
         let horiz = self
             .margin_left_twips
@@ -659,6 +670,13 @@ impl PageSetup {
         {
             return Err(EditRefusal::InvalidPageSetup(
                 "margins leave less than 0.5 inch of printable area".to_owned(),
+            ));
+        }
+        let gaps =
+            i32::from(self.columns.saturating_sub(1)).saturating_mul(self.column_space_twips);
+        if self.width_twips.saturating_sub(horiz).saturating_sub(gaps) < min_printable {
+            return Err(EditRefusal::InvalidPageSetup(
+                "column spacing leaves insufficient printable width".to_owned(),
             ));
         }
         Ok(())
