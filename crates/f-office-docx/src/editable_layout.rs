@@ -30,7 +30,8 @@ use crate::text_map::{TextMap, turned_apart};
 use crate::web_settings::{HtmlDivs, HtmlDivsCache};
 use crate::work::{self, Counter};
 use crate::{
-    ArtPictures, Error, Fonts as _, Options, ParsedDocx, Warnings, profile, text_addresses,
+    ArtPictures, Error, Fonts as _, Options, ParsedDocx, Warnings, profile,
+    stories_refer_to_styles, text_addresses,
 };
 
 mod projection;
@@ -134,7 +135,10 @@ pub struct IncrementalEditUpdate {
     /// Whether checkpoint reflow stopped early at a converged downstream page boundary.
     pub converged_early: bool,
     /// Whether document-wide fields (`NUMPAGES`, `TOC`, `PAGEREF`) were deferred and await
-    /// [`EditableLayoutEngine::flush_deferred_fields`].
+    /// [`EditableLayoutEngine::flush_deferred_fields`] (**deferred fields**): after an update that
+    /// moved pages of a document whose headers or footers show the page count, or after a
+    /// reflow of a document whose layout took more than one pass, which shows what the earlier
+    /// passes of its last whole layout found.
     pub deferred_fields_dirty: bool,
     /// Total number of pages in the document after the update.
     pub total_pages: usize,
@@ -189,6 +193,11 @@ pub struct EditableLayoutEngine {
     ended_line_count: usize,
     /// Why the checkpoints cannot start a reflow; empty when they can.
     checkpoint_disabled: CheckpointDisabled,
+    /// What the passes before the final pass of the last whole layout found, which that pass
+    /// showed, and which a reflow after an edit shows again (**kept earlier pass**): the page
+    /// count, the pages and the paragraph numbers of the bookmarks. None after a layout of one
+    /// pass.
+    kept_earlier: Option<EarlierPass>,
     deferred_fields_dirty: bool,
     doc_flags: DocFeatureFlags,
     rel_target_lens: HashMap<String, usize>,
@@ -213,6 +222,7 @@ impl std::fmt::Debug for EditableLayoutEngine {
             .field("pages", &self.pages.len())
             .field("blocks", &self.parsed.body.blocks.len())
             .field("checkpoint_disabled", &self.checkpoint_disabled)
+            .field("kept_earlier", &self.kept_earlier.is_some())
             .field("deferred_fields_dirty", &self.deferred_fields_dirty)
             .field("viewport_horizon", &self.viewport_horizon)
             .field("pending_tail_page", &self.pending_tail_page())
@@ -254,6 +264,7 @@ impl EditableLayoutEngine {
             body_line_count: 0,
             ended_line_count: 0,
             checkpoint_disabled: CheckpointDisabled::NONE,
+            kept_earlier: None,
             deferred_fields_dirty: false,
             doc_flags,
             rel_target_lens,
@@ -1147,9 +1158,10 @@ impl EditableLayoutEngine {
         let waiting_blocks = self.tail.waiting_blocks(dirty.block_delta);
         let old_total_pages = self.pages.len();
         let has_bookmark_refs = self.doc_flags.bookmark_refs;
+        let earlier = self.kept_earlier.clone().unwrap_or_default();
         let (effective, _, (drawn_pages, reflow)) = self.with_layout(
             (fonts, art),
-            EarlierPass::default(),
+            earlier,
             |parsed, ckpts, recorded_notes, font_choice, layout| {
                 let convergence = ConvergenceTarget {
                     old_checkpoints: ckpts,
@@ -1200,6 +1212,11 @@ impl EditableLayoutEngine {
             self.recorded_notes = notes;
         }
         self.fonts = effective;
+        // The reflow showed what the earlier passes of the last whole layout found; whether the
+        // edit changed it, only a whole layout knows, so the fields that show it wait for one.
+        if self.kept_earlier.is_some() {
+            self.deferred_fields_dirty = true;
+        }
 
         let dirty_pages = self.settle_pass(&PassOutcome {
             span: start_page..start_page + reflowed_pages,
@@ -1507,6 +1524,7 @@ impl EditableLayoutEngine {
         let mut pass_loop = PassLoop::new();
         let mut earlier = EarlierPass::default();
         let has_bookmark_refs = self.doc_flags.bookmark_refs;
+        let header_styles = stories_refer_to_styles(&self.parsed.sections);
         let (
             effective,
             final_pass,
@@ -1514,8 +1532,9 @@ impl EditableLayoutEngine {
             checkpoints,
             recorded_notes,
             line_counts,
-            checkpoint_disabled,
+            (checkpoint_disabled, kept_earlier),
         ) = loop {
+            let shown = earlier.clone();
             let (effective, earlier_done, mut recorded) =
                 self.with_layout((fonts, art), earlier, |parsed, _, _, _, layout| {
                     layout.run_recording(&parsed.body, has_bookmark_refs)
@@ -1538,9 +1557,12 @@ impl EditableLayoutEngine {
                         recorded.checkpoints,
                         recorded.recorded_notes,
                         (recorded.body_line_count, recorded.ended_line_count),
-                        recorded
-                            .checkpoint_disabled
-                            .with(CheckpointDisabled::MULTI_PASS, !single_pass),
+                        (
+                            recorded
+                                .checkpoint_disabled
+                                .with(CheckpointDisabled::HEADER_STYLES, header_styles),
+                            (!single_pass).then_some(shown),
+                        ),
                     );
                 }
             }
@@ -1579,6 +1601,7 @@ impl EditableLayoutEngine {
         (self.body_line_count, self.ended_line_count) = line_counts;
         self.checkpoint_disabled =
             checkpoint_disabled.with(CheckpointDisabled::TURNED_TEXT, !turned_empty);
+        self.kept_earlier = kept_earlier;
         self.tail = TailReflow::default();
         self.deferred_fields_dirty = false;
         let dirty_pages = (0..total_pages)

@@ -733,3 +733,96 @@ fn a_reflow_converges_before_the_cached_pages_that_wait() {
     session.steps_to_end(2);
     session.assert_cold();
 }
+
+/// The paragraph after the body's paragraphs of a document of [`docx_with_page_fields`]: the
+/// page count (`NUMPAGES`) and the page of its own bookmark (`PAGEREF`), which the layout finds
+/// in an earlier pass.
+const PAGE_FIELDS: &str = concat!(
+    r#"<w:p><w:bookmarkStart w:id="0" w:name="last"/><w:r><w:t xml:space="preserve">Pages </w:t></w:r>"#,
+    r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> NUMPAGES </w:instrText></w:r>"#,
+    r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+    r#"<w:r><w:t xml:space="preserve">, this one on page </w:t></w:r>"#,
+    r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGEREF last </w:instrText></w:r>"#,
+    r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+    r#"<w:bookmarkEnd w:id="0"/></w:p>"#,
+);
+
+/// A document of the body `body` and, after it, the paragraph [`PAGE_FIELDS`]: its blocks keep
+/// the indexes of the session's paragraphs.
+fn docx_with_page_fields(body: &str) -> Vec<u8> {
+    docx_of_body(&[body, PAGE_FIELDS].concat())
+}
+
+/// Text that wraps onto many lines, which moves the page breaks after its paragraph.
+const MANY_LINES: &str = "Words that wrap onto many more lines. ";
+
+/// An edit that moves the pages of a document whose body shows the page count and the page of a
+/// bookmark, which its layout finds in an earlier pass, lays out from a page checkpoint with
+/// what the earlier pass found, leaves the fields to the deferred fields, and their flush gives
+/// the layout from scratch.
+#[test]
+fn a_document_of_two_passes_reflows_from_a_checkpoint_and_defers_its_fields() {
+    let mut session = Session::open(
+        short_paragraphs(150, |_| false),
+        docx_with_page_fields,
+        None,
+    );
+    assert!(session.engine.kept_earlier.is_some());
+    assert_eq!(session.engine.checkpoint_disabled, CheckpointDisabled::NONE);
+    let pages = session.engine.pages().len();
+    let update = session.type_at(60, &MANY_LINES.repeat(120));
+    let total = session.engine.pages().len();
+    assert_eq!(
+        (
+            update.reflow_reason,
+            update.reflowed_pages < total,
+            total > pages
+        ),
+        (Some(ReflowReason::Checkpoint), true, true),
+        "{update:?}"
+    );
+    assert!(update.deferred_fields_dirty && session.engine.deferred_fields_dirty());
+    session.flush();
+    assert!(!session.engine.deferred_fields_dirty());
+    session.assert_cold();
+}
+
+/// An edit of such a document that moves no page break converges with the cached pages, and its
+/// pages are those of a layout from scratch before the flush: what the earlier pass found holds
+/// for the edited document.
+#[test]
+fn a_reflow_of_two_passes_that_moves_no_page_break_shows_the_fields_as_from_scratch() {
+    let body = short_paragraphs(120, |i| i > 0 && i % 20 == 0);
+    let mut session = Session::open(body, docx_with_page_fields, None);
+    let pages = session.engine.pages().len();
+    let update = session.enter(30, 4);
+    assert_eq!(
+        (update.reflow_reason, update.converged_early),
+        (Some(ReflowReason::Checkpoint), true),
+        "{update:?}"
+    );
+    assert_eq!(session.engine.pages().len(), pages);
+    session.assert_shown();
+    session.flush();
+    session.assert_cold();
+}
+
+/// A footer that shows the styled text of its page (`STYLEREF`), which Word shows anew after
+/// each edit, keeps the checkpoints from starting a reflow.
+#[test]
+fn a_footer_that_shows_the_styled_text_of_its_page_lays_out_the_whole_document() {
+    let mut session = Session::open(
+        short_paragraphs(150, |_| false),
+        |body| docx_with_footer_field(body, "STYLEREF Normal"),
+        None,
+    );
+    let disabled = CheckpointDisabled::HEADER_STYLES;
+    assert_eq!(session.engine.checkpoint_disabled, disabled);
+    let update = session.type_at(60, &MANY_LINES.repeat(40));
+    assert_eq!(
+        update.reflow_reason,
+        Some(ReflowReason::CheckpointsDisabled(disabled)),
+        "{update:?}"
+    );
+    session.assert_cold();
+}

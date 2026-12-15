@@ -270,7 +270,7 @@ enum DisabledBit {
     NotePlaces,
     NotesMissed,
     PagesDropped,
-    MultiPass,
+    HeaderStyles,
     TurnedText,
 }
 
@@ -294,8 +294,9 @@ impl CheckpointDisabled {
     pub const NOTES_MISSED: Self = DisabledBit::NotesMissed.set();
     /// The end of the body took pages away.
     pub const PAGES_DROPPED: Self = DisabledBit::PagesDropped.set();
-    /// The layout needed more than one pass, as for fields that show pages.
-    pub const MULTI_PASS: Self = DisabledBit::MultiPass.set();
+    /// A header or a footer shows the styled text of its page (`STYLEREF`), which an earlier
+    /// pass found and which a reflow cannot show anew.
+    pub const HEADER_STYLES: Self = DisabledBit::HeaderStyles.set();
     /// The document holds turned text.
     pub const TURNED_TEXT: Self = DisabledBit::TurnedText.set();
 
@@ -306,7 +307,7 @@ impl CheckpointDisabled {
         (Self::NOTE_PLACES, "NotePlaces"),
         (Self::NOTES_MISSED, "NotesMissed"),
         (Self::PAGES_DROPPED, "PagesDropped"),
-        (Self::MULTI_PASS, "MultiPass"),
+        (Self::HEADER_STYLES, "HeaderStyles"),
         (Self::TURNED_TEXT, "TurnedText"),
     ];
 
