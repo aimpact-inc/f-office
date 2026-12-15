@@ -975,8 +975,9 @@ impl Layout<'_> {
     pub(super) fn begin_recorded_paragraph_chunk(
         &mut self,
         paragraphs: &[&Paragraph],
+        first: usize,
     ) -> ParagraphChunkState {
-        self.begin_chunk(paragraphs, 0, true)
+        self.begin_chunk(paragraphs, first, true)
     }
 
     /// Prepares a chunk for recorded reflow, resolving paragraphs lazily on demand when no
@@ -985,12 +986,13 @@ impl Layout<'_> {
     pub(super) fn begin_lazy_recorded_paragraph_chunk(
         &mut self,
         paragraphs: &[&Paragraph],
+        first: usize,
     ) -> ParagraphChunkState {
         let can_defer = self.context.notes.by_id.is_empty()
             && self.context.earlier.header_styles.0.is_none()
             && !self.keeps_page_marks();
         if !can_defer {
-            return self.begin_recorded_paragraph_chunk(paragraphs);
+            return self.begin_recorded_paragraph_chunk(paragraphs, first);
         }
         let after_kept_row = std::mem::take(&mut self.table_chain) == super::TableChain::GoesOn;
         ParagraphChunkState {
@@ -1002,7 +1004,7 @@ impl Layout<'_> {
             framed_until: 0,
             with_frame: false,
             lazy: true,
-            index: 0,
+            index: first,
         }
     }
 
@@ -1243,16 +1245,6 @@ impl Layout<'_> {
         self.kept_tail = None;
         let last = index + 1 == paragraphs.len();
         self.end_header_or_footer(paragraph, resolved_paragraph, (last, rest));
-    }
-
-    /// The paragraphs before `first` are laid out already, and the layout stands at the mark
-    /// of `first`.
-    pub(super) fn flow(&mut self, paragraphs: &[&Paragraph], rest: Rest<'_>, first: usize) {
-        if paragraphs.is_empty() {
-            return;
-        }
-        let mut state = self.begin_paragraph_chunk(paragraphs, first);
-        let _ = self.flow_step(paragraphs, rest, &mut state, None, usize::MAX);
     }
 
     /// Ends a header or a footer at its last paragraph, `paragraph`, laid out just now: the

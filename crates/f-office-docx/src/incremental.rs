@@ -13,7 +13,7 @@ use crate::body::{Block, Content, Paragraph};
 use crate::font_choice::FontChoice;
 use crate::layout::markup::{BalloonKinds, balloon_text_props};
 use crate::layout::{
-    BodyCursor, Context, EarlierPass, Layout, LayoutState, Pass, chart_text_looks,
+    Budget, Context, EarlierPass, Layout, LayoutCursor, LayoutState, Pass, chart_text_looks,
     label_space_props, list_label_props, mark_run_props, metafile_props, metafile_texts,
 };
 use crate::numbering::{Numbering, Suffix};
@@ -536,7 +536,7 @@ pub enum LayoutStep {
 pub struct IncrementalLayout {
     prepared: PreparedDocx,
     state: Option<LayoutState>,
-    cursor: BodyCursor,
+    cursor: LayoutCursor,
     earlier: EarlierPass,
     html_divs_cache: HtmlDivsCache,
     pass_loop: PassLoop,
@@ -580,7 +580,7 @@ impl IncrementalLayout {
         Self {
             prepared,
             state: None,
-            cursor: BodyCursor::default(),
+            cursor: LayoutCursor::default(),
             earlier: EarlierPass::default(),
             html_divs_cache: None,
             pass_loop: PassLoop::new(),
@@ -676,7 +676,8 @@ impl IncrementalLayout {
         } else {
             None
         };
-        layout.step_body(&parsed.body, &mut self.cursor, stop_pages, max_blocks);
+        let mut budget = Budget::new(stop_pages, max_blocks);
+        layout.stream_body(&parsed.body.blocks, &mut self.cursor, &mut budget);
 
         if !self.cursor.is_done(parsed.sections.count()) {
             let preview = collect_mid_pass_preview(
@@ -763,7 +764,7 @@ impl IncrementalLayout {
                     }
                 }
                 self.earlier = *next_earlier;
-                self.cursor = BodyCursor::default();
+                self.cursor = LayoutCursor::default();
                 self.state = None;
                 self.html_divs_cache = html_divs_cache;
                 Ok(LayoutStep::Progress {

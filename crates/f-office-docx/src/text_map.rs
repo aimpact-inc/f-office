@@ -591,17 +591,41 @@ impl TextMap {
         }
     }
 
-    /// Shifts page indices of lines in `start_line..` by `page_delta` after a converged reflow.
-    pub(crate) fn shift_pages_from(&mut self, start_line: usize, page_delta: isize) {
+    /// Moves the pages of the lines in `lines` by `page_delta`, after a reflow that changed the
+    /// page count before them.
+    pub(crate) fn shift_pages(&mut self, lines: Range<usize>, page_delta: isize) {
         if page_delta == 0 {
             return;
         }
         self.body_index.take();
-        if let Some(tail) = self.lines.get_mut(start_line..) {
-            for line in tail {
+        if let Some(moved) = self.lines.get_mut(lines) {
+            for line in moved {
                 line.page = line.page.saturating_add_signed(page_delta);
             }
         }
+    }
+
+    /// Puts `new_lines`, the lines of the headers and footers of a new layout of the pages
+    /// `pages`, in place of the header and footer lines of those pages, and moves the pages of
+    /// the header and footer lines after them by `page_delta`, the pages that the new layout
+    /// added. The header and footer lines lie from line `start` on, in the order of their
+    /// pages.
+    pub(crate) fn splice_header_footer_lines(
+        &mut self,
+        start: usize,
+        pages: Range<usize>,
+        new_lines: Vec<PlacedLine>,
+        page_delta: isize,
+    ) {
+        self.body_index.take();
+        let start = start.min(self.lines.len());
+        let lines = self.lines.get(start..).unwrap_or_default();
+        let from = start + lines.partition_point(|line| line.page < pages.start);
+        let to = start + lines.partition_point(|line| line.page < pages.end);
+        let written = new_lines.len();
+        self.lines
+            .splice(from..to, new_lines.into_iter().map(CompactLine::from_owned));
+        self.shift_pages(from + written..self.lines.len(), page_delta);
     }
 
     /// The page of each line that lies on a page, in the map's order.

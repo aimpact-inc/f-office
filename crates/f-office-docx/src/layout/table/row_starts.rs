@@ -127,14 +127,12 @@ impl RowStart {
 
 /// Where the layout stands with the row checkpoints: whether the tables that it lays out next
 /// stop at the pages that start between their rows (a recorded layout of the body), the frame
-/// of the table whose rows it lays out when they can stop, the stop, and the row start from
-/// which the first table that it lays out goes on.
+/// of the table whose rows it lays out when they can stop, and the stop.
 #[derive(Debug, Default)]
 pub(crate) struct RowStarts {
     on: bool,
     frame: Option<Rc<TableFrame>>,
     stopped: Option<RowStart>,
-    resume: Option<RowStart>,
 }
 
 impl RowStarts {
@@ -152,16 +150,6 @@ impl RowStarts {
     /// Takes the row start at which the rows stopped.
     pub(crate) const fn take_stop(&mut self) -> Option<RowStart> {
         self.stopped.take()
-    }
-
-    /// Makes the first table that the layout lays out go on from `start`.
-    pub(crate) fn resume_at(&mut self, start: RowStart) {
-        self.resume = Some(start);
-    }
-
-    /// Takes the row start from which the first table goes on.
-    pub(crate) const fn take_resume(&mut self) -> Option<RowStart> {
-        self.resume.take()
     }
 
     /// Sets the frame of a table whose rows the layout lays out now, and stops no table that

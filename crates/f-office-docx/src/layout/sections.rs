@@ -3,6 +3,7 @@
 
 use crate::body::{Block, LineNumberRestart, ParagraphId, Section, SectionStart};
 
+use super::cursor::SectionEntry;
 use super::{Layout, PageInfo, SectionLayout};
 
 /// Outcome of stepping one section through [`Layout::flow_section`].
@@ -56,43 +57,27 @@ impl Parity {
 }
 
 impl Layout<'_> {
-    /// Lays out the blocks of each section in turn.
-    pub(super) fn sections_flow(&mut self, blocks: &[Block]) {
-        let mut begin = 0;
-        for index in 0..self.sections.count() {
-            match self.flow_section(blocks, index, begin, false, |layout, body_part, _| {
-                layout.blocks(body_part);
-                true
-            }) {
-                SectionFlow::Missing | SectionFlow::Paused => {}
-                SectionFlow::Balanced { end, .. } | SectionFlow::Finished { end, .. } => {
-                    begin = end;
-                }
-            }
-        }
-    }
-
-    /// Runs the steps of section `index` starting at block `begin`, shared by [`Self::sections_flow`]
-    /// and incremental body stepping.
+    /// Runs the steps of section `index` starting at block `begin`, for the walk of
+    /// [`super::cursor`].
     ///
-    /// When `entered` is `false`, starts the section via [`Self::start_section`] before computing
-    /// whether the next section continues on the same page, whether endnotes flush at this
-    /// section's end, how a trailing empty section-end paragraph splits off, and whether columns
-    /// balance. For an unbalanced section, delegates laying out `body_part` to
-    /// `step_blocks(layout, body_part, entering)`, which returns `true` once all blocks of
-    /// `body_part` are placed or `false` to pause mid-section.
+    /// A new section (`entry`) starts via [`Self::start_section`]. Unless the section's blocks
+    /// started already, the layout takes whether the next section continues on the same page,
+    /// whether endnotes flush at this section's end, how a trailing empty section-end paragraph
+    /// splits off, and, for a new section, whether its columns balance. For an unbalanced
+    /// section, delegates laying out `body_part` to `step_blocks(layout, body_part)`, which
+    /// returns `true` once all blocks of `body_part` are placed or `false` to pause
+    /// mid-section.
     pub(super) fn flow_section(
         &mut self,
         blocks: &[Block],
-        index: usize,
-        begin: usize,
-        entered: bool,
-        step_blocks: impl FnOnce(&mut Self, &[Block], bool) -> bool,
+        (index, begin): (usize, usize),
+        entry: SectionEntry,
+        step_blocks: impl FnOnce(&mut Self, &[Block]) -> bool,
     ) -> SectionFlow {
         let Some((raw_end, start)) = self.sections.get(index).map(|s| (s.end, s.start)) else {
             return SectionFlow::Missing;
         };
-        if !entered && index > 0 {
+        if entry == SectionEntry::New && index > 0 {
             self.start_section(index, start);
         }
         let end = raw_end.clamp(begin, blocks.len());
@@ -105,25 +90,28 @@ impl Layout<'_> {
         let flushes_endnotes = self.flushes_section_endnotes(index, final_section);
         let (body_part, trailing_empty_end, suppress_break) =
             Self::section_end_split(part, flushes_endnotes, final_section, continuous);
-        if !entered {
+        if entry != SectionEntry::Entered {
+            // The blocks from a restored page on end as the whole section's blocks do.
             self.section_end_paragraph =
                 Self::section_end_paragraph_id(part, final_section, continuous);
             self.suppress_trailing_page_break = suppress_break;
-            if let Some(kind) = self.section_balance_kind(flushes_endnotes, continuous) {
-                self.balanced_blocks(body_part, kind);
-                self.finish_section_tail(
-                    part,
-                    body_part.len(),
-                    trailing_empty_end,
-                    (flushes_endnotes, final_section, continuous, false),
-                );
-                return SectionFlow::Balanced {
-                    end,
-                    block_count: part.len(),
-                };
-            }
         }
-        if !step_blocks(self, body_part, !entered) {
+        if entry == SectionEntry::New
+            && let Some(kind) = self.section_balance_kind(flushes_endnotes, continuous)
+        {
+            self.balanced_blocks(body_part, kind);
+            self.finish_section_tail(
+                part,
+                body_part.len(),
+                trailing_empty_end,
+                (flushes_endnotes, final_section, continuous, false),
+            );
+            return SectionFlow::Balanced {
+                end,
+                block_count: part.len(),
+            };
+        }
+        if !step_blocks(self, body_part) {
             return SectionFlow::Paused;
         }
         self.section_top = super::columns::SectionTop::Placed;

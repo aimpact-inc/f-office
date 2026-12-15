@@ -1,16 +1,16 @@
-//! Resumable body-layout state (`LayoutState` + `BodyCursor`) allowing `IncrementalLayout`
-//! to pause after Page 1 and advance in bounded worker slices without holding `'a` borrows.
+//! Resumable body-layout state (`LayoutState`, beside the walk's `LayoutCursor`) allowing
+//! `IncrementalLayout` to pause after Page 1 and advance in bounded worker slices without
+//! holding `'a` borrows.
 
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use f_office_paint::{Item, Page, Rect, Rgb};
+use f_office_paint::{Item, Page};
 use f_office_units::Length;
 
-use crate::body::{Block, Body, ParagraphId, Section, Sections};
+use crate::body::{ParagraphId, Section, Sections};
 use crate::note_setup::NoteLabel;
 use crate::numbering::{NumberContext, Numbering};
-use crate::table::Table;
 use crate::text::{Shaper, ShaperState};
 
 use super::columns;
@@ -22,10 +22,10 @@ use super::measure;
 use super::notes;
 use super::output;
 use super::page_items;
-use super::paragraph::{HeldBorders, NewPageSpace, ParagraphChunkState, PartFrame, Previous};
-use super::sections::{SectionFlow, SectionIndex};
+use super::paragraph::{HeldBorders, NewPageSpace, PartFrame, Previous};
+use super::sections::SectionIndex;
 use super::{
-    AlignedParts, Band, BodyTop, CellPlace, Column, Context, Layout, PageWraps, PlacedLine, Rest,
+    AlignedParts, Band, BodyTop, CellPlace, Column, Context, Layout, PageWraps, PlacedLine,
     SectionLayout, Story, TableChain, TableTwips, TwipsRest, UpwardWrap,
 };
 
@@ -122,38 +122,6 @@ pub(crate) struct LayoutState {
     table_number: usize,
     cell_place: Option<CellPlace>,
     east_asian_text: super::BodyEastAsian,
-}
-
-/// Resumable cursor across sections, block chunks, and paragraphs of a body.
-#[derive(Default)]
-pub(crate) struct BodyCursor {
-    section_index: usize,
-    section_begin: usize,
-    section_entered: bool,
-    chunk_index: usize,
-    joined_table: Option<Table>,
-    paragraph_chunk: Option<ParagraphChunkState>,
-    /// Approximate count of body blocks processed so far (for progress reporting).
-    pub(crate) blocks_done: usize,
-}
-
-impl BodyCursor {
-    /// Whether all sections have been processed.
-    #[must_use]
-    pub(crate) const fn is_done(&self, section_count: usize) -> bool {
-        self.section_index >= section_count
-    }
-
-    fn advance_section(&mut self, next_begin: Option<usize>) {
-        if let Some(end) = next_begin {
-            self.section_begin = end;
-        }
-        self.section_index += 1;
-        self.section_entered = false;
-        self.chunk_index = 0;
-        self.joined_table = None;
-        self.paragraph_chunk = None;
-    }
 }
 
 impl<'a> Layout<'a> {
@@ -408,168 +376,7 @@ impl<'a> Layout<'a> {
             self.output.story_warnings = saved_story_warnings;
             result
         };
-        let color = self.settings.page_color.map(|[r, g, b]| {
-            Item::Rect(Rect {
-                x: Length::ZERO,
-                y: Length::ZERO,
-                width: page.width(),
-                height: page.height(),
-                color: Rgb { r, g, b },
-            })
-        });
-        let stamped = page.map_items(|mut body| {
-            body.splice(0..0, color.into_iter().chain(items));
-            body
-        });
+        let (stamped, _) = super::stamp_page(page, items, self.settings.page_color);
         Some((stamped, lines))
-    }
-
-    fn budget_reached(
-        &self,
-        stop_pages: Option<usize>,
-        processed: usize,
-        max_blocks: usize,
-    ) -> bool {
-        stop_pages.is_some_and(|n| self.output.pages.len() >= n) || processed >= max_blocks
-    }
-
-    /// Advances `cursor` through `body.blocks` until either `stop_pages` finished pages exist,
-    /// `max_blocks` blocks have been processed, or every section finishes.
-    pub(crate) fn step_body(
-        &mut self,
-        body: &Body,
-        cursor: &mut BodyCursor,
-        stop_pages: Option<usize>,
-        max_blocks: usize,
-    ) {
-        let blocks = &body.blocks;
-        let section_count = self.sections.count();
-        let mut processed = 0usize;
-
-        while cursor.section_index < section_count {
-            if !self.step_one_section(blocks, cursor, stop_pages, max_blocks, &mut processed) {
-                return;
-            }
-            if self.budget_reached(stop_pages, processed, max_blocks) {
-                return;
-            }
-        }
-    }
-
-    fn step_one_section(
-        &mut self,
-        blocks: &[Block],
-        cursor: &mut BodyCursor,
-        stop_pages: Option<usize>,
-        max_blocks: usize,
-        processed: &mut usize,
-    ) -> bool {
-        let outcome = self.flow_section(
-            blocks,
-            cursor.section_index,
-            cursor.section_begin,
-            cursor.section_entered,
-            |layout, body_part, entering| {
-                if entering {
-                    layout.enter_blocks();
-                    cursor.section_entered = true;
-                    cursor.chunk_index = 0;
-                    cursor.joined_table = None;
-                    cursor.paragraph_chunk = None;
-                }
-                if !layout.step_section_chunks(body_part, cursor, stop_pages, max_blocks, processed)
-                {
-                    return false;
-                }
-                layout.leave_blocks();
-                true
-            },
-        );
-        match outcome {
-            SectionFlow::Missing => {
-                cursor.advance_section(None);
-                true
-            }
-            SectionFlow::Balanced { end, block_count } => {
-                cursor.blocks_done += block_count;
-                *processed += block_count.max(1);
-                cursor.advance_section(Some(end));
-                true
-            }
-            SectionFlow::Paused => false,
-            SectionFlow::Finished {
-                end,
-                trailing_empty,
-            } => {
-                cursor.blocks_done += usize::from(trailing_empty);
-                cursor.advance_section(Some(end));
-                true
-            }
-        }
-    }
-
-    fn step_section_chunks(
-        &mut self,
-        part: &[Block],
-        cursor: &mut BodyCursor,
-        stop_pages: Option<usize>,
-        max_blocks: usize,
-        processed: &mut usize,
-    ) -> bool {
-        let chunks = super::paragraph_chunks(part);
-
-        while let Some(&chunk) = chunks.get(cursor.chunk_index) {
-            let ci = cursor.chunk_index;
-            let rest = Rest(chunks.get(ci + 1..).unwrap_or_default());
-            let next = chunks.get(ci + 1).and_then(|next| next.first());
-            if cursor.paragraph_chunk.is_none() {
-                self.note_chunk(ci);
-            }
-            if !self.step_one_chunk(chunk, rest, next, cursor, stop_pages, max_blocks, processed) {
-                return false;
-            }
-            cursor.chunk_index += 1;
-            if self.budget_reached(stop_pages, *processed, max_blocks) {
-                return false;
-            }
-        }
-        true
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "chunk stepping forwards cursor, rest lookahead, and slice budget"
-    )]
-    fn step_one_chunk(
-        &mut self,
-        chunk: &[Block],
-        rest: Rest<'_>,
-        next: Option<&Block>,
-        cursor: &mut BodyCursor,
-        stop_pages: Option<usize>,
-        max_blocks: usize,
-        processed: &mut usize,
-    ) -> bool {
-        if matches!(chunk.first(), Some(Block::Paragraph(_))) {
-            let group = super::paragraphs_in_chunk(chunk);
-            let mut pstate = cursor
-                .paragraph_chunk
-                .take()
-                .unwrap_or_else(|| self.begin_paragraph_chunk(&group, 0));
-            let remaining = max_blocks.saturating_sub(*processed).max(1);
-            let (chunk_done, count) =
-                self.flow_step(&group, rest, &mut pstate, stop_pages, remaining);
-            cursor.blocks_done += count;
-            *processed += count;
-            if !chunk_done {
-                cursor.paragraph_chunk = Some(pstate);
-                return false;
-            }
-            return true;
-        }
-        let count = self.step_table_chunk(chunk, next, rest, &mut cursor.joined_table);
-        cursor.blocks_done += count;
-        *processed += count;
-        true
     }
 }

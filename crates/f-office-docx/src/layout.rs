@@ -10,6 +10,7 @@ mod art_borders;
 mod bidi;
 mod chart;
 mod columns;
+mod cursor;
 mod dashes;
 mod decisions;
 mod edit_cache;
@@ -42,12 +43,13 @@ mod tests;
 mod text_path;
 
 pub(crate) use chart::chart_text_looks;
+pub(crate) use cursor::{Budget, LayoutCursor};
 pub(crate) use decisions::{break_texts, run_format, take_border_sides};
 pub(crate) use edit_cache::{
     ConvergenceTarget, FlowPlace, PageCheckpoint, ParagraphSlot, RecordedNotes,
 };
 pub use floating::{LaterAnchors, NoteHeights};
-pub(crate) use incremental_state::{BodyCursor, LayoutState};
+pub(crate) use incremental_state::LayoutState;
 pub(crate) use line_text::RunSpan;
 pub use line_text::{LineText, LineTextEnd, LineTurn, TextCluster};
 pub(crate) use measure::{label_space_props, list_label_props, mark_run_props};
@@ -2018,58 +2020,38 @@ impl<'a> Layout<'a> {
             && self.y == self.page_top(self.output.pages.len())
     }
 
-    /// Stamps headers, footers, and page background color onto every finished page in
-    /// `self.output.pages`, returning `(stamped_pages, prefix_lens, has_headers_or_footers)`.
-    pub(super) fn stamp_pages_with_chrome(
-        &mut self,
-        count: i64,
-        record_header_footer_lines: bool,
-    ) -> (Vec<f_office_paint::Page>, Vec<usize>, bool) {
+    /// Stamps the headers, the footers and the page color onto every finished page of the pass,
+    /// whose page count `count` their fields show, and gives the pages with the lines of their
+    /// headers and footers.
+    pub(super) fn stamp_pages_with_chrome(&mut self, count: i64) -> StampedPages {
         let page_len = self.output.pages.len();
         // Headers and footers lie behind the body, so that their drawings behind the text do
         // not cover it.
         let mut behind = Vec::with_capacity(page_len);
-        let mut has_headers_or_footers = false;
+        let mut lines = Vec::new();
         for index in 0..page_len {
             if self.output.blank_pages.contains(&index) {
                 behind.push(Vec::new());
                 continue;
             }
-            let (items, lines) = self.headers_and_footers(index, count);
-            if !items.is_empty() {
-                has_headers_or_footers = true;
-            }
+            let (items, page_lines) = self.headers_and_footers(index, count);
             behind.push(items);
-            if record_header_footer_lines {
-                self.output.placed.extend(lines);
-            }
+            lines.extend(page_lines);
         }
+        let has_headers_or_footers = behind.iter().any(|items| !items.is_empty());
         let pages = std::mem::take(&mut self.output.pages);
         let page_color = self.settings.page_color;
-        let mut prefixes = Vec::with_capacity(pages.len());
-        let stamped = pages
+        let (pages, prefixes) = pages
             .into_iter()
             .zip(behind)
-            .map(|(page, items)| {
-                // The page color fills the whole page under the headers, the footers and the
-                // body.
-                let color = page_color.map(|[r, g, b]| {
-                    Item::Rect(Rect {
-                        x: Length::ZERO,
-                        y: Length::ZERO,
-                        width: page.width(),
-                        height: page.height(),
-                        color: Rgb { r, g, b },
-                    })
-                });
-                prefixes.push(usize::from(color.is_some()) + items.len());
-                page.map_items(|mut body| {
-                    body.splice(0..0, color.into_iter().chain(items));
-                    body
-                })
-            })
-            .collect();
-        (stamped, prefixes, has_headers_or_footers)
+            .map(|(page, items)| stamp_page(page, items, page_color))
+            .unzip();
+        StampedPages {
+            pages,
+            prefixes,
+            has_headers_or_footers,
+            lines,
+        }
     }
 
     /// Finalizes a body pass after all sections have flowed: ends the body's flow
@@ -2121,8 +2103,10 @@ impl<'a> Layout<'a> {
     ) {
         self.output.style_pages = self.output.styled.take().map(style_refs::Record::finish);
         let count = count_factor(self.output.pages.len());
-        let (stamped, header_prefixes, _) = self.stamp_pages_with_chrome(count, true);
-        self.output.pages = stamped;
+        let stamped = self.stamp_pages_with_chrome(count);
+        self.output.pages = stamped.pages;
+        self.output.placed.extend(stamped.lines);
+        let header_prefixes = stamped.prefixes;
         self.print_markup();
         let styles = HeaderStyles(self.output.style_pages.clone());
         let note_places = self.output.notes.take_places();
@@ -2176,155 +2160,6 @@ impl<'a> Layout<'a> {
     fn blocks(&mut self, blocks: &[Block]) {
         self.blocks_from(blocks, columns::BlockStart::default());
     }
-
-    /// Lays out one table chunk, carrying any floating table that continues into the following
-    /// table via `joined` across chunks. Returns the number of table blocks stepped.
-    pub(super) fn step_table_chunk(
-        &mut self,
-        chunk: &[Block],
-        next: Option<&Block>,
-        rest: Rest<'_>,
-        joined: &mut Option<Table>,
-    ) -> usize {
-        let mut count = 0usize;
-        for block in chunk {
-            if let Block::Table(table) = block {
-                let more = goes_on(table, next);
-                match joined.as_mut() {
-                    Some(whole) => whole.rows.extend(table.rows.iter().cloned()),
-                    None if more => *joined = Some(Table::clone(table)),
-                    None => self.table(table, rest),
-                }
-                if let Some(whole) = joined.take_if(|_| !more) {
-                    self.table(&whole, rest);
-                }
-                count += 1;
-            }
-        }
-        count
-    }
-
-    /// Walks paragraph and table chunks of `blocks` starting at `start_chunk`, carrying
-    /// floating-table continuation (`joined`) across chunks. Calls `on_chunk` for each paragraph
-    /// chunk, before each table chunk whose table lays out alone, and after each table chunk;
-    /// a call that returns `false` stops the walk.
-    pub(super) fn walk_block_chunks(
-        &mut self,
-        blocks: &[Block],
-        start_chunk: usize,
-        mut on_chunk: impl FnMut(&mut Self, ChunkStep<'_>) -> bool,
-    ) -> bool {
-        let chunks = paragraph_chunks(blocks);
-        // A floating table that the tables after it go on, as rows of one table.
-        let mut joined: Option<Table> = None;
-        let mut offset = 0usize;
-        for (index, &chunk) in chunks.iter().enumerate() {
-            if index < start_chunk {
-                offset += chunk.len();
-                continue;
-            }
-            self.note_chunk(index);
-            // A table is a chunk of its own, so the block after it starts the next chunk.
-            let rest = Rest(chunks.get(index + 1..).unwrap_or_default());
-            let next = chunks.get(index + 1).and_then(|next| next.first());
-            if matches!(chunk.first(), Some(Block::Paragraph(_))) {
-                let group = paragraphs_in_chunk(chunk);
-                if !on_chunk(
-                    self,
-                    ChunkStep::Paragraphs {
-                        group: &group,
-                        index,
-                        offset,
-                        rest,
-                    },
-                ) {
-                    return false;
-                }
-            } else if !self.walk_table_chunk(
-                chunk,
-                (next, rest),
-                offset,
-                &mut joined,
-                &mut on_chunk,
-            ) {
-                return false;
-            }
-            offset += chunk.len();
-        }
-        true
-    }
-
-    /// The table chunk `chunk` of [`Self::walk_block_chunks`], at `offset` among the blocks,
-    /// with the block after it and the chunks after it: calls `on_chunk` before the chunk when
-    /// its table lays out alone, lays the chunk out, and calls `on_chunk` after it; returns
-    /// `false` when a call does.
-    fn walk_table_chunk(
-        &mut self,
-        chunk: &[Block],
-        (next, rest): (Option<&Block>, Rest<'_>),
-        offset: usize,
-        joined: &mut Option<Table>,
-        on_chunk: &mut impl FnMut(&mut Self, ChunkStep<'_>) -> bool,
-    ) -> bool {
-        let alone = joined.is_none()
-            && matches!(chunk.first(), Some(Block::Table(table)) if !goes_on(table, next));
-        if alone && !on_chunk(self, ChunkStep::TableAhead { offset }) {
-            return false;
-        }
-        let _ = self.step_table_chunk(chunk, next, rest, joined);
-        match chunk.first() {
-            Some(Block::Table(table)) => on_chunk(
-                self,
-                ChunkStep::Table {
-                    table,
-                    offset,
-                    rest,
-                },
-            ),
-            _ => true,
-        }
-    }
-
-    /// Lays out `blocks` from `start`, as [`Self::blocks`] does, when the blocks before it are
-    /// laid out already and the layout stands at the mark of `start`'s paragraph.
-    fn blocks_from(&mut self, blocks: &[Block], start: columns::BlockStart) {
-        self.enter_blocks();
-        let _ = self.walk_block_chunks(blocks, start.chunk, |layout, step| {
-            if let ChunkStep::Paragraphs {
-                group, index, rest, ..
-            } = step
-            {
-                let first = if index == start.chunk {
-                    start.paragraph
-                } else {
-                    0
-                };
-                layout.flow(group, rest, first);
-            }
-            true
-        });
-        self.leave_blocks();
-    }
-}
-
-/// One chunk step yielded by [`Layout::walk_block_chunks`].
-pub(super) enum ChunkStep<'a> {
-    Paragraphs {
-        group: &'a [&'a crate::body::Paragraph],
-        index: usize,
-        offset: usize,
-        rest: Rest<'a>,
-    },
-    /// A table chunk about to be laid out, whose table lays out alone, not as rows of a
-    /// floating table before it or after it: its offset among the blocks.
-    TableAhead { offset: usize },
-    /// A table chunk, laid out already: its table, its offset among the blocks, and the
-    /// blocks after it.
-    Table {
-        table: &'a Table,
-        offset: usize,
-        rest: Rest<'a>,
-    },
 }
 
 /// Extracts paragraph references from a paragraph chunk produced by [`paragraph_chunks`].
@@ -2343,4 +2178,43 @@ pub(super) fn paragraph_chunks(blocks: &[Block]) -> Vec<&[Block]> {
     blocks
         .chunk_by(|a, b| matches!((a, b), (Block::Paragraph(_), Block::Paragraph(_))))
         .collect()
+}
+
+/// The finished pages of a pass with their headers, footers and page color
+/// ([`Layout::stamp_pages_with_chrome`]).
+pub(super) struct StampedPages {
+    /// The pages.
+    pub(super) pages: Vec<f_office_paint::Page>,
+    /// How many items each page has before its body: its page color, and the items of its
+    /// header and footer.
+    pub(super) prefixes: Vec<usize>,
+    /// Whether a header or a footer drew on a page.
+    pub(super) has_headers_or_footers: bool,
+    /// The lines of the headers and footers, in the order of their pages.
+    pub(super) lines: Vec<PlacedLine>,
+}
+
+/// Puts the items of the header and footer `items` and the page color `page_color` behind the
+/// body of `page`, and gives the page with how many items it has before its body.
+pub(super) fn stamp_page(
+    page: f_office_paint::Page,
+    items: Vec<Item>,
+    page_color: Option<[u8; 3]>,
+) -> (f_office_paint::Page, usize) {
+    // The page color fills the whole page under the headers, the footers and the body.
+    let color = page_color.map(|[r, g, b]| {
+        Item::Rect(Rect {
+            x: Length::ZERO,
+            y: Length::ZERO,
+            width: page.width(),
+            height: page.height(),
+            color: Rgb { r, g, b },
+        })
+    });
+    let prefix = usize::from(color.is_some()) + items.len();
+    let page = page.map_items(|mut body| {
+        body.splice(0..0, color.into_iter().chain(items));
+        body
+    });
+    (page, prefix)
 }

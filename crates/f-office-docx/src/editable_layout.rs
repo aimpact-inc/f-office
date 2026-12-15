@@ -1006,7 +1006,7 @@ impl EditableLayoutEngine {
             ckpt,
             dirty.block_delta,
             drawn_pages,
-            (reflow.lines, &waiting),
+            (reflow.lines, reflow.header_footer_lines, &waiting),
             reflow.slots,
             reflow.checkpoints,
             reflow.converged_old_page,
@@ -1102,7 +1102,11 @@ impl EditableLayoutEngine {
         start_ckpt: &PageCheckpoint,
         block_delta: isize,
         drawn_pages: Vec<Page>,
-        (new_lines, waiting): (Vec<crate::PlacedLine>, &HashSet<ParagraphId>),
+        (new_lines, header_footer_lines, waiting): (
+            Vec<crate::PlacedLine>,
+            Vec<crate::PlacedLine>,
+            &HashSet<ParagraphId>,
+        ),
         touched_slots: Vec<(usize, Option<ParagraphSlot>)>,
         new_checkpoints: Vec<PageCheckpoint>,
         converged_old_page: Option<usize>,
@@ -1138,10 +1142,18 @@ impl EditableLayoutEngine {
             self.body_line_count = self.body_line_count.saturating_add_signed(line_delta);
             self.ended_line_count = self.ended_line_count.saturating_add_signed(line_delta);
         }
+        // The lines of the body after the new pages move with their pages; the lines of the
+        // headers and footers, which follow the body's lines, are those of the new pages for
+        // the new pages, and move with their pages after them.
         let tail_line_start = start_ckpt.first_line_idx + written;
-        if page_delta != 0 {
-            self.text_map.shift_pages_from(tail_line_start, page_delta);
-        }
+        self.text_map
+            .shift_pages(tail_line_start..self.ended_line_count, page_delta);
+        self.text_map.splice_header_footer_lines(
+            self.ended_line_count,
+            start_page..old_page_end,
+            header_footer_lines,
+            page_delta,
+        );
 
         self.splice_checkpoints(
             start_page,
@@ -1552,6 +1564,7 @@ mod tests {
 
     mod table_rows;
     mod tail;
+    mod walk;
 
     fn make_multi_page_docx(paragraph_count: usize) -> Vec<u8> {
         use std::fmt::Write;
