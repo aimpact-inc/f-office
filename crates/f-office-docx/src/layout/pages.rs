@@ -500,10 +500,8 @@ impl<'a> Layout<'a> {
         story: Story,
         drop: impl FnOnce(&[PlacedLine]) -> Length,
     ) -> (Vec<Item>, Length, Vec<PlacedLine>) {
-        let part = story.kind.part(self.output.story_parts.count);
-        if part.is_some() {
-            self.output.story_parts.count += 1;
-        }
+        let page = self.output.pages.len();
+        let part = story.kind.part(|| self.output.story_parts.take(page));
         let mut layout = self.story_layout(section, blocks, top, story);
         let dy = match layout.output.placed.last() {
             Some(line)

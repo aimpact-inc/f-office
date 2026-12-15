@@ -442,15 +442,18 @@ impl Texts {
     }
 
     /// Replaces `range` of `story`'s paragraphs in place with `replacement`, updating dictionary
-    /// tracking incrementally and, when the paragraph count changes, shifting trailing top-level
-    /// body paragraph addresses and the paragraphs of the given pages' lines of `story` after
-    /// `range`, so that a page that the splice did not change reads the same paragraphs. Returns
-    /// `false` if `story` is absent or `range` is out of bounds.
+    /// tracking incrementally and, when the paragraph count changes, shifting the paragraph
+    /// steps of the addresses of the body's later paragraphs in `container`, the steps of the
+    /// body (none) or of the cell whose paragraph count the splice changes
+    /// ([`shift_paragraph_address`]), and the paragraphs of the given pages' lines of `story`
+    /// after `range`, so that a page that the splice did not change reads the same paragraphs.
+    /// Returns `false` if `story` is absent or `range` is out of bounds.
     pub(crate) fn splice_story(
         &mut self,
         story: TextStory,
         range: Range<usize>,
         replacement: Vec<StoryParagraph>,
+        container: &[AddressStep],
     ) -> bool {
         let Some((_, slot)) = self.stories.iter_mut().find(|(known, _)| *known == story) else {
             return false;
@@ -475,7 +478,10 @@ impl Texts {
             && let Some(tail) = slot.get_mut(tail_start..)
         {
             for paragraph in tail {
-                shift_top_paragraph_address(paragraph, delta);
+                // The paragraphs of a cell follow each other, with those of the tables in it.
+                if !shift_paragraph_address(paragraph, container, delta) {
+                    break;
+                }
             }
         }
         if delta != 0 {
@@ -522,7 +528,7 @@ impl Texts {
     /// line on it that is not turned.
     pub(crate) fn paragraph_top(&self, page: usize, address: &Address) -> Option<f64> {
         let paragraph = (self.paragraphs(TextStory::Body).iter())
-            .position(|paragraph| paragraph.address.as_ref() == Some(address))?;
+            .position(|paragraph| paragraph.head.address.as_ref() == Some(address))?;
         self.lines(page)
             .iter()
             .find(|line| {
@@ -603,18 +609,40 @@ fn count_dictionary_paragraphs(paragraphs: &[StoryParagraph]) -> usize {
         .count()
 }
 
-/// Shifts a top-level body paragraph's `[AddressStep::Paragraph(n)]` address by `delta`, leaving
-/// nested table/text-box addresses unchanged.
-fn shift_top_paragraph_address(paragraph: &mut StoryParagraph, delta: isize) {
-    if let Some(addr) = &mut paragraph.address
-        && let [AddressStep::Paragraph(n)] = addr.steps()
-        && let Some(shifted) = n
+/// Shifts by `delta` the paragraph step of the address of `paragraph` when the paragraph lies
+/// right in the body or the cell whose steps are `container`, empty for the body: the paragraph
+/// steps there count the paragraphs before it. Returns false when the paragraph has an address
+/// outside that container and the tables in it: the paragraphs of a cell end there, and every
+/// paragraph of the body lies in the body.
+fn shift_paragraph_address(
+    paragraph: &mut StoryParagraph,
+    container: &[AddressStep],
+    delta: isize,
+) -> bool {
+    let Some(address) = &mut paragraph.head.address else {
+        return true;
+    };
+    let Some(inner) = address.steps().strip_prefix(container) else {
+        return false;
+    };
+    let shifted = match inner {
+        [AddressStep::Paragraph(n)] => n
             .get()
             .checked_add_signed(delta)
-            .and_then(NonZeroUsize::new)
-    {
-        *addr = Address::top(AddressStep::Paragraph(shifted));
+            .and_then(NonZeroUsize::new),
+        _ => None,
+    };
+    if let Some(shifted) = shifted {
+        let step = AddressStep::Paragraph(shifted);
+        *address = match container.split_first() {
+            None => Address::top(step),
+            Some((&first, rest)) => rest
+                .iter()
+                .fold(Address::top(first), |address, &step| address.then(step))
+                .then(step),
+        };
     }
+    true
 }
 
 /// A byte offset of a paragraph's text as the text map counts it.

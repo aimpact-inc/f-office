@@ -27,6 +27,7 @@ use crate::props::{
 use crate::reader::PartReader;
 use crate::reader::settings::TextChild;
 use crate::source_span::SourceSpan;
+use crate::source_tree::SourceTree;
 use crate::warnings::{Drawing, Feature, Reason};
 
 /// Reads tracked-deletion runs preserved on paragraphs inside a table cell (`note:autofit_del`)
@@ -61,7 +62,7 @@ fn collect_deleted_paragraphs(reader: &mut PartReader, node: NodeId, out: &mut V
                         id: reader.paragraph_id(),
                         props: reader.shared_paragraph_properties(props),
                         runs,
-                        source: SourceSpan::of(doc, child),
+                        source: SourceSpan::of_paragraph(doc, child),
                     });
                 }
             }
@@ -539,7 +540,7 @@ pub(crate) fn read_paragraph(reader: &mut PartReader, node: NodeId) -> ElementBl
             id,
             props: reader.shared_paragraph_properties(props),
             runs,
-            source: SourceSpan::of(doc, node),
+            source: SourceSpan::of_paragraph(doc, node),
         }),
     }
 }
@@ -596,7 +597,7 @@ fn split_at_nested_paragraphs(
             id: reader.paragraph_id(),
             props: reader.shared_paragraph_properties(props),
             runs: std::mem::take(&mut current),
-            source: SourceSpan::of(doc, node),
+            source: SourceSpan::of_paragraph(doc, node),
         }));
     }
     *runs = current;
@@ -1059,6 +1060,7 @@ fn read_run_inner(reader: &mut PartReader, node: NodeId) -> Vec<Run> {
             change,
         ],
         starts_buffer: false,
+        source: SourceSpan::of(doc, node),
         ..Run::default()
     };
     // Deleted or moved-away runs that the target accepted stood before the run.
@@ -1452,6 +1454,8 @@ fn read_inline(reader: &mut PartReader, drawing: NodeId) -> Option<Content> {
 pub(crate) struct ElementText {
     /// Whether `xml:space="preserve"` is in effect on this element.
     pub(crate) preserve: bool,
+    /// The bytes of XML whitespace that the trimming took from the start of the element's text.
+    pub(crate) lead: usize,
     /// Raw XML text with leading and trailing XML whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`)
     /// trimmed when `!preserve`.
     pub(crate) trimmed: String,
@@ -1466,6 +1470,18 @@ pub(crate) struct ElementText {
 }
 
 impl ElementText {
+    /// The UTF-8 character boundary of `self.text` at the byte `trimmed_byte` of `self.trimmed`:
+    /// the last boundary whose bytes in `self.trimmed` start at or before it.
+    pub(crate) fn text_offset(&self, trimmed_byte: usize) -> usize {
+        let index = self
+            .boundaries
+            .partition_point(|&(_, trimmed)| trimmed <= trimmed_byte);
+        index
+            .checked_sub(1)
+            .and_then(|at| self.boundaries.get(at))
+            .map_or(0, |&(text, _)| text)
+    }
+
     /// Byte offset in `self.trimmed` corresponding to UTF-8 character boundary `text_byte` in
     /// `self.text`.
     pub(crate) fn raw_offset(&self, text_byte: usize) -> usize {
@@ -1516,24 +1532,29 @@ fn compose_marks(trimmed: &str, preserve: bool) -> (String, Vec<(usize, usize)>)
 
 /// Reads a `w:t` or `w:delText` element's text with the layout's `xml:space` trimming,
 /// whitespace normalization, and canonical mark composition rules, tracking raw byte boundaries.
-pub(crate) fn read_text_element(
-    doc: &Document,
-    node: NodeId,
+pub(crate) fn read_text_element<T: SourceTree>(
+    tree: &T,
+    node: T::Node,
     inherited_preserve: bool,
 ) -> ElementText {
-    let raw = doc.text_content(node);
-    let preserve = match doc.attribute(node, Some(XML), "space") {
+    let raw = tree.text_content(node);
+    let preserve = match tree.attribute(node, Some(XML), "space") {
         Some(space) => space == "preserve",
         None => inherited_preserve,
     };
-    let trimmed = if preserve {
-        raw
+    let (lead, trimmed) = if preserve {
+        (0, raw)
     } else {
-        raw.trim_matches(XML_WHITESPACE).to_owned()
+        let after_lead = raw.trim_start_matches(XML_WHITESPACE);
+        (
+            raw.len() - after_lead.len(),
+            after_lead.trim_end_matches(XML_WHITESPACE).to_owned(),
+        )
     };
     let (text, boundaries) = compose_marks(&trimmed, preserve);
     ElementText {
         preserve,
+        lead,
         trimmed,
         text,
         boundaries,

@@ -5,229 +5,29 @@ use std::ops::Range;
 
 use f_office_xml::{Document, NodeId};
 
-use super::build::{is_other_story, prefix, text_element};
+use super::build::{prefix, text_element};
 use super::tree::Tree;
 use super::{PatchError, PatchFault, Splice, TextFault, TextShape};
-use crate::body::{ElementText, read_text_element};
-use crate::ns::{M, W, XML};
+use crate::text_source::{Changes, element_name};
 
-/// The elements that stand in the text as one character, which a match may not cross.
-const ONE_CHARACTER: [(&str, char); 4] =
-    [("tab", '\t'), ("ptab", '\t'), ("br", '\n'), ("cr", '\n')];
+/// The text of a paragraph of the part as read, as the replaces see it.
+pub(super) type Walk = crate::text_source::Walk<NodeId>;
 
-/// The elements that have no text in the paragraph, which a match may not cross.
-const NO_TEXT: [&str; 10] = [
-    "instrText",
-    "fldChar",
-    "sym",
-    "footnoteReference",
-    "endnoteReference",
-    "commentReference",
-    "noBreakHyphen",
-    "softHyphen",
-    "drawing",
-    "object",
-];
+/// One `w:t` element of a paragraph of the part as read.
+pub(super) type Piece = crate::text_source::Piece<NodeId>;
 
-/// The elements that hold runs, whose edges a match may not cross: a match across a
-/// hyperlink's edge would split the link.
-const CONTAINERS: [&str; 5] = ["hyperlink", "sdt", "smartTag", "fldSimple", "customXml"];
-
-/// The elements of a paragraph whose content is no text of it: properties and revision history
-/// records, plus deleted/moved-away subtrees that are absent from accepted text.
-const SKIPPED: [&str; 18] = [
-    "pPr",
-    "rPr",
-    "sdtPr",
-    "sdtEndPr",
-    "del",
-    "moveFrom",
-    "rPrChange",
-    "pPrChange",
-    "sectPrChange",
-    "tblPrChange",
-    "tblPrExChange",
-    "tblGridChange",
-    "trPrChange",
-    "tcPrChange",
-    "numberingChange",
-    "cellIns",
-    "cellDel",
-    "cellMerge",
-];
-
-/// Enclosing insertion wrapper (`w:ins` or `w:moveTo`) for a live text piece.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct InsContext {
-    pub(super) node: NodeId,
-    pub(super) id: String,
-    pub(super) author: String,
-    pub(super) date: Option<String>,
-    pub(super) local: &'static str,
-}
-
-/// One `w:t` element of a paragraph, with its read text, raw boundaries, enclosing run,
-/// enclosing insertion wrapper (if any), and the containers that hold it.
-pub(super) struct Piece {
-    pub(super) node: NodeId,
-    /// Enclosing `w:r` element, if present.
-    pub(super) run: Option<NodeId>,
-    /// Enclosing `w:ins` or `w:moveTo` element, if present.
-    pub(super) enclosing_ins: Option<InsContext>,
-    /// Where its read text starts in the paragraph's text, in bytes.
-    pub(super) start: usize,
-    pub(super) elem: ElementText,
-    /// The containers that hold it, from the outermost.
-    pub(super) containers: Vec<NodeId>,
-}
-
-/// An element that a match may not cross, where it stands in the paragraph's text.
-struct Stop {
-    /// Where it stands, in bytes.
-    at: usize,
-    /// Whether it stands in the text as one character.
-    width: usize,
-    element: &'static str,
-}
-
-/// The text of a paragraph as the replaces see it (accepted-text projection).
-#[derive(Default)]
-pub(super) struct Walk {
-    pub(super) text: String,
-    pub(super) pieces: Vec<Piece>,
-    stops: Vec<Stop>,
-    /// Whether the paragraph holds an equation, whose text the walk leaves out: the text block
-    /// shows it as the reader reads the math, such as a matrix's entries one after the other,
-    /// which is no text of a `w:t`.
-    equations: bool,
+/// The walk of the paragraph `paragraph` of the part as read, whose text is its text with its
+/// tracked changes accepted.
+pub(super) fn walk(main: &Tree<'_>, paragraph: NodeId) -> Walk {
+    Walk::of(
+        main.doc,
+        paragraph,
+        main.preserve_space(paragraph),
+        Changes::Accepted,
+    )
 }
 
 impl Walk {
-    /// The walk of the paragraph `paragraph`.
-    pub(super) fn of(main: &Tree<'_>, paragraph: NodeId) -> Self {
-        let mut walk = Self::default();
-        let preserve = main.preserve_space(paragraph);
-        walk.visit(main.doc, paragraph, preserve, None, None, &mut Vec::new());
-        walk
-    }
-
-    fn visit(
-        &mut self,
-        doc: &Document,
-        node: NodeId,
-        preserve: bool,
-        run: Option<NodeId>,
-        ins: Option<&InsContext>,
-        containers: &mut Vec<NodeId>,
-    ) {
-        let preserve = match doc.attribute(node, Some(XML), "space") {
-            Some(space) => space == "preserve",
-            None => preserve,
-        };
-        for child in doc.child_elements(node) {
-            self.visit_element(doc, child, preserve, run, ins, containers);
-        }
-    }
-
-    fn visit_element(
-        &mut self,
-        doc: &Document,
-        node: NodeId,
-        preserve: bool,
-        run: Option<NodeId>,
-        ins: Option<&InsContext>,
-        containers: &mut Vec<NodeId>,
-    ) {
-        if doc.is(node, W, "t") {
-            self.push_text(doc, node, preserve, run, ins, containers);
-            return;
-        }
-        if self.visit_leaf_or_skip(doc, node) {
-            return;
-        }
-        if doc.is(node, W, "ins") || doc.is(node, W, "moveTo") {
-            let ctx = ins_context(doc, node);
-            self.visit(doc, node, preserve, run, Some(&ctx), containers);
-        } else if doc.is(node, W, "r") {
-            self.visit(doc, node, preserve, Some(node), ins, containers);
-        } else {
-            let local = doc.element(node).map_or("", |element| element.name.local);
-            let is_container = CONTAINERS.contains(&local) && doc.is(node, W, local);
-            if is_container {
-                containers.push(node);
-            }
-            self.visit(doc, node, preserve, run, ins, containers);
-            if is_container {
-                containers.pop();
-            }
-        }
-    }
-
-    /// Handles leaf stop elements and skipped elements, returning `true` if handled.
-    fn visit_leaf_or_skip(&mut self, doc: &Document, node: NodeId) -> bool {
-        if let Some((element, character)) =
-            ONE_CHARACTER.iter().find(|(name, _)| doc.is(node, W, name))
-        {
-            self.stop(element, character.len_utf8());
-            self.text.push(*character);
-            return true;
-        }
-        if let Some(element) = NO_TEXT.iter().find(|name| doc.is(node, W, name)) {
-            self.stop(element, 0);
-            return true;
-        }
-        if doc.is(node, M, "oMath") || doc.is(node, M, "oMathPara") {
-            self.equations = true;
-            self.stop("oMath", 0);
-            return true;
-        }
-        if is_other_story(doc, node) {
-            self.stop("w:drawing", 0);
-            return true;
-        }
-        SKIPPED.iter().any(|name| doc.is(node, W, name))
-    }
-
-    fn push_text(
-        &mut self,
-        doc: &Document,
-        node: NodeId,
-        preserve: bool,
-        run: Option<NodeId>,
-        ins: Option<&InsContext>,
-        containers: &[NodeId],
-    ) {
-        let elem = read_text_element(doc, node, preserve);
-        let start = self.text.len();
-        if elem.preserve {
-            for (offset, _) in elem.text.match_indices('\t') {
-                self.stops.push(Stop {
-                    at: start + offset,
-                    width: 1,
-                    element: element_name("tab"),
-                });
-            }
-        }
-        self.text.push_str(&elem.text);
-        self.pieces.push(Piece {
-            node,
-            run,
-            enclosing_ins: ins.cloned(),
-            start,
-            elem,
-            containers: containers.to_vec(),
-        });
-    }
-
-    fn stop(&mut self, element: &'static str, width: usize) {
-        let element = element_name(element);
-        self.stops.push(Stop {
-            at: self.text.len(),
-            width,
-            element,
-        });
-    }
-
     /// The range of the one match of `find`.
     pub(super) fn find(&self, find: &str) -> Result<Range<usize>, PatchFault> {
         let starts: Vec<usize> = self.text.match_indices(find).map(|(at, _)| at).collect();
@@ -294,24 +94,6 @@ impl Walk {
     }
 }
 
-/// Builds an [`InsContext`] for a `<w:ins>` or `<w:moveTo>` element.
-fn ins_context(doc: &Document, node: NodeId) -> InsContext {
-    InsContext {
-        node,
-        id: doc.attribute(node, Some(W), "id").unwrap_or("").to_owned(),
-        author: doc
-            .attribute(node, Some(W), "author")
-            .unwrap_or("")
-            .to_owned(),
-        date: doc.attribute(node, Some(W), "date").map(str::to_owned),
-        local: if doc.is(node, W, "ins") {
-            "ins"
-        } else {
-            "moveTo"
-        },
-    }
-}
-
 /// Whether the match `range` touches the text of `piece`.
 fn touches(piece: &Piece, range: &Range<usize>) -> bool {
     piece.start < range.end && range.start < piece.start + piece.elem.text.len()
@@ -337,7 +119,7 @@ pub(super) fn match_ends(
     if find.is_empty() {
         return Err(PatchFault::Text(TextFault::Empty));
     }
-    let walk = Walk::of(main, paragraph);
+    let walk = walk(main, paragraph);
     let range = walk.find(find)?;
     walk.check(&range, main.doc)?;
     let mut touched = walk.touched(&range);
@@ -351,39 +133,6 @@ pub(super) fn match_ends(
         length: piece.elem.trimmed.len(),
     };
     Ok((end(first, range.start), end(last, range.end)))
-}
-
-/// The qualified name of a WordprocessingML element of the lists above, for a message.
-fn element_name(local: &str) -> &'static str {
-    const NAMES: [&str; 21] = [
-        "w:tab",
-        "w:ptab",
-        "w:br",
-        "w:cr",
-        "w:instrText",
-        "w:fldChar",
-        "w:sym",
-        "w:footnoteReference",
-        "w:endnoteReference",
-        "w:commentReference",
-        "w:noBreakHyphen",
-        "w:softHyphen",
-        "w:drawing",
-        "w:object",
-        "w:hyperlink",
-        "w:sdt",
-        "w:smartTag",
-        "w:fldSimple",
-        "w:customXml",
-        "w:t",
-        "m:oMath",
-    ];
-    let local = local.trim_start_matches("w:");
-    NAMES
-        .iter()
-        .find(|name| name.get(2..) == Some(local))
-        .copied()
-        .unwrap_or("w:drawing")
 }
 
 /// Checks that `text` holds no character that a `w:t` cannot hold: no control character but
@@ -476,7 +225,7 @@ pub(super) fn splices(
     cuts: &[TextCut<'_>],
 ) -> Result<Vec<Splice>, PatchError> {
     let doc = main.doc;
-    let walk = Walk::of(main, paragraph);
+    let walk = walk(main, paragraph);
     let placed = place_cuts(&walk, doc, cuts)?;
     let first_edit = cuts.first().map_or(0, |cut| cut.edit);
     let w = prefix(doc, paragraph).map_err(super::at_edit(first_edit))?;

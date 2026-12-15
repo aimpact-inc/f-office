@@ -397,6 +397,12 @@ pub(crate) fn read_text<T: Default>(
     Ok(read_with(&doc, (&name, root), reading, read))
 }
 
+/// The target of the first relationship among `relationships` whose type ends with a suffix,
+/// for each suffix.
+pub(crate) fn related(relationships: &[Relationship]) -> impl Fn(&str) -> Option<String> + '_ {
+    move |suffix| Relationship::by_type(relationships, suffix).map(|rel| rel.target.clone())
+}
+
 /// The relationships of a part, or of the package for [`PACKAGE`]: none, with a warning, when
 /// its relationships part does not read, so that the part shows nothing that they name. It
 /// warns of each namespace prefix that the relationships part uses without a declaration.

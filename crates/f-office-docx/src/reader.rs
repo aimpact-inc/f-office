@@ -302,6 +302,12 @@ impl<'d> PartReader<'d> {
         &self.open_comments
     }
 
+    /// Opens the ranges of the comments `open`, in the order in which they start, for a reader
+    /// that starts to read where they are open, such as in the middle of a body.
+    pub(crate) fn open_comment_ranges(&mut self, open: &[String]) {
+        self.open_comments = open.to_vec();
+    }
+
     /// The direct properties `props` of a paragraph, shared with those of the paragraph read
     /// before it when the two are equal.
     pub(crate) fn shared_paragraph_properties(&mut self, props: ParaProps) -> Rc<ParaProps> {

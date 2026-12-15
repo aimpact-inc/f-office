@@ -262,6 +262,31 @@ enum ThemeScript {
     Unnamed,
 }
 
+/// The requested family of `font`: the family that a font slot of text names, with a theme font
+/// resolved by the theme `theme`, the document's theme font languages and the target's rule for
+/// an East Asian theme font with an empty typeface in `settings`, for text whose East Asian
+/// language has the script `run`. The fonts of the host then choose the face that draws it.
+pub(crate) fn requested_family<'t>(
+    theme: &'t Theme,
+    settings: &ShaperSettings,
+    font: &'t FontRef,
+    run: Option<EastAsianScript>,
+) -> Option<&'t str> {
+    if matches!(font, FontRef::MinorLatin | FontRef::MajorLatin) {
+        return theme.latin_family(font, settings.latin_theme_script);
+    }
+    if matches!(font, FontRef::MinorBidi | FontRef::MajorBidi) {
+        return theme.bidi_family(font, settings.bidi_theme_script);
+    }
+    match settings.theme_script(run) {
+        ThemeScript::Of(script) => theme.family_for(font, script),
+        ThemeScript::Unnamed => theme.family_for(font, None).or_else(|| {
+            matches!(font, FontRef::MinorEastAsia | FontRef::MajorEastAsia)
+                .then_some(UNNAMED_THEME_EAST_ASIAN)
+        }),
+    }
+}
+
 /// A class of the characters that leave the face of a run that splits by the character set of
 /// its suffixed font name: the characters of the class that code page 1252
 /// lacks take the class's font.
@@ -559,6 +584,10 @@ fn east_asian_glyph_fallback(family: &str) -> &'static [&'static str] {
     }
 }
 
+/// The character that stands in a paragraph's text for an object in its text line, such as a
+/// picture or a shape: the object replacement character.
+pub(crate) const OBJECT_REPLACEMENT: char = '\u{FFFC}';
+
 /// The character that stands for `w:noBreakHyphen`, which looks like a hyphen-minus but never
 /// breaks. It is a private-use character, because Word's PDFs give the element the text of a
 /// hyphen-minus, while a U+2011 in the text of a run keeps its own text.
@@ -760,6 +789,7 @@ pub(crate) use face::{
     PhoneticGuide, RunBorder, RunBorderIndex, SeaLineBreak, ShapedBreak, TrailingItalic,
 };
 pub(crate) use script::complex_script as is_complex_script;
+pub(crate) use script::invisible_kind;
 pub(crate) use substitute::PanoseClass;
 
 /// Whether `glyph` is a variation selector's, which the shaper writes only for one that opens
@@ -5663,23 +5693,7 @@ impl<'a> Shaper<'a> {
         font: &'s FontRef,
         run: Option<EastAsianScript>,
     ) -> Option<&'s str> {
-        if matches!(font, FontRef::MinorLatin | FontRef::MajorLatin) {
-            return self
-                .theme
-                .latin_family(font, self.settings.latin_theme_script);
-        }
-        if matches!(font, FontRef::MinorBidi | FontRef::MajorBidi) {
-            return self
-                .theme
-                .bidi_family(font, self.settings.bidi_theme_script);
-        }
-        match self.settings.theme_script(run) {
-            ThemeScript::Of(script) => self.theme.family_for(font, script),
-            ThemeScript::Unnamed => self.theme.family_for(font, None).or_else(|| {
-                matches!(font, FontRef::MinorEastAsia | FontRef::MajorEastAsia)
-                    .then_some(UNNAMED_THEME_EAST_ASIAN)
-            }),
-        }
+        requested_family(self.theme, &self.settings, font, run)
     }
 
     /// The face of a run's text of `script`, from the first of its [face sources] that the

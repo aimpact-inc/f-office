@@ -30,6 +30,43 @@ impl OutlineEntry {
             address,
         }
     }
+
+    /// The outline of the text blocks `blocks` of a body, as [`Document::outline`] gives it,
+    /// with the pages that `first_pages` gives the headings: it takes the blocks of the
+    /// headings, in order, and gives the index of the page of each one's first line, or none
+    /// for one with no line on a page, which the outline then leaves out. A caller whose blocks
+    /// carry no pages, such as an editor whose layout keeps its own text map, gives the pages
+    /// from where it keeps them.
+    #[must_use]
+    pub fn of_blocks(
+        blocks: &[TextBlock],
+        first_pages: impl FnOnce(&[&TextBlock]) -> Vec<Option<usize>>,
+    ) -> Vec<Self> {
+        let by_toc = blocks.iter().any(|block| block.toc_level.is_some());
+        let headings: Vec<(&TextBlock, u8, String)> = blocks
+            .iter()
+            .filter_map(|block| {
+                let level = if by_toc {
+                    block.toc_level
+                } else {
+                    block.outline_level
+                }?;
+                let TextBlockKind::Paragraph { text, .. } = &block.kind else {
+                    return None;
+                };
+                let text = text.replace(['\t', '\n'], " ").trim().to_owned();
+                (!text.is_empty()).then_some((block, level, text))
+            })
+            .collect();
+        let blocks: Vec<&TextBlock> = headings.iter().map(|(block, _, _)| *block).collect();
+        headings
+            .into_iter()
+            .zip(first_pages(&blocks))
+            .filter_map(|((block, level, text), page)| {
+                Some(Self::new(level, text, page?, block.address.clone()))
+            })
+            .collect()
+    }
 }
 
 impl Document {
@@ -40,29 +77,13 @@ impl Document {
     /// own properties or its styles give, whatever the style's name.
     #[must_use]
     pub fn outline(&self) -> Vec<OutlineEntry> {
-        outline(self.text_blocks())
-    }
-}
-
-/// The outline of the text blocks `blocks` ([`Document::outline`]).
-fn outline(blocks: &[TextBlock]) -> Vec<OutlineEntry> {
-    let by_toc = blocks.iter().any(|block| block.toc_level.is_some());
-    blocks
-        .iter()
-        .filter_map(|block| {
-            let level = if by_toc {
-                block.toc_level
-            } else {
-                block.outline_level
-            }?;
-            let TextBlockKind::Paragraph { text, .. } = &block.kind else {
-                return None;
-            };
-            let text = text.replace(['\t', '\n'], " ").trim().to_owned();
-            let page = *block.page_indices.as_ref()?.start();
-            (!text.is_empty()).then(|| OutlineEntry::new(level, text, page, block.address.clone()))
+        OutlineEntry::of_blocks(self.text_blocks(), |headings| {
+            headings
+                .iter()
+                .map(|block| block.page_indices.as_ref().map(|pages| *pages.start()))
+                .collect()
         })
-        .collect()
+    }
 }
 
 #[cfg(test)]

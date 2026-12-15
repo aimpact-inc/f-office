@@ -521,7 +521,7 @@ fn block_pages(
         for page in 0..laid.pages().len() {
             let stories = [TextStory::Header { page }, TextStory::Footer { page }];
             for paragraph in stories.into_iter().flat_map(|story| laid.story_text(story)) {
-                for address in paragraph.address.iter().flat_map(blocks_holding) {
+                for address in paragraph.head.address.iter().flat_map(blocks_holding) {
                     let span = pages.entry(address).or_insert(page..=page);
                     *span = widen(span, &(page..=page));
                 }

@@ -5,7 +5,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use f_office_units::Length;
 
@@ -16,8 +16,13 @@ use crate::layout::{
     TextCluster,
 };
 use crate::lines::EndHyphen;
+use crate::source_span::ParagraphSpans;
 use crate::text_blocks::Address;
 use crate::text_links::RunMarks;
+
+mod page_spans;
+
+use page_spans::{PageSpan, PageSpans};
 
 /// A story of the text map (**Story**): text that reads on by itself, and that a selection
 /// stays in. The stories of one page compare in their reading order: the header, the body, the
@@ -38,16 +43,16 @@ pub enum TextStory {
     Frame {
         /// The index of its page, from 0.
         page: usize,
-        /// Its number among the frames and text boxes of the document, in the order of their
-        /// layout.
+        /// Its number among the frames and text boxes of its page, from 0, in the order of
+        /// their layout.
         number: u32,
     },
     /// The text of a text box or a shape.
     TextBox {
         /// The index of its page, from 0.
         page: usize,
-        /// Its number among the frames and text boxes of the document, in the order of their
-        /// layout.
+        /// Its number among the frames and text boxes of its page, from 0, in the order of
+        /// their layout.
         number: u32,
     },
     /// The footnotes, in the order of their pages.
@@ -97,8 +102,9 @@ impl TextStory {
 /// and an automatic hyphen is not in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StoryParagraph {
-    /// Its address, which every paragraph of a story has but a note separator's.
-    pub address: Option<Address>,
+    /// What it shows of the paragraph that it lays out before its own text: its address and the
+    /// bytes of its list label, with the map of its text to its source.
+    pub head: ParagraphHead,
     /// The table cell that it lies in, when it lies in one.
     pub cell: Option<CellPlace>,
     /// Its text: the characters of its glyphs, a tab as `\t`, a line, page or column break as
@@ -109,29 +115,13 @@ pub struct StoryParagraph {
     pub links: Vec<StoryLink>,
     /// The bookmarks that start in it, in order.
     pub bookmarks: Vec<StoryBookmark>,
-    /// The bytes at the start of its text that its list label shows: the label's characters
-    /// and the tab, space or gap after them; zero when it shows no label.
-    pub label_len: u32,
-    /// How its text shows its page and column breaks.
-    pub(crate) breaks: BreakText,
-}
-
-impl StoryParagraph {
-    /// Its [`ParagraphHead`].
-    #[must_use]
-    pub fn head(&self) -> ParagraphHead {
-        ParagraphHead {
-            address: self.address.clone(),
-            label_len: self.label_len,
-            breaks: self.breaks,
-        }
-    }
 }
 
 /// What a paragraph of a story's text shows of the paragraph of the document that it lays out,
 /// before its own text (**Paragraph head**): the address of that paragraph, the bytes at the
 /// start of its text that its list label shows, and how its text shows its page and column
-/// breaks.
+/// breaks; and, for the map between its text and the text of its source, the run spans of its
+/// text and the elements that the paragraph and its runs were read from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ParagraphHead {
@@ -142,6 +132,11 @@ pub struct ParagraphHead {
     pub label_len: u32,
     /// How its text shows its page and column breaks.
     pub(crate) breaks: BreakText,
+    /// The run spans of its text, in order.
+    pub(crate) run_spans: Vec<RunSpan>,
+    /// The source spans of the paragraph that it lays out and of that paragraph's runs; none
+    /// for a paragraph that F-Office made itself.
+    pub(crate) source_spans: Option<Arc<ParagraphSpans>>,
 }
 
 /// How a paragraph of a story's text shows the page and column breaks of the paragraph of the
@@ -346,24 +341,6 @@ impl TextMapDelta {
     }
 }
 
-/// Lazily built page-span index for `TextStory::Body` enabling `O(lines_on_page)` page and
-/// single-paragraph lookups when body paragraphs are contiguous and page-monotonic.
-#[derive(Clone, Debug)]
-struct BodyPageSpan {
-    lines: Range<usize>,
-    first_para: usize,
-    continued: Option<(ParagraphId, usize)>,
-    next_page_cell: Option<CellPlace>,
-}
-
-#[derive(Clone, Debug)]
-struct BodyPageIndex {
-    fast: bool,
-    has_non_body: bool,
-    total_paragraphs: usize,
-    pages: Vec<BodyPageSpan>,
-}
-
 /// Self-contained compact reading-order text index of a laid-out document: holds paragraph
 /// addresses, hyperlinks/bookmarks, and compact per-line text/cluster metadata without retaining
 /// full [`PlacedLine`] layout diagnostics.
@@ -372,7 +349,8 @@ pub struct TextMap {
     addresses: HashMap<ParagraphId, Address>,
     marks: HashMap<ParagraphId, RunMarks>,
     lines: Vec<CompactLine>,
-    body_index: OnceLock<BodyPageIndex>,
+    /// The page spans of the body, which the first reader that needs them builds.
+    page_spans: OnceLock<PageSpans>,
     /// How the text shows page and column breaks in table cells, headers and footers.
     breaks: BreakTexts,
 }
@@ -392,7 +370,7 @@ impl TextMap {
             addresses,
             marks,
             lines: Vec::new(),
-            body_index: OnceLock::new(),
+            page_spans: OnceLock::new(),
             breaks,
         }
     }
@@ -415,8 +393,8 @@ impl TextMap {
 
     /// Appends a [`TextMapDelta`] produced by an incremental layout slice in `O(delta)` time.
     pub fn extend_delta(&mut self, delta: TextMapDelta) {
-        self.body_index.take();
-        self.lines.extend(delta.0);
+        let end = self.lines.len();
+        self.replace_lines(end..end, delta.0);
     }
 
     /// Replaces the compact lines in `range` with `new_lines` in place, followed by the body
@@ -428,7 +406,6 @@ impl TextMap {
         new_lines: Vec<PlacedLine>,
         waiting: &HashSet<ParagraphId>,
     ) -> usize {
-        self.body_index.take();
         let end = range.end.min(self.lines.len());
         let start = range.start.min(end);
         let kept: Vec<CompactLine> = if waiting.is_empty() {
@@ -448,13 +425,10 @@ impl TextMap {
                 })
                 .collect()
         };
-        let count = new_lines.len() + kept.len();
-        let replacement = new_lines
-            .into_iter()
-            .map(CompactLine::from_owned)
-            .chain(kept);
-        self.lines.splice(start..end, replacement);
-        count
+        let mut replacement = Vec::with_capacity(new_lines.len() + kept.len());
+        replacement.extend(new_lines.into_iter().map(CompactLine::from_owned));
+        replacement.extend(kept);
+        self.replace_lines(start..end, replacement)
     }
 
     /// Replaces the body lines in `range` with `new_lines` in place while preserving any
@@ -476,21 +450,6 @@ impl TextMap {
             .filter(|line| !(line.story == LineStory::Body && line.part == StoryPart::Own))
             .cloned()
             .collect();
-        let keep_index =
-            self.can_keep_body_index_on_splice(start..end, start_page, &new_lines, &preserved);
-        if preserved.is_empty() {
-            let count = new_lines.len();
-            let old_len = end - start;
-            let replacement = new_lines.into_iter().map(CompactLine::from_owned);
-            self.lines.splice(start..end, replacement);
-            if keep_index {
-                self.shift_body_index_after_same_page_splice(start_page, old_len, count);
-            } else {
-                self.body_index.take();
-            }
-            return count;
-        }
-        self.body_index.take();
         let split = new_lines
             .iter()
             .position(|line| line.page > start_page)
@@ -500,108 +459,50 @@ impl TextMap {
         merged.extend(iter.by_ref().take(split));
         merged.extend(preserved);
         merged.extend(iter);
-        let count = merged.len();
-        self.lines.splice(start..end, merged);
+        self.replace_lines(start..end, merged)
+    }
+
+    /// Puts `replacement` in the place of the lines `range`, which lies in the map, and repairs
+    /// the page spans of the body around them when they were built. Returns the number of lines
+    /// of `replacement`.
+    fn replace_lines(&mut self, range: Range<usize>, replacement: Vec<CompactLine>) -> usize {
+        let count = replacement.len();
+        let removed = range.len();
+        let repair = self
+            .page_spans
+            .take()
+            .and_then(|spans| spans.open(&self.lines, range.clone()));
+        self.lines.splice(range, replacement);
+        let moved = isize::try_from(count)
+            .ok()
+            .zip(isize::try_from(removed).ok());
+        if let (Some(repair), Some((added, removed))) = (repair, moved)
+            && let Some(spans) = repair.close(&self.lines, added - removed)
+        {
+            let _ = self.page_spans.set(spans);
+        }
         count
     }
 
-    fn can_keep_body_index_on_splice(
-        &self,
-        range: Range<usize>,
-        page: usize,
-        new_lines: &[PlacedLine],
-        preserved: &[CompactLine],
-    ) -> bool {
-        if !preserved.is_empty() || range.is_empty() || new_lines.is_empty() {
-            return false;
-        }
-        let Some(idx) = self.body_index.get() else {
-            return false;
-        };
-        if !idx.fast {
-            return false;
-        }
-        let Some(span) = idx.pages.get(page) else {
-            return false;
-        };
-        if range.start < span.lines.start || range.end > span.lines.end {
-            return false;
-        }
-        let Some(old_slice) = self.lines.get(range.clone()) else {
-            return false;
-        };
-        let Some(pid) = old_slice.first().map(|line| line.paragraph) else {
-            return false;
-        };
-        let old_ok = old_slice.iter().all(|line| {
-            line.page == page
-                && line.paragraph == pid
-                && TextStory::of_compact(line) == TextStory::Body
-        });
-        let new_ok = new_lines.iter().all(|line| {
-            line.page == page
-                && line.paragraph == pid
-                && TextStory::of_placed(line) == TextStory::Body
-        });
-        if !old_ok || !new_ok {
-            return false;
-        }
-        let prev_same = range
-            .start
-            .checked_sub(1)
-            .and_then(|i| self.lines.get(i))
-            .is_some_and(|line| line.paragraph == pid);
-        let next_same = self
-            .lines
-            .get(range.end)
-            .is_some_and(|line| line.paragraph == pid);
-        !prev_same && !next_same
-    }
-
-    fn shift_body_index_after_same_page_splice(
-        &mut self,
-        page: usize,
-        old_len: usize,
-        new_len: usize,
-    ) {
-        let Some(delta) = isize::try_from(new_len)
-            .ok()
-            .zip(isize::try_from(old_len).ok())
-            .map(|(n, o)| n - o)
-        else {
-            self.body_index.take();
-            return;
-        };
-        if delta == 0 {
-            return;
-        }
-        let Some(idx) = self.body_index.get_mut() else {
-            return;
-        };
-        if let Some(span) = idx.pages.get_mut(page) {
-            span.lines.end = span.lines.end.saturating_add_signed(delta);
-        }
-        if let Some(tail) = idx.pages.get_mut(page + 1..) {
-            for span in tail {
-                if !span.lines.is_empty() {
-                    span.lines.start = span.lines.start.saturating_add_signed(delta);
-                    span.lines.end = span.lines.end.saturating_add_signed(delta);
-                }
-            }
-        }
-    }
-
     /// Moves the pages of the lines in `lines` by `page_delta`, after a reflow that changed the
-    /// page count before them.
+    /// page count before them, and the page spans of those lines with them.
     pub(crate) fn shift_pages(&mut self, lines: Range<usize>, page_delta: isize) {
         if page_delta == 0 {
             return;
         }
-        self.body_index.take();
-        if let Some(moved) = self.lines.get_mut(lines) {
-            for line in moved {
-                line.page = line.page.saturating_add_signed(page_delta);
-            }
+        let Some(moved) = self.lines.get_mut(lines.clone()) else {
+            self.page_spans.take();
+            return;
+        };
+        for line in moved {
+            line.page = line.page.saturating_add_signed(page_delta);
+        }
+        if self
+            .page_spans
+            .get_mut()
+            .is_some_and(|spans| !spans.move_pages(lines, page_delta))
+        {
+            self.page_spans.take();
         }
     }
 
@@ -617,14 +518,14 @@ impl TextMap {
         new_lines: Vec<PlacedLine>,
         page_delta: isize,
     ) {
-        self.body_index.take();
         let start = start.min(self.lines.len());
         let lines = self.lines.get(start..).unwrap_or_default();
         let from = start + lines.partition_point(|line| line.page < pages.start);
         let to = start + lines.partition_point(|line| line.page < pages.end);
-        let written = new_lines.len();
-        self.lines
-            .splice(from..to, new_lines.into_iter().map(CompactLine::from_owned));
+        let written = self.replace_lines(
+            from..to,
+            new_lines.into_iter().map(CompactLine::from_owned).collect(),
+        );
         self.shift_pages(from + written..self.lines.len(), page_delta);
     }
 
@@ -686,21 +587,16 @@ impl TextMap {
             addresses,
             marks,
             lines,
-            body_index: OnceLock::new(),
+            page_spans: OnceLock::new(),
             breaks,
         }
     }
 
-    fn body_index(&self) -> &BodyPageIndex {
-        self.body_index.get_or_init(|| self.build_body_index())
-    }
-
-    fn build_body_index(&self) -> BodyPageIndex {
-        let mut builder = BodyIndexBuilder::default();
-        for (line_idx, line) in self.lines.iter().enumerate() {
-            builder.visit(line_idx, line);
-        }
-        builder.finish()
+    /// The page spans of the body, built at the first call after a change that could not repair
+    /// them.
+    fn page_spans(&self) -> &PageSpans {
+        self.page_spans
+            .get_or_init(|| PageSpans::build(&self.lines))
     }
 
     /// The lines on `page` in reading order: the header, the body, the endnotes, the frames,
@@ -732,9 +628,9 @@ impl TextMap {
             })
             .collect();
         let mut maps = vec![Vec::new(); pages.len()];
-        let idx = self.body_index();
-        if idx.fast && !idx.has_non_body {
-            self.read_body_pages_indexed(idx, &slots, &mut maps);
+        let spans = self.page_spans();
+        if spans.usable() && !spans.has_other_stories() {
+            self.read_body_pages(spans, &slots, &mut maps);
             return maps;
         }
         let mut stories: Vec<TextStory> = self
@@ -751,8 +647,8 @@ impl TextMap {
         stories.sort_unstable();
         stories.dedup();
         for story in stories {
-            if story == TextStory::Body && idx.fast {
-                self.read_body_pages_indexed(idx, &slots, &mut maps);
+            if story == TextStory::Body && spans.usable() {
+                self.read_body_pages(spans, &slots, &mut maps);
             } else {
                 self.read_pages_of_story(story, &slots, (min_page, max_page), &mut maps);
             }
@@ -760,69 +656,70 @@ impl TextMap {
         maps
     }
 
-    /// Reads `TextStory::Body` lines only for the pages in `slots` using `BodyPageIndex` in
-    /// `O(lines_on_requested_pages)` time.
-    fn read_body_pages_indexed(
+    /// Reads the body lines of the pages in `slots` from their page spans `spans`, which are
+    /// usable, in `O(lines of the spans)` time.
+    fn read_body_pages(
         &self,
-        idx: &BodyPageIndex,
+        spans: &PageSpans,
         slots: &HashMap<usize, usize>,
         maps: &mut [Vec<TextLine>],
     ) {
         for (&page, &slot) in slots {
-            let Some(span) = idx.pages.get(page).filter(|span| !span.lines.is_empty()) else {
+            let (Some(span), Some(map)) = (spans.span(page), maps.get_mut(slot)) else {
                 continue;
             };
-            let Some(map) = maps.get_mut(slot) else {
-                continue;
-            };
-            self.read_one_body_page_indexed(page, span, map);
+            self.read_body_page(span, map);
         }
     }
 
-    fn read_one_body_page_indexed(
-        &self,
-        page: usize,
-        span: &BodyPageSpan,
-        map: &mut Vec<TextLine>,
-    ) {
-        let mut para_idx = span.first_para;
-        let mut cur_id: Option<ParagraphId> = None;
-        let mut cur_bytes = 0usize;
-        let mut prev_cell_line: Option<(usize, CellPlace)> = None;
+    /// Reads the body lines of the page of `span` into `map`. It counts the paragraphs of every
+    /// body line of the span, also of the lines of another page between, such as the lines of a
+    /// cell of a table row that breaks across the pages, and takes the lines of its page. The
+    /// last line of a cell's last paragraph ends the cell, as the read of the whole story says.
+    fn read_body_page(&self, span: &PageSpan, map: &mut Vec<TextLine>) {
+        let mut paragraph = span.first_para;
+        let mut current: Option<ParagraphId> = None;
+        let mut bytes = 0usize;
+        // The line that the page reads last and that ends its paragraph in a cell.
+        let mut ending: Option<(usize, CellPlace)> = None;
         for line in self
             .lines
             .get(span.lines.clone())
             .unwrap_or_default()
             .iter()
-            .filter(|line| line.page == page && TextStory::of_compact(line) == TextStory::Body)
+            .filter(|line| TextStory::of_compact(line) == TextStory::Body)
         {
-            if cur_id != Some(line.paragraph) {
-                if cur_id.is_none() {
-                    cur_bytes = span
+            match current {
+                None => {
+                    bytes = span
                         .continued
                         .filter(|&(id, _)| id == line.paragraph)
                         .map_or(0, |(_, bytes)| bytes);
-                } else {
-                    mark_cell_end_if_changed(map, prev_cell_line.take(), line.cell);
-                    para_idx += 1;
-                    cur_bytes = 0;
                 }
-                cur_id = Some(line.paragraph);
+                Some(id) if id != line.paragraph => {
+                    mark_cell_end_if_changed(map, ending.take(), line.cell);
+                    paragraph += 1;
+                    bytes = 0;
+                }
+                Some(_) => {}
             }
-            let tl = text_line(
-                line,
-                &line.text,
-                (TextStory::Body, para_idx),
-                text_offset(cur_bytes),
-            );
-            cur_bytes = cur_bytes.saturating_add(line.text.text.len());
-            prev_cell_line = (tl.ends == LineTextEnd::Paragraph)
-                .then_some(line.cell)
-                .flatten()
-                .map(|cell| (map.len(), cell));
-            map.push(tl);
+            current = Some(line.paragraph);
+            if !line.waits && line.page == span.page {
+                let read = text_line(
+                    line,
+                    &line.text,
+                    (TextStory::Body, paragraph),
+                    text_offset(bytes),
+                );
+                ending = (read.ends == LineTextEnd::Paragraph)
+                    .then_some(line.cell)
+                    .flatten()
+                    .map(|cell| (map.len(), cell));
+                map.push(read);
+            }
+            bytes = bytes.saturating_add(line.text.text.len());
         }
-        mark_cell_end_if_changed(map, prev_cell_line, span.next_page_cell);
+        mark_cell_end_if_changed(map, ending, span.next_cell);
     }
 
     /// Reads the lines of `story` that lie on the pages in `slots` without constructing
@@ -887,8 +784,9 @@ impl TextMap {
 
     /// The total number of paragraphs in `story` together with the `(story_index, StoryParagraph)`
     /// entries matching each address in `addresses`, in the order of `addresses`, without building
-    /// unrelated paragraphs. When `hint_pages` is non-empty for `TextStory::Body`, checks only
-    /// those pages first via the cached page index before falling back to a full story scan.
+    /// unrelated paragraphs. When `hint_pages` is non-empty for `TextStory::Body`, it looks for the
+    /// addresses on those pages first, by the page spans, and reads the paragraphs that it finds
+    /// whole, before it falls back to a scan of the whole story.
     #[must_use]
     pub fn story_paragraphs_at(
         &self,
@@ -897,14 +795,82 @@ impl TextMap {
         hint_pages: &[usize],
     ) -> (usize, Vec<(usize, StoryParagraph)>) {
         if story == TextStory::Body && !addresses.is_empty() && !hint_pages.is_empty() {
-            let idx = self.body_index();
-            if idx.fast
-                && let Some(fast) = self.read_body_paragraphs_indexed(idx, addresses, hint_pages)
+            let spans = self.page_spans();
+            if spans.usable()
+                && let Some(found) = self.body_paragraphs_on(spans, addresses, hint_pages)
             {
-                return (idx.total_paragraphs, fast);
+                return (spans.paragraphs(), found);
             }
         }
         self.scan_story_paragraphs_at(story, addresses)
+    }
+
+    /// The body paragraphs at `addresses`, in their order, with their indices, when each has a
+    /// line in the page span of one of `pages`; each read whole by [`Self::story_paragraphs_in`].
+    fn body_paragraphs_on(
+        &self,
+        spans: &PageSpans,
+        addresses: &[Address],
+        pages: &[usize],
+    ) -> Option<Vec<(usize, StoryParagraph)>> {
+        let mut found: Vec<Option<usize>> = vec![None; addresses.len()];
+        for span in pages.iter().filter_map(|&page| spans.span(page)) {
+            for (id, paragraph) in self.span_paragraphs(span) {
+                let slot = self
+                    .addresses
+                    .get(&id)
+                    .and_then(|address| addresses.iter().position(|target| target == address));
+                if let Some(entry) = slot.and_then(|slot| found.get_mut(slot)) {
+                    entry.get_or_insert(paragraph);
+                }
+            }
+            if found.iter().all(Option::is_some) {
+                break;
+            }
+        }
+        let indices: Vec<usize> = found.into_iter().collect::<Option<_>>()?;
+        self.body_paragraphs_at_indices(&indices)
+    }
+
+    /// The body paragraphs that the lines of `span` hold, in the map's order, each with its
+    /// index in the story text.
+    fn span_paragraphs<'s>(
+        &'s self,
+        span: &PageSpan,
+    ) -> impl Iterator<Item = (ParagraphId, usize)> + 's {
+        let mut last: Option<ParagraphId> = None;
+        self.lines
+            .get(span.lines.clone())
+            .unwrap_or_default()
+            .iter()
+            .filter(|line| TextStory::of_compact(line) == TextStory::Body)
+            .filter_map(move |line| {
+                let starts = last != Some(line.paragraph);
+                last = Some(line.paragraph);
+                starts.then_some(line.paragraph)
+            })
+            .zip(span.first_para..)
+    }
+
+    /// The body paragraphs at `indices`, in their order, with their indices, each read whole
+    /// by [`Self::story_paragraphs_in`] with the others of its run of consecutive indices; none
+    /// when the body lacks one.
+    fn body_paragraphs_at_indices(
+        &self,
+        indices: &[usize],
+    ) -> Option<Vec<(usize, StoryParagraph)>> {
+        let mut read: HashMap<usize, StoryParagraph> = HashMap::new();
+        for run in runs_of(indices) {
+            let paragraphs = self.story_paragraphs_in(TextStory::Body, run.clone());
+            if paragraphs.len() != run.len() {
+                return None;
+            }
+            read.extend(run.zip(paragraphs));
+        }
+        indices
+            .iter()
+            .map(|&index| Some((index, read.get(&index)?.clone())))
+            .collect()
     }
 
     fn scan_story_paragraphs_at(
@@ -931,7 +897,7 @@ impl TextMap {
                     *entry = Some(MatchedParagraph::new(
                         paragraph,
                         line,
-                        addr,
+                        Some(addr),
                         self.breaks.of(story, line.cell),
                     ));
                 }
@@ -958,122 +924,118 @@ impl TextMap {
                     (item.paragraph.links, item.paragraph.bookmarks) =
                         marks.placed(&item.spans, text_offset(item.paragraph.text.len()));
                 }
+                item.paragraph.head.source_spans = self.source_spans(item.id);
+                item.paragraph.head.run_spans = item.spans;
                 (item.story_idx, item.paragraph)
             })
             .collect()
     }
 
-    /// Reads `addresses` strictly from `hint_pages` using `BodyPageIndex`, returning `None` if
-    /// any target paragraph is missing from `hint_pages` or crosses a page boundary outside them.
-    fn read_body_paragraphs_indexed(
+    /// The number of the paragraphs of `story`, and the indices of its paragraphs, in the order
+    /// of [`Self::story`], from the first through the last that has a line on one of `pages`;
+    /// none when no line of the story lies on them. A paragraph that waits for its layout lies
+    /// on no page.
+    #[must_use]
+    pub fn story_paragraphs_on(
         &self,
-        idx: &BodyPageIndex,
-        addresses: &[Address],
-        hint_pages: &[usize],
-    ) -> Option<Vec<(usize, StoryParagraph)>> {
-        let mut matched: Vec<Option<MatchedParagraph>> = vec![None; addresses.len()];
-        let mut found = 0usize;
-        for &page in hint_pages {
-            let Some(span) = idx.pages.get(page).filter(|span| !span.lines.is_empty()) else {
-                continue;
-            };
-            let next_cont = idx
-                .pages
-                .get(page + 1)
-                .and_then(|next| next.continued)
-                .map(|(id, _)| id);
-            if !self.scan_body_page_for_addresses(
-                page,
-                span,
-                next_cont,
-                addresses,
-                &mut matched,
-                &mut found,
-            ) {
-                return None;
-            }
-            if found == addresses.len() {
-                break;
+        story: TextStory,
+        pages: &[usize],
+    ) -> (usize, Option<Range<usize>>) {
+        if story == TextStory::Body {
+            let spans = self.page_spans();
+            if spans.usable() {
+                let on = pages
+                    .iter()
+                    .filter_map(|&page| spans.span(page))
+                    .map(|span| span.first_para..span.last_para + 1)
+                    .reduce(|one, other| one.start.min(other.start)..one.end.max(other.end));
+                return (spans.paragraphs(), on);
             }
         }
-        (found == addresses.len()).then(|| self.finalize_matched_paragraphs(matched))
-    }
-
-    fn scan_body_page_for_addresses(
-        &self,
-        page: usize,
-        span: &BodyPageSpan,
-        next_cont: Option<ParagraphId>,
-        addresses: &[Address],
-        matched: &mut [Option<MatchedParagraph>],
-        found: &mut usize,
-    ) -> bool {
-        let prev_cont = span.continued.map(|(id, _)| id);
-        let mut para_idx = span.first_para;
-        let mut cur_id: Option<ParagraphId> = None;
-        let mut cur_slot: Option<usize> = None;
+        let wanted: HashSet<usize> = pages.iter().copied().collect();
+        let mut tracker = ParagraphTracker::new();
+        let mut found: Option<Range<usize>> = None;
         for line in self
             .lines
-            .get(span.lines.clone())
-            .unwrap_or_default()
             .iter()
-            .filter(|line| line.page == page && TextStory::of_compact(line) == TextStory::Body)
+            .filter(|line| TextStory::of_compact(line) == story)
         {
-            if cur_id != Some(line.paragraph) {
-                if cur_id.is_some() {
-                    para_idx += 1;
-                }
-                cur_id = Some(line.paragraph);
-                match self.match_indexed_line(
-                    (para_idx, line),
-                    (prev_cont, next_cont),
-                    addresses,
-                    matched,
-                    found,
-                ) {
-                    IndexedLineMatch::CrossesPage => return false,
-                    IndexedLineMatch::Skip => cur_slot = None,
-                    IndexedLineMatch::Slot(slot) => cur_slot = Some(slot),
-                }
-            }
-            if let Some(slot) = cur_slot
-                && let Some(Some(target)) = matched.get_mut(slot)
-            {
-                target.push_line(&line.text);
+            let (paragraph, _) = tracker.visit(line.paragraph);
+            if !line.waits && wanted.contains(&line.page) {
+                found = Some(found.map_or(paragraph..paragraph + 1, |known| {
+                    known.start.min(paragraph)..known.end.max(paragraph + 1)
+                }));
             }
         }
-        true
+        (tracker.count, found)
     }
 
-    fn match_indexed_line(
+    /// The paragraphs of `story` at the indices `range`, in the order of [`Self::story`] and as
+    /// it gives them, each whole: with its lines on every page and those that wait for their
+    /// layout. Fewer than `range` holds when the story has fewer paragraphs.
+    #[must_use]
+    pub fn story_paragraphs_in(
         &self,
-        (para_idx, line): (usize, &CompactLine),
-        (prev_cont, next_cont): (Option<ParagraphId>, Option<ParagraphId>),
-        addresses: &[Address],
-        matched: &mut [Option<MatchedParagraph>],
-        found: &mut usize,
-    ) -> IndexedLineMatch {
-        let Some(addr) = self.addresses.get(&line.paragraph) else {
-            return IndexedLineMatch::Skip;
-        };
-        let Some(slot) = addresses.iter().position(|target| target == addr) else {
-            return IndexedLineMatch::Skip;
-        };
-        if prev_cont == Some(line.paragraph) || next_cont == Some(line.paragraph) {
-            return IndexedLineMatch::CrossesPage;
+        story: TextStory,
+        range: Range<usize>,
+    ) -> Vec<StoryParagraph> {
+        if range.is_empty() {
+            return Vec::new();
         }
-        if let Some(entry) = matched.get_mut(slot)
-            && entry.is_none()
+        let (from_line, from_paragraph, ordered) = self.read_start(story, range.start);
+        let mut tracker = ParagraphTracker::new();
+        let mut found: Vec<Option<MatchedParagraph>> = vec![None; range.len()];
+        for line in self
+            .lines
+            .get(from_line..)
+            .unwrap_or_default()
+            .iter()
+            .filter(|line| TextStory::of_compact(line) == story)
         {
-            *found += 1;
-            *entry = Some(MatchedParagraph::new(
-                para_idx,
-                line,
-                addr,
-                self.breaks.of(TextStory::Body, line.cell),
-            ));
+            let (own, _) = tracker.visit(line.paragraph);
+            let paragraph = from_paragraph + own;
+            if ordered && paragraph >= range.end {
+                break;
+            }
+            let Some(slot) = paragraph
+                .checked_sub(range.start)
+                .and_then(|slot| found.get_mut(slot))
+            else {
+                continue;
+            };
+            slot.get_or_insert_with(|| {
+                MatchedParagraph::new(
+                    paragraph,
+                    line,
+                    self.addresses.get(&line.paragraph),
+                    self.breaks.of(story, line.cell),
+                )
+            })
+            .push_line(&line.text);
         }
-        IndexedLineMatch::Slot(slot)
+        self.finalize_matched_paragraphs(found)
+            .into_iter()
+            .map(|(_, paragraph)| paragraph)
+            .collect()
+    }
+
+    /// Where a read of the paragraph `paragraph` of `story` and the paragraphs after it starts:
+    /// the index of a line of the map, the index of that line's paragraph, and whether each
+    /// paragraph of the story is one run of lines there, in the order of the paragraphs, so that
+    /// the read can stop at the first paragraph past the ones it wants. The body's page spans
+    /// give the latest first line of a page before the paragraph's first line; any other read
+    /// starts at the map's first line.
+    fn read_start(&self, story: TextStory, paragraph: usize) -> (usize, usize, bool) {
+        if story != TextStory::Body {
+            return (0, 0, false);
+        }
+        let spans = self.page_spans();
+        if !spans.usable() {
+            return (0, 0, false);
+        }
+        spans.read_start(paragraph).map_or((0, 0, true), |span| {
+            (span.lines.start, span.first_para, true)
+        })
     }
 
     /// For each 0-based paragraph index in `paragraphs` within `story`, returns its first laid-out
@@ -1116,6 +1078,12 @@ impl TextMap {
         out
     }
 
+    /// The source spans of the paragraph `id` and of its runs; none for a paragraph that
+    /// F-Office made itself.
+    fn source_spans(&self, id: ParagraphId) -> Option<Arc<ParagraphSpans>> {
+        self.marks.get(&id).and_then(RunMarks::spans).cloned()
+    }
+
     /// The text of `story` by paragraph.
     #[must_use]
     pub fn story(&self, story: TextStory) -> Vec<StoryParagraph> {
@@ -1149,6 +1117,8 @@ impl TextMap {
                         address: self.addresses.get(&line.paragraph).cloned(),
                         label_len: 0,
                         breaks: self.breaks.of(story, line.cell),
+                        run_spans: Vec::new(),
+                        source_spans: self.source_spans(line.paragraph),
                     });
                     entry.insert((place, heads.len() - 1, 0))
                 }
@@ -1158,6 +1128,7 @@ impl TextMap {
                 .and_then(|(_, heads)| heads.get_mut(*index))
             {
                 add_label(&mut head.label_len, *before, (line.text.label, len));
+                head.run_spans.extend(moved_spans(&line.text.runs, *before));
             }
             *before = before.saturating_add(len);
         }
@@ -1182,9 +1153,12 @@ impl TextMap {
                 Entry::Occupied(entry) => *entry.get(),
                 Entry::Vacant(entry) => {
                     read.paragraphs.push(StoryParagraph {
-                        address: self.addresses.get(&line.paragraph).cloned(),
+                        head: ParagraphHead {
+                            address: self.addresses.get(&line.paragraph).cloned(),
+                            breaks: self.breaks.of(story, line.cell),
+                            ..ParagraphHead::default()
+                        },
                         cell: line.cell,
-                        breaks: self.breaks.of(story, line.cell),
                         ..StoryParagraph::default()
                     });
                     spans.push((line.paragraph, Vec::new()));
@@ -1196,25 +1170,23 @@ impl TextMap {
             };
             let start = text_offset(own.text.len());
             add_label(
-                &mut own.label_len,
+                &mut own.head.label_len,
                 start,
                 (text.label, text_offset(text.text.len())),
             );
             own.text.push_str(&text.text);
             if let Some((_, own_spans)) = spans.get_mut(paragraph) {
-                own_spans.extend(text.runs.iter().map(|span| RunSpan {
-                    start: span.start.saturating_add(start),
-                    end: span.end.saturating_add(start),
-                    run: span.run,
-                }));
+                own_spans.extend(moved_spans(&text.runs, start));
             }
             read.lines
                 .push((line, text_line(line, text, (story, paragraph), start)));
         }
-        for ((id, own_spans), own) in spans.iter().zip(&mut read.paragraphs) {
-            if let Some(marks) = self.marks.get(id) {
-                (own.links, own.bookmarks) = marks.placed(own_spans, text_offset(own.text.len()));
+        for ((id, own_spans), own) in spans.into_iter().zip(&mut read.paragraphs) {
+            if let Some(marks) = self.marks.get(&id) {
+                (own.links, own.bookmarks) = marks.placed(&own_spans, text_offset(own.text.len()));
             }
+            own.head.run_spans = own_spans;
+            own.head.source_spans = self.source_spans(id);
         }
         // The last line of a cell's last paragraph ends the cell.
         let cells: Vec<Option<CellPlace>> = read.paragraphs.iter().map(|p| p.cell).collect();
@@ -1598,13 +1570,6 @@ fn before_later_cells(upright: &[PlacedLine], (cell, story): (CellPlace, TextSto
     before
 }
 
-/// Result of matching a body line against target addresses inside an indexed page span.
-enum IndexedLineMatch {
-    Skip,
-    Slot(usize),
-    CrossesPage,
-}
-
 /// Accumulator for a single matched paragraph while reading a subset of a story.
 #[derive(Clone)]
 struct MatchedParagraph {
@@ -1617,14 +1582,22 @@ struct MatchedParagraph {
 impl MatchedParagraph {
     /// The paragraph at `story_idx` of its story, whose first line is `line`, at `addr`, whose
     /// text shows its page and column breaks as `breaks` says.
-    fn new(story_idx: usize, line: &CompactLine, addr: &Address, breaks: BreakText) -> Self {
+    fn new(
+        story_idx: usize,
+        line: &CompactLine,
+        addr: Option<&Address>,
+        breaks: BreakText,
+    ) -> Self {
         Self {
             story_idx,
             id: line.paragraph,
             paragraph: StoryParagraph {
-                address: Some(addr.clone()),
+                head: ParagraphHead {
+                    address: addr.cloned(),
+                    breaks,
+                    ..ParagraphHead::default()
+                },
                 cell: line.cell,
-                breaks,
                 ..StoryParagraph::default()
             },
             spans: Vec::new(),
@@ -1634,16 +1607,12 @@ impl MatchedParagraph {
     fn push_line(&mut self, text: &LineText) {
         let start = text_offset(self.paragraph.text.len());
         add_label(
-            &mut self.paragraph.label_len,
+            &mut self.paragraph.head.label_len,
             start,
             (text.label, text_offset(text.text.len())),
         );
         self.paragraph.text.push_str(&text.text);
-        self.spans.extend(text.runs.iter().map(|span| RunSpan {
-            start: span.start.saturating_add(start),
-            end: span.end.saturating_add(start),
-            run: span.run,
-        }));
+        self.spans.extend(moved_spans(&text.runs, start));
     }
 }
 
@@ -1659,119 +1628,6 @@ fn mark_cell_end_if_changed(
         && let Some(tl) = map.get_mut(line_pos)
     {
         tl.ends = LineTextEnd::Cell;
-    }
-}
-
-/// Incremental builder for [`BodyPageIndex`].
-struct BodyIndexBuilder {
-    fast: bool,
-    has_non_body: bool,
-    seen: HashSet<ParagraphId>,
-    last_id: Option<ParagraphId>,
-    last_page: usize,
-    para_count: usize,
-    para_bytes: usize,
-    para_lines: usize,
-    para_cells: Vec<Option<CellPlace>>,
-    pages: Vec<BodyPageSpan>,
-    page_last_para: Vec<Option<usize>>,
-}
-
-impl Default for BodyIndexBuilder {
-    fn default() -> Self {
-        Self {
-            fast: true,
-            has_non_body: false,
-            seen: HashSet::new(),
-            last_id: None,
-            last_page: 0,
-            para_count: 0,
-            para_bytes: 0,
-            para_lines: 0,
-            para_cells: Vec::new(),
-            pages: Vec::new(),
-            page_last_para: Vec::new(),
-        }
-    }
-}
-
-impl BodyIndexBuilder {
-    /// Takes the next line: a waiting line counts in its paragraph and lies on no page.
-    fn visit(&mut self, line_idx: usize, line: &CompactLine) {
-        if TextStory::of_compact(line) != TextStory::Body {
-            self.has_non_body = true;
-            return;
-        }
-        if !line.waits && self.para_count > 0 && line.page < self.last_page {
-            self.fast = false;
-        }
-        self.advance_paragraph(line);
-        if !line.waits {
-            self.record_page_line(line_idx, line);
-            self.last_page = line.page;
-        }
-        self.para_bytes = self.para_bytes.saturating_add(line.text.text.len());
-        self.para_lines += 1;
-    }
-
-    fn advance_paragraph(&mut self, line: &CompactLine) {
-        if self.last_id == Some(line.paragraph) {
-            return;
-        }
-        if !self.seen.insert(line.paragraph) {
-            self.fast = false;
-        }
-        self.last_id = Some(line.paragraph);
-        self.para_count += 1;
-        self.para_bytes = 0;
-        self.para_lines = 0;
-        self.para_cells.push(line.cell);
-    }
-
-    fn record_page_line(&mut self, line_idx: usize, line: &CompactLine) {
-        let cur_para = self.para_count - 1;
-        if self.pages.len() <= line.page {
-            self.pages.resize(
-                line.page + 1,
-                BodyPageSpan {
-                    lines: 0..0,
-                    first_para: 0,
-                    continued: None,
-                    next_page_cell: None,
-                },
-            );
-            self.page_last_para.resize(line.page + 1, None);
-        }
-        if let Some(span) = self.pages.get_mut(line.page) {
-            if span.lines.is_empty() {
-                span.lines = line_idx..line_idx + 1;
-                span.first_para = cur_para;
-                if self.para_lines > 0 {
-                    span.continued = Some((line.paragraph, self.para_bytes));
-                }
-            } else {
-                span.lines.end = line_idx + 1;
-            }
-        }
-        if let Some(last) = self.page_last_para.get_mut(line.page) {
-            *last = Some(cur_para);
-        }
-    }
-
-    fn finish(mut self) -> BodyPageIndex {
-        if self.fast {
-            for (span, last_para) in self.pages.iter_mut().zip(self.page_last_para) {
-                if let Some(last) = last_para {
-                    span.next_page_cell = self.para_cells.get(last + 1).copied().flatten();
-                }
-            }
-        }
-        BodyPageIndex {
-            fast: self.fast,
-            has_non_body: self.has_non_body,
-            total_paragraphs: self.para_count,
-            pages: self.pages,
-        }
     }
 }
 
@@ -1812,9 +1668,34 @@ impl ParagraphTracker {
     }
 }
 
+/// The run spans `spans` of a line's text, moved to the place `start` of its paragraph's text
+/// where the line's text starts.
+fn moved_spans(spans: &[RunSpan], start: u32) -> impl Iterator<Item = RunSpan> + '_ {
+    spans.iter().map(move |span| RunSpan {
+        start: span.start.saturating_add(start),
+        end: span.end.saturating_add(start),
+        run: span.run,
+    })
+}
+
 /// A byte offset of the text of a line or a paragraph, which is far shorter than 2^32 bytes.
 pub(crate) fn text_offset(bytes: usize) -> u32 {
     u32::try_from(bytes).unwrap_or(u32::MAX)
+}
+
+/// The runs of consecutive indices of `indices`, in order, with each index once.
+fn runs_of(indices: &[usize]) -> Vec<Range<usize>> {
+    let mut sorted = indices.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for index in sorted {
+        match runs.last_mut() {
+            Some(run) if run.end == index => run.end += 1,
+            _ => runs.push(index..index + 1),
+        }
+    }
+    runs
 }
 
 #[cfg(test)]
@@ -1866,6 +1747,7 @@ mod tests {
     }
 
     fn assert_text_map_indexed_parity(tm: &super::TextMap, pages: usize) {
+        assert_spans_match_a_build(tm);
         let full = tm.read(TextStory::Body);
         let all_pages: Vec<usize> = (0..pages).collect();
         let got_pages = tm.pages(&all_pages);
@@ -1873,7 +1755,7 @@ mod tests {
             let expected_lines: Vec<_> = full
                 .lines
                 .iter()
-                .filter(|(line, _)| line.page == p)
+                .filter(|(line, _)| !line.waits && line.page == p)
                 .map(|(_, tl)| tl.clone())
                 .collect();
             assert_eq!(*got_page, expected_lines, "page {p} lines mismatch");
@@ -1887,6 +1769,220 @@ mod tests {
             "expected table cell end marker"
         );
         assert_story_lookups_parity(tm, &full, &all_pages);
+        assert_range_readers_match_the_full_read(tm, &full, pages);
+    }
+
+    /// The paragraphs of the body that have a line on each page, on each two pages apart, and
+    /// the paragraphs of each range of up to three indices, as the read of the whole story gives
+    /// them.
+    fn assert_range_readers_match_the_full_read(
+        tm: &super::TextMap,
+        full: &super::Read<'_>,
+        pages: usize,
+    ) {
+        let on = |wanted: &[usize]| {
+            let indices: Vec<usize> = full
+                .lines
+                .iter()
+                .filter(|(line, _)| !line.waits && wanted.contains(&line.page))
+                .map(|(_, text_line)| text_line.paragraph)
+                .collect();
+            Some(*indices.iter().min()?..*indices.iter().max()? + 1)
+        };
+        for page in 0..pages {
+            assert_eq!(
+                tm.story_paragraphs_on(TextStory::Body, &[page]),
+                (full.paragraphs.len(), on(&[page])),
+                "the paragraphs on page {page}"
+            );
+            let apart = [page, page + 2];
+            assert_eq!(
+                tm.story_paragraphs_on(TextStory::Body, &apart),
+                (full.paragraphs.len(), on(&apart)),
+                "the paragraphs on pages {apart:?}"
+            );
+        }
+        let count = full.paragraphs.len();
+        for start in 0..count {
+            for len in 1..=3 {
+                let end = (start + len).min(count);
+                assert_eq!(
+                    tm.story_paragraphs_in(TextStory::Body, start..end),
+                    full.paragraphs[start..end],
+                    "the paragraphs {start}..{end}"
+                );
+            }
+        }
+        assert_eq!(
+            tm.story_paragraphs_in(TextStory::Body, 0..count + 2),
+            full.paragraphs,
+            "a range past the story gives the story's paragraphs"
+        );
+    }
+
+    /// A body whose first paragraph runs over four pages, with and without a table row whose
+    /// second cell's lines go back to an earlier page: the page spans stay usable, and the
+    /// readers of a range of paragraphs and of the paragraphs on pages give what the read of the
+    /// whole story gives.
+    #[test]
+    fn the_range_readers_match_the_full_read_with_and_without_a_row_across_pages() {
+        use std::fmt::Write;
+
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        for table in [false, true] {
+            let mut body = String::from(concat!(
+                "<w:p>",
+                "<w:r><w:t>First</w:t></w:r>",
+                r#"<w:r><w:br w:type="page"/></w:r>"#,
+                "<w:r><w:t>second</w:t></w:r>",
+                r#"<w:r><w:br w:type="page"/></w:r>"#,
+                r#"<w:r><w:br w:type="page"/></w:r>"#,
+                "<w:r><w:t>fourth</w:t></w:r>",
+                "</w:p>",
+            ));
+            if table {
+                body.push_str("<w:tbl><w:tr><w:tc>");
+                for i in 0..70 {
+                    let _ = write!(body, "<w:p><w:r><w:t>Long cell {i:02}</w:t></w:r></w:p>");
+                }
+                body.push_str("</w:tc><w:tc><w:p><w:r><w:t>Short cell</w:t></w:r></w:p></w:tc>");
+                body.push_str("</w:tr></w:tbl>");
+            }
+            for i in 0..70 {
+                let _ = write!(body, "<w:p><w:r><w:t>After {i:02}</w:t></w:r></w:p>");
+            }
+            let engine = EditableLayoutEngine::open_bytes(
+                &build_docx(&body),
+                Options::default(),
+                (&fonts, &art),
+            )
+            .unwrap();
+            let tm = engine.text_map();
+            assert!(
+                tm.page_spans().usable(),
+                "a row's second cell going back a page keeps the page spans usable"
+            );
+            let full = tm.read(TextStory::Body);
+            assert_range_readers_match_the_full_read(tm, &full, engine.pages().len());
+        }
+    }
+
+    /// The page spans of `tm`, which a layout's changes of the map repaired, are those that a
+    /// build from its lines gives.
+    fn assert_spans_match_a_build(tm: &super::TextMap) {
+        let spans = tm.page_spans();
+        if spans.usable() {
+            assert_eq!(
+                *spans,
+                super::PageSpans::build(&tm.lines),
+                "repaired page spans"
+            );
+        }
+    }
+
+    /// A table of `rows` rows of four cells with a paragraph each, with the text of `edits`
+    /// added to its cells, whose row `tall` holds in its first cell so many paragraphs that the
+    /// row breaks across pages.
+    fn breaking_rows_table(rows: usize, tall: usize, edits: &[(usize, usize, &str)]) -> String {
+        use std::fmt::Write;
+
+        let mut xml = String::from(concat!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="9360" w:type="dxa"/></w:tblPr>"#,
+            r#"<w:tblGrid><w:gridCol w:w="2340"/><w:gridCol w:w="2340"/>"#,
+            r#"<w:gridCol w:w="2340"/><w:gridCol w:w="2340"/></w:tblGrid>"#,
+        ));
+        for row in 0..rows {
+            xml.push_str("<w:tr>");
+            for column in 0..4 {
+                let added: String = edits
+                    .iter()
+                    .filter(|&&(r, c, _)| (r, c) == (row, column))
+                    .map(|&(_, _, text)| text)
+                    .collect();
+                xml.push_str(r#"<w:tc><w:tcPr><w:tcW w:w="2340" w:type="dxa"/></w:tcPr>"#);
+                if row == tall && column == 0 {
+                    for line in 0..70 {
+                        let _ = write!(xml, "<w:p><w:r><w:t>Line {line:02}</w:t></w:r></w:p>");
+                    }
+                }
+                let _ = write!(
+                    xml,
+                    concat!(
+                        "<w:p><w:r><w:t xml:space=\"preserve\">Cell {row:02} {column}: words ",
+                        "over a few lines{added}</w:t></w:r></w:p></w:tc>"
+                    ),
+                    row = row,
+                    column = column,
+                    added = added
+                );
+            }
+            xml.push_str("</w:tr>");
+        }
+        xml.push_str("</w:tbl>");
+        xml
+    }
+
+    /// A body with a table with a row that breaks across pages, before other paragraphs:
+    /// the page spans stay usable, the readers give what the read of the whole story gives, and
+    /// after edits of cells, with and without a viewport horizon that makes paragraphs wait,
+    /// the repaired spans equal a build.
+    #[test]
+    fn page_spans_of_rows_that_break_across_pages_survive_cell_edits() {
+        use std::fmt::Write;
+
+        let fonts = test_fonts();
+        let art = ArtPictures::default();
+        let (rows, tall) = (8, 3);
+        for horizon in [None, Some(1)] {
+            let mut body = String::from("<w:p><w:r><w:t>Heading</w:t></w:r></w:p>");
+            body.push_str(&breaking_rows_table(rows, tall, &[]));
+            for i in 0..60 {
+                let _ = write!(body, "<w:p><w:r><w:t>After {i:02}</w:t></w:r></w:p>");
+            }
+            let mut engine = EditableLayoutEngine::open_bytes(
+                &build_docx(&body),
+                Options::default(),
+                (&fonts, &art),
+            )
+            .unwrap();
+            engine.set_viewport_horizon(horizon);
+            let body_pages: Vec<usize> = engine
+                .text_map()
+                .lines
+                .iter()
+                .filter(|line| super::TextStory::of_compact(line) == TextStory::Body)
+                .map(|line| line.page)
+                .collect();
+            assert!(
+                body_pages.windows(2).any(|pair| pair[1] < pair[0]),
+                "a row breaks across pages, so a cell's lines go back a page"
+            );
+            assert!(engine.text_map().page_spans().usable());
+            assert_text_map_indexed_parity(engine.text_map(), engine.pages().len());
+            let mut edits: Vec<(usize, usize, &str)> = Vec::new();
+            for (row, column, text) in [
+                (0, 0, " and more"),
+                (
+                    tall,
+                    2,
+                    " with many more words that make the cell longer by a few lines",
+                ),
+                (tall + 1, 1, " and more words that make the cell longer"),
+                (rows - 1, 3, " ending"),
+                (tall, 2, ""),
+            ] {
+                edits.push((row, column, text));
+                engine
+                    .update_table(1, &breaking_rows_table(rows, tall, &edits), (&fonts, &art))
+                    .unwrap();
+                assert!(
+                    engine.text_map().page_spans.get().is_some(),
+                    "the edit of row {row} repaired the page spans (horizon {horizon:?})"
+                );
+                assert_text_map_indexed_parity(engine.text_map(), engine.pages().len());
+            }
+        }
     }
 
     fn assert_story_lookups_parity(

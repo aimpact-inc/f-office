@@ -182,6 +182,12 @@ pub(crate) struct PageCheckpoint {
     body_area: BodyArea,
     /// Where the body starts on this page, with the twips rest that the cursor takes there.
     body_top: BodyTop,
+    /// Where the body starts on the pages of each kind of the section (its first page, an even
+    /// page and any other page), as the layout holds them when this page starts: a layout that
+    /// goes on from this page starts the body of its later pages there.
+    tops: [BodyTop; 3],
+    /// Where the body ends on the pages of each kind of the section, as `tops` says.
+    bottoms: [Length; 3],
     /// Number of items prepended ahead of body items (page color + header/footer items).
     header_prefix_len: usize,
     /// First body line index in `TextMap` belonging to this page.
@@ -247,6 +253,8 @@ impl PageCheckpoint {
             && live.new_page_space == self.new_page_space
             && live.started == self.started
             && live.body_area == self.body_area
+            && live.tops == self.tops
+            && live.bottoms == self.bottoms
             && live.table_row == self.table_row
             && (live.table_row.is_none() || live.tables == self.tables);
         if !base_match {
@@ -780,8 +788,8 @@ impl Layout<'_> {
         self.section_index = SectionIndex::from_raw(ckpt_end.section_index);
         self.take_section_device();
         self.set_columns();
-        self.tops = [ckpt_end.body_top; 3];
-        self.bottoms = [ckpt_end.body_area.end; 3];
+        self.tops = ckpt_end.tops;
+        self.bottoms = ckpt_end.bottoms;
         self.column_top = ckpt_end.body_area.top;
         if slot.placement.at_page_top {
             self.move_to_body_top(0);
@@ -1066,8 +1074,8 @@ impl Layout<'_> {
         self.output.chapter_number = ckpt.chapter_number;
         self.output.tables = ckpt.tables;
         self.set_columns();
-        self.tops = [ckpt.body_top; 3];
-        self.bottoms = [ckpt.body_area.end; 3];
+        self.tops = ckpt.tops;
+        self.bottoms = ckpt.bottoms;
         self.move_to_body_top(0);
         self.first_column();
     }
@@ -1165,6 +1173,8 @@ impl Layout<'_> {
             east_asian_text: self.east_asian_text,
             body_area,
             body_top,
+            tops: self.tops,
+            bottoms: self.bottoms,
             header_prefix_len: 0,
             first_line_idx: rec.line_offset + self.output.placed.len(),
             resumable,
@@ -1248,6 +1258,8 @@ impl Layout<'_> {
             east_asian_text: self.east_asian_text,
             body_area,
             body_top,
+            tops: self.tops,
+            bottoms: self.bottoms,
             header_prefix_len: 0,
             first_line_idx: rec.line_offset + snap.lines_start,
             resumable: snap.resumable_context && goes_at_top,
@@ -1594,6 +1606,8 @@ impl Layout<'_> {
             east_asian_text: self.east_asian_text,
             body_area: self.current_body_area(page_after),
             body_top: self.body_top_of(page_after),
+            tops: self.tops,
+            bottoms: self.bottoms,
             header_prefix_len: 0,
             first_line_idx: rec.line_offset + first_on_page,
             resumable: false,

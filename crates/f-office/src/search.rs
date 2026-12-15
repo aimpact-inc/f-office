@@ -227,7 +227,7 @@ impl Document {
                     let place = TextPlace {
                         story,
                         paragraph,
-                        address: own.address.as_ref(),
+                        address: own.head.address.as_ref(),
                         text: &own.text,
                     };
                     found.extend(text_match(&place, range, lines));

@@ -1721,79 +1721,204 @@ fn refresh_fields_and_toc_rebuild_work_on_strict_ooxml_package() {
     assert!(texts.iter().any(|t| t == "1"), "{texts:?}");
 }
 
-#[test]
-fn edit_apply_preserves_unmodeled_paragraph_and_run_markup() {
-    let body = concat!(
-        r#"<w:p>"#,
-        r#"<w:bookmarkStart w:id="0" w:name="_Toc9"/>"#,
-        r#"<w:commentRangeStart w:id="3"/>"#,
-        r#"<w:r><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:cs="Tahoma"/><w:vanish/><w:highlight w:val="white"/><w:lang w:val="en-US"/></w:rPr><w:t>OldTitle</w:t></w:r>"#,
-        r#"<w:commentRangeEnd w:id="3"/>"#,
-        r#"<w:r><w:commentReference w:id="3"/></w:r>"#,
-        r#"<w:bookmarkEnd w:id="0"/>"#,
-        r#"</w:p>"#,
-        r#"<w:p>"#,
-        r#"<w:pPr>"#,
-        r#"<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9000"/></w:tabs>"#,
-        r#"<w:ind w:firstLine="240" w:hanging="480"/>"#,
-        r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>"#,
-        r#"</w:pPr>"#,
-        r#"<w:r><w:rPr><w:highlight w:val="none"/></w:rPr><w:t>OldSec</w:t></w:r>"#,
-        r#"</w:p>"#,
-        r#"<w:p>"#,
-        r#"<w:r><w:t>OldNote</w:t></w:r>"#,
-        r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#,
-        r#"<w:r><w:br w:type="column"/></w:r>"#,
-        r#"</w:p>"#,
-    );
-    let original = testing::docx(body).plain_styles().zip().unwrap();
+/// The name of the main document part.
+const MAIN_PART: &str = "word/document.xml";
 
-    let mut op1 = Operation::new(Verb::Replace);
-    op1.at = Some(target("p1"));
-    op1.text = Some("OldTitle".to_owned());
-    op1.payload = Some(Payload::Value("NewTitle".to_owned()));
+/// The body of the preservation tests: paragraphs whose text lies next to markup that a second
+/// reader of the paragraph would lose or change. The first holds a bookmark, a comment's range
+/// and reference, and a hidden run with theme fonts, East Asian and complex script fonts, a font
+/// hint, a white highlight and three languages; the second a dot leader tab, an indent with both
+/// a first line and a hanging value, a paragraph's section properties and a highlight of `none`;
+/// the third a footnote reference and a column break; the fourth custom paragraph and run
+/// formatting; the fifth explicit fonts of each script and a run direction; the sixth a tab
+/// between two runs; the seventh, which no edit names, a bookmark around a hidden run.
+const MARKED_BODY: &str = concat!(
+    r#"<w:p><w:bookmarkStart w:id="0" w:name="_Toc9"/><w:commentRangeStart w:id="3"/>"#,
+    r#"<w:r><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi" w:eastAsia="MS Mincho" w:cs="Tahoma" w:hint="eastAsia"/>"#,
+    r#"<w:vanish/><w:highlight w:val="white"/><w:lang w:val="en-US" w:eastAsia="ja-JP" w:bidi="ar-SA"/></w:rPr>"#,
+    r#"<w:t>OldTitle</w:t></w:r><w:commentRangeEnd w:id="3"/><w:r><w:commentReference w:id="3"/></w:r>"#,
+    r#"<w:bookmarkEnd w:id="0"/></w:p>"#,
+    r#"<w:p><w:pPr><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9000"/></w:tabs>"#,
+    r#"<w:ind w:firstLine="240" w:hanging="480"/><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr>"#,
+    r#"<w:r><w:rPr><w:highlight w:val="none"/></w:rPr><w:t>OldSec</w:t></w:r></w:p>"#,
+    r#"<w:p><w:r><w:t>OldNote</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr>"#,
+    r#"<w:footnoteReference w:id="1"/></w:r><w:r><w:br w:type="column"/></w:r></w:p>"#,
+    r#"<w:p><w:pPr><w:spacing w:before="120" w:after="240" w:line="276" w:lineRule="auto"/><w:jc w:val="both"/></w:pPr>"#,
+    r#"<w:r><w:rPr><w:b/><w:i/><w:color w:val="C00000" w:themeColor="accent2"/><w:spacing w:val="10"/>"#,
+    r#"<w:kern w:val="16"/><w:sz w:val="28"/><w:szCs w:val="28"/><w:u w:val="double"/></w:rPr>"#,
+    r#"<w:t>Keep the rest</w:t></w:r></w:p>"#,
+    r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="SimSun" w:cs="Arial"/><w:rtl w:val="0"/></w:rPr>"#,
+    r#"<w:t>Plain</w:t></w:r></w:p>"#,
+    r#"<w:p><w:r><w:t>Tail</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>Page</w:t></w:r></w:p>"#,
+    r#"<w:p><w:bookmarkStart w:id="1" w:name="Kept"/><w:r><w:rPr><w:vanish/></w:rPr><w:t>Hidden</w:t></w:r>"#,
+    r#"<w:bookmarkEnd w:id="1"/></w:p>"#,
+);
 
-    let mut op2 = Operation::new(Verb::Replace);
-    op2.at = Some(target("p2"));
-    op2.text = Some("OldSec".to_owned());
-    op2.payload = Some(Payload::Value("NewSec".to_owned()));
+/// An operation `verb` at `position` on the range `text` of the paragraph at `address`, with
+/// the text `value` when it is not empty.
+fn text_operation(
+    verb: Verb,
+    position: Option<Position>,
+    address: &str,
+    text: &str,
+    value: &str,
+) -> Operation {
+    let mut operation = Operation::new(verb);
+    operation.pos = position;
+    operation.at = Some(target(address));
+    operation.text = Some(text.to_owned());
+    operation.payload = (!value.is_empty()).then(|| Payload::Value(value.to_owned()));
+    operation
+}
 
-    let mut op3 = Operation::new(Verb::Replace);
-    op3.at = Some(target("p3"));
-    op3.text = Some("OldNote".to_owned());
-    op3.payload = Some(Payload::Value("NewNote".to_owned()));
+/// Asserts that `after` holds the same parts as `before`, each with the same bytes, except the
+/// main document part.
+fn assert_other_parts_kept(before: &[u8], after: &[u8]) {
+    let open = |docx| Package::open(docx, &Limits::default()).unwrap();
+    let (old, new) = (open(before), open(after));
+    let names = |package: &Package| {
+        let mut names: Vec<String> = package.part_names().map(str::to_owned).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&old), names(&new));
+    for name in names(&old).iter().filter(|name| name.as_str() != MAIN_PART) {
+        assert!(old.part(name) == new.part(name), "the part {name} changed");
+    }
+}
 
+/// The bytes of `before` that `after` does not keep at its start or its end: the range of
+/// `before` that an edit changed.
+fn changed_range(before: &str, after: &str) -> std::ops::Range<usize> {
+    let start = before
+        .bytes()
+        .zip(after.bytes())
+        .take_while(|(old, new)| old == new)
+        .count();
+    let same_end = before
+        .bytes()
+        .rev()
+        .zip(after.bytes().rev())
+        .take_while(|(old, new)| old == new)
+        .count();
+    let end = before.len().saturating_sub(same_end).max(start);
+    start..end
+}
+
+/// Applies `operations` to `original` as one list and asserts that the new main document part
+/// is the old one with each `w:t` element of `rewritten` written again, from its old to its new
+/// bytes, that every other part keeps its bytes, and that the new file has the text blocks that
+/// the edit expects.
+fn assert_only_text_rewritten(
+    original: &[u8],
+    operations: &[Operation],
+    rewritten: &[(&str, &str)],
+) {
     let edited = super::apply(
-        &original,
-        &blocks_of(&original),
-        &[op1, op2, op3],
+        original,
+        &blocks_of(original),
+        operations,
         Target::default(),
         &super::EditOptions::default(),
     )
     .unwrap()
     .value;
-    let xml = String::from_utf8(part(&edited.docx, "word/document.xml")).unwrap();
-
-    for expected in [
-        "NewTitle",
-        "NewSec",
-        "NewNote",
-        r#"<w:bookmarkStart w:id="0" w:name="_Toc9"/>"#,
-        r#"<w:bookmarkEnd w:id="0"/>"#,
-        r#"<w:commentRangeStart w:id="3"/>"#,
-        r#"<w:commentRangeEnd w:id="3"/>"#,
-        r#"<w:commentReference w:id="3"/>"#,
-        r#"<w:rFonts w:asciiTheme="minorHAnsi" w:cs="Tahoma"/>"#,
-        "<w:vanish/>",
-        r#"<w:lang w:val="en-US"/>"#,
-        r#"<w:highlight w:val="white"/>"#,
-        r#"<w:highlight w:val="none"/>"#,
-        r#"<w:tab w:val="right" w:leader="dot" w:pos="9000"/>"#,
-        r#"<w:ind w:firstLine="240" w:hanging="480"/>"#,
-        r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>"#,
-        r#"<w:footnoteReference w:id="1"/>"#,
-        r#"<w:br w:type="column"/>"#,
-    ] {
-        assert!(xml.contains(expected), "missing `{expected}` in {xml}");
+    let mut expected = String::from_utf8(part(original, MAIN_PART)).unwrap();
+    for (old, new) in rewritten {
+        assert_eq!(expected.matches(old).count(), 1, "{old}");
+        expected = expected.replacen(old, new, 1);
     }
+    assert_eq!(
+        String::from_utf8(part(&edited.docx, MAIN_PART)).unwrap(),
+        expected,
+        "{operations:?}"
+    );
+    assert_other_parts_kept(original, &edited.docx);
+    let after = blocks_of(&edited.docx);
+    assert_eq!(edited.expected.unwrap().compare(&after), Ok(()));
+}
+
+#[test]
+fn text_edits_rewrite_only_their_text_and_keep_every_other_byte_of_the_file() {
+    let original = testing::docx(MARKED_BODY).plain_styles().zip().unwrap();
+    // Each edit writes again the one `w:t` element that holds its range, and nothing else,
+    // alone and in one list with the others.
+    let cases = [
+        (
+            text_operation(Verb::Replace, None, "p1", "OldTitle", "NewTitle"),
+            ("<w:t>OldTitle</w:t>", "<w:t>NewTitle</w:t>"),
+        ),
+        (
+            text_operation(Verb::Replace, None, "p2", "OldSec", "NewSec"),
+            ("<w:t>OldSec</w:t>", "<w:t>NewSec</w:t>"),
+        ),
+        (
+            text_operation(Verb::Replace, None, "p3", "OldNote", "NewNote"),
+            ("<w:t>OldNote</w:t>", "<w:t>NewNote</w:t>"),
+        ),
+        (
+            text_operation(Verb::Remove, None, "p4", "the ", ""),
+            ("<w:t>Keep the rest</w:t>", "<w:t>Keep rest</w:t>"),
+        ),
+        (
+            text_operation(Verb::Add, Some(Position::Before), "p5", "Plain", "Very "),
+            ("<w:t>Plain</w:t>", "<w:t>Very Plain</w:t>"),
+        ),
+        (
+            text_operation(Verb::Add, Some(Position::After), "p6", "Tail", " end"),
+            ("<w:t>Tail</w:t>", "<w:t>Tail end</w:t>"),
+        ),
+    ];
+    for (operation, rewritten) in &cases {
+        assert_only_text_rewritten(&original, std::slice::from_ref(operation), &[*rewritten]);
+    }
+    let (operations, rewritten): (Vec<Operation>, Vec<(&str, &str)>) = cases.into_iter().unzip();
+    assert_only_text_rewritten(&original, &operations, &rewritten);
+}
+
+#[test]
+fn a_tracked_text_edit_changes_only_the_run_that_holds_its_range() {
+    let original = testing::docx(MARKED_BODY).plain_styles().zip().unwrap();
+    let mut track = super::TrackChanges::new("Reviewer".to_owned());
+    track.date = Some("2026-12-15T10:00:00Z".to_owned());
+    let mut options = super::EditOptions::default();
+    options.track_changes = Some(track);
+    let edited = super::apply(
+        &original,
+        &blocks_of(&original),
+        &[text_operation(
+            Verb::Replace,
+            None,
+            "p1",
+            "OldTitle",
+            "NewTitle",
+        )],
+        Target::default(),
+        &options,
+    )
+    .unwrap()
+    .value;
+
+    let before = String::from_utf8(part(&original, MAIN_PART)).unwrap();
+    let after = String::from_utf8(part(&edited.docx, MAIN_PART)).unwrap();
+    let run_start = before.find("<w:r><w:rPr><w:rFonts").unwrap();
+    let run_end = before.find("<w:commentRangeEnd").unwrap();
+    let changed = changed_range(&before, &after);
+    assert!(
+        run_start <= changed.start && changed.end <= run_end,
+        "the edit changed {changed:?}, outside the run at {run_start}..{run_end}"
+    );
+    // The deleted and the inserted run each keep the run's properties.
+    let properties = before.get(run_start + "<w:r>".len()..).unwrap();
+    let properties = &properties[..properties.find("</w:rPr>").unwrap() + "</w:rPr>".len()];
+    assert_eq!(after.matches(properties).count(), 2, "{after}");
+    assert_eq!(
+        (
+            after.matches("<w:del ").count(),
+            after.matches("<w:ins ").count()
+        ),
+        (1, 1),
+        "{after}"
+    );
+    assert_other_parts_kept(&original, &edited.docx);
 }

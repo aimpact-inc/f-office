@@ -256,6 +256,12 @@ impl HighlightColor {
             .unwrap_or("yellow")
     }
 
+    /// The red, green and blue in which Word draws the highlight of the color.
+    #[must_use]
+    pub fn rgb(self) -> [u8; 3] {
+        self.in_table(&HIGHLIGHT_COLORS)
+    }
+
     /// The 16 colors in the order of [`HIGHLIGHT_COLORS`].
     pub(crate) const ALL: [Self; 16] = [
         Self::Black,

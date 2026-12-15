@@ -1,15 +1,16 @@
 //! The edits of the content of the cells of a table of the body, such as typing in a cell: the
 //! rows that an edit changed, the page from which the layout goes on with them, and the text
-//! map of the paragraphs of those rows.
+//! map of the paragraphs of those rows. The table comes as XML, or read again from the
+//! document's source by the change projection.
 
 use std::ops::RangeInclusive;
 
 use f_office_fonts::FontDb;
 
 use super::{DirtyBlocks, EditableLayoutEngine, IncrementalEditUpdate, tail};
-use crate::body::Block;
+use crate::body::{Block, Paragraph};
 use crate::layout::{EarlierPass, FlowPlace};
-use crate::table::{Row, Table};
+use crate::table::{Cell, Row, Table};
 use crate::{ArtPictures, Error, text_addresses};
 
 /// What an edit of a table changed.
@@ -63,30 +64,56 @@ fn without_content(row: &Row) -> Row {
     shell
 }
 
+/// Where the IDs of the paragraphs of an edited table come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeptIds {
+    /// From the paragraphs at the same places of the table before the edit.
+    ByPlace,
+    /// From the reading: each paragraph read from the element of a paragraph before the edit
+    /// already has that paragraph's ID.
+    AsRead,
+}
+
 /// Gives each paragraph of `table` the ID of the paragraph at the same place of `old`, the same
-/// row, cell and place among the cell's blocks, also in the tables in cells, and each run of it
-/// the text buffer mark of the run at the same place, so that the rows that the edit left as
-/// they were are equal to those of `old`.
-fn keep_from(table: &mut Table, old: &Table) {
+/// row, cell and place among the cell's blocks, also in the tables in cells, when `ids` says so,
+/// and each run of a paragraph with the ID of the paragraph at its place the text buffer mark of
+/// the run at the same place, so that the rows that the edit left as they were are equal to
+/// those of `old`.
+fn keep_from(table: &mut Table, old: &Table, ids: KeptIds) {
     for (row, old_row) in table.rows.iter_mut().zip(&old.rows) {
         for (cell, old_cell) in row.cells.iter_mut().zip(&old_row.cells) {
-            for (block, old_block) in cell.blocks.iter_mut().zip(&old_cell.blocks) {
-                match (block, old_block) {
-                    (Block::Paragraph(paragraph), Block::Paragraph(old)) => {
-                        paragraph.id = old.id;
-                        for (run, old_run) in paragraph.runs.iter_mut().zip(&old.runs) {
-                            run.starts_buffer = old_run.starts_buffer;
-                        }
-                    }
-                    (Block::Table(inner), Block::Table(old)) => keep_from(inner, old),
-                    _ => {}
-                }
-            }
-            let deleted = cell.deleted_paragraphs.iter_mut();
-            for (paragraph, old) in deleted.zip(&old_cell.deleted_paragraphs) {
-                paragraph.id = old.id;
-            }
+            keep_cell(cell, old_cell, ids);
         }
+    }
+}
+
+/// [`keep_from`] for the cell `cell`, whose place `old` had before the edit.
+fn keep_cell(cell: &mut Cell, old: &Cell, ids: KeptIds) {
+    for (block, old_block) in cell.blocks.iter_mut().zip(&old.blocks) {
+        match (block, old_block) {
+            (Block::Paragraph(paragraph), Block::Paragraph(old)) => {
+                keep_paragraph(paragraph, old, ids);
+            }
+            (Block::Table(inner), Block::Table(old)) => keep_from(inner, old, ids),
+            _ => {}
+        }
+    }
+    let deleted = cell.deleted_paragraphs.iter_mut();
+    for (paragraph, old) in deleted.zip(&old.deleted_paragraphs) {
+        paragraph.id = old.id;
+    }
+}
+
+/// [`keep_from`] for the paragraph `paragraph`, whose place `old` had before the edit.
+fn keep_paragraph(paragraph: &mut Paragraph, old: &Paragraph, ids: KeptIds) {
+    if ids == KeptIds::ByPlace {
+        paragraph.id = old.id;
+    }
+    if paragraph.id != old.id {
+        return;
+    }
+    for (run, old_run) in paragraph.runs.iter_mut().zip(&old.runs) {
+        run.starts_buffer = old_run.starts_buffer;
     }
 }
 
@@ -115,19 +142,48 @@ impl EditableLayoutEngine {
         let Some(Block::Table(mut table)) = self.parse_single_block(table_xml, "tbl")? else {
             return Ok(self.run_full_layout((fonts, art)));
         };
-        keep_from(&mut table, old);
+        keep_from(&mut table, old, KeptIds::ByPlace);
+        Ok(self.lay_out_table(block_idx, *table, (fonts, art)))
+    }
+
+    /// Puts `table`, the body table `block_idx` as the change projection read it again, in its
+    /// place, and lays it out as [`Self::update_table`] does.
+    pub(super) fn replace_table(
+        &mut self,
+        block_idx: usize,
+        mut table: Table,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> IncrementalEditUpdate {
+        if let Some(Block::Table(old)) = self.parsed.body.blocks.get(block_idx) {
+            keep_from(&mut table, old, KeptIds::AsRead);
+        }
+        self.lay_out_table(block_idx, table, (fonts, art))
+    }
+
+    /// Puts `table`, whose paragraphs and runs keep the IDs and the text buffer marks of the
+    /// body table `block_idx` where the edit left them, in that table's place, and lays out
+    /// again the rows that changed, or the whole table.
+    fn lay_out_table(
+        &mut self,
+        block_idx: usize,
+        mut table: Table,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> IncrementalEditUpdate {
+        let Some(Block::Table(old)) = self.parsed.body.blocks.get(block_idx) else {
+            return self.run_full_layout((fonts, art));
+        };
         let mut change = TableChange::of(old, &table);
         if let TableChange::Rows(rows) = &change {
             change = self.mark_changed_rows(block_idx, &mut table, rows);
         }
         let through = match &change {
-            TableChange::Nothing => return Ok(self.unchanged()),
+            TableChange::Nothing => return self.unchanged_update(),
             TableChange::Rows(rows) => FlowPlace::before_row(block_idx, *rows.end()),
             TableChange::Table => FlowPlace::through(block_idx),
         };
         let settled = self.reflow_through_place(through, (fonts, art));
-        let update = self.update_table_settled(block_idx, *table, &change, (fonts, art));
-        Ok(tail::merge_updates(settled, update))
+        let update = self.update_table_settled(block_idx, table, &change, (fonts, art));
+        tail::merge_updates(settled, update)
     }
 
     /// Marks the runs of `table`, which takes the place of body table `block_idx` and whose
@@ -280,18 +336,5 @@ impl EditableLayoutEngine {
             },
         );
         keeps
-    }
-
-    /// The update of an edit that changed nothing that the layout reads.
-    fn unchanged(&self) -> IncrementalEditUpdate {
-        IncrementalEditUpdate {
-            dirty_pages: Vec::new(),
-            fast_path: true,
-            reflowed_pages: 0,
-            converged_early: false,
-            deferred_fields_dirty: self.deferred_fields_dirty,
-            total_pages: self.pages.len(),
-            laid_out_blocks: 0..0,
-        }
     }
 }

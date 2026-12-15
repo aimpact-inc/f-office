@@ -302,7 +302,7 @@ pub(crate) fn extract_page_words(doc: &Document, page_idx: usize) -> Option<Page
         let para = paragraphs.get(line.paragraph);
         let text = para.map_or_default(|p| slice_utf8(&p.text, line.start, line.end));
         let address = para
-            .and_then(|p| p.address.as_ref())
+            .and_then(|p| p.head.address.as_ref())
             .map(ToString::to_string);
         lines.push(PageLineBox {
             address,
@@ -339,7 +339,7 @@ pub(crate) fn resolve_path_highlights(
             }
             let Some(addr) = body_paragraphs
                 .get(line.paragraph)
-                .and_then(|p| p.address.as_ref())
+                .and_then(|p| p.head.address.as_ref())
                 .map(ToString::to_string)
             else {
                 continue;

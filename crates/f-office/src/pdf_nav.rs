@@ -155,7 +155,7 @@ fn collect_outlines(
     let mut address_to_para: HashMap<&crate::Address, usize> = HashMap::new();
     if let Some(paragraphs) = body_paragraphs {
         for (idx, para) in paragraphs.iter().enumerate() {
-            if let Some(ref addr) = para.address {
+            if let Some(ref addr) = para.head.address {
                 address_to_para.entry(addr).or_insert(idx);
             }
         }

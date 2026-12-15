@@ -257,6 +257,54 @@ pub(crate) fn title_style_content() -> &'static str {
     r#"<w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="10"/><w:qFormat/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:contextualSpacing/></w:pPr><w:rPr><w:kern w:val="28"/><w:sz w:val="56"/><w:szCs w:val="56"/></w:rPr>"#
 }
 
+/// Inner XML of the built-in `Subtitle` paragraph style.
+pub(crate) fn subtitle_style_content() -> &'static str {
+    r#"<w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="11"/><w:qFormat/><w:pPr><w:spacing w:after="160"/></w:pPr><w:rPr><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr>"#
+}
+
+/// Inner XML of the built-in `ListBullet` paragraph style.
+pub(crate) fn list_bullet_style_content() -> &'static str {
+    r#"<w:basedOn w:val="Normal"/><w:uiPriority w:val="34"/><w:qFormat/><w:pPr><w:ind w:left="720" w:hanging="360"/><w:contextualSpacing/></w:pPr>"#
+}
+
+/// Inner XML of the built-in `DefaultParagraphFont` character style, the default character
+/// style.
+pub(crate) const fn default_paragraph_font_content() -> &'static str {
+    r#"<w:uiPriority w:val="1"/><w:semiHidden/><w:unhideWhenUsed/>"#
+}
+
+/// Inner XML of the built-in `Hyperlink` character style: underlined text of the theme's color
+/// of hyperlinks.
+pub(crate) const fn hyperlink_style_content() -> &'static str {
+    r#"<w:basedOn w:val="DefaultParagraphFont"/><w:uiPriority w:val="99"/><w:unhideWhenUsed/><w:rPr><w:color w:val="0563C1" w:themeColor="hyperlink"/><w:u w:val="single"/></w:rPr>"#
+}
+
+/// Inner XML of the built-in `TableNormal` table style, the default table style.
+pub(crate) fn table_normal_style_content() -> String {
+    let mut margins = String::new();
+    for (side, width) in TABLE_CELL_MARGINS {
+        let _ = write!(margins, r#"<w:{side} w:w="{width}" w:type="dxa"/>"#);
+    }
+    format!(
+        r#"<w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar>{margins}</w:tblCellMar></w:tblPr>"#
+    )
+}
+
+/// Inner XML of the built-in `TableGrid` table style: single lines of half a point around
+/// each cell, and single line spacing with no space after a paragraph.
+pub(crate) fn table_grid_style_content() -> String {
+    let mut borders = String::new();
+    for side in TABLE_GRID_BORDERS {
+        let _ = write!(
+            borders,
+            r#"<w:{side} w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#
+        );
+    }
+    format!(
+        r#"<w:basedOn w:val="TableNormal"/><w:uiPriority w:val="39"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:tblPr><w:tblBorders>{borders}</w:tblBorders></w:tblPr>"#
+    )
+}
+
 /// Inner XML of a built-in `Heading{N}` paragraph style.
 pub(crate) fn heading_style_content(outline: &str, size: &str) -> String {
     format!(
@@ -306,7 +354,6 @@ fn styles() -> String {
         ));
     };
     let after_normal = r#"<w:basedOn w:val="Normal"/><w:next w:val="Normal"/>"#;
-    let single = r#"<w:spacing w:after="0" w:line="240" w:lineRule="auto"/>"#;
     let hidden = "<w:semiHidden/><w:unhideWhenUsed/>";
     add("paragraph", "Normal", "Normal", "<w:qFormat/>");
     add("paragraph", "Title", "Title", title_style_content());
@@ -336,34 +383,19 @@ fn styles() -> String {
         "character",
         "DefaultParagraphFont",
         "Default Paragraph Font",
-        &format!(r#"<w:uiPriority w:val="1"/>{hidden}"#),
+        default_paragraph_font_content(),
     );
-    let mut margins = String::new();
-    for (side, width) in TABLE_CELL_MARGINS {
-        let _ = write!(margins, r#"<w:{side} w:w="{width}" w:type="dxa"/>"#);
-    }
     add(
         "table",
         "TableNormal",
         "Normal Table",
-        &format!(
-            r#"<w:uiPriority w:val="99"/>{hidden}<w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar>{margins}</w:tblCellMar></w:tblPr>"#
-        ),
+        &table_normal_style_content(),
     );
-    let mut borders = String::new();
-    for side in TABLE_GRID_BORDERS {
-        let _ = write!(
-            borders,
-            r#"<w:{side} w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#
-        );
-    }
     add(
         "table",
         "TableGrid",
         "Table Grid",
-        &format!(
-            r#"<w:basedOn w:val="TableNormal"/><w:uiPriority w:val="39"/><w:pPr>{single}</w:pPr><w:tblPr><w:tblBorders>{borders}</w:tblBorders></w:tblPr>"#
-        ),
+        &table_grid_style_content(),
     );
     add(
         "numbering",

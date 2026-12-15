@@ -341,10 +341,27 @@ mod tests {
 /// The story parts of the lines that a layout places, which only their records read.
 #[derive(Default)]
 pub(super) struct StoryParts {
-    /// The number of the frames and text boxes whose lines were placed so far, which numbers
-    /// the next one's story part.
-    pub(super) count: u32,
+    /// The page whose frames and text boxes `count` counts.
+    page: usize,
+    /// The number of the frames and text boxes of `page` whose lines were placed so far, which
+    /// numbers the next one's story part.
+    count: u32,
     /// The part of the lines that it places now: the endnotes while they flow, with their
     /// separator, and else the story's own text.
     pub(super) current: super::StoryPart,
+}
+
+impl StoryParts {
+    /// The number of the next frame or text box whose lines the layout places on page `page`:
+    /// each page counts its own from 0, so that a page's numbers come from its own layout
+    /// alone, as a layout that starts again at the page gives them too.
+    pub(super) const fn take(&mut self, page: usize) -> u32 {
+        if page != self.page {
+            self.page = page;
+            self.count = 0;
+        }
+        let number = self.count;
+        self.count += 1;
+        number
+    }
 }

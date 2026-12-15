@@ -4270,12 +4270,7 @@ pub(crate) fn mark_run_props(
     run: &RunProps,
     props: &ParaProps,
 ) -> RunProps {
-    let mut mark = run.clone();
-    if let Some(style) = &props.mark_style {
-        styles.apply_character(&mut mark, style);
-    }
-    mark.apply(&props.mark);
-    mark
+    crate::cascade::character(styles, run, props.mark_style.as_deref(), &props.mark)
 }
 
 /// The run properties of the space of a space list-label suffix (`<w:suff w:val="space"/>`)

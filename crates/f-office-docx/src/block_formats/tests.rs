@@ -69,13 +69,15 @@ fn twips(twips: i64) -> Length {
     Length::from_twips(twips).unwrap()
 }
 
-/// A solid line of a border of the lines `lines`, `eighths` eighths of a point wide.
+/// A solid line of a border of the lines `lines`, `eighths` eighths of a point wide and next to
+/// the text.
 fn line(lines: LineStyle, eighths: i64, color: Option<[u8; 3]>) -> BorderLine {
-    BorderLine {
-        style: BorderStyle::Lines(lines),
-        width: Length::from_eighth_points(eighths).unwrap(),
+    BorderLine::new(
+        BorderStyle::Lines(lines),
+        Length::from_eighth_points(eighths).unwrap(),
+        Length::ZERO,
         color,
-    }
+    )
 }
 
 #[test]
@@ -144,7 +146,10 @@ fn gives_the_paragraph_formatting_after_its_style_and_its_own_properties() {
         shading: Some([0xD9, 0xD9, 0xD9]),
         borders: vec![(
             BorderSide::Bottom,
-            Some(line(LineStyle::Single, 8, Some([0, 0, 0xFF]))),
+            Some(BorderLine {
+                space: points(1),
+                ..line(LineStyle::Single, 8, Some([0, 0, 0xFF]))
+            }),
         )],
         ..plain.clone()
     };

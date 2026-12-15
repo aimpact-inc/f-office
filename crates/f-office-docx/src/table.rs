@@ -863,6 +863,8 @@ pub struct Cell {
     pub(crate) deleted_paragraphs: Vec<crate::body::Paragraph>,
     /// The content: paragraphs and nested tables.
     pub blocks: Vec<Block>,
+    /// Where the reader found its element, which layout never reads.
+    pub source: SourceSpan,
 }
 
 /// A tracked deletion of a table cell (`w:cellDel`).
@@ -909,6 +911,7 @@ impl Default for Cell {
             no_wrap: false,
             deleted_paragraphs: Vec::new(),
             blocks: Vec::new(),
+            source: SourceSpan::NONE,
         }
     }
 }
@@ -916,7 +919,10 @@ impl Default for Cell {
 impl Cell {
     fn read(reader: &mut PartReader, node: NodeId) -> Self {
         let doc = reader.doc;
-        let mut cell = Self::default();
+        let mut cell = Self {
+            source: SourceSpan::of(doc, node),
+            ..Self::default()
+        };
         if let Some(tcpr) = doc.child(node, W, "tcPr") {
             cell.read_props(reader, tcpr);
         }

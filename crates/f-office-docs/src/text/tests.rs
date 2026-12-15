@@ -73,9 +73,10 @@ pub(crate) fn line(
 }
 
 pub(crate) fn paragraph(text: &str) -> StoryParagraph {
-    let mut paragraph = StoryParagraph::default();
-    paragraph.text = text.to_owned();
-    paragraph
+    StoryParagraph {
+        text: text.to_owned(),
+        ..StoryParagraph::default()
+    }
 }
 
 /// One page in two columns: on the left, [`WRAPPED`] in two lines from 72 points and "Next"
@@ -708,7 +709,7 @@ fn hits_embedded_ltr_run_boundaries_inside_rtl_paragraph_left_to_right() {
 
 fn addressed_paragraph(text: &str, address: f_office::Address) -> StoryParagraph {
     let mut own = paragraph(text);
-    own.address = Some(address);
+    own.head.address = Some(address);
     own
 }
 
@@ -746,6 +747,7 @@ fn splice_story_tracks_dictionaries_incrementally() {
         BODY,
         1..2,
         vec![addressed_paragraph("Alpha 日本語", top_para_address(2))],
+        &[],
     ));
     assert!(texts.needs_dictionaries());
 
@@ -753,6 +755,7 @@ fn splice_story_tracks_dictionaries_incrementally() {
         BODY,
         1..2,
         vec![addressed_paragraph("Alpha edited", top_para_address(2))],
+        &[],
     ));
     assert!(!texts.needs_dictionaries());
 
@@ -795,12 +798,13 @@ fn splice_story_shifts_top_level_addresses_and_matches_full_set() {
             addressed_paragraph("Alpha", top_para_address(2)),
             addressed_paragraph("edited", top_para_address(3)),
         ],
+        &[],
     ));
     assert_eq!(
         (
             inc.story_len(BODY),
-            inc.paragraphs(BODY)[3].address.as_ref(),
-            inc.paragraphs(BODY)[4].address.as_ref(),
+            inc.paragraphs(BODY)[3].head.address.as_ref(),
+            inc.paragraphs(BODY)[4].head.address.as_ref(),
         ),
         (5, Some(&cell_addr), Some(&top_para_address(5)))
     );
@@ -809,6 +813,7 @@ fn splice_story_shifts_top_level_addresses_and_matches_full_set() {
         BODY,
         1..3,
         vec![addressed_paragraph("Alpha edited", top_para_address(2))],
+        &[],
     ));
     assert_texts_body_parity(
         &inc,
@@ -819,6 +824,106 @@ fn splice_story_shifts_top_level_addresses_and_matches_full_set() {
             addressed_paragraph("Link tail", top_para_address(4)),
         ],
     );
+}
+
+/// The address of the paragraph `paragraph` of the cell `cell` of the row `row` of the body's
+/// table `table`, each counted from 1.
+fn cell_paragraph_address(
+    table: usize,
+    row: usize,
+    cell: usize,
+    paragraph: usize,
+) -> f_office::Address {
+    use f_office::{Address, AddressStep};
+
+    let number = |n| std::num::NonZeroUsize::new(n).unwrap();
+    Address::top(AddressStep::Table(number(table)))
+        .then(AddressStep::Row(number(row)))
+        .then(AddressStep::Cell(number(cell)))
+        .then(AddressStep::Paragraph(number(paragraph)))
+}
+
+/// A splice of paragraphs of a cell that adds or removes paragraphs shifts the paragraph steps
+/// of the later paragraphs of that cell alone: those of the next cell and the body's paragraphs
+/// after the table keep their addresses.
+#[test]
+fn splice_story_of_a_cell_shifts_only_the_later_paragraphs_of_the_cell() {
+    let story = |cell_paragraphs: &[(&str, usize)]| {
+        let mut paragraphs = vec![addressed_paragraph("Heading", top_para_address(1))];
+        paragraphs.extend(
+            cell_paragraphs
+                .iter()
+                .map(|&(text, n)| addressed_paragraph(text, cell_paragraph_address(1, 1, 1, n))),
+        );
+        paragraphs.push(addressed_paragraph(
+            "Next cell",
+            cell_paragraph_address(1, 1, 2, 1),
+        ));
+        paragraphs.push(addressed_paragraph("Tail", top_para_address(2)));
+        paragraphs
+    };
+    let mut inc = Texts::new(2);
+    inc.set_story(BODY, story(&[("Alpha Beta", 1), ("Gamma", 2)]));
+    let first = cell_paragraph_address(1, 1, 1, 1);
+    let (_, cell) = first.steps().split_last().unwrap();
+
+    // A split of the cell's first paragraph.
+    assert!(inc.splice_story(
+        BODY,
+        1..2,
+        vec![
+            addressed_paragraph("Alpha", cell_paragraph_address(1, 1, 1, 1)),
+            addressed_paragraph("Beta", cell_paragraph_address(1, 1, 1, 2)),
+        ],
+        cell,
+    ));
+    assert_texts_body_parity(&inc, story(&[("Alpha", 1), ("Beta", 2), ("Gamma", 3)]));
+
+    // A merge of its two first paragraphs again.
+    assert!(inc.splice_story(
+        BODY,
+        1..3,
+        vec![addressed_paragraph(
+            "Alpha Beta",
+            cell_paragraph_address(1, 1, 1, 1)
+        )],
+        cell,
+    ));
+    assert_texts_body_parity(&inc, story(&[("Alpha Beta", 1), ("Gamma", 2)]));
+}
+
+/// A splice that takes paragraphs of other containers with it, here a cell before the body's
+/// paragraph that it splits, shifts the later paragraphs of the container that it names: the
+/// body's later paragraphs take new numbers, and the cell of the next table keeps its address.
+#[test]
+fn splice_story_shifts_the_paragraphs_of_the_container_that_it_names() {
+    let story = |parts: &[&str]| {
+        let mut paragraphs = vec![
+            addressed_paragraph("Heading", top_para_address(1)),
+            addressed_paragraph("First cell", cell_paragraph_address(1, 1, 1, 1)),
+        ];
+        paragraphs.extend(
+            parts
+                .iter()
+                .enumerate()
+                .map(|(index, &text)| addressed_paragraph(text, top_para_address(index + 2))),
+        );
+        paragraphs.push(addressed_paragraph(
+            "Second cell",
+            cell_paragraph_address(2, 1, 1, 1),
+        ));
+        paragraphs.push(addressed_paragraph(
+            "Tail",
+            top_para_address(parts.len() + 2),
+        ));
+        paragraphs
+    };
+    let mut inc = Texts::new(2);
+    inc.set_story(BODY, story(&["Alpha Beta"]));
+    let mut split = story(&["Alpha", "Beta"]);
+    let replacement: Vec<StoryParagraph> = split.drain(1..4).collect();
+    assert!(inc.splice_story(BODY, 1..3, replacement, &[]));
+    assert_texts_body_parity(&inc, story(&["Alpha", "Beta"]));
 }
 
 /// A splice of the body's story that adds or removes paragraphs moves the paragraphs of the lines
@@ -849,10 +954,10 @@ fn splice_story_moves_the_paragraphs_of_the_given_pages_after_it() {
             .collect()
     };
     texts.sync_pages(2, &[0]);
-    assert!(texts.splice_story(BODY, 1..2, vec![paragraph("Be"), paragraph("ta")]));
+    assert!(texts.splice_story(BODY, 1..2, vec![paragraph("Be"), paragraph("ta")], &[]));
     assert_eq!(read(&texts, 1), [(3, "Gamma".to_owned())]);
     texts.sync_pages(2, &[0]);
-    assert!(texts.splice_story(BODY, 1..3, vec![paragraph("Beta")]));
+    assert!(texts.splice_story(BODY, 1..3, vec![paragraph("Beta")], &[]));
     assert_eq!(read(&texts, 1), [(2, "Gamma".to_owned())]);
 }
 

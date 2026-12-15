@@ -75,7 +75,7 @@ impl Texts {
                         },
                         line_end: false,
                     };
-                    Some((place, paragraph.address.as_ref()))
+                    Some((place, paragraph.head.address.as_ref()))
                 })
         })
     }

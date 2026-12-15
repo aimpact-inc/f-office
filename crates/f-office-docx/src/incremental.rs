@@ -22,14 +22,17 @@ use crate::picture::Picture;
 use crate::props::{ListLevel, ListRef, RunProps};
 use crate::quirks::Quirks;
 use crate::revisions::RevisionKind;
+use crate::sources::SourceIndex;
 use crate::styles::{Styles, TableStyle};
 use crate::table::Table;
 use crate::text::{ScannedNeed, Shaper, ShaperSettings};
 use crate::text_addresses::StoryParagraphs;
 use crate::text_blocks::{IncrementalTextBlocks, TextBlock};
 use crate::text_map::{TextMap, TextMapDelta};
+use crate::transaction::SourceDocument;
 use crate::web_settings::{HtmlDivs, HtmlDivsCache};
 use crate::{ArtPictures, Error, LaidOut, Options, ParsedDocx, Warned, profile, text_addresses};
+use f_office_xml::XmlPart;
 
 /// A DOCX package parsed once and ready for fast font discovery and incremental layout.
 pub struct PreparedDocx {
@@ -64,6 +67,35 @@ impl PreparedDocx {
         })
     }
 
+    /// The main document part as an editable part, read with the limits of the package and the
+    /// namespaces that the reader reads, whose nodes the [`SourceIndex`] of this document names.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the main part cannot be read or is not in UTF-8.
+    pub fn main_part(&self) -> Result<XmlPart, Error> {
+        self.parsed.main_part(&self.package)
+    }
+
+    /// The editable source of the document: its main part as [`Self::main_part`] makes it, whose
+    /// text is read in the markup mode of the reader, with what its edits take from its styles
+    /// part, and the parts beside it that its edits read and change.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the main part cannot be read or is not in UTF-8.
+    pub fn source_document(&self) -> Result<SourceDocument, Error> {
+        self.parsed.source_document(&self.package)
+    }
+
+    /// Where the reader read each paragraph, table, row, cell and run of the body from, in
+    /// `main`, the editable part of the main document part that [`Self::main_part`] makes.
+    #[must_use]
+    pub fn sources(&self, main: &XmlPart) -> SourceIndex {
+        let markup = self.parsed.reader.effective_markup_mode();
+        SourceIndex::of_body(main, &self.parsed.body.blocks, markup)
+    }
+
     /// Number of top-level blocks in the document body.
     #[must_use]
     pub fn block_count(&self) -> usize {
@@ -73,14 +105,7 @@ impl PreparedDocx {
     /// Returns the document's body text blocks without running page layout (page spans are `None`).
     #[must_use]
     pub fn text_blocks(&self) -> Vec<TextBlock> {
-        crate::text_blocks::text_blocks(
-            &self.parsed.body.blocks,
-            &[],
-            (
-                &self.parsed.styles,
-                self.parsed.body.table_of_contents.as_ref(),
-            ),
-        )
+        self.parsed.text_blocks()
     }
 
     /// Quickly scans the parsed document for `(asked, tried)` font needs without running a dummy

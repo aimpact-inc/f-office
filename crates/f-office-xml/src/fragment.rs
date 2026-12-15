@@ -35,6 +35,11 @@ impl Fragment {
     pub fn nodes(&self) -> &[NodeId] {
         &self.nodes
     }
+
+    /// The document and the fragment's nodes at its top.
+    pub(crate) fn into_parts(self) -> (Document, Vec<NodeId>) {
+        (self.document, self.nodes)
+    }
 }
 
 impl Document {

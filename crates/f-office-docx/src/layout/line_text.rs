@@ -5,12 +5,8 @@ use f_office_paint::Turn;
 use f_office_units::Length;
 
 use crate::lines::{EndHyphen, Line, LineEnd, Piece};
-use crate::text::public_text_char;
+use crate::text::{OBJECT_REPLACEMENT, public_text_char};
 use crate::text_map::text_offset;
-
-/// The character that stands in a line's text for an inline object, the object replacement
-/// character.
-const OBJECT: char = '\u{FFFC}';
 
 /// The text that a placed line shows (**Line text**): its characters in the order of the text,
 /// its clusters in visual order with their edges on the page, its left edge, how it ends, and
@@ -281,7 +277,7 @@ fn piece_char(piece: &Piece) -> Option<char> {
         Piece::Glyph(glyph) => public_text_char(glyph.ch),
         Piece::Tab(_) | Piece::LabelTab(_) | Piece::PositionTab(..) => Some('\t'),
         Piece::LineBreak(_) | Piece::PageBreak | Piece::ColumnBreak => Some('\n'),
-        Piece::Object { .. } | Piece::CheckBox { .. } => Some(OBJECT),
+        Piece::Object { .. } | Piece::CheckBox { .. } => Some(OBJECT_REPLACEMENT),
         Piece::Note(_, _)
         | Piece::Endnote(_)
         | Piece::NoteMarkEnd(_)

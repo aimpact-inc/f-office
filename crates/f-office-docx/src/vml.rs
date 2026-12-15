@@ -39,6 +39,7 @@ use crate::picture::{
 use crate::props::Align;
 use crate::reader::settings::{InlineVml, InlineVmlKind, VmlHolder};
 use crate::reader::{PartReader, attribute};
+use crate::source_tree::SourceTree;
 use crate::warnings::{Drawing, Feature, ReadAs, Reason};
 
 /// Reads a `w:pict` or `w:object` `node`: its first shape (one of [`SHAPES`]), as a floating
@@ -52,9 +53,9 @@ use crate::warnings::{Drawing, Feature, ReadAs, Reason};
 pub(crate) fn read(reader: &mut PartReader, node: NodeId) -> Option<Content> {
     let doc = reader.doc;
     skip_unread(reader, node);
-    let mut shapes = doc.child_elements(node).filter(|child| {
-        doc.is(*child, V, "group") || SHAPES.iter().any(|name| doc.is(*child, V, name))
-    });
+    let mut shapes = doc
+        .child_elements(node)
+        .filter(|child| is_shape(doc, *child));
     let shape = shapes.next()?;
     for later in shapes {
         let drawing = if image_data(doc, later).is_some() {
@@ -85,6 +86,27 @@ pub(crate) fn read(reader: &mut PartReader, node: NodeId) -> Option<Content> {
         Some(CssPosition::InLine) | None => read_inline(reader, shape, &style, holder)
             .or_else(|| read_inline_shape(reader, shape, &style)),
     }
+}
+
+/// Whether `node` is a shape that a `w:pict` or a `w:object` holds: one of [`SHAPES`], or a
+/// group of shapes (`v:group`).
+fn is_shape<T: SourceTree>(tree: &T, node: T::Node) -> bool {
+    tree.is(node, V, "group") || SHAPES.iter().any(|name| tree.is(node, V, name))
+}
+
+/// Whether the `w:pict` or `w:object` `node` stands in its text line, as [`read`] reads it: it
+/// holds a shape, and the CSS `position` of the first one's style does not float it
+/// ([`POSITION`]).
+pub(crate) fn stands_in_line<T: SourceTree>(tree: &T, node: T::Node) -> bool {
+    tree.element_children(node)
+        .find(|child| is_shape(tree, *child))
+        .is_some_and(|shape| {
+            let style = Style::new(tree.attribute(shape, None, "style").unwrap_or(""));
+            let position = style
+                .get("position")
+                .and_then(|value| POSITION.find_any_case(value));
+            !matches!(position, Some((CssPosition::Floating, ..)))
+        })
 }
 
 /// How a VML shape stands, as the CSS `position` of its style says.

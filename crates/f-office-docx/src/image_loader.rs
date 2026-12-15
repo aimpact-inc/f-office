@@ -19,7 +19,7 @@ pub(crate) struct PackageImageLoader {
     cache: LruBytesCache,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct PartTable {
     names: Vec<(String, ImageFormat)>,
     by_name: HashMap<String, u32>,
@@ -43,6 +43,28 @@ impl PackageImageLoader {
             parts: Mutex::new(PartTable::default()),
             cache: LruBytesCache::new(DEFAULT_IMAGE_BYTES_CACHE),
         })
+    }
+
+    /// A loader of the pictures of `package`, a later version of this loader's package in which
+    /// no picture that this loader interned changed: it keeps this loader's store and the place of
+    /// each picture, so that the pictures of both stay equal.
+    pub(crate) fn with_package(self: &Arc<Self>, package: &Package) -> Arc<Self> {
+        let Some(table) = self.parts.lock().ok().map(|table| table.clone()) else {
+            return Self::new(package);
+        };
+        Arc::new(Self {
+            store_id: self.store_id,
+            package: package.clone(),
+            parts: Mutex::new(table),
+            cache: LruBytesCache::new(DEFAULT_IMAGE_BYTES_CACHE),
+        })
+    }
+
+    /// Whether the loader interned the part `name`.
+    pub(crate) fn holds(&self, name: &str) -> bool {
+        self.parts
+            .lock()
+            .map_or(true, |table| table.by_name.contains_key(name))
     }
 
     /// Interns an image part target and returns a lightweight [`ImageRef`] without inflating its

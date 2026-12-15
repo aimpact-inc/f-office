@@ -7,8 +7,8 @@ use f_office_xml::escaped;
 
 use super::PatchFault;
 
-/// A PNG, JPEG, or dual-form SVG+PNG file that the typed payload `inline` inserts, with its size
-/// at its own resolution.
+/// A PNG, JPEG, WebP, or dual-form SVG+PNG file that the typed payload `inline` inserts, with
+/// its size at its own resolution.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageFile {
     format: PictureFormat,
@@ -22,6 +22,7 @@ pub struct ImageFile {
 enum PictureFormat {
     Png,
     Jpeg,
+    Webp,
     Svg,
 }
 
@@ -44,6 +45,19 @@ impl ImageFile {
         })
     }
 
+    /// The WebP file `data`, whose width and height at its own resolution are `size`: none for a
+    /// width or a height that is not more than zero or that lies beyond the largest length of a
+    /// file. The document holds the file as it is; the display list has no format for it.
+    #[must_use]
+    pub fn new_webp(data: Vec<u8>, size: (Length, Length)) -> Option<Self> {
+        (in_file(size.0) && in_file(size.1)).then_some(Self {
+            format: PictureFormat::Webp,
+            data,
+            svg: None,
+            size,
+        })
+    }
+
     /// A dual-form SVG image holding both the vector `svg` bytes (for `asvg:svgBlip`) and a
     /// matching `fallback_png` (for `a:blip`), with natural `size`.
     #[must_use]
@@ -59,12 +73,14 @@ impl ImageFile {
         })
     }
 
-    /// The file's format.
+    /// The file's format: [`ImageFormat::Unknown`] for a WebP file, which the display list has
+    /// no format for.
     #[must_use]
     pub const fn format(&self) -> ImageFormat {
         match self.format {
             PictureFormat::Png => ImageFormat::Png,
             PictureFormat::Jpeg => ImageFormat::Jpeg,
+            PictureFormat::Webp => ImageFormat::Unknown,
             PictureFormat::Svg => ImageFormat::Svg,
         }
     }
@@ -88,10 +104,11 @@ impl ImageFile {
     }
 
     /// The extension of the primary `a:blip` part and its content type.
-    pub(super) const fn extension_and_type(&self) -> (&'static str, &'static str) {
+    pub(crate) const fn extension_and_type(&self) -> (&'static str, &'static str) {
         match self.format {
             PictureFormat::Png | PictureFormat::Svg => ("png", "image/png"),
             PictureFormat::Jpeg => ("jpeg", "image/jpeg"),
+            PictureFormat::Webp => ("webp", "image/webp"),
         }
     }
 }
@@ -104,7 +121,7 @@ fn in_file(length: Length) -> bool {
 /// The size of the drawing of `image`: `width` and `height` when the edit gives both, one of
 /// them with the other in the image's aspect, or else the image's own size, made smaller in its
 /// aspect to the width `column` when it is wider.
-pub(super) fn drawn_size(
+pub(crate) fn drawn_size(
     image: &ImageFile,
     (width, height): (Option<Length>, Option<Length>),
     column: Option<Length>,

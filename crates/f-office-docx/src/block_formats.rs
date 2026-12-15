@@ -21,6 +21,7 @@ use crate::props::{
 use crate::quirks::Quirks;
 use crate::styles::{Settings, Styles, TableStyle, Theme};
 use crate::table::{Merge, Table, TableBorders};
+use crate::text::{ShaperSettings, requested_family};
 use crate::text_blocks::{
     Address, AddressStep, PICTURE_MARKER, TextBlock, number, push_content_text, story_text_blocks,
 };
@@ -370,8 +371,29 @@ pub struct BorderLine {
     pub style: BorderStyle,
     /// Its width (`w:sz`).
     pub width: Length,
+    /// Its distance from the text (`w:space`).
+    pub space: Length,
     /// Its color, or none for automatic.
     pub color: Option<[u8; 3]>,
+}
+
+impl BorderLine {
+    /// A line of the style `style`, `width` wide, `space` from the text, of the color `color`,
+    /// or automatic for `None`.
+    #[must_use]
+    pub const fn new(
+        style: BorderStyle,
+        width: Length,
+        space: Length,
+        color: Option<[u8; 3]>,
+    ) -> Self {
+        Self {
+            style,
+            width,
+            space,
+            color,
+        }
+    }
 }
 
 /// Reads the formatting of the text blocks of the DOCX `package` for the target of `options`,
@@ -389,6 +411,11 @@ pub fn read_block_formats(package: &Package, options: &Options) -> Result<BlockF
         settings: &parsed.settings,
         quirks: &parsed.quirks,
         theme: &parsed.theme,
+        shaper: ShaperSettings::of(
+            &parsed.settings,
+            &parsed.quirks,
+            profile.device().dot_size(),
+        ),
         numbering: parsed.numbering.as_ref().clone(),
         labels: true,
         formats: Vec::new(),
@@ -481,6 +508,9 @@ struct Walk<'d> {
     settings: &'d Settings,
     quirks: &'d Quirks,
     theme: &'d Theme,
+    /// The document's settings and the target's quirks that choose the family that a font
+    /// slot of text asks for.
+    shaper: ShaperSettings,
     /// The numbering, which counts the paragraphs of the lists in the order of the walk.
     numbering: Numbering,
     /// Whether the story's lists show their labels without the layout, as the body's do.
@@ -550,7 +580,7 @@ impl Walk<'_> {
         ParagraphFormat {
             style_name: self.styles.paragraph_style_name(style).map(str::to_owned),
             look: paragraph_look(&props),
-            font: self.font_look(&run),
+            font: font_look(self.theme, &self.shaper, &run),
             spans: Vec::new(),
             list: None,
         }
@@ -577,8 +607,9 @@ impl Walk<'_> {
         }
         let mut props = crate::layout::mark_run_props(self.styles, &cascaded.run, &cascaded.props);
         props.apply(&label.run);
-        let symbols = (props.font_ascii.as_ref())
-            .and_then(|font| self.theme.family(font))
+        let symbols = font_look(self.theme, &self.shaper, &props)
+            .name
+            .as_deref()
             .and_then(SymbolFont::of);
         match symbols {
             Some(font) => (label.text.chars())
@@ -593,7 +624,11 @@ impl Walk<'_> {
     fn spans(&self, paragraph: &Paragraph, base: &RunProps) -> Vec<TextSpan> {
         let mut spans: Vec<TextSpan> = Vec::new();
         for run in &paragraph.runs {
-            let font = self.font_look(&cascade::run(self.styles, self.quirks, run, base));
+            let font = font_look(
+                self.theme,
+                &self.shaper,
+                &cascade::run(self.styles, self.quirks, run, base),
+            );
             for content in &run.content {
                 let mut text = String::new();
                 push_content_text(&mut text, content);
@@ -614,27 +649,6 @@ impl Walk<'_> {
             }
         }
         spans
-    }
-
-    /// The font look of text with the run properties `props`.
-    fn font_look(&self, props: &RunProps) -> FontLook {
-        let half_points = props.drawn_half_points();
-        FontLook {
-            name: (props.font_ascii.as_ref())
-                .and_then(|font| self.theme.family(font))
-                .map(str::to_owned),
-            size: Length::from_units(half_points * (Length::UNITS_PER_POINT / 2)),
-            bold: props.bold.unwrap_or(false),
-            italic: props.italic.unwrap_or(false),
-            underline: props.underline.unwrap_or_default(),
-            strike: props.strike.unwrap_or_default(),
-            color: props.color.and_then(rgb),
-            highlight: props.highlight.and_then(Highlight::color),
-            vertical: props.vertical.unwrap_or(VerticalAlign::Baseline),
-            caps: props.caps.unwrap_or(false),
-            small_caps: props.small_caps.unwrap_or(false),
-            hidden: props.hidden.unwrap_or(false),
-        }
     }
 
     /// Adds the format of `table` and of the blocks of its cells, each cell's paragraphs with
@@ -667,6 +681,31 @@ impl Walk<'_> {
         if let Some(BlockFormat::Table(format)) = self.formats.get_mut(at) {
             format.cells = cells;
         }
+    }
+}
+
+/// The font look of text with the run properties `props` after the cascade, in a document whose
+/// theme is `theme`, with the requested family of its Latin slot (`w:ascii`) that `shaper`
+/// chooses.
+pub(crate) fn font_look(theme: &Theme, shaper: &ShaperSettings, props: &RunProps) -> FontLook {
+    let half_points = props.drawn_half_points();
+    let family = |slot: Option<&crate::props::FontRef>| {
+        slot.and_then(|font| requested_family(theme, shaper, font, props.east_asian_script()))
+            .map(str::to_owned)
+    };
+    FontLook {
+        name: family(props.font_ascii.as_ref()),
+        size: Length::from_units(half_points * (Length::UNITS_PER_POINT / 2)),
+        bold: props.bold.unwrap_or(false),
+        italic: props.italic.unwrap_or(false),
+        underline: props.underline.unwrap_or_default(),
+        strike: props.strike.unwrap_or_default(),
+        color: props.color.and_then(rgb),
+        highlight: props.highlight.and_then(Highlight::color),
+        vertical: props.vertical.unwrap_or(VerticalAlign::Baseline),
+        caps: props.caps.unwrap_or(false),
+        small_caps: props.small_caps.unwrap_or(false),
+        hidden: props.hidden.unwrap_or(false),
     }
 }
 
@@ -780,6 +819,7 @@ fn border_line(border: Border) -> Option<BorderLine> {
     (!border.is_none()).then(|| BorderLine {
         style: border.style(),
         width: border.line_width(),
+        space: border.space,
         color: rgb(border.color),
     })
 }

@@ -7,7 +7,6 @@
 //! affected page's checkpoint and stop as soon as a downstream page boundary converges.
 
 use std::collections::{HashMap, HashSet};
-use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -25,16 +24,19 @@ use crate::layout::{
 use crate::parts::{self, Reading};
 use crate::pass_loop::{PassDecision, PassLoop};
 use crate::text::{Shaper, ShaperSettings};
-use crate::text_blocks::{Address, AddressStep};
+use crate::text_blocks::TextBlock;
 use crate::text_map::{TextMap, turned_apart};
 use crate::web_settings::{HtmlDivs, HtmlDivsCache};
 use crate::{
     ArtPictures, Error, Fonts as _, Options, ParsedDocx, Warnings, profile, text_addresses,
 };
 
+mod projection;
 mod table_edit;
 mod tail;
 
+pub use projection::EditFailure;
+use projection::Projection;
 use tail::{PassOutcome, TailReflow};
 
 /// The blocks that an edit changed, for the reflow after it.
@@ -59,6 +61,20 @@ impl DirtyBlocks {
             block_delta,
         }
     }
+}
+
+/// Blocks that take the place of blocks of the body.
+struct BlockSplice {
+    /// The first block that they replace.
+    start: usize,
+    /// The number of blocks that they replace.
+    removed: usize,
+    /// The blocks.
+    blocks: Vec<Block>,
+    /// The new end of each section whose paragraph that ends it is among the blocks, by the
+    /// index of the section; the end of a section after them moves by the blocks that the
+    /// splice adds less those that it removes.
+    ends: Vec<(usize, usize)>,
 }
 
 /// Dirty region reported for one laid-out page after an incremental edit.
@@ -130,6 +146,13 @@ pub struct EditableLayoutEngine {
     viewport_horizon: Option<usize>,
     /// The paragraphs whose layout waits after paused reflows.
     tail: TailReflow,
+    /// The package as the engine opened it, which the parts that the source's edits change
+    /// take their places in.
+    opened: Package,
+    /// The editable source of the document, with where the blocks come from in it.
+    projection: Box<Projection>,
+    /// Whether the blocks left the source through an edit outside it.
+    source_left: bool,
 }
 
 impl std::fmt::Debug for EditableLayoutEngine {
@@ -159,19 +182,13 @@ impl EditableLayoutEngine {
     ) -> Result<Self, Error> {
         let profile = options.profile().map_err(Error::Configuration)?;
         let mut parsed = ParsedDocx::parse(&package, &options, &profile)?;
-        let doc_flags = DocFeatureFlags {
-            page_count_fields: body_or_stories_have_page_count(&parsed),
-            bookmark_refs: body_or_stories_have_bookmark_refs(&parsed),
-            text_boxes: parsed
-                .body
-                .blocks
-                .iter()
-                .any(crate::buffers::block_has_text_boxes),
-        };
+        let doc_flags = DocFeatureFlags::of(&parsed, &[&parsed.body.blocks]);
         let rel_target_lens = read_rel_target_lens(&package, &parsed.main)?;
         let buffer_fills =
             compute_buffer_fills(&mut parsed.body.blocks, parsed.reader, &rel_target_lens);
+        let projection = Box::new(Projection::read(&package, &parsed)?);
         let mut engine = Self {
+            opened: package.clone(),
             package,
             options,
             profile,
@@ -192,6 +209,8 @@ impl EditableLayoutEngine {
             html_divs_cache: None,
             viewport_horizon: None,
             tail: TailReflow::default(),
+            projection,
+            source_left: false,
         };
         engine.run_full_layout((fonts, art));
         Ok(engine)
@@ -290,6 +309,14 @@ impl EditableLayoutEngine {
         self.slots.len()
     }
 
+    /// The text blocks of the body of the current layout, in the order of the document, as a
+    /// reader of the document lists them, without the pages of their lines: each block's
+    /// [`TextBlock::page_indices`] is none, and the text map gives the pages of the paragraphs.
+    #[must_use]
+    pub fn text_blocks(&self) -> Vec<TextBlock> {
+        self.parsed.text_blocks()
+    }
+
     /// Whether document-wide fields (`NUMPAGES`, `PAGEREF`, `TOC`) await a deferred refresh.
     #[must_use]
     pub const fn deferred_fields_dirty(&self) -> bool {
@@ -312,6 +339,7 @@ impl EditableLayoutEngine {
         para_xml: &str,
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> Result<IncrementalEditUpdate, Error> {
+        self.source_left = true;
         let settled = self.reflow_through_block(block_idx, (fonts, art));
         let update = self.update_paragraph_settled(block_idx, para_xml, (fonts, art))?;
         Ok(tail::merge_updates(settled, update))
@@ -340,17 +368,10 @@ impl EditableLayoutEngine {
         let Some(new_para) = self.parse_single_paragraph(para_xml, Some(keep_id))? else {
             return Ok(self.run_full_layout((fonts, art)));
         };
-        let mut open_links = Vec::new();
-        let marks = crate::text_links::RunMarks::of(&new_para, &mut open_links);
-        let new_marks = (!marks.is_empty()).then_some(marks);
-        self.text_map.upsert_paragraph_meta(
-            keep_id,
-            paragraph_top_address(body_paragraphs_before(&self.parsed.body.blocks, block_idx)),
-            new_marks,
-        );
         if let Some(slot_block) = self.parsed.body.blocks.get_mut(block_idx) {
             *slot_block = Block::Paragraph(new_para);
         }
+        self.address_blocks(block_idx..block_idx + 1);
         self.keep_section_ends(block_idx..block_idx + 1);
         let moved = self.mark_buffers_from(block_idx, 1, 1);
 
@@ -377,6 +398,7 @@ impl EditableLayoutEngine {
         new_para_xmls: &[String],
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> Result<IncrementalEditUpdate, Error> {
+        self.source_left = true;
         let last_touched = start_block.saturating_add(removed_count.max(1) - 1);
         let settled = self.reflow_through_block(last_touched, (fonts, art));
         let update = self.splice_body_paragraphs_settled(
@@ -421,31 +443,82 @@ impl EditableLayoutEngine {
             };
             parsed_new.push(Block::Paragraph(para));
         }
-        let added = parsed_new.len();
         let removed = end - start_block;
+        let splice = BlockSplice {
+            start: start_block,
+            removed,
+            blocks: parsed_new,
+            ends: Vec::new(),
+        };
+        Ok(self.splice_blocks_settled(splice, (fonts, art)))
+    }
+
+    /// Puts the blocks of `splice` in place of the blocks of the body that it replaces, once no
+    /// paragraph waits for its layout before the last of them, and lays out the pages again from
+    /// the first page that holds one of them: in place on the page, when one paragraph takes the
+    /// place of one and keeps its height, else from the page's checkpoint until the pages after
+    /// it converge with those before.
+    fn splice_blocks_settled(
+        &mut self,
+        splice: BlockSplice,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> IncrementalEditUpdate {
+        let BlockSplice {
+            start: start_block,
+            removed,
+            blocks,
+            ends,
+        } = splice;
+        let end = start_block + removed;
+        let added = blocks.len();
         let block_delta =
             isize::try_from(added).unwrap_or(0) - isize::try_from(removed).unwrap_or(0);
-        let had_open_links = blocks_leave_open_links(
-            self.parsed
-                .body
-                .blocks
-                .get(start_block..end)
-                .unwrap_or_default(),
-        );
-        self.parsed.body.blocks.splice(start_block..end, parsed_new);
+        let old = self
+            .parsed
+            .body
+            .blocks
+            .get(start_block..end)
+            .unwrap_or_default();
+        let had_open_links = text_addresses::blocks_leave_link_open(old);
+        let renumbered = text_addresses::paragraphs_and_tables(old)
+            != text_addresses::paragraphs_and_tables(&blocks);
+        self.parsed.body.blocks.splice(start_block..end, blocks);
         let moved = self.mark_buffers_from(start_block, removed, added);
-        if block_delta != 0 {
-            self.parsed.sections.for_each_mut(|sec| {
-                if sec.end >= end {
-                    sec.end = sec.end.saturating_add_signed(block_delta);
-                }
-            });
-        }
+        self.move_section_ends(end, block_delta, &ends);
         self.keep_section_ends(start_block..start_block + added);
-        self.update_spliced_paragraph_meta(start_block, added, block_delta, had_open_links);
+        self.update_spliced_paragraph_meta(
+            start_block..start_block + added,
+            renumbered,
+            had_open_links,
+        );
+        if removed == 1
+            && added == 1
+            && moved.is_none()
+            && let Some(update) = self.try_fast_update(start_block, (fonts, art))
+        {
+            return update;
+        }
         let last_spliced = start_block.saturating_add(added.saturating_sub(1));
         let dirty = DirtyBlocks::through(last_spliced, moved, block_delta);
-        Ok(self.reflow_dirty_range(FlowPlace::start(start_block), dirty, (fonts, art)))
+        self.reflow_dirty_range(FlowPlace::start(start_block), dirty, (fonts, art))
+    }
+
+    /// Gives each section of `ends` its new end, by its index, and moves the end of each other
+    /// section that ends at or after `end`, the old end of the blocks that a splice replaced, by
+    /// `block_delta`, the blocks that it added less those that it removed.
+    fn move_section_ends(&mut self, end: usize, block_delta: isize, ends: &[(usize, usize)]) {
+        if block_delta == 0 && ends.is_empty() {
+            return;
+        }
+        let mut index = 0;
+        self.parsed.sections.for_each_mut(|section| {
+            if let Some((_, new_end)) = ends.iter().find(|(at, _)| *at == index) {
+                section.end = *new_end;
+            } else if section.end >= end {
+                section.end = section.end.saturating_add_signed(block_delta);
+            }
+            index += 1;
+        });
     }
 
     /// Re-lays out the document after new fonts were added to `fonts`, marking any newly loaded
@@ -477,58 +550,50 @@ impl EditableLayoutEngine {
         Ok(self.run_full_layout((fonts, art)))
     }
 
-    /// Updates `TextMap` paragraph metadata for the spliced range, avoiding `RunMarks::of` scans
-    /// over trailing blocks whenever no open hyperlink crosses the splice boundary.
+    /// Gives the text map the addresses, hyperlinks and bookmarks of the paragraphs of the
+    /// body's blocks `blocks`, also of those in their tables and text boxes, where no hyperlink
+    /// is open at the first block's start; and whether a hyperlink is open after the last one.
+    fn address_blocks(&mut self, blocks: Range<usize>) -> bool {
+        let body = &self.parsed.body.blocks;
+        let before =
+            text_addresses::paragraphs_and_tables(body.get(..blocks.start).unwrap_or_default());
+        let ((addresses, mut marks), open) =
+            text_addresses::body_paragraphs(body.get(blocks).unwrap_or_default(), before);
+        for (id, address) in addresses {
+            let paragraph_marks = marks.remove(&id);
+            self.text_map
+                .upsert_paragraph_meta(id, address, paragraph_marks);
+        }
+        open
+    }
+
+    /// Gives the text map the paragraph metadata of the body's blocks `spliced`, which a splice
+    /// put in place of blocks that held other numbers of paragraphs and tables of the top level
+    /// when `renumbered`, and of blocks that left a hyperlink open when `had_open_links`: the
+    /// addresses, hyperlinks and bookmarks of their paragraphs, the addresses of the paragraphs
+    /// after them when their numbers changed, and their hyperlinks and bookmarks too when a
+    /// hyperlink runs on past either end of the splice. No hyperlink is read again after the
+    /// splice when none runs on past it.
     fn update_spliced_paragraph_meta(
         &mut self,
-        start_block: usize,
-        added: usize,
-        block_delta: isize,
+        spliced: Range<usize>,
+        renumbered: bool,
         had_open_links: bool,
     ) {
-        let splice_end = start_block + added;
-        let mut open_links = Vec::new();
-        // The paragraphs of the blocks before each paragraph, whose tables take table steps.
-        let mut before = body_paragraphs_before(&self.parsed.body.blocks, start_block);
-        let spliced = self
-            .parsed
-            .body
-            .blocks
-            .get(start_block..splice_end)
-            .unwrap_or_default();
-        for block in spliced {
-            if let Block::Paragraph(para) = block {
-                let marks = crate::text_links::RunMarks::of(para, &mut open_links);
-                let opt_marks = (!marks.is_empty()).then_some(marks);
-                self.text_map.upsert_paragraph_meta(
-                    para.id,
-                    paragraph_top_address(before),
-                    opt_marks,
-                );
-                before += 1;
-            }
-        }
-        let links_crossed = had_open_links || !open_links.is_empty();
-        if !links_crossed && block_delta == 0 {
+        let (start, end) = (spliced.start, spliced.end);
+        let open = self.address_blocks(spliced);
+        if had_open_links || open {
+            self.address_blocks(start..self.parsed.body.blocks.len());
             return;
         }
-        for block in self.parsed.body.blocks.iter().skip(splice_end) {
-            let Block::Paragraph(para) = block else {
-                continue;
-            };
-            if links_crossed {
-                let marks = crate::text_links::RunMarks::of(para, &mut open_links);
-                let opt_marks = (!marks.is_empty()).then_some(marks);
-                self.text_map.upsert_paragraph_meta(
-                    para.id,
-                    paragraph_top_address(before),
-                    opt_marks,
-                );
-            } else {
-                self.text_map
-                    .set_paragraph_address(para.id, paragraph_top_address(before));
-            }
-            before += 1;
+        if !renumbered {
+            return;
+        }
+        let body = &self.parsed.body.blocks;
+        let before = text_addresses::paragraphs_and_tables(body.get(..end).unwrap_or_default());
+        let after = body.get(end..).unwrap_or_default();
+        for (id, address) in text_addresses::body_addresses(after, before) {
+            self.text_map.set_paragraph_address(id, address);
         }
     }
 
@@ -675,25 +740,19 @@ impl EditableLayoutEngine {
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> Result<IncrementalEditUpdate, Error> {
         let package = Package::open(bytes, &Limits::default()).map_err(Error::Package)?;
-        self.parsed = ParsedDocx::parse(&package, &self.options, &self.profile)?;
-        self.rel_target_lens = read_rel_target_lens(&package, &self.parsed.main)?;
-        self.doc_flags = DocFeatureFlags {
-            page_count_fields: body_or_stories_have_page_count(&self.parsed),
-            bookmark_refs: body_or_stories_have_bookmark_refs(&self.parsed),
-            text_boxes: self
-                .parsed
-                .body
-                .blocks
-                .iter()
-                .any(crate::buffers::block_has_text_boxes),
-        };
-        self.buffer_fills = compute_buffer_fills(
-            &mut self.parsed.body.blocks,
-            self.parsed.reader,
-            &self.rel_target_lens,
-        );
+        let mut parsed = ParsedDocx::parse(&package, &self.options, &self.profile)?;
+        let rel_target_lens = read_rel_target_lens(&package, &parsed.main)?;
+        let buffer_fills =
+            compute_buffer_fills(&mut parsed.body.blocks, parsed.reader, &rel_target_lens);
+        *self.projection = Projection::read(&package, &parsed)?;
+        self.buffer_fills = buffer_fills;
+        self.doc_flags = DocFeatureFlags::of(&parsed, &[&parsed.body.blocks]);
+        self.parsed = parsed;
+        self.rel_target_lens = rel_target_lens;
+        self.opened = package.clone();
         self.package = package;
         self.html_divs_cache = None;
+        self.source_left = false;
         Ok(self.run_full_layout((fonts, art)))
     }
 
@@ -709,15 +768,7 @@ impl EditableLayoutEngine {
     ) -> Result<IncrementalEditUpdate, Error> {
         let finished = self.finish_pending_reflow((fonts, art));
         if !self.deferred_fields_dirty {
-            return Ok(finished.unwrap_or_else(|| IncrementalEditUpdate {
-                dirty_pages: Vec::new(),
-                fast_path: true,
-                reflowed_pages: 0,
-                converged_early: false,
-                deferred_fields_dirty: false,
-                total_pages: self.pages.len(),
-                laid_out_blocks: 0..0,
-            }));
+            return Ok(finished.unwrap_or_else(|| self.unchanged_update()));
         }
         Ok(self.run_full_layout((fonts, art)))
     }
@@ -1408,14 +1459,6 @@ impl EditableLayoutEngine {
     }
 }
 
-/// The address of the body's paragraph after `before` paragraphs of the body, as the text map
-/// gives it: its paragraph step, which counts the paragraphs before it and not the tables.
-fn paragraph_top_address(before: usize) -> Address {
-    Address::top(AddressStep::Paragraph(
-        NonZeroUsize::new(before + 1).unwrap_or(NonZeroUsize::MIN),
-    ))
-}
-
 /// The paragraphs of the body's `blocks` from the place `from` to the place `to`: those of the
 /// blocks between, also those in the cells of their tables, and those of the rows between the
 /// places of a table that holds either place.
@@ -1446,26 +1489,6 @@ fn paragraphs_between(blocks: &[Block], from: FlowPlace, to: FlowPlace) -> Vec<&
         }
     }
     out
-}
-
-/// The paragraphs among the body's `blocks` before the block at `idx`.
-fn body_paragraphs_before(blocks: &[Block], idx: usize) -> usize {
-    blocks
-        .get(..idx)
-        .unwrap_or(blocks)
-        .iter()
-        .filter(|block| matches!(block, Block::Paragraph(_)))
-        .count()
-}
-
-fn blocks_leave_open_links(blocks: &[Block]) -> bool {
-    let mut open_links = Vec::new();
-    for block in blocks {
-        if let Block::Paragraph(para) = block {
-            let _ = crate::text_links::RunMarks::of(para, &mut open_links);
-        }
-    }
-    !open_links.is_empty()
 }
 
 fn read_rel_target_lens(package: &Package, main: &str) -> Result<HashMap<String, usize>, Error> {
@@ -1500,20 +1523,42 @@ fn rel_target_len(rel_target_lens: &HashMap<String, usize>, id: &str) -> usize {
     rel_target_lens.get(id).copied().unwrap_or(0)
 }
 
-fn body_or_stories_have_page_count(parsed: &ParsedDocx) -> bool {
-    body_or_stories_any_content(parsed, &|c| {
-        matches!(c, Content::PageCount | Content::PageRef(_))
-    })
+impl DocFeatureFlags {
+    /// The flags of the document `parsed` whose body holds the blocks of `parts`, in order.
+    fn of(parsed: &ParsedDocx, parts: &[&[Block]]) -> Self {
+        let blocks = || parts.iter().flat_map(|part| part.iter());
+        Self {
+            page_count_fields: body_or_stories_any_content(parsed, parts, &|c| {
+                matches!(c, Content::PageCount | Content::PageRef(_))
+            }),
+            bookmark_refs: body_or_stories_any_content(parsed, parts, &|c| {
+                matches!(c, Content::PageRef(_) | Content::NumberRef(_))
+            }),
+            text_boxes: blocks().any(crate::buffers::block_has_text_boxes),
+        }
+    }
+
+    /// Whether `blocks` hold something that a flag reads, so that a change of them may change
+    /// the flags.
+    fn read_in(blocks: &[Block]) -> bool {
+        blocks.iter().any(crate::buffers::block_has_text_boxes)
+            || blocks_any_content(blocks, &|c| {
+                matches!(
+                    c,
+                    Content::PageCount | Content::PageRef(_) | Content::NumberRef(_)
+                )
+            })
+    }
 }
 
-fn body_or_stories_have_bookmark_refs(parsed: &ParsedDocx) -> bool {
-    body_or_stories_any_content(parsed, &|c| {
-        matches!(c, Content::PageRef(_) | Content::NumberRef(_))
-    })
-}
-
-fn body_or_stories_any_content(parsed: &ParsedDocx, pred: &impl Fn(&Content) -> bool) -> bool {
-    if blocks_any_content(&parsed.body.blocks, pred) {
+/// Whether a content of the blocks of the body's `parts` or of the stories of `parsed` answers
+/// `pred`.
+fn body_or_stories_any_content(
+    parsed: &ParsedDocx,
+    parts: &[&[Block]],
+    pred: &impl Fn(&Content) -> bool,
+) -> bool {
+    if parts.iter().any(|blocks| blocks_any_content(blocks, pred)) {
         return true;
     }
     for i in 0..parsed.sections.count() {
@@ -1559,23 +1604,70 @@ mod tests {
     use super::*;
     use crate::blank::BlankDocument;
     use crate::buffers;
-    use crate::editable::{DocPosition, EditableDoc, StoryId};
     use f_office_opc::write_new_package;
 
+    mod projection;
     mod table_rows;
     mod tail;
     mod walk;
 
+    /// The text of paragraph `index` of the documents of [`make_multi_page_docx`].
+    fn multi_page_text(index: usize) -> String {
+        format!(
+            "Paragraph {index:03}: The quick brown fox jumps over the lazy dog across page boundaries."
+        )
+    }
+
+    /// The markup of each of the `count` paragraphs of a body of [`multi_page_text`] each.
+    fn multi_page_body(count: usize) -> Vec<String> {
+        (0..count)
+            .map(|index| {
+                format!(
+                    "<w:p><w:r><w:t>{}</w:t></w:r></w:p>",
+                    multi_page_text(index)
+                )
+            })
+            .collect()
+    }
+
     fn make_multi_page_docx(paragraph_count: usize) -> Vec<u8> {
-        use std::fmt::Write;
-        let mut body = String::new();
-        for i in 0..paragraph_count {
-            let _ = write!(
-                body,
-                "<w:p><w:r><w:t>Paragraph {i:03}: The quick brown fox jumps over the lazy dog across page boundaries.</w:t></w:r></w:p>"
-            );
-        }
-        docx_of_body(&body)
+        docx_of_body(&multi_page_body(paragraph_count).concat())
+    }
+
+    /// The markup of `paragraph` with `text` typed at the start of the text of its first text
+    /// element, which then keeps its spaces.
+    fn typed(paragraph: &str, text: &str) -> String {
+        let (start, _) = paragraph
+            .match_indices("<w:t")
+            .find(|(at, _)| matches!(paragraph.as_bytes().get(at + 4), Some(b'>' | b' ')))
+            .expect("the paragraph has a text element");
+        let end = paragraph[start..]
+            .find('>')
+            .map(|close| start + close + 1)
+            .expect("the text element's start tag ends");
+        format!(
+            r#"{}<w:t xml:space="preserve">{text}{}"#,
+            &paragraph[..start],
+            &paragraph[end..]
+        )
+    }
+
+    /// Types `text` at the start of body block `block` of the blocks `body`, a paragraph, gives
+    /// the engine its new markup, and checks the engine's pages against a full layout of the
+    /// edited document, whose styles part also holds `styles`; the engine's update.
+    fn type_into(
+        (body, styles): (&mut [String], &str),
+        engine: &mut EditableLayoutEngine,
+        (block, text): (usize, &str),
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> IncrementalEditUpdate {
+        body[block] = typed(&body[block], text);
+        let update = engine
+            .update_paragraph(block, &body[block], (fonts, art))
+            .unwrap();
+        let edited = docx_of_body_and_styles(&body.concat(), styles);
+        assert_matches_layout_of(engine, &edited, fonts, art);
+        update
     }
 
     /// A document of the blank document's parts whose body holds `body` and a Letter section.
@@ -1585,13 +1677,12 @@ mod tests {
 
     /// A document as [`docx_of_body`] makes it, whose styles part also holds `styles`.
     fn docx_of_body_and_styles(body: &str, styles: &str) -> Vec<u8> {
-        let xml = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-             <w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
-             <w:body>{body}<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
-             <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>\
-             </w:body></w:document>"
-        );
+        docx_of_main(crate::testing::word_2013_document(body), styles)
+    }
+
+    /// A document of the blank document's parts whose main part is `xml` and whose styles part
+    /// also holds `styles`.
+    fn docx_of_main(xml: String, styles: &str) -> Vec<u8> {
         let mut parts = BlankDocument::default().parts().unwrap();
         if let Some(doc) = parts.iter_mut().find(|(n, _)| *n == "word/document.xml") {
             doc.1 = xml;
@@ -1624,15 +1715,6 @@ mod tests {
             }
         }
         db
-    }
-
-    fn assert_matches_full_layout(
-        engine: &EditableLayoutEngine,
-        doc: &EditableDoc,
-        fonts: &FontDb,
-        art: &ArtPictures,
-    ) {
-        assert_matches_layout_of(engine, &doc.to_docx_bytes().unwrap(), fonts, art);
     }
 
     fn assert_matches_layout_of(
@@ -1749,27 +1831,19 @@ mod tests {
     fn fast_path_edit_matches_full_layout_exactly() {
         let fonts = test_fonts();
         let art = ArtPictures::default();
-        let bytes = make_multi_page_docx(80);
-        let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+        let mut body = multi_page_body(80);
+        let bytes = docx_of_body(&body.concat());
         let mut engine =
             EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
         assert!(engine.pages().len() >= 2, "expected multi-page document");
 
         // Edit a paragraph in the middle of the document without changing its line count.
-        let target_idx = 25;
-        let node_id = doc.story(StoryId::Body).unwrap().blocks[target_idx].id();
-        doc.insert_text(DocPosition::new(StoryId::Body, node_id, 0), "X", None)
-            .unwrap();
-        let para_xml = doc.serialize_paragraph_xml(StoryId::Body, node_id).unwrap();
-        let update = engine
-            .update_paragraph(target_idx, &para_xml, (&fonts, &art))
-            .unwrap();
+        let update = type_into((&mut body, ""), &mut engine, (25, "X"), (&fonts, &art));
 
         assert!(update.fast_path, "same-height edit must hit fast path");
         assert_eq!(update.reflowed_pages, 0);
         assert_eq!(update.dirty_pages.len(), 1);
         assert!(update.dirty_pages[0].strip.is_some());
-        assert_matches_full_layout(&engine, &doc, &fonts, &art);
     }
 
     #[test]
@@ -1777,8 +1851,8 @@ mod tests {
         let fonts = test_fonts();
         let art = ArtPictures::default();
         // ~10 pages so editing page 2 can converge well before the last page.
-        let bytes = make_multi_page_docx(320);
-        let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+        let mut body = multi_page_body(320);
+        let bytes = docx_of_body(&body.concat());
         let mut engine =
             EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
         let initial_pages = engine.pages().len();
@@ -1788,23 +1862,16 @@ mod tests {
         );
 
         // Expand a paragraph on page 1 so it wraps to extra lines and triggers reflow.
-        let target_idx = 45;
-        let node_id = doc.story(StoryId::Body).unwrap().blocks[target_idx].id();
         let long_addition = " Extra text that definitely wraps onto several additional lines to force a genuine paragraph height increase and trigger checkpoint reflow.";
-        doc.insert_text(
-            DocPosition::new(StoryId::Body, node_id, 0),
-            long_addition,
-            None,
-        )
-        .unwrap();
-        let para_xml = doc.serialize_paragraph_xml(StoryId::Body, node_id).unwrap();
-        let update = engine
-            .update_paragraph(target_idx, &para_xml, (&fonts, &art))
-            .unwrap();
+        let update = type_into(
+            (&mut body, ""),
+            &mut engine,
+            (45, long_addition),
+            (&fonts, &art),
+        );
 
         assert!(!update.fast_path, "height-changing edit must reflow");
         assert!(update.reflowed_pages > 0);
-        assert_matches_full_layout(&engine, &doc, &fonts, &art);
     }
 
     /// Whether each run of each body block starts a text buffer.
@@ -2150,10 +2217,9 @@ mod tests {
             .collect();
         let bytes = write_new_package(&slices, &Limits::default()).unwrap();
 
-        let doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
         let engine =
             EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
-        assert_matches_full_layout(&engine, &doc, &fonts, &art);
+        assert_matches_layout_of(&engine, &bytes, &fonts, &art);
 
         let body_paras = engine.text_map().story(crate::text_map::TextStory::Body);
         let all_text: String = engine
@@ -2217,35 +2283,14 @@ mod tests {
     /// The decimal list of the blank document's numbering part.
     const DECIMAL_LIST: &str = r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr>"#;
 
-    /// Three paragraphs of one short line each, with the paragraph properties `properties`.
-    fn three_items(properties: &str) -> String {
-        use std::fmt::Write;
-        let mut body = String::new();
-        for i in 0..3 {
-            let _ = write!(
-                body,
-                "<w:p><w:pPr>{properties}</w:pPr><w:r><w:t>Item {i}</w:t></w:r></w:p>"
-            );
-        }
-        body
-    }
-
-    /// Inserts `text` at the start of body paragraph `block` of `doc`, gives the engine the new
-    /// paragraph, and checks the engine's pages against a full layout of the save.
-    fn type_into(
-        (doc, engine): (&mut EditableDoc, &mut EditableLayoutEngine),
-        block: usize,
-        text: &str,
-        (fonts, art): (&FontDb, &ArtPictures),
-    ) {
-        let node_id = doc.story(StoryId::Body).unwrap().blocks[block].id();
-        doc.insert_text(DocPosition::new(StoryId::Body, node_id, 0), text, None)
-            .unwrap();
-        let para_xml = doc.serialize_paragraph_xml(StoryId::Body, node_id).unwrap();
-        engine
-            .update_paragraph(block, &para_xml, (fonts, art))
-            .unwrap();
-        assert_matches_full_layout(engine, doc, fonts, art);
+    /// The markup of three paragraphs of one short line each, with the paragraph properties
+    /// `properties`.
+    fn three_items(properties: &str) -> Vec<String> {
+        (0..3)
+            .map(|i| {
+                format!("<w:p><w:pPr>{properties}</w:pPr><w:r><w:t>Item {i}</w:t></w:r></w:p>")
+            })
+            .collect()
     }
 
     /// A reflow from a page's checkpoint counts the list items from the counters before the
@@ -2255,12 +2300,12 @@ mod tests {
     fn reflow_counts_list_items_from_the_counters_before_the_page() {
         let fonts = test_fonts();
         let art = ArtPictures::default();
-        let bytes = docx_of_body(&three_items(DECIMAL_LIST));
-        let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+        let mut body = three_items(DECIMAL_LIST);
+        let bytes = docx_of_body(&body.concat());
         let mut engine =
             EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
         for text in ["X", "Y"] {
-            type_into((&mut doc, &mut engine), 1, text, (&fonts, &art));
+            type_into((&mut body, ""), &mut engine, (1, text), (&fonts, &art));
         }
     }
 
@@ -2273,30 +2318,23 @@ mod tests {
         let style = format!(
             r#"<w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/><w:basedOn w:val="Normal"/><w:pPr>{DECIMAL_LIST}</w:pPr></w:style>"#
         );
-        let body = three_items(r#"<w:pStyle w:val="ListNumber"/>"#);
-        let bytes = docx_of_body_and_styles(&body, &style);
-        let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+        let mut body = three_items(r#"<w:pStyle w:val="ListNumber"/>"#);
+        let bytes = docx_of_body_and_styles(&body.concat(), &style);
         let mut engine =
             EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
-        type_into((&mut doc, &mut engine), 2, "X", (&fonts, &art));
+        type_into((&mut body, &style), &mut engine, (2, "X"), (&fonts, &art));
     }
 
     #[test]
     fn fast_path_handles_lists_and_page_break_before_with_exact_parity() {
         let fonts = test_fonts();
         let art = ArtPictures::default();
-        let props = format!("<w:pageBreakBefore/>{DECIMAL_LIST}");
-        let bytes = docx_of_body(&three_items(&props));
-        let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+        let mut body = three_items(&format!("<w:pageBreakBefore/>{DECIMAL_LIST}"));
+        let bytes = docx_of_body(&body.concat());
         let mut engine =
             EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
-        let node_id = doc.story(StoryId::Body).unwrap().blocks[1].id();
-        doc.insert_text(DocPosition::new(StoryId::Body, node_id, 0), "Z", None)
-            .unwrap();
-        let xml = doc.serialize_paragraph_xml(StoryId::Body, node_id).unwrap();
-        let update = engine.update_paragraph(1, &xml, (&fonts, &art)).unwrap();
+        let update = type_into((&mut body, ""), &mut engine, (1, "Z"), (&fonts, &art));
         assert!(update.fast_path, "list edit must hit fast path: {update:?}");
-        assert_matches_full_layout(&engine, &doc, &fonts, &art);
     }
 
     #[test]
@@ -2311,68 +2349,58 @@ mod tests {
                 r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="EEEEEE"/></w:tcPr><w:p><w:r><w:t>Cell {i}</w:t></w:r></w:p></w:tc></w:tr>"#
             );
         }
-        let body = format!(
-            concat!(
-                "<w:p><w:r><w:t>Before table</w:t></w:r></w:p>",
-                r#"<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>{rows}</w:tbl>"#,
-                "<w:p><w:r><w:t>After table</w:t></w:r></w:p>",
+        let mut body = vec![
+            "<w:p><w:r><w:t>Before table</w:t></w:r></w:p>".to_owned(),
+            format!(
+                r#"<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>{rows}</w:tbl>"#
             ),
-            rows = rows,
-        );
-        let bytes = docx_of_body(&body);
-        let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+            "<w:p><w:r><w:t>After table</w:t></w:r></w:p>".to_owned(),
+        ];
+        let bytes = docx_of_body(&body.concat());
         let mut engine =
             EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
-        let node_id = doc.story(StoryId::Body).unwrap().blocks[0].id();
-        doc.insert_text(DocPosition::new(StoryId::Body, node_id, 0), "X ", None)
-            .unwrap();
-        let xml = doc.serialize_paragraph_xml(StoryId::Body, node_id).unwrap();
-        let update = engine.update_paragraph(0, &xml, (&fonts, &art)).unwrap();
+        let update = type_into((&mut body, ""), &mut engine, (0, "X "), (&fonts, &art));
         assert!(
             update.fast_path,
             "paragraph before table must hit fast path: {update:?}"
         );
-        assert_matches_full_layout(&engine, &doc, &fonts, &art);
     }
 
     #[test]
     fn fast_path_handles_leading_page_breaks_including_last_page_with_exact_parity() {
         let fonts = test_fonts();
         let art = ArtPictures::default();
-        let body = concat!(
-            "<w:p><w:r><w:t>Page one</w:t></w:r></w:p>",
-            r#"<w:p><w:r><w:br w:type="page"/><w:t>Page two</w:t></w:r></w:p>"#,
-            r#"<w:p><w:r><w:br w:type="page"/><w:t>Page three</w:t></w:r></w:p>"#,
-        );
-        let bytes = docx_of_body(body);
-        let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+        let mut body = vec![
+            "<w:p><w:r><w:t>Page one</w:t></w:r></w:p>".to_owned(),
+            r#"<w:p><w:r><w:br w:type="page"/><w:t>Page two</w:t></w:r></w:p>"#.to_owned(),
+            r#"<w:p><w:r><w:br w:type="page"/><w:t>Page three</w:t></w:r></w:p>"#.to_owned(),
+        ];
+        let bytes = docx_of_body(&body.concat());
         let mut engine =
             EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
         for idx in [1, 2] {
-            let node_id = doc.story(StoryId::Body).unwrap().blocks[idx].id();
             // Insert after the leading page break so the paragraph stays a leading-break paragraph.
-            doc.insert_text(DocPosition::new(StoryId::Body, node_id, 2), "Q ", None)
-                .unwrap();
-            let xml = doc.serialize_paragraph_xml(StoryId::Body, node_id).unwrap();
-            let update = engine.update_paragraph(idx, &xml, (&fonts, &art)).unwrap();
+            let update = type_into((&mut body, ""), &mut engine, (idx, "Q "), (&fonts, &art));
             assert!(
                 update.fast_path,
                 "leading page-break paragraph {idx} must hit fast path: {update:?}"
             );
-            assert_matches_full_layout(&engine, &doc, &fonts, &art);
         }
         // Inserting before the leading page break places text on the preceding page and must fall
         // back from the fast path while preserving exact parity.
-        let p1 = doc.story(StoryId::Body).unwrap().blocks[1].id();
-        doc.insert_text(DocPosition::new(StoryId::Body, p1, 0), "Before ", None)
+        body[1] = body[1].replacen(
+            "<w:br ",
+            r#"<w:t xml:space="preserve">Before </w:t><w:br "#,
+            1,
+        );
+        let update = engine
+            .update_paragraph(1, &body[1], (&fonts, &art))
             .unwrap();
-        let xml = doc.serialize_paragraph_xml(StoryId::Body, p1).unwrap();
-        let update = engine.update_paragraph(1, &xml, (&fonts, &art)).unwrap();
         assert!(
             !update.fast_path,
             "text inserted before leading page break must not hit fast path"
         );
-        assert_matches_full_layout(&engine, &doc, &fonts, &art);
+        assert_matches_layout_of(&engine, &docx_of_body(&body.concat()), &fonts, &art);
     }
 
     #[test]

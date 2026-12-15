@@ -20,6 +20,7 @@ mod compare;
 pub mod enumeration;
 mod escape;
 mod fragment;
+mod part;
 #[cfg(test)]
 mod span_tests;
 mod stream;
@@ -27,7 +28,8 @@ mod stream;
 pub use compare::Equality;
 pub use escape::{empty_element, escaped, qualified};
 pub use fragment::Fragment;
-pub use stream::{StreamedBody, scan_body_children};
+pub use part::{ChildKeys, NodeKey, ResolvedAttribute, ResolvedName, XmlPart, XmlRoot};
+pub use stream::{CROSS_BLOCK_ELEMENTS, StreamedBody, scan_body_children};
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -94,6 +96,23 @@ pub enum Error {
     /// A fragment uses a namespace prefix that neither it nor the declarations in scope
     /// declare ([`Document::parse_fragment`]).
     UndeclaredPrefix(String),
+    /// An edit of an [`XmlPart`] names a child or a range of text past the end, or a range of
+    /// text off the boundaries of its characters.
+    OutOfRange,
+    /// New text or a new attribute value holds a character that XML 1.0 cannot hold.
+    NotXmlCharacter(char),
+    /// An attribute edit names a namespace declaration, which the part keeps as it was written.
+    NamespaceDeclaration,
+    /// A new attribute of this namespace URI has no prefix that binds the namespace at its
+    /// element.
+    UnboundNamespace(String),
+    /// A version of another part ([`XmlPart::restore`]).
+    OtherPart,
+    /// A node would move into itself or below itself ([`XmlPart::move_node`]).
+    MoveIntoItself,
+    /// The document was made from a version of an [`XmlPart`] ([`XmlPart::document_of`]), not
+    /// parsed from bytes, so its nodes have no spans.
+    NoSpans,
 }
 
 impl fmt::Display for Error {
@@ -113,14 +132,29 @@ impl fmt::Display for Error {
                     "XML fragment uses the prefix {prefix} without a declaration"
                 )
             }
+            Self::OutOfRange => {
+                f.write_str("XML edit names a place past the end or inside a character")
+            }
+            Self::NotXmlCharacter(ch) => {
+                write!(f, "XML cannot hold the character U+{:04X}", u32::from(*ch))
+            }
+            Self::NamespaceDeclaration => f.write_str("XML edit names a namespace declaration"),
+            Self::UnboundNamespace(uri) => {
+                write!(f, "no prefix binds the namespace {uri} at the element")
+            }
+            Self::OtherPart => f.write_str("XML version belongs to another part"),
+            Self::MoveIntoItself => f.write_str("XML node cannot move into itself"),
+            Self::NoSpans => f.write_str("XML document was not parsed from bytes and has no spans"),
         }
     }
 }
 
 impl std::error::Error for Error {}
 
-/// A node in a [`Document`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// A node in a [`Document`]. The order of two nodes is the order in which the document made
+/// them: for a parsed document, and for one that [`XmlPart::document_of`] made, the order of
+/// their start in the markup, which [`Document::set_children`] does not change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(u32);
 
 /// A namespace URI interned in a [`Document`].
@@ -412,6 +446,9 @@ pub struct Document {
     /// The encoding that the part's byte order mark or XML declaration names when it is not
     /// UTF-8, and `None` for a part in UTF-8.
     encoding: Option<String>,
+    /// The key of each node by its [`NodeId`], for a document made from a version of an
+    /// [`XmlPart`] ([`XmlPart::document_of`]), which has no spans; `None` for a parsed document.
+    keys: Option<std::sync::Arc<[NodeKey]>>,
 }
 
 impl Document {
@@ -687,14 +724,31 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotUtf8`] when the part is not in UTF-8, and [`Error::NoSuchNode`] for
-    /// a node that the document lacks.
+    /// Returns [`Error::NotUtf8`] when the part is not in UTF-8, [`Error::NoSpans`] for a
+    /// document made from a version of an [`XmlPart`], and [`Error::NoSuchNode`] for a node that
+    /// the document lacks.
     pub fn span(&self, id: NodeId) -> Result<std::ops::Range<usize>, Error> {
+        self.check_spans()?;
+        let span = self.node(id).ok_or(Error::NoSuchNode)?.span;
+        Ok(span.start as usize..span.end as usize)
+    }
+
+    /// Whether the document gives spans: a part in UTF-8 that was parsed from bytes.
+    fn check_spans(&self) -> Result<(), Error> {
         if let Some(encoding) = &self.encoding {
             return Err(Error::NotUtf8(encoding.clone()));
         }
-        let span = self.node(id).ok_or(Error::NoSuchNode)?.span;
-        Ok(span.start as usize..span.end as usize)
+        if self.keys.is_some() {
+            return Err(Error::NoSpans);
+        }
+        Ok(())
+    }
+
+    /// The key of the node `id` in the [`XmlPart`] whose version this document was made from
+    /// ([`XmlPart::document_of`]); `None` for a parsed document and a node that it lacks.
+    #[must_use]
+    pub fn key(&self, id: NodeId) -> Option<NodeKey> {
+        self.keys.as_ref()?.get(id.0 as usize).copied()
     }
 
     /// Returns where the start tag of the element `id` lies in the parsed bytes, as
@@ -703,12 +757,11 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotUtf8`] when the part is not in UTF-8, and [`Error::NoSuchNode`] for
-    /// a node that the document lacks or that is no element.
+    /// Returns [`Error::NotUtf8`] when the part is not in UTF-8, [`Error::NoSpans`] for a
+    /// document made from a version of an [`XmlPart`], and [`Error::NoSuchNode`] for a node that
+    /// the document lacks or that is no element.
     pub fn start_tag_span(&self, id: NodeId) -> Result<std::ops::Range<usize>, Error> {
-        if let Some(encoding) = &self.encoding {
-            return Err(Error::NotUtf8(encoding.clone()));
-        }
+        self.check_spans()?;
         let node = self.node(id).ok_or(Error::NoSuchNode)?;
         if !matches!(node.kind, ArenaKind::Element { .. }) {
             return Err(Error::NoSuchNode);
@@ -722,13 +775,12 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotUtf8`] when the part is not in UTF-8, and [`Error::NoSuchNode`] for
-    /// a node that the document lacks or that is no element, for an index past its attributes
-    /// and for an attribute that [`Document::set_attribute`] added.
+    /// Returns [`Error::NotUtf8`] when the part is not in UTF-8, [`Error::NoSpans`] for a
+    /// document made from a version of an [`XmlPart`], and [`Error::NoSuchNode`] for a node that
+    /// the document lacks or that is no element, for an index past its attributes and for an
+    /// attribute that [`Document::set_attribute`] added.
     pub fn attribute_span(&self, id: NodeId, index: usize) -> Result<AttributeSpan, Error> {
-        if let Some(encoding) = &self.encoding {
-            return Err(Error::NotUtf8(encoding.clone()));
-        }
+        self.check_spans()?;
         let Some(ArenaKind::Element { attrs, .. }) = self.node(id).map(|node| node.kind) else {
             return Err(Error::NoSuchNode);
         };
@@ -747,13 +799,11 @@ impl Document {
     /// starts at the byte `start` of the parsed bytes ([`Document::span`]), each a child of the
     /// one before, with that element last: none for the root element itself. It finds each
     /// step by the spans of the children, so it follows the tree as it was parsed, before any
-    /// [`Document::set_children`]. `None` when the part is not in UTF-8 or no element starts at
-    /// `start`.
+    /// [`Document::set_children`]. `None` when the document has no spans or no element starts
+    /// at `start`.
     #[must_use]
     pub fn steps_to(&self, start: usize) -> Option<Vec<NodeId>> {
-        if self.encoding.is_some() {
-            return None;
-        }
+        self.check_spans().ok()?;
         let start = u32::try_from(start).ok()?;
         let mut at = self.root().ok()?;
         let mut steps = Vec::new();
@@ -1035,6 +1085,7 @@ impl Builder {
                 scopes: self.scopes,
                 undeclared_prefixes: self.undeclared_prefixes,
                 encoding: self.encoding,
+                keys: None,
             })
         } else {
             Err(Error::Syntax("unclosed element".to_owned()))
@@ -1321,15 +1372,22 @@ fn resolve_reference(reference: &BytesRef<'_>) -> Result<Cow<'static, str>, Erro
         return Ok(Cow::Owned(ch.to_string()));
     }
     let name: &str = reference.as_ref();
-    let text = match name {
-        "lt" => "<",
-        "gt" => ">",
-        "amp" => "&",
-        "apos" => "'",
-        "quot" => "\"",
-        other => return Err(Error::Syntax(format!("unknown entity &{other};"))),
-    };
+    let text =
+        predefined_entity(name).ok_or_else(|| Error::Syntax(format!("unknown entity &{name};")))?;
     Ok(Cow::Borrowed(text))
+}
+
+/// The text of the entity whose name is `name`, when it is one of the five entities that XML
+/// predefines.
+pub(crate) fn predefined_entity(name: &str) -> Option<&'static str> {
+    match name {
+        "lt" => Some("<"),
+        "gt" => Some(">"),
+        "amp" => Some("&"),
+        "apos" => Some("'"),
+        "quot" => Some("\""),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

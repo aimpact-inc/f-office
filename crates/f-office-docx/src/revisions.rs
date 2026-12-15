@@ -380,14 +380,18 @@ fn revision_visible(kind: RevisionKind, mode: MarkupMode) -> bool {
 /// Accepts tracked changes for [`MarkupMode::SimpleMarkup`], leaving a `NOTE:simple_changed`
 /// marker on every surviving paragraph whose subtree held any tracked change so margin change
 /// bars render beside edited lines without inline revision ink.
-pub(crate) fn accept_simple(doc: &mut Document, settings: ReaderSettings) {
+pub(crate) fn accept_simple(
+    doc: &mut Document,
+    settings: ReaderSettings,
+    waiting: WaitingDeletion,
+) {
     doc.strip_namespace_attributes(crate::ns::NOTE);
     let Ok(root) = doc.root() else {
         return;
     };
     let mut changed_paras = Vec::new();
     collect_changed_paragraphs(doc, root, None, &mut changed_paras);
-    accept(doc, settings);
+    accept_from(doc, settings, waiting);
     for para in changed_paras {
         doc.set_attribute(para, Some(crate::ns::NOTE), "simple_changed", "1");
     }
@@ -516,54 +520,46 @@ fn mark_inserted(doc: &Document, paragraph: NodeId) -> bool {
 /// stay with their content, and the records of
 /// earlier properties go, so that nothing in the part reads as a change. The insertions that
 /// the reader's `settings` make one revision keep one number on their runs, and the deleted
-/// runs leave their characters with a comment's reference counted as the settings say.
-pub(crate) fn accept(doc: &mut Document, settings: ReaderSettings) {
+/// runs leave their characters with a comment's reference counted as the settings say. In a
+/// part that is a window of a larger part, such as some children of a body, the deleted
+/// characters `waiting` wait for the first run.
+pub(crate) fn accept_from(doc: &mut Document, settings: ReaderSettings, waiting: WaitingDeletion) {
     doc.strip_namespace_attributes(crate::ns::NOTE);
     if let Ok(root) = doc.root() {
         note_inserted_runs(doc, root, settings);
-        note_deleted_characters(doc, root, settings);
+        note_deleted_characters(doc, root, settings, waiting);
         accept_below(doc, root, false);
     }
+}
+
+/// [`accept_from`] in a whole part.
+#[cfg(test)]
+pub(crate) fn accept(doc: &mut Document, settings: ReaderSettings) {
+    accept_from(doc, settings, WaitingDeletion::default());
+}
+
+/// The deleted characters that wait, in the walk of [`accept_from`] in document order, for the next
+/// run to take them, and whether deleted runs held them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WaitingDeletion {
+    characters: usize,
+    after_runs: bool,
 }
 
 /// Leaves on the first run after each deleted run, and after each deleted paragraph mark, the
 /// characters that they held, which stay in Word's text buffers once the changes are accepted:
 /// a deleted run's characters as the same run counts live, and a mark for a deleted paragraph
 /// mark. The walk goes in
-/// document order and leaves out deleted rows. A run after deleted runs is also marked as one,
-/// at which a target's writer can start a text object.
-fn note_deleted_characters(doc: &mut Document, root: NodeId, settings: ReaderSettings) {
+/// document order from the characters `waiting` and leaves out deleted rows. A run after
+/// deleted runs is also marked as one, at which a target's writer can start a text object.
+fn note_deleted_characters(
+    doc: &mut Document,
+    root: NodeId,
+    settings: ReaderSettings,
+    waiting: WaitingDeletion,
+) {
     let mut found = Vec::new();
-    let mut pending = 0;
-    let mut after_runs = false;
-    // `None` stands where a deleted paragraph mark ends its paragraph.
-    let mut stack = vec![Some(root)];
-    while let Some(item) = stack.pop() {
-        let Some(node) = item else {
-            pending += TEXT_BUFFER_MARK_LENGTH;
-            continue;
-        };
-        if REMOVED.iter().any(|name| doc.is(node, W, name)) && doc.child(node, W, "r").is_some() {
-            pending += deleted_characters(doc, node, settings);
-            after_runs = true;
-            continue;
-        }
-        if doc.is(node, W, "tr") && marked(doc, node, "trPr", &REMOVED) {
-            continue;
-        }
-        if doc.is(node, W, "r") && pending > 0 {
-            found.push((
-                node,
-                std::mem::take(&mut pending),
-                std::mem::take(&mut after_runs),
-            ));
-        }
-        if mark_removed(doc, node) {
-            stack.push(None);
-        }
-        let children: Vec<NodeId> = doc.child_elements(node).collect();
-        stack.extend(children.into_iter().rev().map(Some));
-    }
+    walk_deletions(doc, root, settings, (waiting, &mut found));
     for (run, characters, after_runs) in found {
         doc.set_attribute(
             run,
@@ -575,6 +571,54 @@ fn note_deleted_characters(doc: &mut Document, root: NodeId, settings: ReaderSet
             doc.set_attribute(run, Some(crate::ns::NOTE), "removed", "1");
         }
     }
+}
+
+/// The deleted characters that wait for a run after `node`, an element of a part with its
+/// tracked changes, when `waiting` wait before it, as [`accept_from`] walks the part.
+pub(crate) fn deletion_after(
+    doc: &Document,
+    node: NodeId,
+    settings: ReaderSettings,
+    waiting: WaitingDeletion,
+) -> WaitingDeletion {
+    walk_deletions(doc, node, settings, (waiting, &mut Vec::new()))
+}
+
+/// Walks `root` and what it holds in document order from the characters `waiting`, as
+/// [`note_deleted_characters`] says, and adds to `found` each run that takes characters, with
+/// them and whether deleted runs held them; gives the characters that wait after `root`.
+fn walk_deletions(
+    doc: &Document,
+    root: NodeId,
+    settings: ReaderSettings,
+    (mut waiting, found): (WaitingDeletion, &mut Vec<(NodeId, usize, bool)>),
+) -> WaitingDeletion {
+    // `None` stands where a deleted paragraph mark ends its paragraph.
+    let mut stack = vec![Some(root)];
+    while let Some(item) = stack.pop() {
+        let Some(node) = item else {
+            waiting.characters += TEXT_BUFFER_MARK_LENGTH;
+            continue;
+        };
+        if REMOVED.iter().any(|name| doc.is(node, W, name)) && doc.child(node, W, "r").is_some() {
+            waiting.characters += deleted_characters(doc, node, settings);
+            waiting.after_runs = true;
+            continue;
+        }
+        if doc.is(node, W, "tr") && marked(doc, node, "trPr", &REMOVED) {
+            continue;
+        }
+        if doc.is(node, W, "r") && waiting.characters > 0 {
+            let taken = std::mem::take(&mut waiting);
+            found.push((node, taken.characters, taken.after_runs));
+        }
+        if mark_removed(doc, node) {
+            stack.push(None);
+        }
+        let children: Vec<NodeId> = doc.child_elements(node).collect();
+        stack.extend(children.into_iter().rev().map(Some));
+    }
+    waiting
 }
 
 /// The characters that the runs below `node` hold in Word's text, which a deleted run counts

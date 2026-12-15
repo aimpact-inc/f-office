@@ -1,0 +1,976 @@
+//! The one engine of the edits of a document's source (**Transaction**). Every edit, of the
+//! editor, of `foffice` or of an MCP tool, changes the XML of the document's parts through it,
+//! as one transaction that either makes a new version of the source or leaves the version as it
+//! was. A transaction gives its **Commit**: the versions before and after it, what it changed
+//! (**Change set**), where each place of the text before it lies after it (**Position map**) and
+//! the selection after it. A layout reads again only what the change set names, in its place.
+//!
+//! The versions share every node that they did not change, so the history keeps each version
+//! for undo and redo at the cost of what its transaction changed, and an undo makes the earlier
+//! version current again as it was, with the identities of its nodes. Each publication of a
+//! version, by a transaction, an undo or a redo, takes the next **Publication revision**, which
+//! only rises: a worker's result for an older revision never replaces a newer one.
+
+mod history;
+mod lower;
+mod markup;
+mod navigation;
+mod parts;
+mod positions;
+pub(crate) mod styles;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::fmt;
+use std::ops::Range;
+use std::sync::Arc;
+
+use crate::LinkTarget;
+use crate::patch::Inline;
+use crate::revisions::MarkupMode;
+use crate::sources::StoryKey;
+
+pub use crate::text_source::{Affinity, TextSourceMap};
+pub use f_office_xml::{NodeKey, XmlPart};
+pub use history::HistoryLimits;
+pub use lower::clipboard::Fragment;
+pub use lower::definitions::BuiltInStyle;
+pub use lower::format::{FirstLine, FontSlot, ParagraphProperty, RunProperty, TabStopKind};
+pub use lower::lists::{LevelDefinition, ListDefinition, ListPlace};
+pub use lower::rich::{BreakKind, PageOrientation, SectionProperty, SectionStart};
+pub use lower::table::{CellAlignment, CellProperty, NewTable};
+pub use parts::ChangedPart;
+pub use positions::PositionMap;
+
+use history::{History, HistoryStep};
+use lower::Work;
+pub(crate) use parts::SourceParts;
+
+mod query;
+pub(crate) use query::Formats;
+pub use query::format::{ListKind, SelectionFormat, TabStop, TriState};
+pub use query::{FindQuery, PageSetup, WordCount};
+
+/// A place in the text of a paragraph of a document's source (**Edit position**): the
+/// paragraph's own `w:p` element, the byte of its text ([`TextSourceMap::text`]) and the side
+/// that the place takes where two places of the source meet there, such as the end of a bold
+/// run and the start of the run after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct EditPosition {
+    /// The paragraph's own `w:p` element.
+    pub paragraph: NodeKey,
+    /// The byte of the paragraph's text, on a boundary of its characters.
+    pub offset: usize,
+    /// The side that the place takes where two places of the source meet.
+    pub affinity: Affinity,
+}
+
+impl EditPosition {
+    /// The place at the byte `offset` of the text of the paragraph `paragraph`, on the side
+    /// `affinity`.
+    #[must_use]
+    pub const fn new(paragraph: NodeKey, offset: usize, affinity: Affinity) -> Self {
+        Self {
+            paragraph,
+            offset,
+            affinity,
+        }
+    }
+}
+
+/// The text between two places of a document's source, the first before the second in the
+/// order of the document (**Edit range**).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct EditRange {
+    /// Where the range starts.
+    pub start: EditPosition,
+    /// Where the range ends.
+    pub end: EditPosition,
+}
+
+impl EditRange {
+    /// The range from `start` to `end`.
+    #[must_use]
+    pub const fn new(start: EditPosition, end: EditPosition) -> Self {
+        Self { start, end }
+    }
+
+    /// The empty range at `at`, such as a caret.
+    #[must_use]
+    pub const fn caret(at: EditPosition) -> Self {
+        Self { start: at, end: at }
+    }
+}
+
+/// One edit of a transaction. The places that it names are places of the version before the
+/// transaction: a later edit of the same transaction finds them where the earlier edits moved
+/// them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Edit {
+    /// Puts `text` in place of the text of `range`, which may cross paragraphs of one
+    /// container: the paragraph where the range starts stays, with the content after the range
+    /// joined to it, and the paragraphs and tables between go. A tab (`\t`) is written as a tab
+    /// element and a line feed (`\n`) as a break; a paragraph break is no text of an edit.
+    ReplaceText {
+        /// The text to replace.
+        range: EditRange,
+        /// The new text.
+        text: String,
+    },
+    /// Ends the paragraph at `at` and starts a new paragraph with the content after it, as the
+    /// Enter key does.
+    SplitParagraph {
+        /// Where the paragraph ends.
+        at: EditPosition,
+    },
+    /// Joins the paragraph `second` to the paragraph `first` that stands right before it, as
+    /// the Backspace key at the start of `second` does.
+    MergeParagraphs {
+        /// The paragraph that stays.
+        first: NodeKey,
+        /// The paragraph whose content joins `first`.
+        second: NodeKey,
+    },
+    /// Sets or removes direct properties of the runs of `range`, in the order of
+    /// `properties`, and of the mark of each paragraph whose mark the range holds: the runs
+    /// are split where the range starts and ends. In an empty paragraph, an empty range sets
+    /// them on the paragraph's mark, which the text typed into it takes.
+    SetRunProperties {
+        /// The text whose runs change.
+        range: EditRange,
+        /// The properties to set or remove.
+        properties: Vec<RunProperty>,
+    },
+    /// Removes the direct properties of the runs of `range` and of the marks that it holds,
+    /// except their character style and their records of tracked changes.
+    ClearRunProperties {
+        /// The text whose runs change.
+        range: EditRange,
+    },
+    /// Sets or removes direct properties of each paragraph that `range` touches, in the order
+    /// of `properties`.
+    SetParagraphProperties {
+        /// The text whose paragraphs change.
+        range: EditRange,
+        /// The properties to set or remove.
+        properties: Vec<ParagraphProperty>,
+    },
+    /// Removes the direct properties of each paragraph that `range` touches, its list among
+    /// them, except its style, its mark's properties, its section end and its record of
+    /// earlier properties: the paragraph takes its style's properties again.
+    ClearParagraphProperties {
+        /// The text whose paragraphs change.
+        range: EditRange,
+    },
+    /// Adds the definition of the built-in style `style` to the styles part when no style there
+    /// has its ID, with the style that it is based on when that is missing too: the definition
+    /// that Word gives a document that lacks it, which a paragraph's `ParagraphProperty::Style`,
+    /// a run's `RunProperty::Style`, a hyperlink's style or a new table's style then names.
+    /// Makes the styles part when the source has none.
+    AddStyle {
+        /// The style.
+        style: BuiltInStyle,
+    },
+    /// Gives the runs of `to` the direct run properties of the text at `from`, as the Format
+    /// Painter does, and, when `paragraphs`, gives each paragraph that `to` touches the direct
+    /// paragraph properties of the paragraph of `from`.
+    CopyFormatting {
+        /// The text whose properties are copied: the character after the place, or the
+        /// paragraph's mark at its end.
+        from: EditPosition,
+        /// The text that takes them.
+        to: EditRange,
+        /// Whether the paragraph properties are copied too.
+        paragraphs: bool,
+    },
+    /// Puts each paragraph that `range` touches in the list `list` at its level, keeping the
+    /// other children of its list reference, or takes it out of its list for `None`.
+    SetList {
+        /// The text whose paragraphs change.
+        range: EditRange,
+        /// The list and the level, or none.
+        list: Option<ListPlace>,
+    },
+    /// Moves each paragraph of a list that `range` touches by `levels` levels, down the list
+    /// for more than zero and up for less, within the nine levels of a list.
+    ChangeListLevel {
+        /// The text whose paragraphs change.
+        range: EditRange,
+        /// The levels to move by.
+        levels: i8,
+    },
+    /// Adds the list `list` to the numbering part, with the part when the source has none,
+    /// and puts each paragraph that `range` touches at its first level.
+    NewList {
+        /// The text whose paragraphs change.
+        range: EditRange,
+        /// The definition of the new list.
+        list: ListDefinition,
+    },
+    /// Inserts the new table `table` at `at`: before the paragraph at its start, else between
+    /// the halves of the paragraph that the place splits.
+    InsertTable {
+        /// Where the table goes.
+        at: EditPosition,
+        /// The table.
+        table: NewTable,
+    },
+    /// Inserts `count` rows above or below the row of the cell `cell`, each cell with the
+    /// properties of the cell of that row in its column: a new row inside a vertically merged
+    /// cell continues the merged cell.
+    InsertRows {
+        /// A cell of the row next to which the rows go, or an element within it.
+        cell: NodeKey,
+        /// Whether the rows go below the row, else above it.
+        below: bool,
+        /// The number of rows.
+        count: usize,
+    },
+    /// Inserts `count` columns of the table of the cell `cell` on its left or its right side,
+    /// each as wide as the cell's column next to it: a cell that spans the place spans the new
+    /// columns too.
+    InsertColumns {
+        /// A cell of the column next to which the columns go, or an element within it.
+        cell: NodeKey,
+        /// Whether the columns go on the right side of the cell, else on its left side.
+        right: bool,
+        /// The number of columns.
+        count: usize,
+    },
+    /// Removes the rows from the row of the cell `first` to the row of the cell `last`, and
+    /// the table when they are all its rows. A vertically merged cell whose first row goes
+    /// starts in the first row that stays.
+    DeleteRows {
+        /// A cell of the first row, or an element within it.
+        first: NodeKey,
+        /// A cell of the last row, or an element within it.
+        last: NodeKey,
+    },
+    /// Removes the columns of the grid from the columns of the cell `first` to those of the
+    /// cell `last`, and the table when they are all its columns. A cell that also spans other
+    /// columns stays, narrower.
+    DeleteColumns {
+        /// A cell of the first column, or an element within it.
+        first: NodeKey,
+        /// A cell of the last column, or an element within it.
+        last: NodeKey,
+    },
+    /// Removes the table that holds `table`, with all that it holds.
+    DeleteTable {
+        /// The table, or an element within it.
+        table: NodeKey,
+    },
+    /// Sets or removes direct properties of each cell of `cells`, in the order of
+    /// `properties`.
+    SetCellProperties {
+        /// The cells, or elements within them.
+        cells: Vec<NodeKey>,
+        /// The properties to set or remove.
+        properties: Vec<CellProperty>,
+    },
+    /// Inserts a break of the kind `kind` at `at`: a line break in the run of the place, and
+    /// a page or a column break in a run of its own with the properties of the run of the
+    /// place.
+    InsertBreak {
+        /// Where the break goes.
+        at: EditPosition,
+        /// The kind of break.
+        kind: BreakKind,
+    },
+    /// Makes the text of `range`, in one paragraph, a hyperlink to `target` with the tip
+    /// `tooltip`: the hyperlink that holds the whole range takes the new target, else the
+    /// hyperlinks that the range touches give way to one new hyperlink of the range, whose runs
+    /// take the character style `style` when it names one.
+    SetHyperlink {
+        /// The text of the hyperlink.
+        range: EditRange,
+        /// Where it goes.
+        target: LinkTarget,
+        /// The character style of its runs.
+        style: Option<String>,
+        /// The tip that the hyperlink shows when the pointer rests on it (`w:tooltip`); none
+        /// for a hyperlink without a tip.
+        tooltip: Option<String>,
+    },
+    /// Removes each hyperlink that the text of `range` touches, keeping its content, with its
+    /// relationship when no other element names it; the runs lose the character style `style`
+    /// when they have it.
+    RemoveHyperlink {
+        /// The text whose hyperlinks go.
+        range: EditRange,
+        /// The character style of the hyperlinks' runs.
+        style: Option<String>,
+    },
+    /// Inserts the picture `picture` at `at`, inline in a run of its own, with its file as a
+    /// new part of the package. A picture with neither a width nor a height has the image's
+    /// own size: the caller, which knows the width of the place's column from its layout,
+    /// gives the size that fits it.
+    InsertPicture {
+        /// Where the picture goes.
+        at: EditPosition,
+        /// The picture.
+        picture: Inline,
+    },
+    /// Sets properties of each section that `range` touches, in the order of `properties`.
+    SetSectionProperties {
+        /// The text whose sections change.
+        range: EditRange,
+        /// The properties to set.
+        properties: Vec<SectionProperty>,
+    },
+    // Clipboard
+    /// Puts the content of `fragment` in place of `range`: the fragment's paragraphs and runs
+    /// with their properties, adding referenced styles, lists and pictures to the source parts
+    /// when the document lacks them, or for `text_only` the plain text with the formatting of
+    /// the place.
+    Paste {
+        /// The text to replace.
+        range: EditRange,
+        /// The copied fragment.
+        fragment: Fragment,
+        /// Whether to paste plain text only with the formatting of the place.
+        text_only: bool,
+    },
+}
+
+/// A version of a document's source (**Source version**): each transaction makes a new one,
+/// and an undo or a redo makes an earlier one current again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub struct VersionId(u64);
+
+/// The number of a publication of a version of a document's source (**Publication
+/// revision**): it rises with every transaction, undo and redo, also when an undo makes an
+/// earlier version current again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub struct PublicationRevision(u64);
+
+/// What a transaction, an undo or a redo did (**Commit**).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Commit {
+    /// The version before it.
+    pub before: VersionId,
+    /// The version after it.
+    pub after: VersionId,
+    /// Its publication revision.
+    pub revision: PublicationRevision,
+    /// What it changed.
+    pub changes: Arc<ChangeSet>,
+    /// Where each place of the text of the version before lies in the version after.
+    pub positions: PositionMap,
+    /// The selection after it.
+    pub selection: Option<EditRange>,
+}
+
+/// What a transaction changed in a story of the source (**Change set**): the text that it
+/// replaced in each paragraph, the elements of the story that it changed, added and removed,
+/// each by its identity, and the other parts of the source that it changed or added.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ChangeSet {
+    /// The story that it changed.
+    pub story: StoryKey,
+    /// The text that it replaced, in order.
+    pub text: Vec<TextChange>,
+    /// The elements of the story that it changed, added and removed. A change of a section's
+    /// properties names the section's own `w:sectPr` element.
+    pub blocks: Vec<BlockChange>,
+    /// The names of the parts beside the main part that it changed or added, such as the
+    /// numbering part or the main part's relationships, in the order of their names.
+    pub parts: Vec<String>,
+}
+
+impl ChangeSet {
+    fn new() -> Self {
+        Self {
+            story: StoryKey::Body,
+            text: Vec::new(),
+            blocks: Vec::new(),
+            parts: Vec::new(),
+        }
+    }
+
+    /// The change set that undoes this one: what it added is removed and what it removed is
+    /// added, each with its identity.
+    fn inverse(&self) -> Self {
+        Self {
+            story: self.story,
+            text: self.text.iter().rev().map(TextChange::inverse).collect(),
+            blocks: self.blocks.iter().map(BlockChange::inverse).collect(),
+            parts: self.parts.clone(),
+        }
+    }
+
+    /// Adds the changes of `later`, made after this one's.
+    fn then(&mut self, later: &Self) {
+        self.text.extend(later.text.iter().cloned());
+        for change in &later.blocks {
+            self.record(*change);
+        }
+        for name in &later.parts {
+            if !self.parts.contains(name) {
+                self.parts.push(name.clone());
+            }
+        }
+        self.parts.sort();
+    }
+
+    /// Records `change`: an element that the set adds and then removes leaves the set, and an
+    /// element that it adds or removes is no changed element of it.
+    fn record(&mut self, change: BlockChange) {
+        let node = change.node();
+        let had = self.blocks.iter().position(|known| known.node() == node);
+        match (had.and_then(|at| self.blocks.get(at).copied()), change) {
+            (None, _) => self.blocks.push(change),
+            (Some(BlockChange::Inserted { .. }), BlockChange::Removed { .. }) => {
+                self.blocks.retain(|known| known.node() != node);
+            }
+            (Some(BlockChange::Changed { .. }), BlockChange::Removed { .. }) => {
+                self.blocks.retain(|known| known.node() != node);
+                self.blocks.push(change);
+            }
+            (Some(_), _) => {}
+        }
+    }
+}
+
+/// Text that a transaction replaced in a paragraph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TextChange {
+    /// The paragraph.
+    pub paragraph: NodeKey,
+    /// The bytes of the paragraph's text that it replaced, in its text at that step.
+    pub range: Range<usize>,
+    /// The bytes of the text that took their place.
+    pub inserted: usize,
+}
+
+impl TextChange {
+    fn inverse(&self) -> Self {
+        Self {
+            paragraph: self.paragraph,
+            range: self.range.start..self.range.start + self.inserted,
+            inserted: self.range.len(),
+        }
+    }
+}
+
+/// An element of a story that a transaction changed, added or removed: a paragraph, a table
+/// or another element that holds paragraphs, such as a content control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BlockChange {
+    /// The element's content or properties changed, and it keeps its identity.
+    Changed {
+        /// The element.
+        node: NodeKey,
+    },
+    /// The element is new in the story.
+    Inserted {
+        /// The element.
+        node: NodeKey,
+    },
+    /// The element left the story.
+    Removed {
+        /// The element.
+        node: NodeKey,
+    },
+}
+
+impl BlockChange {
+    /// The element.
+    #[must_use]
+    pub const fn node(self) -> NodeKey {
+        match self {
+            Self::Changed { node } | Self::Inserted { node } | Self::Removed { node } => node,
+        }
+    }
+
+    const fn inverse(&self) -> Self {
+        match *self {
+            Self::Changed { node } => Self::Changed { node },
+            Self::Inserted { node } => Self::Removed { node },
+            Self::Removed { node } => Self::Inserted { node },
+        }
+    }
+}
+
+/// Whether a transaction's history entry joins the one before it, such as the next letter of
+/// typed text, so that one undo undoes both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HistoryMode {
+    /// The transaction is an entry of its own.
+    New,
+    /// The transaction joins the last entry, when that entry made the current version.
+    Join,
+}
+
+/// Why a transaction changed nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Refusal {
+    /// A place names no paragraph of the current version's text, such as a removed paragraph
+    /// or a paragraph whose deleted mark joins it to the next.
+    NoSuchParagraph,
+    /// A place names a byte past the end of its paragraph's text or inside a character.
+    OffText,
+    /// A range ends before it starts.
+    Backward,
+    /// A range or a merge crosses the edge of the container of its paragraphs, such as a table
+    /// cell or a content control.
+    AcrossContainers,
+    /// A structural edit names a paragraph that deleted paragraph marks join to others.
+    JoinedParagraph,
+    /// The edit would change content that a content control locks.
+    Locked,
+    /// The edit would split or change an element that holds runs and cannot be split, such as
+    /// a content control or a simple field, or text that no edit writes, such as deleted text.
+    NotEditable,
+    /// The text holds a paragraph break, which is no text of an edit.
+    ParagraphBreak,
+    /// An element that the edit names is not of the kind that it needs, such as a table cell,
+    /// or a list that it names is not in the numbering part.
+    NoSuchElement,
+    /// The source lacks a part that the edit needs to change, such as the content types part.
+    NoSuchPart,
+    /// A value of the edit lies outside what its property takes, such as a color that is no
+    /// color, a table without rows or a picture of no format that Word reads.
+    InvalidValue,
+    /// The XML part refused the change.
+    Xml(f_office_xml::Error),
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoSuchParagraph => f.write_str("the place names no paragraph of the text"),
+            Self::OffText => f.write_str("the place is outside its paragraph's text"),
+            Self::Backward => f.write_str("the range ends before it starts"),
+            Self::AcrossContainers => f.write_str("the edit crosses the edge of a container"),
+            Self::JoinedParagraph => {
+                f.write_str("the paragraph is joined to others by deleted paragraph marks")
+            }
+            Self::Locked => f.write_str("a content control locks the content"),
+            Self::NotEditable => f.write_str("the edit changes content that it cannot change"),
+            Self::ParagraphBreak => f.write_str("the text holds a paragraph break"),
+            Self::NoSuchElement => f.write_str("the edit names an element of another kind"),
+            Self::NoSuchPart => f.write_str("the source lacks a part that the edit changes"),
+            Self::InvalidValue => f.write_str("a value of the edit is outside its property"),
+            Self::Xml(error) => write!(f, "the XML part refused the change: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+impl From<f_office_xml::Error> for Refusal {
+    fn from(error: f_office_xml::Error) -> Self {
+        Self::Xml(error)
+    }
+}
+
+/// What the edits of a document's source take from its other parts: the style of the paragraph
+/// that follows a paragraph of each style, the default paragraph style, and the paragraph styles
+/// that put their paragraphs in a list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EditDefinitions {
+    /// The style of the paragraph that follows a paragraph of each style (`w:next`), by
+    /// style ID.
+    pub following: HashMap<String, String>,
+    /// The default paragraph style's ID.
+    pub default_paragraph: Option<String>,
+    /// The level of the list of each paragraph style whose properties, its own or those of
+    /// the styles that it is based on, put its paragraphs in a list (`w:numPr`), by style ID.
+    pub listed: HashMap<String, u8>,
+}
+
+/// What one transaction, undo or redo of a source changed (**Source step**), which
+/// [`SourceDocument::take_back`] takes back exactly, so that the source is as it was before it.
+#[derive(Debug)]
+#[must_use]
+pub(crate) struct SourceStep {
+    replaced: Replaced,
+    history: HistoryStep,
+}
+
+/// What a publication of a source replaced: its part version, its other parts and the
+/// definitions of its edits, its version and revision, and the next numbers that it gives.
+#[derive(Debug)]
+struct Replaced {
+    root: f_office_xml::XmlRoot,
+    parts: SourceParts,
+    /// The definitions of the edits that the step read again, if it read them.
+    definitions: Option<EditDefinitions>,
+    version: VersionId,
+    next_version: u64,
+    revision: PublicationRevision,
+    next_annotation: Option<u64>,
+}
+
+/// The name of the main part of a source whose parts are not known.
+const MAIN_PART: &str = "word/document.xml";
+
+/// The editable source of a document (**Source document**): its main part as XML with every
+/// version of its edits, the other parts that its edits change, the history of its
+/// transactions, and its publication revision.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct SourceDocument {
+    main: XmlPart,
+    parts: SourceParts,
+    markup_mode: MarkupMode,
+    definitions: EditDefinitions,
+    version: VersionId,
+    next_version: u64,
+    revision: PublicationRevision,
+    history: History,
+    /// The next number of an annotation (`w:id`) that no element of the part has, once known.
+    next_annotation: Option<u64>,
+    /// The styles, the theme, the numbering and the settings that its text's formatting is read
+    /// with.
+    formats: Formats,
+}
+
+impl SourceDocument {
+    /// The source of the document whose main part is `main`, whose text is read in the markup
+    /// mode `markup`, whose edits take `definitions` from its other parts, with the default
+    /// limits of its history. Its other parts are not known: an edit that changes one, such as
+    /// a new list or a hyperlink, is refused.
+    #[must_use]
+    pub fn new(main: XmlPart, markup: MarkupMode, definitions: EditDefinitions) -> Self {
+        Self {
+            main,
+            parts: SourceParts::new(MAIN_PART, f_office_xml::Limits::default()),
+            markup_mode: markup,
+            definitions,
+            version: VersionId(0),
+            next_version: 1,
+            revision: PublicationRevision(0),
+            history: History::new(HistoryLimits::default()),
+            next_annotation: None,
+            formats: Formats::default(),
+        }
+    }
+
+    /// The source with the parts `parts` beside its main part, before any transaction.
+    #[must_use]
+    pub(crate) fn with_parts(mut self, parts: SourceParts) -> Self {
+        self.parts = parts;
+        self
+    }
+
+    /// The parts beside the main part that the transactions of the current version changed or
+    /// added, with their bytes, in the order of their names: with the main part's bytes, what
+    /// a writer of the package writes.
+    #[must_use]
+    pub fn changed_parts(&self) -> Vec<ChangedPart> {
+        self.parts.changed()
+    }
+
+    /// The package `original`, from which the source was read, written with the main part and
+    /// the changed parts of the current version ([`Self::changed_parts`]); every other part
+    /// keeps its bytes. A main part that differs from the main part as read in no node keeps
+    /// its entry, so that a source that no transaction changed, or whose transactions are all
+    /// undone, writes `original` byte for byte.
+    ///
+    /// # Errors
+    ///
+    /// Returns the writer's error for an original that it does not read, for parts that do
+    /// not fit it, and for a package beyond the most bytes of `limits`.
+    pub fn write_package(
+        &self,
+        original: &[u8],
+        limits: &f_office_opc::Limits,
+    ) -> Result<Vec<u8>, f_office_opc::WriteError> {
+        let main = self.main.is_edited().then(|| self.main.to_bytes());
+        let parts = self.changed_parts();
+        let mut changes: Vec<f_office_opc::PartChange<'_>> = main
+            .iter()
+            .map(|main| f_office_opc::PartChange::Replace {
+                name: self.parts.main_name(),
+                data: main,
+            })
+            .collect();
+        changes.extend(parts.iter().map(|part| {
+            if part.added {
+                f_office_opc::PartChange::Add {
+                    name: &part.name,
+                    data: &part.bytes,
+                }
+            } else {
+                f_office_opc::PartChange::Replace {
+                    name: &part.name,
+                    data: &part.bytes,
+                }
+            }
+        }));
+        f_office_opc::write_package(original, &changes, limits)
+    }
+
+    /// Sets the limits of the history, and drops its oldest entries beyond them.
+    pub fn set_history_limits(&mut self, limits: HistoryLimits) {
+        self.history.set_limits(limits);
+    }
+
+    /// The main part in its current version.
+    #[must_use]
+    pub const fn main(&self) -> &XmlPart {
+        &self.main
+    }
+
+    /// The markup mode in which the text of the paragraphs is read.
+    #[must_use]
+    pub const fn markup(&self) -> MarkupMode {
+        self.markup_mode
+    }
+
+    /// The current version.
+    #[must_use]
+    pub const fn version(&self) -> VersionId {
+        self.version
+    }
+
+    /// The publication revision of the current version.
+    #[must_use]
+    pub const fn revision(&self) -> PublicationRevision {
+        self.revision
+    }
+
+    /// The text of the paragraph `paragraph` of the current version, with the map between its
+    /// bytes and the places of its source.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refusal::NoSuchParagraph`] for an element that is no paragraph of the text.
+    pub fn text(&self, paragraph: NodeKey) -> Result<TextSourceMap, Refusal> {
+        lower::text_map(&self.main, paragraph, self.markup_mode)
+    }
+
+    /// Whether an undo can make an earlier version current.
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    /// Whether a redo can make a later version current again.
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    /// Runs `edits` as one transaction on the current version, with `selection` the selection
+    /// before it, and publishes the new version. A refused edit leaves the version, the history
+    /// and the revision as they were.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Refusal`] of the first edit that cannot be made.
+    pub fn apply(
+        &mut self,
+        edits: &[Edit],
+        selection: Option<EditRange>,
+        mode: HistoryMode,
+    ) -> Result<Commit, Refusal> {
+        self.apply_step(edits, selection, mode)
+            .map(|(commit, _)| commit)
+    }
+
+    /// [`Self::apply`], with what the transaction changed, for [`Self::take_back`].
+    pub(crate) fn apply_step(
+        &mut self,
+        edits: &[Edit],
+        selection: Option<EditRange>,
+        mode: HistoryMode,
+    ) -> Result<(Commit, SourceStep), Refusal> {
+        let mut work = Work::new(
+            (self.main.clone(), self.parts.clone()),
+            (self.markup_mode, &self.definitions),
+            self.next_annotation,
+        );
+        for edit in edits {
+            work.edit(edit)?;
+        }
+        let (part, parts, done) = work.finish();
+        let mut replaced = self.replaced();
+        let before = self.version;
+        let before_root = self.main.root().clone();
+        let before_parts = std::mem::replace(&mut self.parts, parts);
+        self.main = part;
+        self.next_annotation = done.next_annotation;
+        self.version = VersionId(self.next_version);
+        self.next_version += 1;
+        self.revision = PublicationRevision(self.revision.0 + 1);
+        let changes = Arc::new(done.changes);
+        replaced.definitions = self.read_definitions_again(&before_parts, &changes);
+        let history = self.history.push(
+            history::Entry {
+                before: (before, before_root, before_parts),
+                after: (self.version, self.main.root().clone(), self.parts.clone()),
+                before_selection: selection,
+                after_selection: done.selection,
+                changes: Arc::clone(&changes),
+                positions: done.positions.clone(),
+            },
+            mode,
+        );
+        let commit = Commit {
+            before,
+            after: self.version,
+            revision: self.revision,
+            changes,
+            positions: done.positions,
+            selection: done.selection,
+        };
+        Ok((commit, SourceStep { replaced, history }))
+    }
+
+    /// Makes the version before the last transaction current again, as it was, and publishes it
+    /// with the next revision; `None` when no transaction is left to undo.
+    pub fn undo(&mut self) -> Option<Commit> {
+        self.undo_step().map(|(commit, _)| commit)
+    }
+
+    /// [`Self::undo`], with what the undo changed, for [`Self::take_back`].
+    pub(crate) fn undo_step(&mut self) -> Option<(Commit, SourceStep)> {
+        let replaced = self.replaced();
+        let entry = self.history.undo()?;
+        let kept = (
+            entry.before.clone(),
+            Arc::new(entry.changes.inverse()),
+            entry.positions.inverse(),
+            entry.before_selection,
+        );
+        Some(self.publish(kept, (replaced, HistoryStep::Undone)))
+    }
+
+    /// Drops the undone transactions from the history, so that no redo makes them current
+    /// again, as a new transaction does: an input method's cancelled composition, which an undo
+    /// took back, leaves nothing to redo.
+    pub fn drop_redo(&mut self) {
+        self.history.drop_undone();
+    }
+
+    /// Makes the version after the last undone transaction current again, and publishes it with
+    /// the next revision; `None` when no undone transaction is left.
+    pub fn redo(&mut self) -> Option<Commit> {
+        self.redo_step().map(|(commit, _)| commit)
+    }
+
+    /// [`Self::redo`], with what the redo changed, for [`Self::take_back`].
+    pub(crate) fn redo_step(&mut self) -> Option<(Commit, SourceStep)> {
+        let replaced = self.replaced();
+        let entry = self.history.redo()?;
+        let kept = (
+            entry.after.clone(),
+            Arc::clone(&entry.changes),
+            entry.positions.clone(),
+            entry.after_selection,
+        );
+        Some(self.publish(kept, (replaced, HistoryStep::Redone)))
+    }
+
+    /// Takes back `step`, the last step of the source, so that its version, its other parts,
+    /// the definitions of its edits, its revision, the next numbers that it gives and its
+    /// history are as they were before it.
+    pub(crate) fn take_back(&mut self, step: SourceStep) {
+        let SourceStep { replaced, history } = step;
+        // The part version that a step replaced is a version of this part, which restore takes.
+        let restored = self.main.restore(replaced.root);
+        debug_assert!(restored.is_ok());
+        self.parts = replaced.parts;
+        if let Some(definitions) = replaced.definitions {
+            self.definitions = definitions;
+        }
+        self.version = replaced.version;
+        self.next_version = replaced.next_version;
+        self.revision = replaced.revision;
+        self.next_annotation = replaced.next_annotation;
+        self.history.take_back(history);
+    }
+
+    /// What a publication would replace now.
+    fn replaced(&self) -> Replaced {
+        Replaced {
+            root: self.main.root().clone(),
+            parts: self.parts.clone(),
+            definitions: None,
+            version: self.version,
+            next_version: self.next_version,
+            revision: self.revision,
+            next_annotation: self.next_annotation,
+        }
+    }
+
+    /// Makes the kept version `(id, root, parts)` current and publishes it, with what the step
+    /// to it changed, how it moved the places of the text, and the selection after it, as the
+    /// step `history` of the history that replaced `replaced`.
+    fn publish(
+        &mut self,
+        ((id, root, parts), changes, positions, selection): (
+            history::Kept,
+            Arc<ChangeSet>,
+            PositionMap,
+            Option<EditRange>,
+        ),
+        (mut replaced, history): (Replaced, HistoryStep),
+    ) -> (Commit, SourceStep) {
+        let before = self.version;
+        // A kept version is a version of this part, which restore takes.
+        let restored = self.main.restore(root);
+        debug_assert!(restored.is_ok());
+        let before_parts = std::mem::replace(&mut self.parts, parts);
+        self.version = id;
+        self.revision = PublicationRevision(self.revision.0 + 1);
+        replaced.definitions = self.read_definitions_again(&before_parts, &changes);
+        let commit = Commit {
+            before,
+            after: id,
+            revision: self.revision,
+            changes,
+            positions,
+            selection,
+        };
+        (commit, SourceStep { replaced, history })
+    }
+
+    /// Reads the definitions that the edits take from the styles part again when `changes`,
+    /// the step from the parts `before` to the current parts, changed, added or removed the
+    /// styles part: none when the current version has no styles part that reads. Returns the
+    /// definitions that it replaced.
+    fn read_definitions_again(
+        &mut self,
+        before: &SourceParts,
+        changes: &ChangeSet,
+    ) -> Option<EditDefinitions> {
+        if changes.parts.is_empty() {
+            return None;
+        }
+        self.formats = self.formats.again((before, &self.parts), changes);
+        let styles_changed = [before, &self.parts]
+            .into_iter()
+            .filter_map(|parts| parts.part_by_type(crate::ns::REL_STYLES))
+            .any(|name| {
+                let name = name.trim_start_matches('/');
+                changes
+                    .parts
+                    .iter()
+                    .any(|part| part.eq_ignore_ascii_case(name))
+            });
+        styles_changed.then(|| {
+            let definitions = self
+                .parts
+                .styles()
+                .map_or_else(EditDefinitions::default, |styles| styles::read(&styles));
+            std::mem::replace(&mut self.definitions, definitions)
+        })
+    }
+}

@@ -1,9 +1,9 @@
 //! Unified typed editor commands, view state, and command outcomes.
 
-use f_office::editable::{
-    Alignment, BuiltInStyle, BulletChoice, ClipboardPayload, DocRange, FindQuery, HighlightColor,
-    LineSpacing, NumberingChoice, PageSetup, PaginationFlag, TabKind, TableEdit, TrackingAuthor,
-};
+use f_office::transaction::{BuiltInStyle, EditRange, FindQuery, Fragment, PageSetup, TabStopKind};
+use f_office::{Alignment, HighlightColor, LineSpacing};
+
+use super::Selection;
 
 /// Standard line spacing presets exposed in the editor UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -23,10 +23,10 @@ pub enum LineSpacingPreset {
 }
 
 impl LineSpacingPreset {
-    /// Converts a preset to a [`LineSpacing`] rule in 240ths of a line.
+    /// The preset as a [`LineSpacing`] rule in 240ths of a line.
     #[must_use]
     pub const fn to_spacing(self) -> LineSpacing {
-        let lines_240 = match self {
+        let lines_240: i64 = match self {
             Self::Single => 240,
             Self::OnePointOneFive => 276,
             Self::OnePointFive => 360,
@@ -34,7 +34,7 @@ impl LineSpacingPreset {
             Self::TwoPointFive => 600,
             Self::Triple => 720,
         };
-        LineSpacing::Auto { lines_240 }
+        LineSpacing::Auto(lines_240)
     }
 }
 
@@ -182,15 +182,18 @@ pub enum UiDialog {
     KeyboardShortcuts,
 }
 
-/// Active transient IME composition state (never committed to undo history until [`EditorCommand::ImeCommit`]).
+/// The text that an input method composes (**IME composition**): it stands in the document as
+/// text of the current version, which the editor underlines, and its transactions make one step
+/// of the history with the text that commits it; cancelling it undoes that step.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ImeComposition {
-    /// Pre-edit marked text shown underlined in the document's active font.
+    /// The text composed so far.
     pub text: String,
-    /// Caret UTF-8 byte offset inside `text`, if supplied by the platform IME.
+    /// The caret's byte offset in `text`, if the input method gives one.
     pub cursor_utf8: Option<usize>,
-    /// Range in the document that will be replaced when composition commits.
-    pub replace_range: DocRange,
+    /// Where the composed text stands in the current version.
+    pub range: EditRange,
 }
 
 /// Non-document editor view flags kept on [`super::EditorSession`].
@@ -248,10 +251,10 @@ pub enum CommandOutcome {
     },
     /// Only selection or find-match highlight moved (document bytes unchanged).
     SelectionChanged,
-    /// Clipboard payload produced by `Copy` or `Cut` (with optional document mutation for `Cut`).
+    /// The fragment that `Copy` or `Cut` copied (with the document changed for `Cut`).
     Clipboard {
-        /// Multi-format payload to write to the platform clipboard.
-        payload: ClipboardPayload,
+        /// The fragment to write to the platform clipboard in its formats.
+        payload: Fragment,
         /// Whether the document was also mutated (`true` for `Cut`, `false` for `Copy`).
         mutated: bool,
     },
@@ -283,7 +286,7 @@ pub enum EditorCommand {
     /// Replace a specific explicit range with `text`.
     ReplaceRange {
         /// Target range to replace.
-        range: DocRange,
+        range: EditRange,
         /// Replacement UTF-8 text.
         text: String,
     },
@@ -321,8 +324,7 @@ pub enum EditorCommand {
         /// Optional source filename for alt/display metadata.
         filename: Option<String>,
     },
-    /// Insert or delete rows or columns of the editable table at the selection, or delete the
-    /// table.
+    /// Insert or delete rows or columns of the table at the selection, or delete the table.
     EditTable(TableEdit),
     /// Handle `Tab`: in a table cell, select the next cell's contents, or add a row after the
     /// table's last cell and move into its first cell; elsewhere list demote, first-line indent
@@ -336,8 +338,8 @@ pub enum EditorCommand {
     InsertTabCharacter,
     /// Select the entire active story (`Ctrl+A`).
     SelectAll,
-    /// Update the active caret or selection range.
-    SetSelection(DocRange),
+    /// Update the active caret or selection.
+    SetSelection(Selection),
     /// Update live IME pre-edit text without mutating the document or undo stack.
     ImePreedit {
         /// Marked pre-edit text.
@@ -351,14 +353,14 @@ pub enum EditorCommand {
     ImeCancel,
 
     // --- Clipboard ---
-    /// Copy the active selection to a multi-format [`ClipboardPayload`] (`Ctrl+C`).
+    /// Copy the active selection to a [`Fragment`] in the clipboard's formats (`Ctrl+C`).
     Copy,
     /// Cut the active selection (copy + delete in a single undo step, `Ctrl+X`).
     Cut,
-    /// Paste from a multi-format clipboard payload (`Ctrl+V`).
-    Paste(ClipboardPayload),
-    /// Paste plain text only, inheriting formatting at the caret (`Ctrl+Shift+V`).
-    PasteTextOnly(ClipboardPayload),
+    /// Paste a fragment from the clipboard (`Ctrl+V`).
+    Paste(Fragment),
+    /// Paste the fragment's plain text only, with the formatting at the caret (`Ctrl+Shift+V`).
+    PasteTextOnly(Fragment),
 
     // --- Character Formatting ---
     /// Toggle bold (`Ctrl+B`).
@@ -405,7 +407,8 @@ pub enum EditorCommand {
     CancelPaintFormat,
 
     // --- Paragraph, Lists & Tabs ---
-    /// Apply a built-in paragraph style (`Normal`, `Title`, `Subtitle`, `Heading1`..`Heading6`, `ListBullet`).
+    /// Apply a built-in paragraph style (`Normal`, `Title`, `Subtitle`, `Heading 1` to `Heading 6`,
+    /// `List Bullet`).
     ApplyStyle(BuiltInStyle),
     /// Set paragraph horizontal alignment (`Ctrl+L/E/R/J`).
     Align(Alignment),
@@ -456,8 +459,8 @@ pub enum EditorCommand {
     ApplyBullets(BulletChoice),
     /// Apply or remove a numbered list.
     ApplyNumbering(NumberingChoice),
-    /// Add a tab stop at `position_twips`.
-    AddTabStop(TabKind, i32),
+    /// Add a tab stop of a kind at a place in twips.
+    AddTabStop(TabStopKind, i32),
     /// Move a tab stop from `from_twips` to `to_twips`.
     MoveTabStop {
         /// Existing stop position in twips.
@@ -508,10 +511,6 @@ pub enum EditorCommand {
     },
     /// Set equal-width section column count (`1`, `2`, or `3` columns with 0.5 in / 720 twip spacing).
     SetColumns(u8),
-
-    // --- Tracked Changes ---
-    /// Enable or disable first-class OOXML tracked changes.
-    SetTrackChanges(Option<TrackingAuthor>),
 
     // --- Find & Replace ---
     /// Set active search query and jump to the first match after the caret.
@@ -576,4 +575,58 @@ pub enum EditorCommand {
     OpenShortcuts,
     /// Close any open modal dialog or popover.
     CloseDialog,
+}
+
+/// A paragraph's property of pagination that a command turns on or off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PaginationFlag {
+    /// Keep the paragraph on the page of the next one (`w:keepNext`).
+    KeepWithNext,
+    /// Keep the paragraph's lines on one page (`w:keepLines`).
+    KeepLinesTogether,
+    /// Keep a paragraph's first and last lines from standing alone on a page
+    /// (`w:widowControl`).
+    WidowOrphanControl,
+    /// Start the paragraph on a new page (`w:pageBreakBefore`).
+    PageBreakBefore,
+}
+
+/// The bullets of Word's bullet library that a command applies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BulletChoice {
+    /// The filled round bullet of the library's bullet list.
+    #[default]
+    Disc,
+    /// No bullets: the paragraphs leave their list.
+    None,
+}
+
+/// The numbers of Word's numbering library that a command applies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NumberingChoice {
+    /// Arabic numbers followed by a period: 1. 2. 3.
+    #[default]
+    Decimal,
+    /// No numbers: the paragraphs leave their list.
+    None,
+}
+
+/// A change of the rows or columns of the table at the selection, or of the whole table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TableEdit {
+    /// Insert a row above the rows of the selection.
+    InsertRowAbove,
+    /// Insert a row below the rows of the selection.
+    InsertRowBelow,
+    /// Insert a column left of the columns of the selection.
+    InsertColumnLeft,
+    /// Insert a column right of the columns of the selection.
+    InsertColumnRight,
+    /// Delete the rows of the selection.
+    DeleteRow,
+    /// Delete the columns of the selection.
+    DeleteColumn,
+    /// Delete the table.
+    DeleteTable,
 }

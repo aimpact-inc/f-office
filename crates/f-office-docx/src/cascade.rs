@@ -94,12 +94,24 @@ pub(crate) fn paragraph(
 /// style, then its own properties, each of them as the target's quirks read a computed field's
 /// value.
 pub(crate) fn run(styles: &Styles, quirks: &Quirks, run: &Run, base: &RunProps) -> RunProps {
-    let mut props = base.clone();
     let (style, direct) = crate::layout::run_format(quirks, run);
+    character(styles, base, style, &direct)
+}
+
+/// The properties of text over `base`, the run properties that its paragraph gives it: the
+/// character style `style`, then its own properties `own`. A run's text and a paragraph's mark
+/// take their properties so.
+pub(crate) fn character(
+    styles: &Styles,
+    base: &RunProps,
+    style: Option<&str>,
+    own: &RunProps,
+) -> RunProps {
+    let mut props = base.clone();
     if let Some(style) = style {
         styles.apply_character(&mut props, style);
     }
-    props.apply(&direct);
+    props.apply(own);
     props
 }
 

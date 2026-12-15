@@ -11,7 +11,6 @@
 //! of the package ([`f_office_opc::write_package`]). With the feature `json`, [`parse`] reads
 //! an edit list from its JSON form, and [`list_schema`] gives that form's JSON Schema.
 
-mod converge;
 mod image;
 #[cfg(feature = "json")]
 mod json;
@@ -252,11 +251,6 @@ pub fn apply(
     }
     let package =
         Package::open(docx, &limits.package).map_err(|error| whole(EditFault::Package(error)))?;
-    if let Some(converged) =
-        converge::try_apply_via_editable(docx, &package, blocks, operations, target, options)
-    {
-        return converged;
-    }
     let plan = patch::plan(&package, blocks, operations, options).map_err(
         |PatchError { edit, fault, .. }| EditError {
             edit,

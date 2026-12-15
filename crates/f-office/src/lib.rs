@@ -51,18 +51,19 @@ pub use f_office_docx::configuration;
 /// Why a target's ID names no target, or the configuration or the target's profile does not
 /// read: the error of `Target::from_str` and of [`Error::Configuration`].
 pub use f_office_docx::configuration::Error as ConfigurationError;
-/// OOXML-shaped editable document model with lossless selective serialization.
-pub use f_office_docx::editable;
 /// Opt-in Word field formula evaluation (`=`, numeric picture switches, and table grids).
 pub use f_office_docx::fields_eval;
+/// The editable source of a document and the transactions that edit it.
+pub use f_office_docx::transaction;
 pub use f_office_docx::{
     ART_PICTURES_BYTE_LIMIT, ART_PICTURES_CLIP_DEPTH_LIMIT, ART_PICTURES_COMMAND_LIMIT,
     ART_PICTURES_REACH_LIMIT, ART_PICTURES_SHAPE_LIMIT, ART_PICTURES_SIZE_LIMIT, Address,
     AddressError, AddressStep, ArtPictures, ArtPicturesError, ArtPicturesFault, CellPlace,
-    Configuration, DateTime, DirtyPage, EditableLayoutEngine, EndHyphen, HyphenationLanguage,
-    HyphenationLoadError, HyphenationPatterns, IncrementalEditUpdate, LineTextEnd, LineTurn,
-    LinkTarget, NumberSeparators, NumberSeparatorsError, ParagraphHead, StoryBookmark, StoryLink,
-    StoryParagraph, Target, TextBlock, TextBlockKind, TextCluster, TextLine, TextStory,
+    Configuration, DateTime, DirtyPage, EditFailure, EditableLayoutEngine, EndHyphen,
+    HyphenationLanguage, HyphenationLoadError, HyphenationPatterns, IncrementalEditUpdate,
+    LineTextEnd, LineTurn, LinkTarget, NumberSeparators, NumberSeparatorsError, ParagraphHead,
+    StoryBookmark, StoryLink, StoryParagraph, Target, TextBlock, TextBlockKind, TextCluster,
+    TextLine, TextStory,
 };
 pub use f_office_docx::{
     Alignment, BlockFormat, BlockFormats, BorderLine, BorderSide, BorderStyle, CellFormat,
@@ -72,7 +73,9 @@ pub use f_office_docx::{
 };
 pub use f_office_fonts::FaceStyle;
 pub use f_office_fonts::FontDb as FontDatabase;
-pub use f_office_opc::{CompoundFile, Error as PackageError, Limits, RandomAccessRead, XmlLimits};
+pub use f_office_opc::{
+    CompoundFile, Error as PackageError, Limits, RandomAccessRead, WriteError, XmlLimits,
+};
 pub use f_office_paint::{DisplayList, ImageFault, ImageFormat, Page};
 pub use f_office_units::Length;
 pub use f_office_warnings::Name;

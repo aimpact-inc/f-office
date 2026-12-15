@@ -527,6 +527,7 @@ pub(super) fn run_with_props(props: RunProps, content: Content) -> Run {
         comments: Vec::new(),
         label: false,
         nested_paragraph: None,
+        source: crate::source_span::SourceSpan::NONE,
     }
 }
 

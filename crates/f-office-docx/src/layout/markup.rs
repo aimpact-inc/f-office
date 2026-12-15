@@ -1001,6 +1001,7 @@ fn text_run(props: RunProps, text: String) -> Run {
         comments: Vec::new(),
         label: false,
         nested_paragraph: None,
+        source: crate::source_span::SourceSpan::NONE,
     }
 }
 
@@ -1362,6 +1363,7 @@ mod tests {
                     comments: Vec::new(),
                     label: false,
                     nested_paragraph: None,
+                    source: crate::source_span::SourceSpan::NONE,
                 }],
                 ..Paragraph::empty()
             })
@@ -1413,6 +1415,7 @@ mod tests {
                     comments: Vec::new(),
                     label: false,
                     nested_paragraph: None,
+                    source: crate::source_span::SourceSpan::NONE,
                 }],
                 ..Paragraph::empty()
             })

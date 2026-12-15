@@ -14,7 +14,7 @@ use super::build::{
 };
 use super::node;
 use super::path::Selected;
-use super::text::{Placed, TextCut, Walk, place_cuts};
+use super::text::{Placed, TextCut, Walk, place_cuts, walk};
 use super::tree::Tree;
 use super::{NodeShape, PatchError, PatchFault, Position, ShapeFault, Side, Splice, TrackChanges};
 use crate::ns::W;
@@ -88,7 +88,7 @@ pub(super) fn tracked_text_splices(
     next_id: &mut dyn FnMut() -> Result<i64, PatchFault>,
 ) -> Result<Vec<Splice>, PatchError> {
     let doc = main.doc;
-    let walk = Walk::of(main, paragraph);
+    let walk = walk(main, paragraph);
     let placed = place_cuts(&walk, doc, cuts)?;
     let first_edit = cuts.first().map_or(0, |cut| cut.edit);
     let w = prefix(doc, paragraph).map_err(super::at_edit(first_edit))?;

@@ -187,9 +187,10 @@ impl fmt::Debug for Package {
 }
 
 /// One indexed part: its normalized name, ZIP central-directory metadata, and lazy byte cache.
+/// A part that [`Package::with_parts`] gave has its bytes and no entry of the archive.
 struct Part {
     name: String,
-    zip_index: usize,
+    zip_index: Option<usize>,
     compressed_size: u64,
     uncompressed_size: u64,
     counted: AtomicBool,
@@ -292,7 +293,7 @@ impl Package {
                 Entry::Vacant(slot) => {
                     slot.insert(Part {
                         name,
-                        zip_index: index,
+                        zip_index: Some(index),
                         compressed_size,
                         uncompressed_size,
                         counted: AtomicBool::new(false),
@@ -392,7 +393,7 @@ impl Package {
             .map_err(|_| Error::Zip(ZipFault::Read))?;
         let archive = guard.as_mut().ok_or(Error::Zip(ZipFault::Archive))?;
         let mut file = archive
-            .by_index(part.zip_index)
+            .by_index(part.zip_index.ok_or(Error::Zip(ZipFault::Entry))?)
             .map_err(|_| Error::Zip(ZipFault::Entry))?;
         let capacity = usize::try_from(part.uncompressed_size.min(limit)).unwrap_or(0);
         let mut data = Vec::with_capacity(capacity);
@@ -421,7 +422,7 @@ impl Package {
             .map_err(|_| Error::Zip(ZipFault::Read))?;
         let archive = guard.as_mut().ok_or(Error::Zip(ZipFault::Archive))?;
         let mut file = archive
-            .by_index(part.zip_index)
+            .by_index(part.zip_index.ok_or(Error::Zip(ZipFault::Entry))?)
             .map_err(|_| Error::Zip(ZipFault::Entry))?;
         let capacity =
             usize::try_from(part.uncompressed_size.min(self.limits.max_part_size)).unwrap_or(0);
@@ -495,6 +496,46 @@ impl Package {
         .map_err(Error::clone)
     }
 
+    /// A copy of the package in which the parts `parts`, each a name and its bytes, take the
+    /// place of the parts of the same names or join the package, such as the parts that the edits
+    /// of a document changed or added. The copy shares the archive and every other part, and
+    /// reads the relationships parts among `parts` again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Limit`] when a part is larger than [`Limits::max_part_size`], or the copy
+    /// holds more parts than [`Limits::max_entries`].
+    pub fn with_parts<'p>(
+        &self,
+        parts: impl IntoIterator<Item = (&'p str, &'p [u8])>,
+    ) -> Result<Self, Error> {
+        let mut copy = self.clone();
+        for (name, bytes) in parts {
+            let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            if size > self.limits.max_part_size {
+                return Err(Error::Limit(Limit::PartSize));
+            }
+            let name = normalize(name);
+            let found = key(&name);
+            if in_relationships_folder(&found) {
+                copy.relationships.insert(found.clone(), OnceLock::new());
+            }
+            let part = Part {
+                name,
+                zip_index: None,
+                compressed_size: size,
+                uncompressed_size: size,
+                counted: AtomicBool::new(true),
+                data: OnceLock::from(Ok(bytes.to_vec())),
+            };
+            copy.parts.insert(found, part);
+        }
+        if copy.parts.len() > self.limits.max_entries {
+            return Err(Error::Limit(Limit::Entries));
+        }
+        Ok(copy)
+    }
+
     /// Returns the name of the main document part, such as `word/document.xml`.
     ///
     /// # Errors
@@ -551,7 +592,7 @@ fn read_relationships(
                 target: if external {
                     target
                 } else {
-                    resolve(source, &target)
+                    resolve_target(source, &target)
                 },
                 external,
             }
@@ -602,7 +643,12 @@ pub fn relationships_part(source: &str) -> String {
     }
 }
 
-fn resolve(source: &str, target: &str) -> String {
+/// The name of the part that the relative reference `target`, such as a relationship's
+/// target, names from the part `source`, without a leading `/` (ECMA-376 Part 2, 9.3.4 and
+/// RFC 3986, 5.2): a target that starts with `/` names a part from the package's root, and the
+/// segments `.` and `..` step in the folder of `source`.
+#[must_use]
+pub fn resolve_target(source: &str, target: &str) -> String {
     if let Some(absolute) = target.strip_prefix('/') {
         return absolute.to_owned();
     }
@@ -626,7 +672,7 @@ fn resolve(source: &str, target: &str) -> String {
 mod tests {
     use super::{
         CompoundFile, Error, Limit, Limits, Package, Relationship, RelationshipsPart, ZipFault,
-        check_entry, compound, relationships_part, resolve,
+        check_entry, compound, relationships_part, resolve_target,
     };
     use std::io::{Cursor, Write};
     use zip::write::SimpleFileOptions;
@@ -660,6 +706,69 @@ mod tests {
         assert_eq!(pkg.main_document().unwrap(), "word/document.xml");
         assert_eq!(pkg.part("/word/document.xml"), Some(&b"<w/>"[..]));
         assert_eq!(pkg.part_names().count(), 3);
+    }
+
+    #[test]
+    fn a_copy_with_parts_replaces_and_adds_parts() {
+        let pkg = sample();
+        let copy = pkg
+            .with_parts([
+                ("/word/Document.xml", &b"<v/>"[..]),
+                ("word/media/new.png", &b"png"[..]),
+            ])
+            .unwrap();
+        assert_eq!(copy.part("word/document.xml"), Some(&b"<v/>"[..]));
+        assert_eq!(
+            copy.read_part("word/media/new.png").unwrap(),
+            Some(b"png".to_vec())
+        );
+        assert_eq!(
+            copy.read_part_prefix("word/media/new.png", 2).unwrap(),
+            Some(b"pn".to_vec())
+        );
+        assert_eq!(copy.part_size("word/media/new.png"), Some(3));
+        assert_eq!(pkg.part("word/document.xml"), Some(&b"<w/>"[..]));
+        assert_eq!(pkg.part_names().count(), 3);
+        assert_eq!(copy.part_names().count(), 4);
+    }
+
+    #[test]
+    fn a_copy_with_parts_reads_their_relationships_again() {
+        let pkg = sample();
+        let count = |pkg: &Package| {
+            let read = pkg.relationships("word/document.xml").unwrap();
+            read.relationships.len()
+        };
+        assert_eq!(count(&pkg), 3);
+        let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId9" Type="t/image" Target="media/new.png"/></Relationships>"#;
+        let copy = pkg
+            .with_parts([("word/_rels/document.xml.rels", rels.as_bytes())])
+            .unwrap();
+        assert_eq!(count(&copy), 1);
+        let read = copy.relationships("word/document.xml").unwrap();
+        assert_eq!(read.relationships[0].target, "word/media/new.png");
+        assert_eq!(count(&pkg), 3);
+    }
+
+    #[test]
+    fn a_copy_with_parts_keeps_the_limits() {
+        let limits = Limits {
+            max_part_size: 4,
+            max_entries: 4,
+            ..Limits::default()
+        };
+        let bytes = package(&[("_rels/.rels", ROOT_RELS), ("word/document.xml", "<w/>")]);
+        let pkg = Package::open(&bytes, &Limits::default()).unwrap();
+        let pkg = pkg.with_parts([]).unwrap();
+        let small = Package { limits, ..pkg };
+        let large = small
+            .with_parts([("word/media/a.png", &b"12345"[..])])
+            .map(|_| ());
+        assert_eq!(large, Err(Error::Limit(Limit::PartSize)));
+        let many = small
+            .with_parts([("a", &b"1"[..]), ("b", &b"1"[..]), ("c", &b"1"[..])])
+            .map(|_| ());
+        assert_eq!(many, Err(Error::Limit(Limit::Entries)));
     }
 
     #[test]
@@ -860,12 +969,15 @@ mod tests {
             relationships_part("word/document.xml"),
             "word/_rels/document.xml.rels"
         );
-        assert_eq!(resolve("word/document.xml", "/media/a.png"), "media/a.png");
         assert_eq!(
-            resolve("word/document.xml", "./media/a.png"),
+            resolve_target("word/document.xml", "/media/a.png"),
+            "media/a.png"
+        );
+        assert_eq!(
+            resolve_target("word/document.xml", "./media/a.png"),
             "word/media/a.png"
         );
-        assert_eq!(resolve("", "word/document.xml"), "word/document.xml");
+        assert_eq!(resolve_target("", "word/document.xml"), "word/document.xml");
     }
 
     #[test]

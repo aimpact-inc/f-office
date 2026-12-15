@@ -602,14 +602,35 @@ impl ReaderSettings {
 
     /// Projects tracked changes of `doc` according to the active [`crate::revisions::MarkupMode`] before reading.
     pub(crate) fn accept_revisions(self, doc: &mut Document) {
+        self.accept_revisions_from(doc, crate::revisions::WaitingDeletion::default());
+    }
+
+    /// [`Self::accept_revisions`] for `doc`, a window of a larger part, whose walks over its
+    /// tracked changes start where the deleted characters `waiting` wait for a run.
+    pub(crate) fn accept_revisions_from(
+        self,
+        doc: &mut Document,
+        waiting: crate::revisions::WaitingDeletion,
+    ) {
         match self.effective_markup_mode() {
-            crate::revisions::MarkupMode::NoMarkup => crate::revisions::accept(doc, self),
+            crate::revisions::MarkupMode::NoMarkup => {
+                crate::revisions::accept_from(doc, self, waiting);
+            }
             crate::revisions::MarkupMode::SimpleMarkup => {
-                crate::revisions::accept_simple(doc, self);
+                crate::revisions::accept_simple(doc, self, waiting);
             }
             crate::revisions::MarkupMode::Original => crate::revisions::reject(doc),
             crate::revisions::MarkupMode::AllMarkup => {}
         }
+    }
+
+    /// Whether [`Self::accept_revisions`] accepts the tracked changes, whose walks then carry
+    /// deleted characters from one element to the next.
+    pub(crate) fn accepts_revisions(self) -> bool {
+        matches!(
+            self.effective_markup_mode(),
+            crate::revisions::MarkupMode::NoMarkup | crate::revisions::MarkupMode::SimpleMarkup
+        )
     }
 
     /// The characters of a comment's anchor (its reference) in Word's text buffers: a mark of

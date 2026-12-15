@@ -360,10 +360,21 @@ impl Updates {
 /// that begins while [`MAX_FIELD_DEPTH`] fields are open is read as content of the field around
 /// it, with a warning of `reader`.
 pub(super) fn resolve_fields(reader: &mut PartReader, blocks: &mut [Block], updates: Updates) {
-    let mut bookmarks = BTreeSet::new();
+    resolve_fields_asking(reader, blocks, updates);
+}
+
+/// [`resolve_fields`], and whether the value of a field depended on which bookmarks the story
+/// has, which `blocks` alone give: a reader that resolves part of a story's blocks alone knows
+/// from it whether the other blocks matter.
+pub(super) fn resolve_fields_asking(
+    reader: &mut PartReader,
+    blocks: &mut [Block],
+    updates: Updates,
+) -> bool {
+    let mut bookmarks = BookmarkNames::default();
     any_content(blocks, &mut |content| {
         if let Content::Bookmark(name) = content {
-            bookmarks.insert(name.clone());
+            bookmarks.names.insert(name.clone());
         }
         false
     });
@@ -410,6 +421,22 @@ pub(super) fn resolve_fields(reader: &mut PartReader, blocks: &mut [Block], upda
         }
     }
     reader.limit_reached_times(Limit::FieldDepth, fields.too_deep);
+    fields.bookmarks.asked.get()
+}
+
+/// The names of the bookmarks of a story, with whether the value of a field asked for one.
+#[derive(Default)]
+struct BookmarkNames {
+    names: BTreeSet<String>,
+    asked: std::cell::Cell<bool>,
+}
+
+impl BookmarkNames {
+    /// Whether the story has a bookmark named `name`; notes that a value asked.
+    fn contains(&self, name: &str) -> bool {
+        self.asked.set(true);
+        self.names.contains(name)
+    }
 }
 
 /// Resolves all field markers and content inside a single run, updating `fields`.
@@ -532,7 +559,7 @@ struct Fields {
     /// The stored result of each field of the story, by the order in which they begin.
     stored: Vec<String>,
     /// The names of the bookmarks of the story.
-    bookmarks: BTreeSet<String>,
+    bookmarks: BookmarkNames,
     /// The characters of the stored results that computed values replaced in the current run.
     stored_characters: usize,
     /// How many fields have begun so far.
@@ -680,7 +707,7 @@ impl Field {
         &mut self,
         stored: &[String],
         (updates, saved): (Updates, Option<&str>),
-        bookmarks: &BTreeSet<String>,
+        bookmarks: &BookmarkNames,
     ) -> Option<Content> {
         if let Some(entry) = self.drop_down.take()
             && self.is_form_drop_down()

@@ -36,7 +36,7 @@ fn export_body(doc: &Document, format: Format) -> String {
     let story = doc.story_text(TextStory::Body);
     let stories: HashMap<&Address, &StoryParagraph> = story
         .iter()
-        .filter_map(|p| p.address.as_ref().map(|addr| (addr, p)))
+        .filter_map(|p| p.head.address.as_ref().map(|addr| (addr, p)))
         .collect();
 
     let blocks = doc.text_blocks();

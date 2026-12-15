@@ -340,6 +340,7 @@ fn strips_forged_internal_note_attributes_before_accept_and_reject() {
     super::accept_simple(
         &mut simple_doc,
         crate::reader::settings::ReaderSettings::base(),
+        super::WaitingDeletion::default(),
     );
     let para = simple_doc.child(body(&simple_doc), W, "p").unwrap();
     let run = simple_doc.child(para, W, "r").unwrap();

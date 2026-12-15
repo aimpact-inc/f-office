@@ -1,12 +1,18 @@
 //! The hyperlinks and the bookmarks of a paragraph by the runs that hold them, and where they lie
-//! in the paragraph's story text, for a viewer that follows a link to its target.
+//! in the paragraph's story text, for a viewer that follows a link to its target; and the
+//! elements that the paragraph and its runs were read from, for an editor that maps that text
+//! to its source.
+
+use std::sync::Arc;
 
 use crate::body::links::{LinkMark, LinkTarget};
 use crate::body::{Content, Paragraph};
 use crate::layout::RunSpan;
+use crate::source_span::ParagraphSpans;
 use crate::text_map::{StoryBookmark, StoryLink};
 
-/// The hyperlinks and the bookmarks of a paragraph by the runs that hold them (**Run marks**).
+/// The hyperlinks and the bookmarks of a paragraph by the runs that hold them, and the elements
+/// that the paragraph and its runs were read from (**Run marks**).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RunMarks {
     /// The hyperlinks whose text lies in the paragraph, with the runs of their text.
@@ -14,6 +20,9 @@ pub(crate) struct RunMarks {
     /// The names of the bookmarks that start in the paragraph, each with the index of the run
     /// that holds its start.
     bookmarks: Vec<(String, u32)>,
+    /// The source spans of the paragraph and its runs; none for a paragraph that F-Office made
+    /// itself.
+    spans: Option<Arc<ParagraphSpans>>,
 }
 
 /// A hyperlink of a paragraph with the runs of its text.
@@ -39,7 +48,19 @@ impl RunMarks {
     /// The marks of `paragraph`, where the hyperlinks `open`, innermost last, are open at its
     /// start; `open` then holds the links open at its end.
     pub(crate) fn of(paragraph: &Paragraph, open: &mut Vec<OpenLink>) -> Self {
-        let mut marks = Self::default();
+        let mut marks = Self {
+            spans: paragraph.source.names_element().then(|| {
+                Arc::new(ParagraphSpans {
+                    paragraph: paragraph.source.clone(),
+                    runs: paragraph
+                        .runs
+                        .iter()
+                        .map(|run| run.source.clone())
+                        .collect(),
+                })
+            }),
+            ..Self::default()
+        };
         let mut here: Vec<(u32, OpenLink)> = open.drain(..).map(|link| (0, link)).collect();
         for (place, run) in paragraph.runs.iter().enumerate() {
             let index = u32::try_from(place).unwrap_or(u32::MAX);
@@ -88,9 +109,15 @@ impl RunMarks {
         });
     }
 
-    /// Whether the paragraph has no link and no bookmark.
+    /// Whether the paragraph has no link, no bookmark and no source spans.
     pub(crate) fn is_empty(&self) -> bool {
-        self.links.is_empty() && self.bookmarks.is_empty()
+        self.links.is_empty() && self.bookmarks.is_empty() && self.spans.is_none()
+    }
+
+    /// The source spans of the paragraph and its runs; none for a paragraph that F-Office made
+    /// itself.
+    pub(crate) fn spans(&self) -> Option<&Arc<ParagraphSpans>> {
+        self.spans.as_ref()
     }
 
     /// The hyperlinks and the bookmarks in the paragraph's story text, which is `length` bytes

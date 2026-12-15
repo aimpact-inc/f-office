@@ -335,7 +335,7 @@ fn headings() -> (Document, Viewer) {
 fn shown_at(document: &Document, viewer: &mut Viewer, index: usize) -> f64 {
     let entry = &document.outline()[index];
     let paragraph = (document.story_text(TextStory::Body).iter())
-        .position(|paragraph| paragraph.address.as_ref() == Some(&entry.address))
+        .position(|paragraph| paragraph.head.address.as_ref() == Some(&entry.address))
         .unwrap();
     let lines = document
         .text_map(u32::try_from(entry.page).unwrap())

@@ -17,7 +17,6 @@ mod chart;
 mod comments;
 pub mod configuration;
 mod dates;
-pub mod editable;
 mod editable_layout;
 mod embedded_fonts;
 mod enumerations;
@@ -55,11 +54,15 @@ mod props;
 pub mod quirks;
 #[cfg(not(feature = "development"))]
 mod quirks;
+mod read_again;
 mod reader;
 mod reference_check;
 mod revisions;
+mod shown_map;
 mod smartart;
 mod source_span;
+mod source_tree;
+mod sources;
 mod styles;
 mod table;
 mod tabs;
@@ -70,8 +73,10 @@ mod text_addresses;
 mod text_blocks;
 mod text_links;
 mod text_map;
+mod text_source;
 pub mod timing;
 mod toc_links;
+pub mod transaction;
 mod vml;
 pub mod warnings;
 mod web_settings;
@@ -92,7 +97,9 @@ use f_office_paint::{DisplayList, Image, ImageFormat, InkConversion};
 use f_office_units::Length;
 use f_office_xml::Document;
 
-pub use crate::editable_layout::{DirtyPage, EditableLayoutEngine, IncrementalEditUpdate};
+pub use crate::editable_layout::{
+    DirtyPage, EditFailure, EditableLayoutEngine, IncrementalEditUpdate,
+};
 pub use crate::font_choice::{compatifont_word_families, is_compatifont_stand_in};
 use crate::image_loader::PackageImageLoader;
 pub use crate::incremental::{IncrementalLayout, LayoutStep, PreparedDocx};
@@ -656,11 +663,17 @@ pub use props::{
     Strike, Underline, VerticalAlign,
 };
 pub use revisions::{MarkupMode, PageBox, Revision, RevisionKind};
+pub use shown_map::ShownMap;
+pub use sources::{
+    Container, ContainerKind, ContainerPath, ParagraphSource, RowSource, SourceIndex, StoryKey,
+    TableSource,
+};
 pub use table::Merge;
 pub use text_blocks::{Address, AddressError, AddressStep, TextBlock, TextBlockKind};
 pub use text_map::{
     ParagraphHead, StoryBookmark, StoryLink, StoryParagraph, TextLine, TextMap, TextStory,
 };
+pub use text_source::{Affinity, SourcePosition, TextSourceMap};
 pub use warnings::{
     ChartReason, Drawing, DrawingMlFeature, DrawingMlWarning, Feature, FontOutcome, FontRecord,
     GroupTransform, Limit, MetafileRecordType, MetafileWarning, NoteKind, ReadAs, Reason,
@@ -882,14 +895,31 @@ pub(crate) struct ParsedDocx {
     pub(crate) revisions: Vec<revisions::RawRevision>,
     pub(crate) raw_comments: Vec<comments::RawComment>,
     pub(crate) body: Body,
+    /// Whether the reader read the body one child at a time, which it does when the reading of
+    /// no child depends on another: no tracked change, no comment, no field and no wrapper of
+    /// blocks at the body's level.
+    pub(crate) body_streams: bool,
     pub(crate) sections: Sections<SectionLayout>,
     pub(crate) warnings: Warnings,
     pub(crate) now: Option<DateTime>,
     pub(crate) file_name: Option<String>,
     pub(crate) metafile_inspections: metafile::InspectionCache,
+    /// The loader of the pictures of the package, whose handles name each picture: a reading of
+    /// a part again takes it, so that its pictures are those of the first reading.
+    pub(crate) image_loader: Arc<PackageImageLoader>,
 }
 
 impl ParsedDocx {
+    /// The text blocks of the body, in the order of the document, as a reader of the document
+    /// lists them, without the pages of their lines.
+    pub(crate) fn text_blocks(&self) -> Vec<text_blocks::TextBlock> {
+        text_blocks::text_blocks(
+            &self.body.blocks,
+            &[],
+            (&self.styles, self.body.table_of_contents.as_ref()),
+        )
+    }
+
     /// Parses a DOCX `package` once with `options` and resolved `profile`.
     pub(crate) fn parse(
         package: &Package,
@@ -904,9 +934,7 @@ impl ParsedDocx {
         let device = device.with_device_places(options.device_places);
         let main = package.main_document().map_err(Error::Package)?;
         let relationships = parts::relationships(package, &main, &mut warnings)?;
-        let related = |suffix: &str| {
-            Relationship::by_type(relationships, suffix).map(|rel| rel.target.clone())
-        };
+        let related = parts::related(relationships);
         let metafiles = metafile::InspectionCache::default();
         // Each part reader takes the reading until the last part is read; the passes warn after it.
         let mut reading = Reading::new(&mut warnings, &paragraph_ids, reader);
@@ -990,11 +1018,13 @@ impl ParsedDocx {
             revisions: loaded.revisions,
             raw_comments: loaded.raw_comments,
             body: loaded.body,
+            body_streams: loaded.streamed,
             sections,
             warnings,
             now: options.now,
             file_name: options.file_name.clone(),
             metafile_inspections: metafiles,
+            image_loader,
         })
     }
 }
@@ -1069,11 +1099,13 @@ fn lay_out_parsed(
         revisions,
         raw_comments,
         body,
+        body_streams: _,
         sections,
         warnings,
         now,
         file_name,
         metafile_inspections: _,
+        image_loader: _,
     } = parsed;
     let shaper_settings = text::ShaperSettings::of(&settings, &quirks, device.dot_size())
         .with_sea_line_break(profile.sea_line_break())
@@ -1301,6 +1333,8 @@ struct LoadedMain {
     revisions: Vec<revisions::RawRevision>,
     raw_comments: Vec<comments::RawComment>,
     body: Body,
+    /// Whether the body was read one child at a time.
+    streamed: bool,
 }
 
 /// Reads the main document part and its companion parts. When the main XML is UTF-8 and contains
@@ -1415,6 +1449,7 @@ fn read_main_streamed(
         revisions: Vec::new(),
         raw_comments: Vec::new(),
         body,
+        streamed: true,
     })
 }
 
@@ -1461,28 +1496,17 @@ fn read_main_dom(
             (&styles, &theme, &settings),
             &mut sub,
         )?;
-        let body_node = doc.child(root, ns::W, "body").ok_or(Error::NoBody)?;
-        let raw_comments = comments::collect(
-            package,
-            related,
-            &sub.trees,
-            Some((&doc, body_node)),
-            &package.limits().xml,
-        );
-        let comments = read_comments(
+        let read = read_dom_body(
             package,
             image_loader,
+            (main, &doc, root),
             related,
-            Some((&doc, body_node)),
-            &theme,
+            (&theme, settings.mode_rules),
             &mut sub,
         )?;
-        let body = parts::read_with(&doc, (main, body_node), &mut sub, |part, node| {
-            Body::read(part, node, (reader, settings.mode_rules))
-        });
         // The trees of the headers and the footers wait for their readers.
         reading.trees = std::mem::take(&mut sub.trees);
-        (notes, endnotes, comments, raw_comments, body)
+        (notes, endnotes, read.comments, read.raw_comments, read.body)
     };
     drop(doc);
     Ok(LoadedMain {
@@ -1495,6 +1519,53 @@ fn read_main_dom(
         endnotes,
         comments,
         revisions,
+        raw_comments,
+        body,
+        streamed: false,
+    })
+}
+
+/// The body of a main part read as a tree, with the comments whose ranges it holds
+/// ([`read_dom_body`]).
+pub(crate) struct DomBody {
+    pub(crate) comments: comments::Comments,
+    pub(crate) raw_comments: Vec<comments::RawComment>,
+    pub(crate) body: Body,
+}
+
+/// Reads the comments and the body of the main part's tree `doc`, whose root element is `root`,
+/// after its tracked changes and the links of its table of contents are prepared, with the
+/// document's theme and mode rules.
+fn read_dom_body(
+    package: &Package,
+    image_loader: &Arc<PackageImageLoader>,
+    (main, doc, root): (&str, &Document, f_office_xml::NodeId),
+    related: &dyn Fn(&str) -> Option<String>,
+    (theme, mode_rules): (&Theme, mode::ModeRules),
+    reading: &mut Reading<'_>,
+) -> Result<DomBody, Error> {
+    let body_node = doc.child(root, ns::W, "body").ok_or(Error::NoBody)?;
+    let raw_comments = comments::collect(
+        package,
+        related,
+        &reading.trees,
+        Some((doc, body_node)),
+        &package.limits().xml,
+    );
+    let comments = read_comments(
+        package,
+        image_loader,
+        related,
+        Some((doc, body_node)),
+        theme,
+        reading,
+    )?;
+    let settings = reading.settings;
+    let body = parts::read_with(doc, (main, body_node), reading, |part, node| {
+        Body::read(part, node, (settings, mode_rules))
+    });
+    Ok(DomBody {
+        comments,
         raw_comments,
         body,
     })
@@ -2408,10 +2479,20 @@ pub(crate) fn read_styles_and_theme(
         }
         _ => Styles::without_part(),
     };
-    reading
-        .settings
-        .link_template_styles(settings.template_styles, &mut styles);
-    reading.settings.refer_paragraphs(&mut styles);
-    reading.settings.refer_runs(&mut styles);
+    link_and_refer_styles(reading.settings, settings, &mut styles);
     Ok((styles, theme))
+}
+
+/// Gives `styles`, the styles that a document's styles part gives, or the defaults of a document
+/// without one, the default paragraph style of Word's own template when the settings `settings`
+/// link the styles to the template and the target `reader` follows that, and the references of
+/// paragraph and run properties that the target resolves.
+pub(crate) fn link_and_refer_styles(
+    reader: ReaderSettings,
+    settings: &Settings,
+    styles: &mut Styles,
+) {
+    reader.link_template_styles(settings.template_styles, styles);
+    reader.refer_paragraphs(styles);
+    reader.refer_runs(styles);
 }

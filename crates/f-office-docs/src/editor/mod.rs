@@ -1,31 +1,30 @@
-//! Pure-Rust editor session, unified typed commands, and host integration contracts.
+//! The editor session, its typed commands and the contracts of its host.
 //!
-//! All editing commands flow through [`EditorSession::dispatch`] (or
-//! [`EditorSession::dispatch_with_revision`]), which validates target ranges and opaque-node
-//! guards before mutating [`EditableDoc`], maintains cross-story undo/redo with coalesced typing
-//! and single-step IME commits, and never uses blocking locks so it runs cleanly on `wasm32`.
+//! Every command goes through [`EditorSession::dispatch`] (or
+//! [`EditorSession::dispatch_with_revision`]). A command that changes the document is one
+//! transaction of the document's source, whose history gives undo and redo; typed text joins
+//! one step of the history, and a composition of an input method ends as one step. The session
+//! takes no lock, so that it runs on `wasm32` as it runs natively.
 
 pub mod commands;
 pub mod host;
+mod layout_host;
+mod refusal;
+mod selection;
 pub mod session;
+pub mod source;
 #[cfg(test)]
 mod tests;
+mod words;
 
 pub use commands::{
-    CommandOutcome, EditorCommand, EditorViewState, ImeComposition, LineSpacingPreset,
-    MeasurementUnit, ThemeMode, UiDialog, ZoomLevel,
-};
-pub use f_office::editable::{
-    Alignment, BlockNode, BreakKind, BuiltInStyle, BulletChoice, ClipboardPayload, DocPosition,
-    DocRange, EditRefusal, EditableDoc, EditableError, FindMatch, FindQuery, HighlightColor,
-    HyperlinkNode, InlineNode, LineSpacing, ListKind, NodeId, NumberingChoice, OpaqueBlockNode,
-    OpaqueInlineNode, OpaqueKind, PageOrientation, PageSetup, PaginationFlag, ParagraphNode,
-    ParagraphProps, PropertyChange, RunNode, RunProps, SelectionFormat, StoryId, StoryTree,
-    TabKind, TabStop, TableCellNode, TableEdit, TableNode, TableRowNode, TrackedRunNode,
-    TrackingAuthor, TriState, VerticalAlign, WordCount,
+    BulletChoice, CommandOutcome, EditorCommand, EditorViewState, ImeComposition,
+    LineSpacingPreset, MeasurementUnit, NumberingChoice, PaginationFlag, TableEdit, ThemeMode,
+    UiDialog, ZoomLevel,
 };
 pub use host::{DocHost, HostAction, HostActionKind, HostCapabilities, NullHost, SyncStatus};
-pub use session::{EditorSession, StoryHeads};
-
-/// Word and character count snapshot type alias for dialog consumers.
-pub type WordCounts = WordCount;
+pub use layout_host::LayoutHost;
+pub use refusal::EditRefusal;
+pub use selection::Selection;
+pub use session::{EditorSession, OpenError};
+pub use source::SourceHost;

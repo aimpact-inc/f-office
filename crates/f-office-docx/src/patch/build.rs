@@ -8,16 +8,8 @@ use f_office_xml::{Document, Error as XmlError, Fragment, Limits as XmlLimits, N
 use super::PatchFault;
 use super::styles::Styles;
 use super::tree::Tree;
-use crate::ns::{self, MC, W};
-
-/// The elements whose content is another story or an object, which the walks of a block's
-/// runs leave out.
-const OTHER_STORIES: [(&str, &str); 4] = [
-    (W, "drawing"),
-    (W, "pict"),
-    (W, "object"),
-    (MC, "AlternateContent"),
-];
+use crate::ns::{self, W};
+use crate::text_source::is_other_story;
 
 /// A new paragraph and the style that it names, if any.
 pub(super) struct Built {
@@ -141,13 +133,6 @@ pub(super) fn first_run_properties(main: &Tree<'_>, node: NodeId) -> Option<Stri
         stack.extend(children.into_iter().rev());
     }
     None
-}
-
-/// Whether `node` is an element whose content is another story or an object.
-pub(super) fn is_other_story(doc: &Document, node: NodeId) -> bool {
-    OTHER_STORIES
-        .iter()
-        .any(|(namespace, local)| doc.is(node, namespace, local))
 }
 
 /// The bytes of the child nodes of `node` as written, without the child elements for which

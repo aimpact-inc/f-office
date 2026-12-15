@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use f_office_docx::transaction::SourceDocument;
 use f_office_docx::{IncrementalLayout, LayoutStep, PreparedDocx};
 use f_office_fonts::FontDb;
 use f_office_opc::Package;
@@ -100,6 +101,16 @@ impl PreparedDocument {
     #[must_use]
     pub fn block_count(&self) -> usize {
         self.inner.block_count()
+    }
+
+    /// The editable source of the document: its main part, whose text is read in the markup
+    /// mode of the reader, with the parts beside it that its edits read and change.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the main part cannot be read or is not in UTF-8.
+    pub fn source_document(&self) -> Result<SourceDocument, Error> {
+        self.inner.source_document().map_err(map_docx_error)
     }
 }
 

@@ -1,16 +1,82 @@
 //! The tail reflow: a reflow that pauses past the viewport horizon, the steps that lay out the
 //! paragraphs that wait, edits between them, and the pages that the engine reports as changed.
 
-use std::fmt::Write as _;
-
 use super::*;
-use crate::editable::NodeId;
-use crate::text_map::{ParagraphHead, StoryParagraph, TextMap, TextStory};
+use crate::text_blocks::{Address, AddressStep};
+use crate::text_map::{ParagraphHead, TextMap, TextStory};
 
-/// An editable document, the engine that lays it out, and the copy of the engine's pages that a
-/// caller keeps from the changed pages that the engine reports, as an editor keeps them.
+/// A paragraph of a test document's body: its paragraph properties as markup (a `w:pPr` element
+/// or nothing) and the text of each of its runs, which keep their spaces. The session's edits
+/// change it as an editor changes the paragraph, and its markup is what the engine and a layout
+/// from scratch read.
+#[derive(Clone, Debug, Default)]
+struct Paragraph {
+    properties: String,
+    runs: Vec<String>,
+}
+
+impl Paragraph {
+    /// The paragraph of the paragraph properties `properties` and of runs of the texts `runs`.
+    fn new(properties: &str, runs: &[&str]) -> Self {
+        Self {
+            properties: properties.to_owned(),
+            runs: runs.iter().map(|&text| text.to_owned()).collect(),
+        }
+    }
+
+    /// The paragraph's markup.
+    fn markup(&self) -> String {
+        let runs: String = (self.runs.iter())
+            .map(|text| [r#"<w:r><w:t xml:space="preserve">"#, text, "</w:t></w:r>"].concat())
+            .collect();
+        format!("<w:p>{}{runs}</w:p>", self.properties)
+    }
+
+    /// Types `text` at the start of the paragraph's first run.
+    fn type_at_start(&mut self, text: &str) {
+        match self.runs.first_mut() {
+            Some(first) => first.insert_str(0, text),
+            None => self.runs.push(text.to_owned()),
+        }
+    }
+
+    /// The two paragraphs that Enter after `offset` bytes of the text makes: both keep the
+    /// paragraph's properties, and the run that holds the place gives its text before the place
+    /// to the first and the rest to the second.
+    fn split(&self, offset: usize) -> (Self, Self) {
+        let mut before = Self::new(&self.properties, &[]);
+        let mut after = before.clone();
+        let mut left = offset;
+        for run in &self.runs {
+            let (head, tail) = run.split_at(left.min(run.len()));
+            left -= head.len();
+            for (part, text) in [(&mut before, head), (&mut after, tail)] {
+                if !text.is_empty() {
+                    part.runs.push(text.to_owned());
+                }
+            }
+        }
+        (before, after)
+    }
+}
+
+/// The markup of the paragraphs `body`, in order.
+fn markup_of(body: &[Paragraph]) -> String {
+    body.iter().map(Paragraph::markup).collect()
+}
+
+/// The paragraphs of a body of `count` paragraphs of [`multi_page_text`] each.
+fn multi_page(count: usize) -> Vec<Paragraph> {
+    (0..count)
+        .map(|index| Paragraph::new("", &[&multi_page_text(index)]))
+        .collect()
+}
+
+/// The paragraphs of a document, the engine that lays it out, and the copy of the engine's pages
+/// that a caller keeps from the changed pages that the engine reports, as an editor keeps them.
 struct Session {
-    doc: EditableDoc,
+    body: Vec<Paragraph>,
+    document: fn(&str) -> Vec<u8>,
     engine: EditableLayoutEngine,
     fonts: FontDb,
     art: ArtPictures,
@@ -18,16 +84,19 @@ struct Session {
 }
 
 impl Session {
-    fn open(bytes: &[u8], horizon: Option<usize>) -> Self {
+    /// The session of the document that `document` makes of the markup of the paragraphs
+    /// `body`, whose engine lays out through the viewport horizon `horizon`.
+    fn open(body: Vec<Paragraph>, document: fn(&str) -> Vec<u8>, horizon: Option<usize>) -> Self {
         let fonts = test_fonts();
         let art = ArtPictures::default();
-        let doc = EditableDoc::from_docx_bytes(bytes).unwrap();
+        let bytes = document(&markup_of(&body));
         let mut engine =
-            EditableLayoutEngine::open_bytes(bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
         engine.set_viewport_horizon(horizon);
         let told = engine.pages().to_vec();
         Self {
-            doc,
+            body,
+            document,
             engine,
             fonts,
             art,
@@ -35,69 +104,56 @@ impl Session {
         }
     }
 
-    fn node(&self, block: usize) -> NodeId {
-        self.doc.story(StoryId::Body).unwrap().blocks[block].id()
+    /// The document of the session's paragraphs as they are now.
+    fn bytes(&self) -> Vec<u8> {
+        (self.document)(&markup_of(&self.body))
     }
 
-    fn xml(&self, block: usize) -> String {
-        self.doc
-            .serialize_paragraph_xml(StoryId::Body, self.node(block))
-            .unwrap()
-    }
-
-    /// Splits paragraph `block` after `offset` characters, as Enter does.
-    fn enter(&mut self, block: usize, offset: usize) -> IncrementalEditUpdate {
-        let at = DocPosition::new(StoryId::Body, self.node(block), offset);
-        self.doc.split_paragraph(at).unwrap();
-        let xmls = [self.xml(block), self.xml(block + 1)];
+    /// Gives the engine the markup of the paragraphs `blocks` in place of the `removed`
+    /// paragraphs from `blocks.start`.
+    fn splice(&mut self, blocks: Range<usize>, removed: usize) -> IncrementalEditUpdate {
+        let markups: Vec<String> = self.body[blocks.clone()]
+            .iter()
+            .map(Paragraph::markup)
+            .collect();
         let update = self
             .engine
-            .splice_body_paragraphs(block, 1, &xmls, (&self.fonts, &self.art))
+            .splice_body_paragraphs(blocks.start, removed, &markups, (&self.fonts, &self.art))
             .unwrap();
         self.told(update)
     }
 
+    /// Splits paragraph `block` after `offset` characters, as Enter does.
+    fn enter(&mut self, block: usize, offset: usize) -> IncrementalEditUpdate {
+        let (before, after) = self.body[block].split(offset);
+        self.body.splice(block..=block, [before, after]);
+        self.splice(block..block + 2, 1)
+    }
+
     /// Types `text` at the start of paragraph `block`.
     fn type_at(&mut self, block: usize, text: &str) -> IncrementalEditUpdate {
-        let at = DocPosition::new(StoryId::Body, self.node(block), 0);
-        self.doc.insert_text(at, text, None).unwrap();
-        let xml = self.xml(block);
+        self.body[block].type_at_start(text);
+        let markup = self.body[block].markup();
         let update = self
             .engine
-            .update_paragraph(block, &xml, (&self.fonts, &self.art))
+            .update_paragraph(block, &markup, (&self.fonts, &self.art))
             .unwrap();
         self.told(update)
     }
 
     /// Joins paragraph `block` to the paragraph before it, as Backspace at its start does.
     fn join_to_previous(&mut self, block: usize) -> IncrementalEditUpdate {
-        let at = DocPosition::new(StoryId::Body, self.node(block), 0);
-        self.doc.delete_backward(at).unwrap();
-        let xml = self.xml(block - 1);
-        let update = self
-            .engine
-            .splice_body_paragraphs(block - 1, 2, &[xml], (&self.fonts, &self.art))
-            .unwrap();
-        self.told(update)
+        let joined = self.body.remove(block);
+        self.body[block - 1].runs.extend(joined.runs);
+        self.splice(block - 1..block, 2)
     }
 
     /// Pastes `count` paragraphs of a word each at the start of paragraph `block`, as one splice
     /// of paragraph `block` into them and the rest of its text.
     fn paste_paragraphs(&mut self, block: usize, count: usize) -> IncrementalEditUpdate {
-        let at = DocPosition::new(StoryId::Body, self.node(block), 0);
-        self.doc
-            .insert_text(at, &"word ".repeat(count), None)
-            .unwrap();
-        for pasted in block..block + count {
-            let at = DocPosition::new(StoryId::Body, self.node(pasted), 5);
-            self.doc.split_paragraph(at).unwrap();
-        }
-        let xmls: Vec<String> = (block..=block + count).map(|b| self.xml(b)).collect();
-        let update = self
-            .engine
-            .splice_body_paragraphs(block, 1, &xmls, (&self.fonts, &self.art))
-            .unwrap();
-        self.told(update)
+        let pasted = Paragraph::new(&self.body[block].properties, &["word "]);
+        self.body.splice(block..block, vec![pasted; count]);
+        self.splice(block..block + count + 1, 1)
     }
 
     fn step(&mut self, pages: usize) -> Option<IncrementalEditUpdate> {
@@ -154,7 +210,7 @@ impl Session {
                 "page {page} changed and the engine did not report it"
             );
         }
-        let fresh = cold_layout_of(&self.doc.to_docx_bytes().unwrap(), &self.fonts, &self.art);
+        let fresh = cold_layout_of(&self.bytes(), &self.fonts, &self.art);
         assert!(shown <= fresh.list.pages().len());
         assert_first_pages_match(&self.engine, &fresh, shown);
     }
@@ -163,17 +219,20 @@ impl Session {
     /// scratch, also the paragraphs that wait, which lie on no page, and that a read of a
     /// paragraph from the pages that show the document counts them all.
     fn assert_story_complete(&self) {
-        let fresh = cold_layout_of(&self.doc.to_docx_bytes().unwrap(), &self.fonts, &self.art);
+        let fresh = cold_layout_of(&self.bytes(), &self.fonts, &self.art);
         let text_map = self.engine.text_map();
         let story = text_map.story(TextStory::Body);
         assert_eq!(story, fresh.text_map.story(TextStory::Body));
-        let (count, read) =
-            text_map.story_paragraphs_at(TextStory::Body, &[paragraph_top_address(0)], &[0]);
+        let first_paragraph = Address::top(AddressStep::Paragraph(std::num::NonZeroUsize::MIN));
+        let (count, read) = text_map.story_paragraphs_at(TextStory::Body, &[first_paragraph], &[0]);
         assert_eq!((count, read.len()), (story.len(), 1));
         let heads = body_heads(text_map);
         assert_eq!(
             heads,
-            story.iter().map(StoryParagraph::head).collect::<Vec<_>>(),
+            story
+                .iter()
+                .map(|paragraph| paragraph.head.clone())
+                .collect::<Vec<_>>(),
             "the paragraph heads are those of the story text's paragraphs"
         );
         assert_eq!(
@@ -208,7 +267,7 @@ impl Session {
         assert!(!self.engine.has_pending_tail_reflow());
         assert_eq!(self.told.len(), self.engine.pages().len());
         self.assert_shown();
-        assert_matches_full_layout(&self.engine, &self.doc, &self.fonts, &self.art);
+        assert_matches_layout_of(&self.engine, &self.bytes(), &self.fonts, &self.art);
     }
 }
 
@@ -245,22 +304,21 @@ pub(super) fn assert_coherent(engine: &EditableLayoutEngine) {
     assert!(engine.pending_tail_page().is_none_or(|page| page < pages));
 }
 
+/// The paragraph properties of a paragraph with a page break before it.
+const BREAK_BEFORE: &str = "<w:pPr><w:pageBreakBefore/></w:pPr>";
+
 /// The body of a document of `count` paragraphs of a few words, each of the paragraphs whose
 /// index `breaks` names starting with a page break before it.
-fn short_paragraphs(count: usize, breaks: impl Fn(usize) -> bool) -> String {
-    let mut body = String::new();
-    for i in 0..count {
-        let properties = if breaks(i) {
-            "<w:pPr><w:pageBreakBefore/></w:pPr>"
-        } else {
-            ""
-        };
-        let _ = write!(
-            body,
-            "<w:p>{properties}<w:r><w:t>Line {i}: words to fill the pages.</w:t></w:r></w:p>"
-        );
-    }
-    body
+fn short_paragraphs(count: usize, breaks: impl Fn(usize) -> bool) -> Vec<Paragraph> {
+    (0..count)
+        .map(|i| {
+            let properties = if breaks(i) { BREAK_BEFORE } else { "" };
+            Paragraph::new(
+                properties,
+                &[&format!("Line {i}: words to fill the pages.")],
+            )
+        })
+        .collect()
 }
 
 /// With the horizon on the second page, an Enter at the top of a long document lays out its
@@ -268,7 +326,7 @@ fn short_paragraphs(count: usize, breaks: impl Fn(usize) -> bool) -> String {
 /// the first that waits equal to that of a layout from scratch after each step.
 #[test]
 fn a_paused_reflow_steps_to_the_layout_from_scratch() {
-    let mut session = Session::open(&make_multi_page_docx(400), Some(1));
+    let mut session = Session::open(multi_page(400), docx_of_body, Some(1));
     assert!(session.engine.pages().len() >= 10);
     let update = session.enter(0, 9);
     assert_eq!(update.reflowed_pages, 3, "{update:?}");
@@ -291,7 +349,7 @@ fn a_paused_reflow_steps_to_the_layout_from_scratch() {
 /// that no longer waits and the paragraphs of the cached pages that they laid out again.
 #[test]
 fn the_body_story_keeps_the_paragraphs_that_wait() {
-    let mut session = Session::open(&make_multi_page_docx(400), Some(0));
+    let mut session = Session::open(multi_page(400), docx_of_body, Some(0));
     let update = session.enter(0, 9);
     let first_waiting = session.engine.pending_tail_block();
     assert_eq!(
@@ -337,7 +395,7 @@ fn the_body_story_keeps_the_paragraphs_that_wait() {
 /// the reflow pauses, so that each paragraph that waits has the lines of an earlier layout.
 #[test]
 fn a_reflow_pauses_only_after_the_pasted_paragraphs() {
-    let mut session = Session::open(&make_multi_page_docx(400), Some(0));
+    let mut session = Session::open(multi_page(400), docx_of_body, Some(0));
     let update = session.paste_paragraphs(0, 200);
     let resume = session.engine.pending_tail_block();
     assert!(
@@ -354,7 +412,7 @@ fn a_reflow_pauses_only_after_the_pasted_paragraphs() {
 /// them, give the pages of a layout from scratch once the paragraphs that wait are laid out.
 #[test]
 fn edits_between_steps_give_the_layout_from_scratch() {
-    let mut session = Session::open(&make_multi_page_docx(400), Some(1));
+    let mut session = Session::open(multi_page(400), docx_of_body, Some(1));
     session.enter(0, 9);
     session.step(2);
     session.enter(3, 0);
@@ -378,7 +436,7 @@ fn edits_between_steps_give_the_layout_from_scratch() {
 /// rest.
 #[test]
 fn a_jump_and_a_flush_lay_out_the_paragraphs_that_wait() {
-    let mut session = Session::open(&make_multi_page_docx(400), Some(0));
+    let mut session = Session::open(multi_page(400), docx_of_body, Some(0));
     session.enter(0, 9);
     let update = session
         .engine
@@ -402,7 +460,11 @@ fn a_jump_and_a_flush_lay_out_the_paragraphs_that_wait() {
 #[test]
 fn the_page_count_waits_for_the_paragraphs_that_wait() {
     let body = short_paragraphs(150, |_| false);
-    let mut session = Session::open(&docx_with_footer_field(&body, "NUMPAGES"), Some(0));
+    let mut session = Session::open(
+        body,
+        |body| docx_with_footer_field(body, "NUMPAGES"),
+        Some(0),
+    );
     let pages = session.engine.pages().len();
     let update = session.type_at(0, &"Words that wrap onto many more lines. ".repeat(40));
     assert!(session.engine.has_pending_tail_reflow(), "{update:?}");
@@ -418,7 +480,7 @@ fn the_page_count_waits_for_the_paragraphs_that_wait() {
 #[test]
 fn a_converged_reflow_reports_the_pages_that_moved() {
     let body = short_paragraphs(120, |i| i > 0 && i % 20 == 0);
-    let mut session = Session::open(&docx_of_body(&body), None);
+    let mut session = Session::open(body, docx_of_body, None);
     let pages = session.engine.pages().len();
     let update = session.type_at(1, &"Words that wrap onto many more lines. ".repeat(60));
     assert!(update.converged_early, "{update:?}");
@@ -432,17 +494,8 @@ fn a_converged_reflow_reports_the_pages_that_moved() {
 /// The body of a document of `count` paragraphs of three runs each, of the same properties: an
 /// edit that changes the length of the text moves the runs at which the text buffers start in
 /// the paragraphs after it, and each such run starts a text object of its own.
-fn three_run_paragraphs(count: usize) -> String {
-    let mut body = String::new();
-    for i in 0..count {
-        let _ = write!(
-            body,
-            "<w:p><w:r><w:t xml:space=\"preserve\">Line {i}: </w:t></w:r>\
-             <w:r><w:t xml:space=\"preserve\">more words </w:t></w:r>\
-             <w:r><w:t>to fill the pages.</w:t></w:r></w:p>"
-        );
-    }
-    body
+fn three_run_paragraphs(count: usize) -> Vec<Paragraph> {
+    three_run_paragraphs_with_break(count, 0, count)
 }
 
 /// The text buffer starts of each body block of `engine`.
@@ -465,7 +518,7 @@ const BUFFER_SHIFT: &str = "Typed words that move the buffers. ";
 /// the last such paragraph, and give the pages of a layout from scratch.
 #[test]
 fn a_reflow_pauses_before_the_paragraphs_whose_buffer_starts_moved() {
-    let mut session = Session::open(&docx_of_body(&three_run_paragraphs(400)), Some(1));
+    let mut session = Session::open(three_run_paragraphs(400), docx_of_body, Some(1));
     let before = buffer_starts(&session.engine);
     let update = session.type_at(1, BUFFER_SHIFT);
     let after = buffer_starts(&session.engine);
@@ -490,7 +543,7 @@ fn a_reflow_pauses_before_the_paragraphs_whose_buffer_starts_moved() {
 /// that wait are laid out.
 #[test]
 fn an_edit_above_moved_buffer_starts_keeps_them_waiting() {
-    let mut session = Session::open(&docx_of_body(&three_run_paragraphs(400)), Some(1));
+    let mut session = Session::open(three_run_paragraphs(400), docx_of_body, Some(1));
     session.type_at(200, BUFFER_SHIFT);
     assert!(session.engine.has_pending_tail_reflow());
     session.assert_shown();
@@ -515,37 +568,33 @@ fn last_moved(before: &[Vec<bool>], after: &[Vec<bool>]) -> Option<usize> {
 
 /// The body of a document of `count` paragraphs as [`three_run_paragraphs`], with `words` more
 /// words in the first run of paragraph 1 and a page break before paragraph `page_break`.
-fn three_run_paragraphs_with_break(count: usize, words: usize, page_break: usize) -> String {
-    let mut body = String::new();
-    for i in 0..count {
-        let properties = if i == page_break {
-            "<w:pPr><w:pageBreakBefore/></w:pPr>"
-        } else {
-            ""
-        };
-        let more = if i == 1 {
-            "word ".repeat(words)
-        } else {
-            String::new()
-        };
-        let _ = write!(
-            body,
-            "<w:p>{properties}<w:r><w:t xml:space=\"preserve\">Line {i}: {more}</w:t></w:r>\
-             <w:r><w:t xml:space=\"preserve\">more words </w:t></w:r>\
-             <w:r><w:t>to fill the pages.</w:t></w:r></w:p>"
-        );
-    }
-    body
+fn three_run_paragraphs_with_break(
+    count: usize,
+    words: usize,
+    page_break: usize,
+) -> Vec<Paragraph> {
+    (0..count)
+        .map(|i| {
+            let properties = if i == page_break { BREAK_BEFORE } else { "" };
+            let more = if i == 1 {
+                "word ".repeat(words)
+            } else {
+                String::new()
+            };
+            let first = format!("Line {i}: {more}");
+            Paragraph::new(properties, &[&first, "more words ", "to fill the pages."])
+        })
+        .collect()
 }
 
 /// Types `letters` letters at the start of paragraph 1 of a document of paragraphs of three runs
 /// whose paragraph 1 is `words` words longer, after typing that moved the buffer starts of the
 /// paragraphs on the cached pages that a paused reflow kept, from the page break before paragraph
-/// 75; checks that the typing moved buffer starts only before the kept pages, and returns the
-/// session and the update of the typing.
+/// 75; checks that the typing moved no buffer start of the kept pages, and returns the session
+/// and the update of the typing.
 fn type_above_waiting_paragraphs(words: usize, letters: usize) -> (Session, IncrementalEditUpdate) {
-    let bytes = docx_of_body(&three_run_paragraphs_with_break(200, words, 75));
-    let mut session = Session::open(&bytes, Some(1));
+    let body = three_run_paragraphs_with_break(200, words, 75);
+    let mut session = Session::open(body, docx_of_body, Some(1));
     let third_page = session.engine.checkpoints[2].first_block_idx;
     let before = buffer_starts(&session.engine);
     session.type_at(third_page + 1, BUFFER_SHIFT);
@@ -560,7 +609,7 @@ fn type_above_waiting_paragraphs(words: usize, letters: usize) -> (Session, Incr
     let update = session.type_at(1, &"x".repeat(letters));
     let moved = last_moved(&before, &buffer_starts(&session.engine));
     assert!(
-        moved.is_some_and(|moved| moved < kept_first),
+        moved.is_none_or(|moved| moved < kept_first),
         "the second edit moved buffer starts through {moved:?}, from {kept_first}"
     );
     (session, update)

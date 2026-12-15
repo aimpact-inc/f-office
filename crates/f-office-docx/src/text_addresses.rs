@@ -77,6 +77,51 @@ pub(crate) fn table_rows_leave_link_open(table: &Table, rows: usize) -> bool {
     !walk.open.is_empty()
 }
 
+/// The address of each paragraph of `blocks`, blocks of the body's top level after `before`,
+/// the paragraphs and the tables of that level before them, also of those in their tables and
+/// text boxes, by the paragraph's ID, as [`story_paragraphs`] gives it.
+pub(crate) fn body_addresses(
+    blocks: &[Block],
+    before: (usize, usize),
+) -> HashMap<ParagraphId, Address> {
+    let mut walk = Walk {
+        addresses_only: true,
+        ..Walk::default()
+    };
+    walk.blocks_after(blocks, None, before);
+    walk.addresses
+}
+
+/// The address of each paragraph of `blocks`, blocks of the body's top level after `before`,
+/// the paragraphs and the tables of that level before them, also of those in their tables and
+/// text boxes, with the hyperlinks and bookmarks of those that have some, as
+/// [`story_paragraphs`] gives them where no hyperlink is open at the first block's start; and
+/// whether a hyperlink is open after the last block.
+pub(crate) fn body_paragraphs(blocks: &[Block], before: (usize, usize)) -> (StoryParagraphs, bool) {
+    let mut walk = Walk::default();
+    walk.blocks_after(blocks, None, before);
+    let open = !walk.open.is_empty();
+    ((walk.addresses, walk.marks), open)
+}
+
+/// Whether a hyperlink is open after `blocks`, blocks of a story where none is open at their
+/// start.
+pub(crate) fn blocks_leave_link_open(blocks: &[Block]) -> bool {
+    let mut walk = Walk::default();
+    walk.carry_open(blocks);
+    !walk.open.is_empty()
+}
+
+/// The paragraphs and the tables among `blocks`, without those in the tables' cells.
+pub(crate) fn paragraphs_and_tables(blocks: &[Block]) -> (usize, usize) {
+    blocks
+        .iter()
+        .fold((0, 0), |(paragraphs, tables), block| match block {
+            Block::Paragraph(_) => (paragraphs + 1, tables),
+            Block::Table(_) => (paragraphs, tables + 1),
+        })
+}
+
 /// The parts of the stories that `stories` gives of each of `sections`, each once, in the order
 /// in which the sections first name them: in each section the one for most pages, then the one
 /// for the first page and the one for even pages.
@@ -101,12 +146,13 @@ pub(crate) fn named_parts(
 }
 
 /// The addresses and the marks found so far, with the hyperlinks open at the place of the walk
-/// in its story.
+/// in its story; a walk for `addresses_only` finds no marks.
 #[derive(Default)]
 struct Walk {
     addresses: HashMap<ParagraphId, Address>,
     marks: HashMap<ParagraphId, RunMarks>,
     open: Vec<OpenLink>,
+    addresses_only: bool,
 }
 
 /// The story step of a number, such as [`AddressStep::Header`].
@@ -140,16 +186,24 @@ impl Walk {
     /// Gives addresses to the paragraphs of `blocks`, of the body when `within` is none, or else
     /// of the story, the cell or the text box at that address.
     fn blocks(&mut self, blocks: &[Block], within: Option<&Address>) {
-        let (mut paragraphs, mut tables) = (0, 0);
+        self.blocks_after(blocks, within, (0, 0));
+    }
+
+    /// [`Walk::blocks`] for blocks after `before`, the paragraphs and the tables of their level
+    /// before them.
+    fn blocks_after(&mut self, blocks: &[Block], within: Option<&Address>, before: (usize, usize)) {
+        let (mut paragraphs, mut tables) = before;
         for block in blocks {
             match block {
                 Block::Paragraph(paragraph) => {
                     paragraphs += 1;
                     let address =
                         Address::within(within, AddressStep::Paragraph(number(paragraphs)));
-                    let marks = RunMarks::of(paragraph, &mut self.open);
-                    if !marks.is_empty() {
-                        self.marks.insert(paragraph.id, marks);
+                    if !self.addresses_only {
+                        let marks = RunMarks::of(paragraph, &mut self.open);
+                        if !marks.is_empty() {
+                            self.marks.insert(paragraph.id, marks);
+                        }
                     }
                     self.text_boxes(paragraph, &address);
                     self.addresses.insert(paragraph.id, address);
@@ -185,7 +239,15 @@ impl Walk {
     /// `row`, also those of its nested tables, without giving them addresses. The text boxes of
     /// a paragraph are stories of their own, whose links the paragraph's do not continue.
     fn carry_open_row(&mut self, row: &crate::table::Row) {
-        for block in row.cells.iter().flat_map(|cell| &cell.blocks) {
+        for cell in &row.cells {
+            self.carry_open(&cell.blocks);
+        }
+    }
+
+    /// Carries the hyperlinks open at the walk's place through the paragraphs of `blocks`, also
+    /// those of their tables, without giving them addresses.
+    fn carry_open(&mut self, blocks: &[Block]) {
+        for block in blocks {
             match block {
                 Block::Paragraph(paragraph) => {
                     let _ = RunMarks::of(paragraph, &mut self.open);

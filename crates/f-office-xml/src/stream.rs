@@ -13,6 +13,17 @@ use quick_xml::reader::NsReader;
 
 use crate::{Error, Limits, UTF8_MARK, declared_encoding};
 
+/// The local names of the WordprocessingML elements whose reading in one child of `<w:body>`
+/// depends on other children, such as a comment's range or a field's instruction, which set
+/// [`StreamedBody::has_cross_block_features`] wherever they stand in the body.
+pub const CROSS_BLOCK_ELEMENTS: [&str; 5] = [
+    "commentRangeStart",
+    "commentRangeEnd",
+    "commentReference",
+    "fldSimple",
+    "instrText",
+];
+
 /// Index of a WordprocessingML main document part produced by [`scan_body_children`].
 #[derive(Clone, Debug)]
 pub struct StreamedBody {
@@ -252,14 +263,7 @@ impl<'a> ScanState<'a> {
     fn flag_features(&mut self, local: &str) {
         if self.tracked.contains(&local) {
             self.has_revisions = true;
-        } else if matches!(
-            local,
-            "commentRangeStart"
-                | "commentRangeEnd"
-                | "commentReference"
-                | "fldSimple"
-                | "instrText"
-        ) {
+        } else if CROSS_BLOCK_ELEMENTS.contains(&local) {
             self.has_cross_block_features = true;
         }
     }

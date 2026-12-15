@@ -4713,6 +4713,62 @@ pub const MAX_FIELD_DEPTH: usize = 64;
 /// - status: limit
 pub const MAX_TABLE_DEPTH: usize = 16;
 
+// The edits of a document's source and their history.
+
+/// The most entries that the history of a document's source keeps by default: beyond them, the
+/// oldest entry goes. A bound of the work, not a measure of Word: how many steps Word undoes is
+/// not measured.
+///
+/// - unit: entries
+/// - status: limit
+pub const HISTORY_ENTRIES: usize = 256;
+
+/// The most bytes that the entries of the history of a document's source may cost by default, by
+/// the estimate of what each transaction changed: 64 MiB. Beyond them, the oldest entry goes. A
+/// bound of the work, not a measure of Word.
+///
+/// - unit: bytes
+/// - status: limit
+pub const HISTORY_BYTES: usize = 64 << 20;
+
+/// The estimated cost in the history of each element that a transaction changed, added or
+/// removed: the nodes on the path to it that the new version copies. Part of the bound
+/// `HISTORY_BYTES`, not a measure of Word.
+///
+/// - unit: bytes
+/// - status: limit
+pub const HISTORY_ELEMENT_COST: usize = 512;
+
+/// The estimated cost in the history of an entry itself. Part of the bound `HISTORY_BYTES`, not a
+/// measure of Word.
+///
+/// - unit: bytes
+/// - status: limit
+pub const HISTORY_ENTRY_COST: usize = 256;
+
+/// The farthest place of a tab stop that an edit sets, on either side of the start indent: 22
+/// inches. An edit that asks for a stop farther away is refused. A bound of the work, not a
+/// measure of Word: the farthest stop that Word's own edits set is not measured.
+///
+/// - unit: twips
+/// - status: limit
+pub const MAX_TAB_STOP_POSITION: i32 = 31_680;
+
+/// The most columns of a table that an edit makes, in a new table or by inserting columns. An
+/// edit that would make more is refused. A bound of the work, not a measure of Word: Word's own
+/// most columns of a table is not measured.
+///
+/// - unit: columns
+/// - status: limit
+pub const MAX_EDIT_TABLE_COLUMNS: usize = 63;
+
+/// The most rows that one edit makes, in a new table or by inserting rows. An edit that would
+/// make more is refused. A bound of the work, not a measure of Word.
+///
+/// - unit: rows
+/// - status: limit
+pub const MAX_EDIT_TABLE_ROWS: usize = 32_767;
+
 // Rules whose reason is not known.
 //
 // Each of these is a condition or a choice of F-Office in a place where Word's rule is not
@@ -4962,36 +5018,3 @@ pub const FORMULA_SERIES_TERMS: usize = 40;
 /// - unit: billionths
 /// - status: derived
 pub const FORMULA_LN2_SCALED: i128 = 693_147_181;
-
-// Interactive editor table insertion defaults (`editable`).
-
-/// Maximum number of rows permitted in a single interactive table insertion.
-///
-/// - unit: rows
-/// - status: limit
-pub const EDITOR_TABLE_MAX_ROWS: usize = 20;
-
-/// Maximum number of columns permitted in a single interactive table insertion.
-///
-/// - unit: columns
-/// - status: limit
-pub const EDITOR_TABLE_MAX_COLS: usize = 20;
-
-/// Fallback usable body width when inserting a table into a section whose margins leave no
-/// positive text width: standard US Letter (`12240` twips minus two `1440` twip margins).
-///
-/// - unit: twips
-/// - status: derived
-pub const EDITOR_TABLE_FALLBACK_WIDTH_TWIPS: i32 = 9_360;
-
-/// Border stroke width emitted for newly inserted tables: 0.5 pt (`4` eighths of a point).
-///
-/// - unit: eighths of a point
-/// - status: specified
-pub const EDITOR_TABLE_BORDER_SZ_EIGHTHS: u32 = 4;
-
-/// Top and bottom default cell padding emitted for newly inserted tables: 2 pt (`40` twips).
-///
-/// - unit: twips
-/// - status: derived
-pub const EDITOR_TABLE_CELL_MARGIN_VERTICAL_TWIPS: i32 = 40;

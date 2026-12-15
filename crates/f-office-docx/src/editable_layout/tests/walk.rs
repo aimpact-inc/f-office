@@ -262,3 +262,148 @@ fn a_reflow_inside_an_earlier_section_ends_that_section_as_a_whole_layout() {
         &art,
     );
 }
+
+/// A paragraph with a text box that holds `text`, anchored to the page `top` EMUs down.
+fn text_box_paragraph(top: u32, text: &str) -> String {
+    format!(
+        concat!(
+            r#"<w:p><w:r><w:t>Anchor</w:t></w:r><w:r><w:drawing"#,
+            r#" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing""#,
+            r#" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#,
+            r#" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">"#,
+            r#"<wp:anchor behindDoc="0"><wp:positionH relativeFrom="page"><wp:posOffset>4572000</wp:posOffset></wp:positionH>"#,
+            r#"<wp:positionV relativeFrom="page"><wp:posOffset>{top}</wp:posOffset></wp:positionV>"#,
+            r#"<wp:extent cx="1270000" cy="635000"/><wp:wrapNone/><a:graphic><a:graphicData><wps:wsp>"#,
+            r#"<wps:txbx><w:txbxContent>{text}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp>"#,
+            r#"</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>"#,
+        ),
+        top = top,
+        text = para(text),
+    )
+}
+
+/// A reflow that starts at a later page numbers the text boxes of its pages as a whole layout
+/// does: each page counts its own frames and text boxes, so the boxes of the pages before do
+/// not change the numbers of the pages that the reflow lays out.
+#[test]
+fn a_reflow_numbers_the_text_boxes_of_its_pages_as_a_whole_layout() {
+    let fonts = test_fonts();
+    let art = ArtPictures::default();
+    let body = |edited: &str| {
+        format!(
+            "{}{}{}{}{edited}{}",
+            text_box_paragraph(914_400, "First box"),
+            lines(1, 59),
+            text_box_paragraph(1_828_800, "Second box"),
+            lines(61, 5),
+            lines(67, 20),
+        )
+    };
+    let bytes = docx_of_body(&body(&para("Line 066 of the body.")));
+    let mut engine =
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+    assert_matches_layout_of(&engine, &bytes, &fonts, &art);
+    let box_pages: Vec<usize> = (0..engine.pages().len())
+        .filter(|&page| {
+            engine
+                .text_map()
+                .page(page)
+                .iter()
+                .any(|line| matches!(line.story, crate::text_map::TextStory::TextBox { .. }))
+        })
+        .collect();
+    assert_eq!(box_pages.len(), 2, "the boxes must lie on two pages");
+
+    let update = engine
+        .update_paragraph(66, &long_paragraph(5), (&fonts, &art))
+        .unwrap();
+    assert!(
+        !update.fast_path && update.reflowed_pages < update.total_pages,
+        "the edit must reflow from the page of the second box: {update:?}"
+    );
+    let second = crate::text_map::TextStory::TextBox {
+        page: box_pages[1],
+        number: 0,
+    };
+    assert!(
+        engine
+            .text_map()
+            .page(box_pages[1])
+            .iter()
+            .any(|line| line.story == second),
+        "the second box is the first box of its page"
+    );
+    assert_matches_layout_of(
+        &engine,
+        &docx_of_body(&body(&long_paragraph(5))),
+        &fonts,
+        &art,
+    );
+}
+
+/// A Letter page whose section has a title page: its first page shows the header `h2`, and the
+/// later pages the header `h1`, as the inside of a section's `w:sectPr`.
+const TITLE_PAGE: &str = concat!(
+    r#"<w:headerReference w:type="first" r:id="h2"/>"#,
+    r#"<w:headerReference w:type="default" r:id="h1"/>"#,
+    r#"<w:pgSz w:w="12240" w:h="15840"/>"#,
+    r#"<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#,
+    r#"<w:titlePg/>"#,
+);
+
+/// A document whose body is `body` with a last section of [`TITLE_PAGE`]: the header of its
+/// first page reaches below the top margin and pushes that page's body down, and the header of
+/// the later pages holds one line.
+fn with_a_tall_first_header(body: &str) -> Vec<u8> {
+    docx(&format!("{body}<w:sectPr>{TITLE_PAGE}</w:sectPr>"))
+        .plain_styles()
+        .word_part(
+            "h1",
+            "header",
+            "header1.xml",
+            "hdr",
+            &para("The running head"),
+        )
+        .word_part("h2", "header", "header2.xml", "hdr", &lines(900, 8))
+        .zip()
+        .unwrap()
+}
+
+/// A reflow that starts on the first page of a section whose first page shows a taller header
+/// starts the body of the later pages where a whole layout does, below their own header.
+#[test]
+fn a_reflow_from_a_title_page_starts_the_later_pages_below_their_own_header() {
+    let fonts = test_fonts();
+    let art = ArtPictures::default();
+    let body = |edited: &str| format!("{}{edited}{}", lines(0, 2), lines(3, 120));
+    let bytes = with_a_tall_first_header(&body(&para("Line 002 of the body.")));
+    let mut engine =
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+    assert_matches_layout_of(&engine, &bytes, &fonts, &art);
+    let body_top = |engine: &EditableLayoutEngine, page: usize| {
+        engine
+            .text_map()
+            .page(page)
+            .iter()
+            .find(|line| line.story == crate::text_map::TextStory::Body)
+            .map(|line| line.top)
+    };
+    assert!(
+        body_top(&engine, 0) > body_top(&engine, 1),
+        "the first page's header must push its body below that of the second page"
+    );
+
+    let update = engine
+        .update_paragraph(2, &long_paragraph(3), (&fonts, &art))
+        .unwrap();
+    assert!(
+        !update.fast_path,
+        "the edit must lay the pages out again: {update:?}"
+    );
+    assert_matches_layout_of(
+        &engine,
+        &with_a_tall_first_header(&body(&long_paragraph(3))),
+        &fonts,
+        &art,
+    );
+}

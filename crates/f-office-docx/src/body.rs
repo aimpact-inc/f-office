@@ -20,7 +20,6 @@ pub(crate) use section::first_column_width;
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -49,6 +48,7 @@ use crate::props::{CodeFormat, ParaProps, RunProps};
 use crate::reader::PartReader;
 use crate::reader::settings::ReaderSettings;
 use crate::source_span::SourceSpan;
+use crate::source_tree::SourceTree;
 use crate::table::Table;
 use crate::warnings::{Feature, Reason};
 
@@ -1032,6 +1032,9 @@ pub struct Run {
     /// of this run, as the target reads it ([`crate::reader::settings::TextChild::Paragraph`]).
     /// Such a run holds nothing else, and the paragraph's reader takes it out.
     pub(crate) nested_paragraph: Option<NodeId>,
+    /// The run element (`w:r`) that the reader read it from, which every run read from one
+    /// element shares; none for a run that F-Office made itself. Layout never reads it.
+    pub(crate) source: SourceSpan,
 }
 
 impl Run {
@@ -1221,6 +1224,7 @@ impl Run {
             comments: self.comments.clone(),
             label: self.label,
             nested_paragraph: None,
+            source: self.source.clone(),
         }
     }
 }
@@ -1308,6 +1312,38 @@ pub struct Body {
 }
 
 impl Body {
+    /// Whether the body's sections stay as they are when `read`, parts read again from the
+    /// `w:sectPr` of paragraphs, each with the index of its section, take the place of theirs,
+    /// whatever their ends: each takes the headers and the footers of the section before where
+    /// it names none, and the pages that the target of `reader` prints with the gutter at the
+    /// top when `gutter_at_top`, as the reading of a body gives them.
+    pub(crate) fn keeps_sections(
+        &self,
+        read: Vec<(usize, SectionPart)>,
+        (reader, gutter_at_top): (ReaderSettings, bool),
+    ) -> bool {
+        let mut changed = self.sections.clone();
+        for (index, part) in read {
+            let mut placed = Self {
+                sections: Sections::one(part),
+                ..Self::default()
+            };
+            placed.place_pages(reader, gutter_at_top);
+            let Some(slot) = changed.iter_mut().nth(index) else {
+                return false;
+            };
+            *slot = placed.sections.first().clone();
+        }
+        inherit_references(&mut changed);
+        changed.iter().zip(&self.sections).all(|(new, old)| {
+            let at_old_end = SectionPart {
+                end: old.end,
+                ..new.clone()
+            };
+            at_old_end == *old
+        })
+    }
+
     /// Gives the sections the pages that the target of the reader's settings `reader` prints:
     /// a body without section properties the section that the target gives such a document,
     /// and each page side below the smallest side that the target prints that side. Then moves
@@ -1442,14 +1478,7 @@ impl Body {
         reading: &mut crate::parts::Reading<'_>,
         (settings, mode): (ReaderSettings, ModeRules),
     ) -> Result<Self, crate::Error> {
-        let mut out = Self {
-            part: std::rc::Rc::new(f_office_warnings::Name::new(main_part)),
-            ..Self::default()
-        };
-        let mut parts: Vec<StreamedSection> = Vec::new();
-        let mut bookmarks = Vec::new();
-        let mut text_columns: Vec<(usize, f_office_warnings::Name)> = Vec::new();
-        let mut marks = BlockMarks::default();
+        let mut children = ChildBlocks::new(main_part);
         let mut seen_undeclared: HashSet<String> = HashSet::new();
 
         for range in &streamed.children {
@@ -1482,21 +1511,16 @@ impl Body {
                 frag.document(),
                 (main_part, child),
                 reading,
-                |part_reader, root_node| {
-                    for node in unwrap_streamed_child(part_reader, root_node) {
-                        out.ingest_streamed_node(
-                            part_reader,
-                            node,
-                            &mut parts,
-                            &mut bookmarks,
-                            &mut marks,
-                            &mut text_columns,
-                        );
-                    }
-                },
+                |part_reader, root_node| children.read_child(part_reader, root_node),
             );
         }
 
+        let ChildBlocks {
+            body: mut out,
+            parts,
+            text_columns,
+            ..
+        } = children;
         out.finish_streamed_sections(parts);
 
         // Emit VML text-column warnings and resolve body-level fields using a minimal empty XML
@@ -1723,6 +1747,88 @@ fn warn_streamed_text_columns(
         if columns > 1 {
             crate::vml::warn_text_column_named(reader, element_name.clone());
         }
+    }
+}
+
+/// The blocks of children of a body that a reader reads one child at a time, each from a
+/// document of its own, as the streamed reader of the body reads them: a child's blocks take
+/// the bookmarks and the marks of content controls that the children before it left for the
+/// next block, and a paragraph's `w:sectPr` ends a section after its block.
+pub(crate) struct ChildBlocks {
+    body: Body,
+    parts: Vec<StreamedSection>,
+    bookmarks: Vec<Run>,
+    marks: BlockMarks,
+    text_columns: Vec<(usize, f_office_warnings::Name)>,
+}
+
+impl ChildBlocks {
+    /// No blocks yet, of the body of the part `main_part`.
+    pub(crate) fn new(main_part: &str) -> Self {
+        Self {
+            body: Body {
+                part: std::rc::Rc::new(f_office_warnings::Name::new(main_part)),
+                ..Body::default()
+            },
+            parts: Vec::new(),
+            bookmarks: Vec::new(),
+            marks: BlockMarks::default(),
+            text_columns: Vec::new(),
+        }
+    }
+
+    /// Reads `child`, a child of the body, with the content of a content control, of a custom
+    /// XML element or of the shown branch of alternate content in its place.
+    pub(crate) fn read_child(&mut self, reader: &mut PartReader, child: NodeId) {
+        for node in unwrap_streamed_child(reader, child) {
+            self.body.ingest_streamed_node(
+                reader,
+                node,
+                &mut self.parts,
+                &mut self.bookmarks,
+                &mut self.marks,
+                &mut self.text_columns,
+            );
+        }
+    }
+
+    /// The number of blocks read so far.
+    pub(crate) fn block_count(&self) -> usize {
+        self.body.blocks.len()
+    }
+
+    /// Resolves the fields of the blocks read, as the reader resolves those of a body whose
+    /// reader has the settings `settings`, and gives their stored properties as text; says
+    /// whether the value of a field depended on which bookmarks the body has, which only the
+    /// blocks read give here.
+    pub(crate) fn resolve_fields(
+        &mut self,
+        reader: &mut PartReader,
+        settings: ReaderSettings,
+    ) -> bool {
+        let blocks = &mut self.body.blocks;
+        let asked = fields::resolve_fields_asking(reader, blocks, settings.body_updates());
+        fields::keep_stored_properties(blocks);
+        asked
+    }
+
+    /// Whether no bookmark and no mark of a content control waits for a next block.
+    pub(crate) fn settled(&self) -> bool {
+        self.bookmarks.is_empty() && self.marks.characters == 0 && self.marks.opening_sdt.is_none()
+    }
+
+    /// The blocks read, and the sections that their paragraphs end, each with the number of
+    /// the blocks read through its last one; `None` when one of the children read was the
+    /// body's own `w:sectPr`.
+    pub(crate) fn into_ended(self) -> Option<(Vec<Block>, Vec<SectionPart>)> {
+        let mut ended = Vec::with_capacity(self.parts.len());
+        for part in self.parts {
+            match part {
+                StreamedSection::Ended(part) => ended.push(*part),
+                StreamedSection::Body(_) => return None,
+            }
+        }
+        Some((self.body.blocks, ended))
     }
 }
 
@@ -1956,7 +2062,7 @@ pub(crate) fn holds_nothing(paragraph: &Paragraph) -> bool {
 
 /// Whether `node` starts or ends the range of a comment (`w:commentRangeStart`,
 /// `w:commentRangeEnd`), which stands between blocks too.
-fn is_comment_range_mark(doc: &Document, node: NodeId) -> bool {
+pub(crate) fn is_comment_range_mark(doc: &Document, node: NodeId) -> bool {
     doc.is(node, W, "commentRangeStart") || doc.is(node, W, "commentRangeEnd")
 }
 
@@ -2040,58 +2146,6 @@ pub(crate) fn read_blocks(reader: &mut PartReader, node: NodeId) -> Vec<Block> {
         }
         blocks
     })
-}
-
-/// The steps that begin the addresses (**Address**) of the paragraphs of a story's text that
-/// one child of the story's container holds: the number of paragraph (`p`) and table (`t`) steps
-/// of the story that it takes, and, for a note of a notes part, the number of its note step
-/// (`n`, `e`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct BlockSteps {
-    /// The paragraph steps that it takes.
-    pub(crate) paragraphs: usize,
-    /// The table steps that it takes.
-    pub(crate) tables: usize,
-    /// The note step that it is, for the normal note of a notes part whose story the layout
-    /// keeps.
-    pub(crate) note: Option<NonZeroUsize>,
-}
-
-/// The paragraph and table steps that the block-level element `node`, a child of a story's
-/// container, takes as [`read_blocks`] reads that container: one for each of its blocks, after
-/// the content of a content control, a custom XML element or the shown branch of alternate
-/// content is put in its place; the paragraphs in its tables' cells take steps of the cells. An
-/// element that is no block, such as a bookmark's start or a note, takes none.
-pub(crate) fn element_steps(reader: &mut PartReader, node: NodeId) -> BlockSteps {
-    let mut steps = BlockSteps::default();
-    for element in unwrap_streamed_child(reader, node) {
-        let Some(read) = read_block(reader, element) else {
-            continue;
-        };
-        for block in read.before.iter().chain(std::iter::once(&read.own)) {
-            match block {
-                Block::Paragraph(_) => steps.paragraphs += 1,
-                Block::Table(_) => steps.tables += 1,
-            }
-        }
-    }
-    steps
-}
-
-/// The ID of `node`, a child of a notes part (`w:footnotes`, `w:endnotes`), when it is a normal
-/// note, which [`Notes::read`] numbers among the notes; none for a separator, a continuation
-/// notice, a note without an ID and any other element.
-pub(crate) fn normal_note_id(reader: &mut PartReader, node: NodeId) -> Option<NoteId> {
-    let doc = reader.doc;
-    if !(doc.is(node, W, "footnote") || doc.is(node, W, "endnote")) {
-        return None;
-    }
-    match reader.enumeration(node, "type", NOTE_TYPE) {
-        Some(NoteType::Normal) | None => NoteId::read(reader, node),
-        Some(
-            NoteType::Separator | NoteType::ContinuationSeparator | NoteType::ContinuationNotice,
-        ) => None,
-    }
 }
 
 /// Pending block-level content-control (`w:sdt`) boundary marks preceding the next block:
@@ -2213,7 +2267,7 @@ pub(crate) fn all_paragraphs(blocks: &[Block]) -> Vec<&Paragraph> {
 }
 
 /// The paragraphs of blocks in document order, with those in table cells.
-fn paragraphs_mut(blocks: &mut [Block]) -> Vec<&mut Paragraph> {
+pub(crate) fn paragraphs_mut(blocks: &mut [Block]) -> Vec<&mut Paragraph> {
     let mut out = Vec::new();
     for block in blocks {
         match block {
@@ -2454,14 +2508,14 @@ const TAKEN_CHOICES: [(&str, TakenBecause); 19] = [
 /// names is bound, at the choice, to a namespace of [`TAKEN_CHOICES`]; a choice without
 /// `Requires` requires nothing. A reader of content shows the branch through [`shown_branch`],
 /// which warns of the choices that it passes over ([`passed_choices`]).
-pub fn alternate_branch(doc: &Document, node: NodeId) -> Option<NodeId> {
+pub(crate) fn alternate_branch<T: SourceTree>(tree: &T, node: T::Node) -> Option<T::Node> {
     let mut fallback = None;
-    for child in doc.child_elements(node) {
-        if doc.is(child, MC, "Choice") {
-            if takes_choice(doc, child) {
+    for child in tree.element_children(node) {
+        if tree.is(child, MC, "Choice") {
+            if takes_choice(tree, child) {
                 return Some(child);
             }
-        } else if fallback.is_none() && doc.is(child, MC, "Fallback") {
+        } else if fallback.is_none() && tree.is(child, MC, "Fallback") {
             fallback = Some(child);
         }
     }
@@ -2479,12 +2533,12 @@ pub(crate) fn passed_choices(doc: &Document, node: NodeId) -> impl Iterator<Item
 }
 
 /// Whether F-Office takes the choice of alternate content `choice` ([`alternate_branch`]).
-fn takes_choice(doc: &Document, choice: NodeId) -> bool {
-    doc.attribute(choice, None, "Requires")
+fn takes_choice<T: SourceTree>(tree: &T, choice: T::Node) -> bool {
+    tree.attribute(choice, None, "Requires")
         .unwrap_or("")
         .split_whitespace()
         .all(|prefix| {
-            doc.prefix_namespace(choice, prefix)
+            tree.prefix_namespace(choice, prefix)
                 .is_some_and(|namespace| TAKEN_CHOICES.iter().any(|(taken, _)| *taken == namespace))
         })
 }

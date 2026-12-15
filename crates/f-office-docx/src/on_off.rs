@@ -40,10 +40,14 @@ pub fn off_only_for_0_or_false(doc: &Document, node: NodeId) -> bool {
 /// `none` as off, matching paragraph and run property readers.
 #[must_use]
 pub fn off_also_for_none(doc: &Document, node: NodeId) -> bool {
-    !matches!(
-        doc.attribute(node, Some(W), "val"),
-        Some("0" | "false" | "off" | "none")
-    )
+    on_unless_off_or_none(doc.attribute(node, Some(W), "val"))
+}
+
+/// Whether an on/off element whose `val` is `value` is on under [`off_also_for_none`]: on
+/// without a value, off for `0`, `false`, `off` and `none`.
+#[must_use]
+pub(crate) fn on_unless_off_or_none(value: Option<&str>) -> bool {
+    !matches!(value, Some("0" | "false" | "off" | "none"))
 }
 
 /// Whether an on/off attribute value is on, treating only `1` and `true` as on (so `on` reads

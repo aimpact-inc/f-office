@@ -20,7 +20,7 @@ mod zoom;
 
 use std::ops::Range;
 
-use f_office::{Address, StoryLink, StoryParagraph, TextLine, TextStory};
+use f_office::{Address, AddressStep, StoryLink, StoryParagraph, TextLine, TextStory};
 
 /// A heading of the document's outline, as the engine gives it.
 pub use f_office::OutlineEntry;
@@ -564,17 +564,21 @@ impl Viewer {
         self.texts.set_story(story, paragraphs);
     }
 
-    /// Replaces `range` of `story`'s paragraphs in place with `replacement` in `O(changed)` time,
-    /// shifting trailing top-level body addresses, and the paragraphs of the given text maps'
-    /// lines of `story` after `range`, when the paragraph count changes. Returns `false` if
+    /// Replaces `range` of `story`'s paragraphs in place with `replacement` in `O(changed)` time.
+    /// When the paragraph count changes, it gives the later paragraphs of the body in
+    /// `container`, the address steps of the body (none) or of the cell whose paragraph count
+    /// the splice changes, the paragraph steps that follow from the change, and moves the
+    /// paragraphs of the given text maps' lines of `story` after `range`. Returns `false` if
     /// `story` has not been set or `range` is out of bounds.
     pub fn splice_story_text(
         &mut self,
         story: TextStory,
         range: Range<usize>,
         replacement: Vec<StoryParagraph>,
+        container: &[AddressStep],
     ) -> bool {
-        self.texts.splice_story(story, range, replacement)
+        self.texts
+            .splice_story(story, range, replacement, container)
     }
 
     /// Number of stored paragraphs in `story`, or `0` if `story` has not been given.
@@ -602,7 +606,7 @@ impl Viewer {
     #[must_use]
     pub fn reading_text(&self, page: usize) -> Vec<ReadingParagraph> {
         self.texts.reading(page, |paragraph| {
-            let address = paragraph.address.as_ref()?;
+            let address = paragraph.head.address.as_ref()?;
             self.outline
                 .iter()
                 .find(|entry| entry.address == *address)

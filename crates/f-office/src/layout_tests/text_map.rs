@@ -32,7 +32,7 @@ fn addresses(document: &Document, story: TextStory) -> Vec<Option<String>> {
     document
         .story_text(story)
         .iter()
-        .map(|paragraph| paragraph.address.as_ref().map(ToString::to_string))
+        .map(|paragraph| paragraph.head.address.as_ref().map(ToString::to_string))
         .collect()
 }
 
@@ -67,7 +67,7 @@ fn reads_a_header_and_a_footer_as_a_story_of_each_page() {
     let body = document.story_text(TextStory::Body);
     let addresses: Vec<String> = body
         .iter()
-        .map(|paragraph| paragraph.address.as_ref().unwrap().to_string())
+        .map(|paragraph| paragraph.head.address.as_ref().unwrap().to_string())
         .collect();
     assert_eq!(addresses, ["p1", "p2"]);
     let second = document.text_map(1);
@@ -532,7 +532,7 @@ fn loses_no_character_of_a_body_paragraph() {
         let block = document
             .text_blocks()
             .iter()
-            .find(|block| Some(&block.address) == paragraph.address.as_ref())
+            .find(|block| Some(&block.address) == paragraph.head.address.as_ref())
             .unwrap();
         let TextBlockKind::Paragraph { text, .. } = &block.kind else {
             panic!("{block:?}");

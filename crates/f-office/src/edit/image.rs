@@ -9,7 +9,9 @@ use f_office_units::scale::{EMUS_PER_INCH, TENTHS_OF_MM_PER_CM, TENTHS_OF_MM_PER
 use f_office_units::{Length, div_round_i128};
 
 use super::EditLimits;
-use f_office_paint::image_header::{DensityUnit, ImageHeader, jpeg_header, png_header};
+use f_office_paint::image_header::{
+    DensityUnit, ImageHeader, jpeg_header, png_header, webp_pixels,
+};
 
 /// The resolution of an image whose file gives none, in pixels per inch: the resolution of a
 /// screen at a scale of 100 % in Windows, at which CSS also takes a pixel to be 1/96 inch.
@@ -27,7 +29,7 @@ pub enum ImageError {
         /// The limit.
         limit: usize,
     },
-    /// The file is of a format other than PNG and JPEG, by its first bytes.
+    /// The file is of a format other than PNG, JPEG, WebP, and SVG, by its first bytes.
     Format(ImageFormat),
     /// The file's header does not read.
     Header,
@@ -43,11 +45,11 @@ impl fmt::Display for ImageError {
                 "the image file is larger than {limit} bytes: save it smaller"
             ),
             Self::Format(ImageFormat::Unknown) => f.write_str(
-                "the image file is of no known format by its first bytes, and inline takes only PNG, JPEG, and SVG files: convert it to PNG",
+                "the image file is of no known format by its first bytes, and inline takes only PNG, JPEG, WebP, and SVG files: convert it to PNG",
             ),
             Self::Format(format) => write!(
                 f,
-                "the image file is a {format} file by its first bytes, and inline takes only PNG, JPEG, and SVG files: convert it to PNG"
+                "the image file is a {format} file by its first bytes, and inline takes only PNG, JPEG, WebP, and SVG files: convert it to PNG"
             ),
             Self::Header => {
                 f.write_str("the image file's header does not read: save the image again")
@@ -61,8 +63,9 @@ impl fmt::Display for ImageError {
 
 impl std::error::Error for ImageError {}
 
-/// The image file `data` of an `inline`: a PNG or a JPEG file by its first bytes, with its
-/// size at the resolution that its header gives, or at 96 pixels per inch when it gives none.
+/// The image file `data` of an `inline`: a PNG, a JPEG, a WebP or an SVG file by its first
+/// bytes, with its size at the resolution that its header gives, or at 96 pixels per inch when
+/// it gives none, as a WebP file never does.
 ///
 /// # Errors
 ///
@@ -78,6 +81,14 @@ pub fn image_file(data: Vec<u8>, limits: &EditLimits) -> Result<ImageFile, Image
     if format == ImageFormat::Svg {
         return svg_image_file(data);
     }
+    if is_webp(&data) {
+        let header = ImageHeader {
+            pixels: webp_pixels(&data).ok_or(ImageError::Header)?,
+            density: None,
+        };
+        let size = own_size(&header).ok_or(ImageError::Size)?;
+        return ImageFile::new_webp(data, size).ok_or(ImageError::Size);
+    }
     let header = match format {
         ImageFormat::Png => png_header(&data),
         ImageFormat::Jpeg => jpeg_header(&data),
@@ -86,6 +97,11 @@ pub fn image_file(data: Vec<u8>, limits: &EditLimits) -> Result<ImageFile, Image
     .ok_or(ImageError::Header)?;
     let size = own_size(&header).ok_or(ImageError::Size)?;
     ImageFile::new(format, data, size).ok_or(ImageError::Size)
+}
+
+/// Whether `data` starts as a WebP file: a RIFF container of the form `WEBP`.
+fn is_webp(data: &[u8]) -> bool {
+    data.get(..4) == Some(b"RIFF") && data.get(8..12) == Some(b"WEBP")
 }
 
 /// Validates an SVG file, measures its natural viewport size at 96 DPI, and renders a bounded
@@ -245,6 +261,25 @@ mod tests {
             Err(ImageError::Header)
         );
         assert_eq!(image_file(png(0, 10, None), &limits), Err(ImageError::Size));
+    }
+
+    /// A lossless WebP file of `width` by `height` pixels: a RIFF container with one `VP8L`
+    /// chunk that holds only its header.
+    fn webp(width: u32, height: u32) -> Vec<u8> {
+        let bits = ((width - 1) | ((height - 1) << 14)).to_le_bytes();
+        let mut file = b"RIFF\x16\0\0\0WEBPVP8L\x05\0\0\0\x2F".to_vec();
+        file.extend_from_slice(&bits);
+        file.push(0);
+        file
+    }
+
+    #[test]
+    fn a_webp_file_takes_96_pixels_per_inch_and_keeps_its_bytes() {
+        let file = webp(96, 192);
+        let image = image_file(file.clone(), &EditLimits::default()).unwrap();
+        assert_eq!(image.format(), ImageFormat::Unknown);
+        assert_eq!(image.data(), file.as_slice());
+        assert_eq!(image.size(), (inches(1_000), inches(2_000)));
     }
 
     #[test]

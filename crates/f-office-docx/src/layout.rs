@@ -1132,13 +1132,13 @@ impl StoryKind {
         }
     }
 
-    /// The part of its story that a layout of the story numbered `number` gives the lines that
-    /// it places: a frame and a text box are each a part of their own; `None` for the kinds
-    /// whose lines keep their own part.
-    const fn part(&self, number: u32) -> Option<StoryPart> {
+    /// The part of its story that a layout of the story gives the lines that it places: a
+    /// frame and a text box are each a part of their own, numbered by what `number` gives;
+    /// `None` for the kinds whose lines keep their own part.
+    fn part(&self, number: impl FnOnce() -> u32) -> Option<StoryPart> {
         match self {
-            Self::Frame { .. } => Some(StoryPart::Frame(number)),
-            Self::TextBox { .. } => Some(StoryPart::TextBox(number)),
+            Self::Frame { .. } => Some(StoryPart::Frame(number())),
+            Self::TextBox { .. } => Some(StoryPart::TextBox(number())),
             _ => None,
         }
     }
