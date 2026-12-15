@@ -1478,11 +1478,17 @@ fn extra_dots(device: &Device, extra: GlyphExtra, share_excess: Exact) -> Length
             }
         },
     };
-    if extra.grid_pitch == Length::ZERO {
-        base
+    let doubled = if extra.doubled_cell == Length::ZERO {
+        Length::ZERO
     } else {
-        base + device.dots(device.count(extra.grid_pitch, Rounding::TowardZero))
-    }
+        spacing_dots(device, extra.doubled_cell) * 2
+    };
+    let pitch = if extra.grid_pitch == Length::ZERO {
+        Length::ZERO
+    } else {
+        device.dots(device.count(extra.grid_pitch, Rounding::TowardZero))
+    };
+    base + doubled + pitch
 }
 
 /// A justified space's share `length` (with any counted-share `excess` under
@@ -1521,6 +1527,9 @@ pub struct GlyphExtra {
     share: Length,
     /// A run's character spacing, kerning, or East Asian auto-space stepped on its own.
     spacing: Length,
+    /// One cell of a doubled full-width character spacing (`FullWidthSpacing::Twice`), stepped in
+    /// whole dots once per cell (`2 * spacing_dots(doubled_cell)`).
+    doubled_cell: Length,
     /// A section character-grid pitch (`w:docGrid/@w:charSpace`) stepped on its own, truncated
     /// toward zero to whole dots.
     grid_pitch: Length,
@@ -1531,6 +1540,7 @@ impl GlyphExtra {
     pub const NONE: Self = Self {
         share: Length::ZERO,
         spacing: Length::ZERO,
+        doubled_cell: Length::ZERO,
         grid_pitch: Length::ZERO,
     };
 
@@ -1560,8 +1570,17 @@ impl GlyphExtra {
         Self {
             share,
             spacing,
+            doubled_cell: Length::ZERO,
             grid_pitch: Length::ZERO,
         }
+    }
+
+    /// Attaches one cell of a doubled full-width character spacing (`FullWidthSpacing::Twice`)
+    /// stepped in whole dots once per cell.
+    #[must_use]
+    pub const fn with_doubled_cell(mut self, cell: Length) -> Self {
+        self.doubled_cell = cell;
+        self
     }
 
     /// Attaches a section character-grid pitch (`w:docGrid/@w:charSpace`) stepped on its own.
@@ -1574,7 +1593,7 @@ impl GlyphExtra {
     /// The length of the extra.
     #[must_use]
     pub fn length(self) -> Length {
-        self.share + self.spacing + self.grid_pitch
+        self.share + self.spacing + self.doubled_cell * 2 + self.grid_pitch
     }
 }
 
@@ -2968,5 +2987,40 @@ pub(in crate::grid) mod tests {
         assert_eq!(inside_behind, dot * 40);
         assert_eq!(forward_behind, dot * 52); // forward-only jumps +2 dots to exact 52 dots
         assert_eq!(nearest_behind, dot * 52);
+    }
+
+    #[test]
+    fn steps_doubled_full_width_character_spacing_once_per_cell() {
+        let device =
+            Device::per_inch_with(600, |p| p.with_variant(DeviceAdvance::ExtrasOnTheirOwn));
+        let dot = device.dots(1);
+        let numbers = (Length::ZERO, Length::from_units(4_572), dot * 1_024);
+        let width = dot * 100; // 12 pt
+        let step_dots = |twips: i64| -> i64 {
+            let cell = Length::from_twips(twips).unwrap();
+            let extra = GlyphExtra::NONE.with_doubled_cell(cell);
+            assert_eq!(extra.length(), cell * 2);
+            let mut edge = EdgeSteps::default();
+            edge.with_extra(extra);
+            edge.place(&device, numbers, Length::ZERO, width + extra.length());
+            edge.after_extra(extra);
+            let next = edge.place(&device, numbers, width + extra.length(), width);
+            (next - width).units() / dot.units()
+        };
+        // Each half-cell rounds its w:spacing half-away-from-zero independently:
+        // +8 twips (+3.333 dots -> +3) * 2 = +6 (not snap(+6.667) = +7)
+        // -8 twips (-3.333 dots -> -3) * 2 = -6 (not snap(-6.667) = -7)
+        // +4 twips (+1.667 dots -> +2) * 2 = +4 (not snap(+3.333) = +3)
+        // -4 twips (-1.667 dots -> -2) * 2 = -4 (not snap(-3.333) = -3)
+        // +3 twips (+1.250 dots -> +1) * 2 = +2 (not snap(+2.500) = +3)
+        // -3 twips (-1.250 dots -> -1) * 2 = -2 (not snap(-2.500) = -3)
+        // +15 twips (+6.250 dots -> +6) * 2 = +12 (not snap(+12.500) = +13)
+        assert_eq!(step_dots(8), 6);
+        assert_eq!(step_dots(-8), -6);
+        assert_eq!(step_dots(4), 4);
+        assert_eq!(step_dots(-4), -4);
+        assert_eq!(step_dots(3), 2);
+        assert_eq!(step_dots(-3), -2);
+        assert_eq!(step_dots(15), 12);
     }
 }

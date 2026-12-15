@@ -575,7 +575,17 @@ impl Layout<'_> {
         (glyph, index, stretch): (&crate::text::Glyph, usize, Length),
     ) -> crate::grid::GlyphExtra {
         let auto_delta = origin.auto_space.before(line, index + 1);
-        crate::grid::GlyphExtra::of(stretch - auto_delta, self.steps_extra(glyph) + auto_delta)
+        let (spacing, doubled_cell) =
+            if glyph.run_spacing != Length::ZERO && glyph.spacing == glyph.run_spacing * 2 {
+                (
+                    self.shaper.kerning_on_its_own(glyph) + glyph.auto_space + auto_delta,
+                    glyph.run_spacing,
+                )
+            } else {
+                (self.steps_extra(glyph) + auto_delta, Length::ZERO)
+            };
+        crate::grid::GlyphExtra::of(stretch - auto_delta, spacing)
+            .with_doubled_cell(doubled_cell)
             .with_grid_pitch(glyph.grid_pitch)
     }
 
