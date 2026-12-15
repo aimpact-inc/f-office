@@ -2423,6 +2423,50 @@ fn a_list_label_tab_skips_the_indent_when_the_document_turns_that_off() {
     assert_eq!(text_after_label(false), 348 * Length::UNITS_PER_TWIP);
 }
 
+#[test]
+fn no_tab_hang_ind_suppresses_hanging_indent_tab_stop_below_mode_15() {
+    use crate::mode::{CompatibilityMode, ModeRules};
+    use crate::styles::CompatFlag;
+
+    let body = r#"<w:p><w:pPr><w:ind w:left="1000" w:hanging="1000"/></w:pPr><w:r><w:t>C.</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>X</w:t></w:r></w:p>"#;
+    let x_offset = |mode: CompatibilityMode, no_tab_hang_ind: CompatFlag| {
+        let settings = Settings {
+            default_tab_stop: Length::from_twips(720).unwrap(),
+            mode_rules: ModeRules::of(mode),
+            no_tab_hang_ind,
+            ..Settings::default()
+        };
+        let list = lay_out_numbered(body, "", &settings);
+        find(&list, 'X').1 - find(&list, 'C').1
+    };
+    let cases = [
+        (CompatibilityMode::read(Some(11)), CompatFlag::Off, 1000),
+        (CompatibilityMode::read(Some(11)), CompatFlag::On, 720),
+        (CompatibilityMode::Mode14, CompatFlag::On, 720),
+        (CompatibilityMode::Mode15, CompatFlag::On, 1000),
+    ];
+    for (mode, flag, want_twips) in cases {
+        assert_eq!(
+            x_offset(mode, flag),
+            want_twips * Length::UNITS_PER_TWIP,
+            "{mode:?} {flag:?}"
+        );
+    }
+    // Also suppresses the hanging-indent tab stop on a list paragraph below mode 15 even without
+    // `w:doNotUseIndentAsNumberingTabStop`.
+    let list_settings = Settings {
+        default_tab_stop: Length::from_twips(708).unwrap(),
+        mode_rules: ModeRules::of(CompatibilityMode::read(Some(11))),
+        no_tab_hang_ind: CompatFlag::On,
+        ..Settings::default()
+    };
+    let list = lay_out_numbered(NUMBERED_X, "", &list_settings);
+    assert_eq!(
+        find(&list, 'X').1 - find(&list, '1').1,
+        348 * Length::UNITS_PER_TWIP
+    );
+}
+
 /// The x in twips of the first glyph of "a", "b" and "c" on three pages, with a left margin of
 /// 1440 twips, a gutter of 432 and a right margin of 2304, and the first page numbered
 /// `first`.

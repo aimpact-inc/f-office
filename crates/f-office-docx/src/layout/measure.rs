@@ -2344,10 +2344,13 @@ impl Layout<'_> {
         // The left indent of a hanging indent is one more tab stop. In a list paragraph of a
         // document that turns that off, in a compatibility mode that still reads the
         // setting, the indent comes after the custom stops.
+        let reads_indent_compat = self.settings.mode_rules.reads_numbering_indent_setting();
         let indent_last = !dropped_lead
             && resolved.label.is_some()
             && !self.settings.indent_is_numbering_tab_stop
-            && self.settings.mode_rules.reads_numbering_indent_setting();
+            && reads_indent_compat;
+        let no_hanging_stop =
+            self.settings.no_tab_hang_ind == crate::styles::CompatFlag::On && reads_indent_compat;
         let left = props.indent_left.unwrap_or(Length::ZERO);
         let right = props.indent_right.unwrap_or(Length::ZERO) + self.grid_right_indent(props);
         // A label that ends or is centered at the start of the first line starts before it.
@@ -2375,7 +2378,11 @@ impl Layout<'_> {
             area_width: column,
             first_start: opening_left + opening_first,
             start: left,
-            tabs: self.paragraph_tabs(props, (first < Length::ZERO).then_some(left), indent_last),
+            tabs: self.paragraph_tabs(
+                props,
+                (!no_hanging_stop && first < Length::ZERO).then_some(left),
+                indent_last,
+            ),
             // A justified line whose joints after a seen take kashidas takes one more word by
             // shrinking its spaces as another justified line does, but the stretch per gap that
             // it would need without the word spreads over its letter joints too.

@@ -1683,6 +1683,10 @@ pub struct Settings {
     /// Whether `w:compat/w:alignTablesRowByRow` is set (ECMA-376 Part 4, 14.8.3.2), which aligns
     /// each row's actual cell span independently of `w:gridBefore` and `w:gridAfter`.
     pub(crate) align_tables_row_by_row: CompatFlag,
+    /// Whether `w:compat/w:noTabHangInd` is set (ECMA-376 Part 1, 17.15.3.1), which suppresses
+    /// the implicit custom tab stop at the left indent of a hanging-indent paragraph in
+    /// compatibility modes below 15.
+    pub(crate) no_tab_hang_ind: CompatFlag,
 }
 
 /// Whether a binary compatibility flag under `w:compat` is set in `word/settings.xml`.
@@ -2090,6 +2094,7 @@ impl Default for Settings {
             shape_layout_like_ww8: ShapeLayoutLikeWw8::Off,
             wrap_trail_spaces: CompatFlag::Off,
             align_tables_row_by_row: CompatFlag::Off,
+            no_tab_hang_ind: CompatFlag::Off,
         }
     }
 }
@@ -2174,7 +2179,6 @@ impl Settings {
                 .is_some_and(|n| on_off::off_only_for_0_or_false(doc, n))
         };
         let use_fe_layout = compat_on("useFELayout");
-        let indent_is_numbering_tab_stop = !compat_on("doNotUseIndentAsNumberingTabStop");
         // Word also reads the mode outside `w:compat`.
         let compat_flag = |name: &str| read_compat_flag(doc, compat, root, name);
         let compatibility_mode = CompatibilityMode::read(
@@ -2191,10 +2195,6 @@ impl Settings {
         let mode_rules = ModeRules::of(compatibility_mode)
             .with_open_type_features(open_type_setting == Some(true));
         let open_type_figures = OpenTypeFigures::read(mode_rules, open_type_setting);
-        let even_and_odd_headers =
-            on_off::child_off_only_for_0_or_false(doc, root, "evenAndOddHeaders");
-        let hyphenation = auto_hyphenation(reader, root);
-        let notes = ByNoteKind::read(reader, root).over(defaults.notes);
         let compressed = doc
             .child(root, W, "characterSpacingControl")
             .and_then(|node| reader.enumeration(node, "val", CHARACTER_SPACING))
@@ -2205,9 +2205,13 @@ impl Settings {
             default_tab_stop,
             mode_rules,
             table_style_override,
-            even_and_odd_headers,
-            notes,
-            indent_is_numbering_tab_stop,
+            even_and_odd_headers: on_off::child_off_only_for_0_or_false(
+                doc,
+                root,
+                "evenAndOddHeaders",
+            ),
+            notes: ByNoteKind::read(reader, root).over(defaults.notes),
+            indent_is_numbering_tab_stop: !compat_on("doNotUseIndentAsNumberingTabStop"),
             gutter_at_top: on_off::child_off_only_for_0_or_false(doc, root, "gutterAtTop"),
             side_margins: SideMargins::read(doc, root),
             footnote_separators: NoteSeparators::read(doc, root),
@@ -2251,7 +2255,7 @@ impl Settings {
             soft_break_lines: SoftBreakLines::of(compat_on("doNotExpandShiftReturn")),
             justification: Justification::of(compat_on("wpJustification")),
             html_auto_spacing: HtmlAutoSpacing::of(compat_on("doNotUseHTMLParagraphAutoSpacing")),
-            hyphenation,
+            hyphenation: auto_hyphenation(reader, root),
             page_color: None,
             small_frac: small_fractions(doc, root),
             space_for_ul: CompatFlag::of(compat_on("spaceForUL")),
@@ -2260,6 +2264,7 @@ impl Settings {
             shape_layout_like_ww8: ShapeLayoutLikeWw8::read(doc, compat),
             wrap_trail_spaces: CompatFlag::of(compat_on("wrapTrailSpaces")),
             align_tables_row_by_row: CompatFlag::of(compat_on("alignTablesRowByRow")),
+            no_tab_hang_ind: CompatFlag::of(compat_on("noTabHangInd")),
         }
     }
 }
@@ -3424,6 +3429,22 @@ mod tests {
         assert!(read(""));
         assert!(!read("<w:doNotUseIndentAsNumberingTabStop/>"));
         assert!(read(r#"<w:doNotUseIndentAsNumberingTabStop w:val="0"/>"#));
+    }
+
+    #[test]
+    fn reads_no_tab_hang_ind_compat_flag() {
+        use super::CompatFlag;
+        let read = |compat: &str| {
+            let doc = parse(&format!(
+                r#"<w:settings xmlns:w="{W}"><w:compat>{compat}</w:compat></w:settings>"#
+            ));
+            Settings::read(&mut PartReader::new(&doc), doc.root().unwrap()).no_tab_hang_ind
+        };
+        assert_eq!(read(""), CompatFlag::Off);
+        assert_eq!(read("<w:noTabHangInd/>"), CompatFlag::On);
+        assert_eq!(read(r#"<w:noTabHangInd w:val="1"/>"#), CompatFlag::On);
+        assert_eq!(read(r#"<w:noTabHangInd w:val="0"/>"#), CompatFlag::Off);
+        assert_eq!(read(r#"<w:noTabHangInd w:val="false"/>"#), CompatFlag::Off);
     }
 
     #[test]
