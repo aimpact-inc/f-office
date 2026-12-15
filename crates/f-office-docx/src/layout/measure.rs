@@ -901,7 +901,7 @@ pub(super) struct BalancedSpace {
 
 #[cfg(test)]
 pub(super) fn balanced_spaces(pieces: &[Piece]) -> Vec<BalancedSpace> {
-    balanced_spaces_with_fields(pieces, &[])
+    balanced_spaces_with_fields(pieces, &[], &[])
 }
 
 /// Returns the non-part glyph at `at` in `pieces`, if any.
@@ -923,11 +923,13 @@ fn is_east_asian_balance_neighbor(glyph: &crate::text::Glyph) -> bool {
 /// The balanced spaces of `pieces` under `w:balanceSingleByteDoubleByteWidth`:
 /// - Any run of two or more plain spaces (or plain spaces mixed with no-break spaces) in LTR runs.
 /// - A single plain space in an LTR run at the start of the paragraph, immediately after a
-///   line/page/column break or tab, adjacent to an East Asian character, or adjacent to any piece
-///   index inside `page_fields` (dynamic `Content::PageNumber` / `Content::PageCount` fields in
-///   headers or footers).
-/// - A run of two or more no-break spaces, or a single no-break space at paragraph end or before a
-///   line/page/column break, in an LTR run immediately preceded by a non-East-Asian character.
+///   line/page/column break or tab, adjacent to an East Asian character, adjacent to an inline
+///   equation range in `equations` (`m:oMath`), or adjacent to any piece index inside
+///   `page_fields` (dynamic `Content::PageNumber` / `Content::PageCount` fields in headers or
+///   footers).
+/// - A run of two or more no-break spaces, or a single no-break space at paragraph end, before a
+///   line/page/column break, or before an East Asian character or inline equation, in an LTR run
+///   immediately preceded by a non-East-Asian, non-equation character.
 /// - A contiguous prefix of no-break spaces (`U+00A0`) at the start of a run (`starts_run == true`,
 ///   e.g. after a `w:rsidR`/`w:rsidRPr` or `w:rPr` boundary) is not balanced, even inside a
 ///   qualifying space run; once a non-no-break-space glyph (such as a plain space) appears in that
@@ -936,6 +938,7 @@ fn is_east_asian_balance_neighbor(glyph: &crate::text::Glyph) -> bool {
 pub(super) fn balanced_spaces_with_fields(
     pieces: &[Piece],
     page_fields: &[std::ops::Range<usize>],
+    equations: &[(usize, usize)],
 ) -> Vec<BalancedSpace> {
     let is_plain = |g: &crate::text::Glyph| {
         g.ch == ' '
@@ -947,6 +950,8 @@ pub(super) fn balanced_spaces_with_fields(
     };
     let in_page_field =
         |at: Option<usize>| at.is_some_and(|i| page_fields.iter().any(|range| range.contains(&i)));
+    let in_equation =
+        |at: Option<usize>| at.is_some_and(|i| equations.iter().any(|&(s, e)| (s..e).contains(&i)));
 
     let mut found = Vec::new();
     let mut start = 0;
@@ -983,15 +988,20 @@ pub(super) fn balanced_spaces_with_fields(
         let has_plain = (start..end).any(|at| non_part_glyph(pieces, at).is_some_and(is_plain));
         let prev_ea = prev_glyph.is_some_and(is_east_asian_balance_neighbor);
         let next_ea = next_glyph.is_some_and(is_east_asian_balance_neighbor);
+        let prev_equation = in_equation(prev_idx);
+        let next_equation = in_equation(next_idx);
         let balanced = if has_plain {
             end - start >= 2
                 || after_start_or_break
                 || prev_ea
                 || next_ea
+                || prev_equation
+                || next_equation
                 || in_page_field(prev_idx)
                 || in_page_field(next_idx)
         } else {
-            (end - start >= 2 || before_end_or_break || next_ea)
+            (end - start >= 2 || before_end_or_break || next_ea || next_equation)
+                && !prev_equation
                 && prev_glyph.is_some_and(|g| !is_east_asian_balance_neighbor(g))
         };
         if balanced {
@@ -1146,14 +1156,19 @@ struct EquationEdges {
 }
 
 impl EquationEdges {
+    /// Closes any still-open inline equation range at the end of a paragraph.
+    fn close(&mut self, len: usize) {
+        if self.inside && self.start < len {
+            self.ranges.push((self.start, len));
+            self.inside = false;
+        }
+    }
+
     /// Closes any still-open inline equation range at the end of a paragraph and marks equation
     /// glyphs as [`crate::text::GapIsland::Equation`] and adjacent ordinary spaces as
     /// [`SpaceKind::BalancedShrink`] so justified lines expand them in Phase 3 rather than Phase 1.
     fn apply(&mut self, pieces: &mut [Piece]) {
-        if self.inside && self.start < pieces.len() {
-            self.ranges.push((self.start, pieces.len()));
-            self.inside = false;
-        }
+        self.close(pieces.len());
         for &(start, end) in &self.ranges {
             for piece in pieces.get_mut(start..end).into_iter().flatten() {
                 if let Piece::Glyph(glyph) = piece {
@@ -3109,7 +3124,13 @@ impl Layout<'_> {
             close_equation_end(shaper, &mut out.pieces);
         });
         name_runs(&mut out.pieces, named, index);
-        self.balance_spaces(&mut out.pieces, word_wrap_off_balance, &out.page_fields);
+        equation_edges.close(out.pieces.len());
+        self.balance_spaces(
+            &mut out.pieces,
+            word_wrap_off_balance,
+            &out.page_fields,
+            &equation_edges.ranges,
+        );
         self.adjust_turned_synthetic_bold(&mut out.pieces);
         if self
             .shaper
@@ -3374,6 +3395,7 @@ impl Layout<'_> {
         pieces: &mut [Piece],
         all_spaces: bool,
         page_fields: &[std::ops::Range<usize>],
+        equations: &[(usize, usize)],
     ) {
         if all_spaces {
             self.balance_all_plain_spaces(pieces);
@@ -3382,13 +3404,13 @@ impl Layout<'_> {
         match self.space_balance_mode() {
             decisions::SpaceBalance::None => {}
             decisions::SpaceBalance::ConsecutiveAndLeading { width_share_mode } => {
-                Self::apply_balanced_spaces(pieces, page_fields, |glyph, between_ea| {
+                Self::apply_balanced_spaces(pieces, page_fields, equations, |glyph, between_ea| {
                     let mark_unwidened = !width_share_mode || between_ea;
                     self.shaper.balance_space_width(glyph, true, mark_unwidened);
                 });
             }
             decisions::SpaceBalance::PreMode15Native => {
-                Self::apply_balanced_spaces(pieces, page_fields, |glyph, _| {
+                Self::apply_balanced_spaces(pieces, page_fields, equations, |glyph, _| {
                     self.shaper.balance_native_east_asian_space(glyph);
                 });
             }
@@ -3406,9 +3428,10 @@ impl Layout<'_> {
     fn apply_balanced_spaces(
         pieces: &mut [Piece],
         page_fields: &[std::ops::Range<usize>],
+        equations: &[(usize, usize)],
         balance: impl Fn(&mut crate::text::Glyph, bool),
     ) {
-        for entry in balanced_spaces_with_fields(pieces, page_fields) {
+        for entry in balanced_spaces_with_fields(pieces, page_fields, equations) {
             if let Some(Piece::Glyph(glyph)) = pieces.get_mut(entry.index) {
                 balance(glyph, entry.between_east_asian);
             }

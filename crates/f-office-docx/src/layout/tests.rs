@@ -2366,11 +2366,55 @@ fn balanced_spaces_matches_consecutive_leading_break_cjk_and_nbsp_rules() {
         .chars()
         .map(|ch| Piece::Glyph(Glyph::plain(FaceIndex::nth(0), ch)))
         .collect();
-    let hdr_got: Vec<usize> = balanced_spaces_with_fields(&hdr_pieces, &[4..5, 9..10])
+    let hdr_got: Vec<usize> = balanced_spaces_with_fields(&hdr_pieces, &[4..5, 9..10], &[])
         .into_iter()
         .map(|s| s.index)
         .collect();
     assert_eq!(hdr_got, vec![3, 5, 8, 10]);
+}
+
+#[test]
+fn balanced_spaces_includes_inline_equation_neighbors_and_leading_nbsp() {
+    // Plain spaces immediately before, between, and after inline equations (`m:oMath` ranges)
+    // balance, while ordinary spaces elsewhere in the same paragraph stay unbalanced.
+    let pieces: Vec<Piece> = "a b x y c d"
+        .chars()
+        .map(|ch| Piece::Glyph(Glyph::plain(FaceIndex::nth(0), ch)))
+        .collect();
+    let got: Vec<usize> = balanced_spaces_with_fields(&pieces, &[], &[(4, 5), (6, 7)])
+        .into_iter()
+        .map(|s| s.index)
+        .collect();
+    assert_eq!(got, vec![3, 5, 7]);
+
+    // A single NBSP immediately before an inline equation (preceded by a non-EA, non-equation
+    // glyph) balances, whereas a single NBSP immediately after an inline equation does not.
+    let nbsp_pieces: Vec<Piece> = "a\u{00A0}x\u{00A0}b"
+        .chars()
+        .map(|ch| Piece::Glyph(Glyph::plain(FaceIndex::nth(0), ch)))
+        .collect();
+    let nbsp_got: Vec<usize> = balanced_spaces_with_fields(&nbsp_pieces, &[], &[(2, 3)])
+        .into_iter()
+        .map(|s| s.index)
+        .collect();
+    assert_eq!(nbsp_got, vec![1]);
+
+    // Non-glyph math pieces (such as `Piece::Shift` at the edge of a fraction) inside an
+    // equation range also trigger space balancing on both sides.
+    let shift_pieces = vec![
+        Piece::Glyph(Glyph::plain(FaceIndex::nth(0), 'a')),
+        Piece::Glyph(Glyph::plain(FaceIndex::nth(0), ' ')),
+        Piece::Shift(Length::from_units(100)),
+        Piece::Glyph(Glyph::plain(FaceIndex::nth(0), 'x')),
+        Piece::Shift(Length::from_units(100)),
+        Piece::Glyph(Glyph::plain(FaceIndex::nth(0), ' ')),
+        Piece::Glyph(Glyph::plain(FaceIndex::nth(0), 'b')),
+    ];
+    let shift_got: Vec<usize> = balanced_spaces_with_fields(&shift_pieces, &[], &[(2, 5)])
+        .into_iter()
+        .map(|s| s.index)
+        .collect();
+    assert_eq!(shift_got, vec![1, 5]);
 }
 
 #[test]
