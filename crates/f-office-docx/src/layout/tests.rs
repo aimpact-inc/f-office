@@ -6284,3 +6284,86 @@ fn a_phonetic_guide_wider_than_its_line_stays_whole() {
     assert_eq!(letters.len(), 60);
     assert!(letters.iter().all(|at| at.2 == letters[0].2), "{letters:?}");
 }
+
+#[test]
+fn justified_last_glyph_with_character_spacing_moves_by_trailing_space() {
+    use super::testing::{Fake, NORMAL, find_all, pass_on};
+    use crate::grid::{Advances, Device};
+    use crate::layout::EarlierPass;
+    use crate::numbering::Numbering;
+    use crate::profile::Profile;
+    use crate::quirks::{AlignedEnds, DeviceAdvance, SpacedLastGlyph};
+    use crate::text::ShaperSettings;
+
+    let advances = Advances::RightEdge {
+        bias: Length::from_units(127),
+        limit: Length::from_units(4_572),
+        segment: Length::from_units(1_024 * 3_048),
+        point_steps: std::num::NonZeroU32::new(1_024),
+        start: f_office_paint::WriterOffset::NONE,
+    };
+    let on_dots = Profile::base()
+        .with_variant(DeviceAdvance::ExtrasOnTheirOwn)
+        .with_variant(AlignedEnds::OnDots)
+        .with_variant(SpacedLastGlyph::EdgeLimit);
+    let exact = on_dots
+        .with_variant(AlignedEnds::Exact)
+        .with_variant(SpacedLastGlyph::StepsPlace);
+    let dot = Device::of(600, &on_dots.quirks()).unwrap().dots(1).units();
+    let text = "words ".repeat(30);
+
+    for spacing in [-3_i32, 9_i32] {
+        let mut moved = 0usize;
+        for right_ind in (0..360).step_by(12) {
+            let body = format!(
+                r#"<w:p><w:pPr><w:jc w:val="both"/><w:ind w:right="{right_ind}"/></w:pPr><w:r><w:rPr><w:sz w:val="24"/><w:spacing w:val="{spacing}"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
+            );
+            let run = |p: &Profile| {
+                let quirks = p.quirks();
+                let device = Device::of(600, &quirks).unwrap().with_advances(advances);
+                let shaper = ShaperSettings::base_with(|_| p.clone());
+                let fonts = (&Fake as &dyn crate::Fonts, shaper);
+                let list = pass_on(
+                    &body,
+                    (NORMAL, Some(15)),
+                    None,
+                    Numbering::default(),
+                    (device, quirks, EarlierPass::default()),
+                    &fonts,
+                )
+                .list;
+                let ds = find_all(&list, 's');
+                let rs = find_all(&list, 'd');
+                let first_y = ds[0].2;
+                let last_d = ds
+                    .into_iter()
+                    .filter(|&(_, _, y)| y == first_y)
+                    .map(|(_, x, _)| x)
+                    .next_back()
+                    .expect("line 1 last s");
+                let last_r = rs
+                    .into_iter()
+                    .filter(|&(_, _, y)| y == first_y)
+                    .map(|(_, x, _)| x)
+                    .next_back()
+                    .expect("line 1 last d");
+                (last_r, last_d)
+            };
+            let (r_dots, d_dots) = run(&on_dots);
+            let (r_ex, d_ex) = run(&exact);
+            assert_eq!(r_dots, r_ex, "right_ind={right_ind}, spacing={spacing}");
+            let diff = d_dots - d_ex;
+            if diff != 0 {
+                assert!(
+                    diff.abs() >= dot * 3 / 4 && diff.abs() <= dot * 5 / 4,
+                    "expected ~1-dot move for right_ind={right_ind}, spacing={spacing}, got {diff}"
+                );
+                moved += 1;
+            }
+        }
+        assert!(
+            moved > 0,
+            "expected at least one trailing-space move for w:spacing={spacing}"
+        );
+    }
+}

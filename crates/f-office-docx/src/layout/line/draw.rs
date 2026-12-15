@@ -888,10 +888,11 @@ impl Layout<'_> {
     /// The index of the line's last visible piece and the space after it, by which the device
     /// draws that piece's glyph (`AlignedEnds::OnDots`, or
     /// `SpacedLastGlyph::EdgeLimit` after stretched spaces): on a target with one of those
-    /// variants, on a filled justified line of left-to-right text, where the glyph has no
-    /// character spacing and a drawn space follows it. `exact` holds the exact places of the
-    /// line's pieces, and `rtl` says for each whether it lies in right-to-left text. What comes
-    /// right before the glyph decides which rule moves it ([`Steps::trailing`]).
+    /// variants, on a filled justified line of left-to-right text, where a drawn space follows
+    /// the last visible glyph (whether or not it carries character spacing). `exact` holds the
+    /// exact places of the line's pieces, and `rtl` says for each whether it lies in
+    /// right-to-left text. What comes right before the glyph decides which rule moves it
+    /// ([`Steps::trailing`]).
     fn trailing_space(
         &self,
         line: &Line,
@@ -911,8 +912,7 @@ impl Layout<'_> {
             .placed
             .get(index)
             .filter(|_| !in_rtl(index) && !in_rtl(index + 1))?;
-        self.drawn_glyph(last.piece)
-            .filter(|glyph| glyph.spacing == Length::ZERO)?;
+        self.drawn_glyph(last.piece)?;
         let next = line.placed.get(index + 1).filter(|p| is_space(&p.piece))?;
         let space = self.drawn_glyph(next.piece).filter(|space| !space.part)?;
         let &(x, _) = exact.get(index + 1)?;
@@ -5501,6 +5501,42 @@ mod tests {
             device.justified_end_move(dot * 503, edge, Length::ZERO),
             -dot
         );
+    }
+
+    #[test]
+    fn moves_a_justified_last_glyph_with_character_spacing_by_its_trailing_space() {
+        use crate::grid::GlyphExtra;
+        let u = Length::from_units;
+        let (device, numbers, step) = end_move_device();
+        let dot = device.dots(1);
+        for spacing in [u(-2_540), u(12_700)] {
+            let mut found = std::collections::BTreeSet::new();
+            for start in [dot * 328 + u(1_494), dot * 328 + u(1_554)] {
+                for advance in (20_000..60_000).step_by(251).map(u) {
+                    let mut g = super::EdgeGlyphs::new(&device);
+                    let full = advance + spacing;
+                    for k in 0..6 {
+                        g.edge.with_extra(GlyphExtra::spacing(spacing));
+                        g.edge.place(&device, numbers, start + full * k, full);
+                        g.edge.after_extra(GlyphExtra::spacing(spacing));
+                    }
+                    let x = start + full * 6;
+                    let mut space = trailing_space(x, x, step);
+                    space.spacing = spacing;
+                    let last = Some(super::LastGlyph::AfterGlyph(space));
+                    let moved = g.end_move(&device, numbers, last);
+                    let mut ahead = g.edge;
+                    ahead.with_extra(GlyphExtra::spacing(spacing));
+                    let at = step.place(&mut ahead, &device, numbers, (space.x, space.advance));
+                    assert_eq!(moved, device.justified_end_move(at, space.end, space.edge));
+                    found.insert(moved);
+                }
+            }
+            assert!(
+                found.contains(&-dot) && found.contains(&dot),
+                "expected both -dot and +dot moves for spacing={spacing:?}, got {found:?}"
+            );
+        }
     }
 
     fn test_glyph(ch: char) -> crate::text::Glyph {
