@@ -531,17 +531,6 @@ impl<H: SourceHost> EditorSession<H> {
     }
 }
 
-/// The caret at `offset` of `paragraph`, which text typed there joins: the text before it, or
-/// at the start of the paragraph the text after it.
-const fn caret(paragraph: NodeKey, offset: usize) -> EditPosition {
-    let affinity = if offset == 0 {
-        Affinity::After
-    } else {
-        Affinity::Before
-    };
-    EditPosition::new(paragraph, offset, affinity)
-}
-
 /// The range of the text that edits made at `range` put in its place: from its start, which
 /// stays where it is, to its end, which moves past the new text.
 const fn inserted(range: EditRange) -> EditRange {

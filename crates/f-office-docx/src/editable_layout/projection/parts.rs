@@ -18,6 +18,7 @@ use crate::editable_layout::{
     read_rel_target_lens,
 };
 use crate::image_loader::PackageImageLoader;
+use crate::layout::ReflowReason;
 use crate::{ArtPictures, Error, ParsedDocx};
 
 /// The parts beside the main part of the current version of the source, after one of its
@@ -153,6 +154,6 @@ impl EditableLayoutEngine {
         self.projection.owners = whole.owners;
         self.projection.states = whole.states;
         self.html_divs_cache = None;
-        self.run_full_layout((fonts, art))
+        self.run_full_layout(ReflowReason::Document, (fonts, art))
     }
 }

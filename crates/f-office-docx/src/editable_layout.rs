@@ -18,8 +18,8 @@ use f_office_units::Length;
 use crate::body::{Block, Content, Paragraph, ParagraphId, all_paragraphs};
 use crate::font_choice::FontChoice;
 use crate::layout::{
-    Context, ConvergenceTarget, EarlierPass, FlowPlace, Layout, PageCheckpoint, ParagraphSlot,
-    RecordedNotes,
+    CheckpointDisabled, Context, ConvergenceTarget, EarlierPass, FastParagraphResult,
+    FastPathBailout, FlowPlace, Layout, PageCheckpoint, ParagraphSlot, RecordedNotes, ReflowReason,
 };
 use crate::parts::{self, Reading};
 use crate::pass_loop::{PassDecision, PassLoop};
@@ -111,6 +111,25 @@ pub struct IncrementalEditUpdate {
     /// after it: the story text of their paragraphs is that of this layout, and every other
     /// paragraph keeps the text of its last layout. Empty when it laid out no body block.
     pub laid_out_blocks: Range<usize>,
+    /// Why the edited paragraph did not take the fast path; `None` when it took it or the
+    /// update did not try it.
+    pub fast_path_bailout: Option<FastPathBailout>,
+    /// Why the update laid out pages again past the edited paragraph: from a checkpoint, or the
+    /// whole document and why; `None` when it laid out no page again.
+    pub reflow_reason: Option<ReflowReason>,
+    /// The pages that the update laid out before a page boundary showed the layout as it was;
+    /// `None` when it laid out to the end of the body, paused before that, or laid out the whole
+    /// document.
+    pub converged_after_pages: Option<usize>,
+}
+
+impl IncrementalEditUpdate {
+    /// The update with `bailout` as the reason why the fast path was not taken, unless it holds
+    /// one already.
+    fn off_fast_path(mut self, bailout: FastPathBailout) -> Self {
+        self.fast_path_bailout.get_or_insert(bailout);
+        self
+    }
 }
 
 /// Document-wide feature flags cached on [`EditableLayoutEngine`].
@@ -137,7 +156,8 @@ pub struct EditableLayoutEngine {
     /// The text map's lines through the end of the body's flow: the body's lines, then those
     /// of the endnotes at the document's end and of the footnotes of the last pages.
     ended_line_count: usize,
-    checkpoint_safe: bool,
+    /// Why the checkpoints cannot start a reflow; empty when they can.
+    checkpoint_disabled: CheckpointDisabled,
     deferred_fields_dirty: bool,
     doc_flags: DocFeatureFlags,
     rel_target_lens: HashMap<String, usize>,
@@ -161,7 +181,7 @@ impl std::fmt::Debug for EditableLayoutEngine {
         f.debug_struct("EditableLayoutEngine")
             .field("pages", &self.pages.len())
             .field("blocks", &self.parsed.body.blocks.len())
-            .field("checkpoint_safe", &self.checkpoint_safe)
+            .field("checkpoint_disabled", &self.checkpoint_disabled)
             .field("deferred_fields_dirty", &self.deferred_fields_dirty)
             .field("viewport_horizon", &self.viewport_horizon)
             .field("pending_tail_page", &self.pending_tail_page())
@@ -202,7 +222,7 @@ impl EditableLayoutEngine {
             recorded_notes: RecordedNotes::default(),
             body_line_count: 0,
             ended_line_count: 0,
-            checkpoint_safe: false,
+            checkpoint_disabled: CheckpointDisabled::NONE,
             deferred_fields_dirty: false,
             doc_flags,
             rel_target_lens,
@@ -213,7 +233,7 @@ impl EditableLayoutEngine {
             projection,
             source_left: false,
         };
-        engine.run_full_layout((fonts, art));
+        engine.run_full_layout(ReflowReason::Document, (fonts, art));
         Ok(engine)
     }
 
@@ -364,10 +384,12 @@ impl EditableLayoutEngine {
                 Block::Table(_) => None,
             });
         let Some(keep_id) = keep_id else {
-            return Ok(self.run_full_layout((fonts, art)));
+            return Ok(self
+                .run_full_layout(ReflowReason::UnreadableEdit, (fonts, art))
+                .off_fast_path(FastPathBailout::NotParagraph));
         };
         let Some(new_para) = self.parse_single_paragraph(para_xml, Some(keep_id))? else {
-            return Ok(self.run_full_layout((fonts, art)));
+            return Ok(self.run_full_layout(ReflowReason::UnreadableEdit, (fonts, art)));
         };
         if let Some(slot_block) = self.parsed.body.blocks.get_mut(block_idx) {
             *slot_block = Block::Paragraph(new_para);
@@ -376,13 +398,14 @@ impl EditableLayoutEngine {
         self.keep_section_ends(block_idx..block_idx + 1);
         let moved = self.mark_buffers_from(block_idx, 1, 1);
 
-        if moved.is_none()
-            && let Some(update) = self.try_fast_update(block_idx, (fonts, art))
-        {
-            return Ok(update);
-        }
+        let bailout = match self.fast_unless_moved(block_idx, moved.is_some(), (fonts, art)) {
+            Ok(update) => return Ok(update),
+            Err(bailout) => bailout,
+        };
         let dirty = DirtyBlocks::through(block_idx, moved, 0);
-        Ok(self.reflow_dirty_range(FlowPlace::start(block_idx), dirty, (fonts, art)))
+        Ok(self
+            .reflow_dirty_range(FlowPlace::start(block_idx), dirty, (fonts, art))
+            .off_fast_path(bailout))
     }
 
     /// Splices `removed_count` top-level body blocks starting at `start_block` with newly
@@ -423,7 +446,7 @@ impl EditableLayoutEngine {
         let old_len = self.parsed.body.blocks.len();
         let end = start_block.saturating_add(removed_count).min(old_len);
         if start_block > old_len {
-            return Ok(self.run_full_layout((fonts, art)));
+            return Ok(self.run_full_layout(ReflowReason::UnreadableEdit, (fonts, art)));
         }
         let mut parsed_new = Vec::with_capacity(new_para_xmls.len());
         for (i, xml) in new_para_xmls.iter().enumerate() {
@@ -440,7 +463,7 @@ impl EditableLayoutEngine {
                 })
                 .flatten();
             let Some(para) = self.parse_single_paragraph(xml, keep_id)? else {
-                return Ok(self.run_full_layout((fonts, art)));
+                return Ok(self.run_full_layout(ReflowReason::UnreadableEdit, (fonts, art)));
             };
             parsed_new.push(Block::Paragraph(para));
         }
@@ -492,16 +515,18 @@ impl EditableLayoutEngine {
             renumbered,
             had_open_links,
         );
-        if removed == 1
-            && added == 1
-            && moved.is_none()
-            && let Some(update) = self.try_fast_update(start_block, (fonts, art))
-        {
-            return update;
-        }
+        let bailout = if removed == 1 && added == 1 {
+            match self.fast_unless_moved(start_block, moved.is_some(), (fonts, art)) {
+                Ok(update) => return update,
+                Err(bailout) => bailout,
+            }
+        } else {
+            FastPathBailout::BlockCount
+        };
         let last_spliced = start_block.saturating_add(added.saturating_sub(1));
         let dirty = DirtyBlocks::through(last_spliced, moved, block_delta);
         self.reflow_dirty_range(FlowPlace::start(start_block), dirty, (fonts, art))
+            .off_fast_path(bailout)
     }
 
     /// Gives each section of `ends` its new end, by its index, and moves the end of each other
@@ -548,7 +573,7 @@ impl EditableLayoutEngine {
         if added_any {
             self.profile = self.options.profile().map_err(Error::Configuration)?;
         }
-        Ok(self.run_full_layout((fonts, art)))
+        Ok(self.run_full_layout(ReflowReason::Fonts, (fonts, art)))
     }
 
     /// Gives the text map the addresses, hyperlinks and bookmarks of the paragraphs of the
@@ -754,7 +779,7 @@ impl EditableLayoutEngine {
         self.package = package;
         self.html_divs_cache = None;
         self.source_left = false;
-        Ok(self.run_full_layout((fonts, art)))
+        Ok(self.run_full_layout(ReflowReason::Document, (fonts, art)))
     }
 
     /// Flushes deferred `NUMPAGES`, `PAGEREF`, and `TOC` field updates with a full multi-pass
@@ -771,7 +796,7 @@ impl EditableLayoutEngine {
         if !self.deferred_fields_dirty {
             return Ok(finished.unwrap_or_else(|| self.unchanged_update()));
         }
-        Ok(self.run_full_layout((fonts, art)))
+        Ok(self.run_full_layout(ReflowReason::DeferredFields, (fonts, art)))
     }
 
     fn effective_fonts(&self, fonts: &FontDb) -> FontDb {
@@ -840,27 +865,60 @@ impl EditableLayoutEngine {
             .map(|blocks| blocks.own))
     }
 
+    /// Lays out the edited paragraph of body block `block_idx` alone on the fast path, unless
+    /// the edit `moved` the text of other blocks; else why it cannot.
+    fn fast_unless_moved(
+        &mut self,
+        block_idx: usize,
+        moved: bool,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> Result<IncrementalEditUpdate, FastPathBailout> {
+        if moved {
+            return Err(FastPathBailout::BlocksMoved);
+        }
+        self.try_fast_update(block_idx, (fonts, art))
+    }
+
     fn try_fast_update(
         &mut self,
         block_idx: usize,
         (fonts, art): (&FontDb, &ArtPictures),
-    ) -> Option<IncrementalEditUpdate> {
-        let slot = self.slots.get(block_idx)?.as_ref()?.clone();
-        if !slot.fast_eligible {
-            return None;
+    ) -> Result<IncrementalEditUpdate, FastPathBailout> {
+        let slot = self
+            .slots
+            .get(block_idx)
+            .and_then(Option::as_ref)
+            .ok_or(FastPathBailout::NoSlot)?
+            .clone();
+        if let Some(bailout) = slot.fast_bailout {
+            return Err(bailout);
         }
         let has_bookmark_refs = self.doc_flags.bookmark_refs;
         let (effective, _, fast) = self.with_layout(
             (fonts, art),
             EarlierPass::default(),
             |parsed, ckpts, recorded_notes, _, layout| {
-                let Block::Paragraph(para) = parsed.body.blocks.get(block_idx)? else {
-                    return None;
+                let Some(Block::Paragraph(para)) = parsed.body.blocks.get(block_idx) else {
+                    return Err(FastPathBailout::NotParagraph);
                 };
                 layout.try_fast_paragraph(para, &slot, (ckpts, recorded_notes, has_bookmark_refs))
             },
         );
         let fast = fast?;
+        self.splice_fast(block_idx, &slot, fast, effective)
+            .ok_or(FastPathBailout::PagePrefix)
+    }
+
+    /// Puts the fast layout `fast` of the paragraph of body block `block_idx`, whose place
+    /// `slot` keeps, in place of its items and lines, with the fonts `effective` of that layout,
+    /// and gives the update; `None` when the page that `slot` names is missing.
+    fn splice_fast(
+        &mut self,
+        block_idx: usize,
+        slot: &ParagraphSlot,
+        fast: FastParagraphResult,
+        effective: FontDb,
+    ) -> Option<IncrementalEditUpdate> {
         let font_choice = FontChoice::of(&effective, &self.profile);
 
         let page_ref = self.pages.get(slot.page)?;
@@ -910,7 +968,7 @@ impl EditableLayoutEngine {
         // Update cached ranges on the edited slot and downstream slots/checkpoints.
         self.adjust_after_fast_splice(
             block_idx,
-            &slot,
+            slot,
             (new_items_len, items_delta),
             (new_lines_len, lines_delta),
             (fast.visual_top, fast.visual_bottom),
@@ -927,6 +985,9 @@ impl EditableLayoutEngine {
             deferred_fields_dirty: self.deferred_fields_dirty,
             total_pages: self.pages.len(),
             laid_out_blocks: block_idx..block_idx + 1,
+            fast_path_bailout: None,
+            reflow_reason: None,
+            converged_after_pages: Some(0),
         })
     }
 
@@ -988,20 +1049,32 @@ impl EditableLayoutEngine {
         dirty: DirtyBlocks,
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> IncrementalEditUpdate {
-        if !self.checkpoint_safe || self.checkpoints.is_empty() {
-            return self.run_full_layout((fonts, art));
-        }
-        let Some(start_page) = self.choose_reflow_start_page(first_dirty) else {
-            return self.run_full_layout((fonts, art));
+        let ckpt = match self.reflow_start(first_dirty) {
+            Ok(start) => start,
+            Err(reason) => return self.run_full_layout(reason, (fonts, art)),
         };
-        let Some(ckpt) = self.checkpoints.get(start_page).cloned() else {
-            return self.run_full_layout((fonts, art));
-        };
-        if !ckpt.resumable || ckpt.first_block_idx >= self.parsed.body.blocks.len() {
-            return self.run_full_layout((fonts, art));
-        }
+        let (start_page, ckpt) = ckpt;
         let pause_after_page = self.viewport_horizon.map(|last| last.saturating_add(1));
         self.reflow_pass(start_page, &ckpt, (dirty, pause_after_page), (fonts, art))
+    }
+
+    /// The page and the checkpoint from which a reflow of the blocks from `first_dirty` on
+    /// starts; else why the whole document must be laid out again.
+    fn reflow_start(
+        &self,
+        first_dirty: FlowPlace,
+    ) -> Result<(usize, PageCheckpoint), ReflowReason> {
+        if !self.checkpoint_disabled.is_empty() {
+            return Err(ReflowReason::CheckpointsDisabled(self.checkpoint_disabled));
+        }
+        let ckpt = self
+            .choose_reflow_start_page(first_dirty)
+            .and_then(|page| Some((page, self.checkpoints.get(page)?.clone())))
+            .ok_or(ReflowReason::NoCheckpoint)?;
+        if !ckpt.1.resumable || ckpt.1.first_block_idx >= self.parsed.body.blocks.len() {
+            return Err(ReflowReason::CheckpointNotResumable);
+        }
+        Ok(ckpt)
     }
 
     /// Lays out the body again from `ckpt`, the checkpoint of page `start_page`, after the
@@ -1089,6 +1162,9 @@ impl EditableLayoutEngine {
             deferred_fields_dirty: self.deferred_fields_dirty,
             total_pages: self.pages.len(),
             laid_out_blocks,
+            fast_path_bailout: None,
+            reflow_reason: Some(ReflowReason::Checkpoint),
+            converged_after_pages: converged_early.then_some(reflowed_pages),
         }
     }
 
@@ -1292,7 +1368,12 @@ impl EditableLayoutEngine {
         self.slots.resize(new_block_count, None);
     }
 
-    fn run_full_layout(&mut self, (fonts, art): (&FontDb, &ArtPictures)) -> IncrementalEditUpdate {
+    /// Lays out the whole document again, for `reason`, and records its slots and checkpoints.
+    fn run_full_layout(
+        &mut self,
+        reason: ReflowReason,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> IncrementalEditUpdate {
         let mut pass_loop = PassLoop::new();
         let mut earlier = EarlierPass::default();
         let has_bookmark_refs = self.doc_flags.bookmark_refs;
@@ -1303,7 +1384,7 @@ impl EditableLayoutEngine {
             checkpoints,
             recorded_notes,
             line_counts,
-            checkpoint_safe,
+            checkpoint_disabled,
         ) = loop {
             let (effective, earlier_done, mut recorded) =
                 self.with_layout((fonts, art), earlier, |parsed, _, _, _, layout| {
@@ -1327,7 +1408,9 @@ impl EditableLayoutEngine {
                         recorded.checkpoints,
                         recorded.recorded_notes,
                         (recorded.body_line_count, recorded.ended_line_count),
-                        recorded.checkpoint_safe && single_pass,
+                        recorded
+                            .checkpoint_disabled
+                            .with(CheckpointDisabled::MULTI_PASS, !single_pass),
                     );
                 }
             }
@@ -1358,11 +1441,12 @@ impl EditableLayoutEngine {
         self.checkpoints = checkpoints;
         self.recorded_notes = recorded_notes;
         (self.body_line_count, self.ended_line_count) = line_counts;
-        self.checkpoint_safe = checkpoint_safe && turned_empty;
+        self.checkpoint_disabled =
+            checkpoint_disabled.with(CheckpointDisabled::TURNED_TEXT, !turned_empty);
         self.tail = TailReflow::default();
         if !turned_empty {
             for slot in self.slots.iter_mut().flatten() {
-                slot.fast_eligible = false;
+                slot.fast_bailout.get_or_insert(FastPathBailout::TurnedText);
             }
         }
         self.deferred_fields_dirty = false;
@@ -1377,6 +1461,9 @@ impl EditableLayoutEngine {
             deferred_fields_dirty: false,
             total_pages,
             laid_out_blocks: 0..self.parsed.body.blocks.len(),
+            fast_path_bailout: None,
+            reflow_reason: Some(reason),
+            converged_after_pages: None,
         }
     }
 

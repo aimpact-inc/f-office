@@ -11,6 +11,7 @@ use crate::note_setup::NoteRestart;
 use crate::numbering::Numbering;
 
 use super::cursor::{BodyObserver, Budget, LayoutCursor};
+use super::edit_route::{CheckpointDisabled, ContentKind, FastPathBailout};
 use super::notes::{NoteNumbers, NumberedNote, PageNotes};
 use super::output::BodyArea;
 use super::paragraph::{HeldBorders, NewPageSpace, ParagraphChunkState, Previous};
@@ -144,8 +145,9 @@ pub(crate) struct ParagraphSlot {
     /// Visual vertical span of this paragraph on `page` (for dirty-strip rasterization).
     pub(crate) visual_top: Length,
     pub(crate) visual_bottom: Length,
-    /// Whether this paragraph qualifies for the zero-repagination fast path.
-    pub(crate) fast_eligible: bool,
+    /// Why this paragraph does not qualify for the zero-repagination fast path; `None` when it
+    /// does.
+    pub(crate) fast_bailout: Option<FastPathBailout>,
 }
 
 /// Snapshot of layout state captured at the first body block of a fresh page.
@@ -289,7 +291,8 @@ pub(crate) struct RecordedPass {
     /// The lines placed when the body's flow ended (`Layout::end_body`): the body's lines, then
     /// those of the endnotes at the document's end and of the footnotes of the last pages.
     pub(crate) ended_line_count: usize,
-    pub(crate) checkpoint_safe: bool,
+    /// Why the pass's checkpoints cannot start a reflow; empty when they can.
+    pub(crate) checkpoint_disabled: CheckpointDisabled,
 }
 
 /// Output of a fast single-paragraph relayout when height and cursor state match.
@@ -422,6 +425,7 @@ struct Recorder<'a> {
     paused: Option<PageCheckpoint>,
     /// Whether a pause found no cached page to keep after it, so that no later page tries again.
     no_kept_tail: bool,
+    /// Whether no section balanced its columns.
     simple_only: bool,
     /// The state before the paragraph that the layout lays out now, for its slot.
     before: Option<PreParagraphSnap>,
@@ -553,66 +557,70 @@ impl BodyObserver for Recorder<'_> {
     }
 }
 
-/// Checks whether a paragraph's own and resolved properties and inline contents qualify for
-/// fast-path single-paragraph relayout.
-fn is_fast_paragraph(
+/// Why a paragraph's own and resolved properties or its inline contents keep it from the
+/// fast-path single-paragraph relayout; `None` when they qualify.
+fn paragraph_bailout(
     para: &Paragraph,
     resolved: &Resolved,
     at_page_top: bool,
     has_bookmark_refs: bool,
-) -> bool {
-    if !props_allow_fast(&para.props, &resolved.props, at_page_top) {
-        return false;
-    }
-    para.runs.iter().all(|run| {
-        run.content
+) -> Option<FastPathBailout> {
+    props_bailout(&para.props, &resolved.props, at_page_top).or_else(|| {
+        para.runs
             .iter()
-            .all(|c| is_fast_content(c, has_bookmark_refs))
+            .flat_map(|run| &run.content)
+            .find_map(|content| content_bailout(content, has_bookmark_refs))
     })
 }
 
-fn props_allow_fast(
+/// Why the paragraph properties `direct` and `resolved` keep a paragraph from the fast path, the
+/// first reason in the order of the checks; `None` when they qualify.
+fn props_bailout(
     direct: &crate::props::ParaProps,
     resolved: &crate::props::ParaProps,
     at_page_top: bool,
-) -> bool {
-    let df = direct.flags();
-    let rf = resolved.flags();
-    if df.keep_next
-        || rf.keep_next
-        || df.keep_lines
-        || rf.keep_lines
-        || direct.borders.is_some()
-        || resolved.borders.is_some()
-        || direct.shading.is_some()
-        || resolved.shading.is_some()
-        || direct.frame.is_some()
-        || resolved.frame.is_some()
-        || direct.suppress_line_numbers == Some(true)
-        || resolved.suppress_line_numbers == Some(true)
-        || resolved.div.is_some()
-    {
-        return false;
-    }
-    if (df.page_break_before || rf.page_break_before)
-        && (!at_page_top || resolved.space_before() != Length::ZERO)
-    {
-        return false;
-    }
-    true
+) -> Option<FastPathBailout> {
+    let either = |holds: fn(&crate::props::ParaProps) -> bool| holds(direct) || holds(resolved);
+    let starts_page = either(|props| props.flags().page_break_before);
+    let breaks_away = !at_page_top || resolved.space_before() != Length::ZERO;
+    [
+        (
+            either(|props| props.flags().keep_next),
+            FastPathBailout::KeepNext,
+        ),
+        (
+            either(|props| props.flags().keep_lines),
+            FastPathBailout::KeepLines,
+        ),
+        (
+            either(|props| props.borders.is_some()),
+            FastPathBailout::Borders,
+        ),
+        (
+            either(|props| props.shading.is_some()),
+            FastPathBailout::Shading,
+        ),
+        (
+            either(|props| props.frame.is_some()),
+            FastPathBailout::Frame,
+        ),
+        (
+            either(|props| props.suppress_line_numbers == Some(true)),
+            FastPathBailout::SuppressLineNumbers,
+        ),
+        (resolved.div.is_some(), FastPathBailout::Div),
+        (starts_page && breaks_away, FastPathBailout::PageBreakBefore),
+    ]
+    .into_iter()
+    .find_map(|(holds, bailout)| holds.then_some(bailout))
 }
 
-const fn is_fast_content(content: &Content, has_bookmark_refs: bool) -> bool {
-    match content {
-        Content::Text(_)
-        | Content::Tab
-        | Content::LineBreak
-        | Content::PageBreak
-        | Content::FootnoteReference(..)
-        | Content::EndnoteReference(..) => true,
-        Content::Bookmark(_) => !has_bookmark_refs,
-        _ => false,
-    }
+/// Why `content` keeps its paragraph from the fast path: a kind that it does not lay out, or a
+/// bookmark of a document whose fields refer to bookmarks; `None` when it qualifies.
+fn content_bailout(content: &Content, has_bookmark_refs: bool) -> Option<FastPathBailout> {
+    let kind = ContentKind::of(content)?;
+    (kind != ContentKind::Bookmark || has_bookmark_refs)
+        .then_some(FastPathBailout::NonFastContent(kind))
 }
 
 /// Whether `para` contains exactly one explicit `Content::PageBreak` and zero visible/note
@@ -632,6 +640,29 @@ fn has_leading_page_break_only(para: &Paragraph) -> bool {
         }
     }
     seen_break
+}
+
+/// `kept` when the paragraph `previous` is kept with the next one, `fill` when its fill reaches
+/// the next one, in that order; `None` for neither or no paragraph.
+fn previous_bailout(
+    previous: Option<&Previous>,
+    kept: FastPathBailout,
+    fill: FastPathBailout,
+) -> Option<FastPathBailout> {
+    let previous = previous?;
+    if previous.kept {
+        Some(kept)
+    } else {
+        previous.has_fill().then_some(fill)
+    }
+}
+
+impl ParagraphSlot {
+    /// Marks the slot off the fast path because the page's items do not hold its items where it
+    /// kept them, unless an earlier reason keeps it off already.
+    fn lose_prefix(&mut self) {
+        self.fast_bailout.get_or_insert(FastPathBailout::PagePrefix);
+    }
 }
 
 fn para_has_page_break(para: &Paragraph) -> bool {
@@ -691,12 +722,22 @@ impl Layout<'_> {
             (&header_prefixes, &body_prefixes),
             final_pages,
         );
-        let checkpoint_safe = rec.simple_only
-            && pass.wraps.is_empty()
-            && pass.later_anchors.is_empty()
-            && pass.note_places.is_empty()
-            && !pass.notes_missed
-            && final_pages.len() >= raw_pages_before_finish;
+        let checkpoint_disabled = CheckpointDisabled::NONE
+            .with(CheckpointDisabled::BALANCED_SECTION, !rec.simple_only)
+            .with(CheckpointDisabled::WRAPS, !pass.wraps.is_empty())
+            .with(
+                CheckpointDisabled::LATER_ANCHORS,
+                !pass.later_anchors.is_empty(),
+            )
+            .with(
+                CheckpointDisabled::NOTE_PLACES,
+                !pass.note_places.is_empty(),
+            )
+            .with(CheckpointDisabled::NOTES_MISSED, pass.notes_missed)
+            .with(
+                CheckpointDisabled::PAGES_DROPPED,
+                final_pages.len() < raw_pages_before_finish,
+            );
         RecordedPass {
             pass,
             slots,
@@ -707,49 +748,53 @@ impl Layout<'_> {
             },
             body_line_count,
             ended_line_count,
-            checkpoint_safe,
+            checkpoint_disabled,
         }
     }
 
     /// Attempts to lay out a single edited paragraph in isolation at `slot`'s cached state.
     ///
-    /// Returns `Some` only when the paragraph stays on the exact same page (or breaks once across
-    /// its leading page break with zero items on `slot.start_page`) and ends with the exact same
-    /// cursor position, `Previous`, list numbering, and footnote/endnote state, guaranteeing zero
-    /// downstream repagination.
+    /// Returns the layout only when the paragraph stays on the exact same page (or breaks once
+    /// across its leading page break with zero items on `slot.start_page`) and ends with the
+    /// exact same cursor position, `Previous`, list numbering, and footnote/endnote state,
+    /// guaranteeing zero downstream repagination; else why it does not.
     pub(crate) fn try_fast_paragraph(
         mut self,
         para: &Paragraph,
         slot: &ParagraphSlot,
         (ckpts, recorded_notes, has_bookmark_refs): (&[PageCheckpoint], &RecordedNotes, bool),
-    ) -> Option<FastParagraphResult> {
-        if !slot.fast_eligible {
-            return None;
+    ) -> Result<FastParagraphResult, FastPathBailout> {
+        if let Some(bailout) = slot.fast_bailout {
+            return Err(bailout);
         }
-        let ckpt_start = ckpts.get(slot.start_page)?;
-        let ckpt_end = ckpts.get(slot.page)?;
+        let (Some(ckpt_start), Some(ckpt_end)) = (ckpts.get(slot.start_page), ckpts.get(slot.page))
+        else {
+            return Err(FastPathBailout::NoCheckpoint);
+        };
         self.init_fast_paragraph(slot, ckpt_start, ckpt_end, recorded_notes)?;
 
         let group = [para];
         let mut pstate = self.begin_paragraph_chunk(&group, 0);
-        let resolved = pstate.resolved_at(0)?;
-        if resolved.props.flags().page_break_before != slot.placement.page_break_before
-            || !is_fast_paragraph(
-                para,
-                resolved,
-                slot.placement.at_page_top,
-                has_bookmark_refs,
-            )
-        {
-            return None;
+        let resolved = pstate.resolved_at(0).ok_or(FastPathBailout::Unresolved)?;
+        if resolved.props.flags().page_break_before != slot.placement.page_break_before {
+            return Err(FastPathBailout::PageBreakBeforeChanged);
+        }
+        if let Some(bailout) = paragraph_bailout(
+            para,
+            resolved,
+            slot.placement.at_page_top,
+            has_bookmark_refs,
+        ) {
+            return Err(bailout);
         }
         if !self.fast_numbering_ok(slot, &pstate, para) {
-            return None;
+            return Err(FastPathBailout::NumberingChanged);
         }
         let (done, _) = self.flow_step(&group, Rest(&[]), &mut pstate, None, 1);
-        if !done || !self.fast_post_state_ok(slot, ckpt_start.body_area.end, recorded_notes) {
-            return None;
+        if !done {
+            return Err(FastPathBailout::HeightChanged);
         }
+        self.fast_post_state(slot, ckpt_start.body_area.end, recorded_notes)?;
 
         let mut lines = std::mem::take(&mut self.output.placed);
         for line in &mut lines {
@@ -763,7 +808,7 @@ impl Layout<'_> {
         let (visual_top, visual_bottom) =
             lines_vertical_bounds_on_page(&lines, slot.page, fallback_top, slot.after.y);
         let items = self.items.take_plain_items();
-        Some(FastParagraphResult {
+        Ok(FastParagraphResult {
             items,
             lines,
             visual_top,
@@ -777,13 +822,13 @@ impl Layout<'_> {
         ckpt_start: &PageCheckpoint,
         ckpt_end: &PageCheckpoint,
         recorded_notes: &RecordedNotes,
-    ) -> Option<()> {
+    ) -> Result<(), FastPathBailout> {
         if slot.placement.breaks_before_items
             && (ckpt_start.section_index != ckpt_end.section_index
                 || ckpt_start.body_top != ckpt_end.body_top
                 || ckpt_start.body_area.end != ckpt_end.body_area.end)
         {
-            return None;
+            return Err(FastPathBailout::SectionChanged);
         }
         self.section = ckpt_end.section;
         self.section_index = SectionIndex::from_raw(ckpt_end.section_index);
@@ -809,7 +854,7 @@ impl Layout<'_> {
             self.numbering.clone_from(&nums.0);
         }
         self.seed_fast_notes(slot, recorded_notes);
-        Some(())
+        Ok(())
     }
 
     fn seed_fast_notes(&mut self, slot: &ParagraphSlot, recorded: &RecordedNotes) {
@@ -844,43 +889,22 @@ impl Layout<'_> {
         }
     }
 
-    fn fast_post_state_ok(
+    /// Checks that the layout after the paragraph is the one that `slot` kept: on the same
+    /// pages, with the cursor and the paragraph that the next one follows as they were, plain
+    /// items only and the same notes; else why it is not.
+    fn fast_post_state(
         &self,
         slot: &ParagraphSlot,
         start_page_body_end: Length,
         recorded: &RecordedNotes,
-    ) -> bool {
-        let expected_pages = usize::from(slot.placement.breaks_before_items);
-        if self.output.pages.len() != expected_pages {
-            return false;
+    ) -> Result<(), FastPathBailout> {
+        if !self.fast_pages_kept(slot, start_page_body_end) {
+            return Err(FastPathBailout::HeightChanged);
         }
-        if slot.placement.breaks_before_items {
-            if self
-                .output
-                .pages
-                .first()
-                .is_none_or(|pg| !pg.items().is_empty())
-            {
-                return false;
-            }
-            if let Some(notes) = &slot.notes
-                && notes.start_page_notes_height > Length::ZERO
-            {
-                let limit = start_page_body_end - notes.start_page_notes_height;
-                if self
-                    .output
-                    .placed
-                    .iter()
-                    .any(|line| line.page == 0 && line.top + line.height > limit)
-                {
-                    return false;
-                }
-            }
-        }
-        let cursor_matches = self.y == slot.after.y
+        let height_kept = self.y == slot.after.y
             && self.y_rest == slot.after.y_rest
-            && self.y_twips == slot.after.y_twips
-            && self.previous == slot.after.previous
+            && self.y_twips == slot.after.y_twips;
+        let state_kept = self.previous == slot.after.previous
             && self.after_break == slot.after.after_break
             && self.new_page_space == slot.after.new_page_space
             && self.started == slot.after.started;
@@ -888,7 +912,52 @@ impl Layout<'_> {
             && self.front.is_empty()
             && self.items.is_plain_only()
             && self.items.clip_count() == 0;
-        cursor_matches && plain && self.fast_notes_match(slot, recorded)
+        [
+            (height_kept, FastPathBailout::HeightChanged),
+            (state_kept, FastPathBailout::StateMismatch),
+            (plain, FastPathBailout::FloatingItems),
+            (
+                self.fast_notes_match(slot, recorded),
+                FastPathBailout::Notes,
+            ),
+        ]
+        .into_iter()
+        .find_map(|(kept, bailout)| (!kept).then_some(bailout))
+        .map_or(Ok(()), Err)
+    }
+
+    /// Whether the paragraph's lines lie on the pages that `slot` kept: on its page alone, or
+    /// after a leading page break that left no item on the page before and no line in the room
+    /// of that page's notes.
+    fn fast_pages_kept(&self, slot: &ParagraphSlot, start_page_body_end: Length) -> bool {
+        let expected_pages = usize::from(slot.placement.breaks_before_items);
+        if self.output.pages.len() != expected_pages {
+            return false;
+        }
+        if !slot.placement.breaks_before_items {
+            return true;
+        }
+        if self
+            .output
+            .pages
+            .first()
+            .is_none_or(|pg| !pg.items().is_empty())
+        {
+            return false;
+        }
+        let Some(notes) = slot
+            .notes
+            .as_ref()
+            .filter(|notes| notes.start_page_notes_height > Length::ZERO)
+        else {
+            return true;
+        };
+        let limit = start_page_body_end - notes.start_page_notes_height;
+        !self
+            .output
+            .placed
+            .iter()
+            .any(|line| line.page == 0 && line.top + line.height > limit)
     }
 
     fn fast_notes_match(&self, slot: &ParagraphSlot, recorded: &RecordedNotes) -> bool {
@@ -1313,18 +1382,36 @@ impl Layout<'_> {
             && self.front.is_empty()
     }
 
-    /// Context check for fast single-paragraph updates (allows active `page_notes` on the page).
-    fn is_fast_context(&self) -> bool {
-        self.section.columns.count <= 1
-            && self.section.vertical == PageAlign::Top
-            && self.balance.is_none()
-            && self.squares.is_empty()
-            && self.bands.is_empty()
-            && self.frame_boxes.is_empty()
-            && self.open_frame.is_none()
-            && self.table_chain == TableChain::Ends
-            && self.behind.is_empty()
-            && self.front.is_empty()
+    /// Why the layout's context keeps a paragraph from the fast single-paragraph update, the
+    /// first reason in the order of the checks; `None` when it allows it (active `page_notes`
+    /// on the page are allowed).
+    fn context_bailout(&self) -> Option<FastPathBailout> {
+        [
+            (self.section.columns.count > 1, FastPathBailout::Columns),
+            (
+                self.section.vertical != PageAlign::Top,
+                FastPathBailout::VerticalAlignment,
+            ),
+            (self.balance.is_some(), FastPathBailout::BalancedSection),
+            (
+                !self.squares.is_empty() || !self.bands.is_empty(),
+                FastPathBailout::Wraps,
+            ),
+            (
+                !self.frame_boxes.is_empty() || self.open_frame.is_some(),
+                FastPathBailout::Frames,
+            ),
+            (
+                self.table_chain != TableChain::Ends,
+                FastPathBailout::TableChain,
+            ),
+            (
+                !self.behind.is_empty() || !self.front.is_empty(),
+                FastPathBailout::FloatingItems,
+            ),
+        ]
+        .into_iter()
+        .find_map(|(holds, bailout)| holds.then_some(bailout))
     }
 
     /// The state before a paragraph, whose numbering from before its resolve is `numbering`.
@@ -1505,7 +1592,7 @@ impl Layout<'_> {
         let flat_range = self.items.flat_plain_range(items_start..items_end);
         let (slot_notes, notes_ok) =
             self.build_slot_notes(para, section_index, &snap, breaks_before_items);
-        let fast_eligible = self.compute_fast_eligible(
+        let fast_bailout = self.fast_bailout(
             (para, local_i, pstate, rec.has_bookmark_refs),
             (same_page, moved_wholly, breaks_before_items, at_page_top),
             (
@@ -1545,7 +1632,7 @@ impl Layout<'_> {
             lines_range: (rec.line_offset + lines_start)..(rec.line_offset + lines_end),
             visual_top,
             visual_bottom,
-            fast_eligible,
+            fast_bailout,
         };
         rec.slots.put(block_idx, slot);
     }
@@ -1618,31 +1705,48 @@ impl Layout<'_> {
         rec.checkpoints.push(ckpt);
     }
 
-    fn compute_fast_eligible(
+    /// Why the paragraph that the layout just laid out does not qualify for the fast path, the
+    /// first reason in the order of the checks; `None` when it qualifies.
+    fn fast_bailout(
         &self,
         (para, local_i, pstate, has_bookmark_refs): (&Paragraph, usize, &ParagraphChunkState, bool),
         (same_page, moved_wholly, breaks_before_items, at_page_top): (bool, bool, bool, bool),
         (flat_ok, notes_ok, previous_before): (bool, bool, Option<&Previous>),
-    ) -> bool {
+    ) -> Option<FastPathBailout> {
         let Some(resolved) = pstate.resolved_at(local_i) else {
-            return false;
+            return Some(FastPathBailout::Unresolved);
         };
         let goes_at_top = previous_before.is_none_or(|p| p.next_space == NewPageSpace::Goes);
         let page_ok = same_page || (moved_wholly && goes_at_top) || breaks_before_items;
-        let break_ok = breaks_before_items || !para_has_page_break(para);
-        page_ok
-            && break_ok
-            && flat_ok
-            && notes_ok
-            && !pstate.is_joined(local_i)
-            && is_fast_paragraph(para, resolved, at_page_top, has_bookmark_refs)
-            && self.is_fast_context()
-            && self.held_borders == HeldBorders::NONE
-            && previous_before.is_none_or(|p| !p.kept && !p.has_fill())
-            && self
-                .previous
-                .as_ref()
-                .is_none_or(|p| !p.kept && !p.has_fill())
+        let inner_break = !breaks_before_items && para_has_page_break(para);
+        [
+            (!page_ok, FastPathBailout::MultiPage),
+            (inner_break, FastPathBailout::PageBreak),
+            (!flat_ok, FastPathBailout::MixedItems),
+            (!notes_ok, FastPathBailout::Notes),
+            (pstate.is_joined(local_i), FastPathBailout::JoinedParagraph),
+        ]
+        .into_iter()
+        .find_map(|(holds, bailout)| holds.then_some(bailout))
+        .or_else(|| paragraph_bailout(para, resolved, at_page_top, has_bookmark_refs))
+        .or_else(|| self.context_bailout())
+        .or_else(|| {
+            (self.held_borders != HeldBorders::NONE).then_some(FastPathBailout::HeldBorders)
+        })
+        .or_else(|| {
+            previous_bailout(
+                previous_before,
+                FastPathBailout::PreviousKept,
+                FastPathBailout::PreviousFill,
+            )
+        })
+        .or_else(|| {
+            previous_bailout(
+                self.previous.as_ref(),
+                FastPathBailout::KeepNext,
+                FastPathBailout::Shading,
+            )
+        })
     }
 }
 
@@ -1797,18 +1901,18 @@ fn apply_page_prefixes(
     }
     for slot in slots.iter_mut().flatten() {
         let Some(h_prefix) = header_prefixes.get(slot.page).copied() else {
-            slot.fast_eligible = false;
+            slot.lose_prefix();
             continue;
         };
         let Some(b_prefix) = body_prefixes.get(slot.page).copied() else {
-            slot.fast_eligible = false;
+            slot.lose_prefix();
             continue;
         };
         let prefix = h_prefix + b_prefix;
         let end = slot.items_range.end + prefix;
         let page_len = final_pages.get(slot.page).map_or(0, |p| p.items().len());
         if end > page_len {
-            slot.fast_eligible = false;
+            slot.lose_prefix();
         } else {
             slot.items_range = (slot.items_range.start + prefix)..end;
         }
@@ -1832,7 +1936,7 @@ fn finalize_reflow_slots(
             if end <= page_len {
                 slot.items_range = (slot.items_range.start + prefix)..end;
             } else {
-                slot.fast_eligible = false;
+                slot.lose_prefix();
             }
             (idx, Some(slot))
         })

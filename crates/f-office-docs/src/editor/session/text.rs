@@ -6,7 +6,7 @@ use f_office::transaction::{
     ParagraphProperty, VersionId,
 };
 
-use super::{EditorSession, caret, inserted, is_empty};
+use super::{EditorSession, inserted, is_empty};
 use crate::editor::commands::{CommandOutcome, EditorCommand, ImeComposition};
 use crate::editor::{EditRefusal, Selection, SourceHost, words};
 
@@ -86,7 +86,10 @@ impl<H: SourceHost> EditorSession<H> {
             return Ok(CommandOutcome::NoOp);
         }
         let at = if collapsed {
-            EditRange::caret(caret(range.start.paragraph, range.start.offset))
+            EditRange::caret(EditPosition::typing(
+                range.start.paragraph,
+                range.start.offset,
+            ))
         } else {
             range
         };
@@ -156,7 +159,7 @@ impl<H: SourceHost> EditorSession<H> {
     /// container. At the start of a container it does nothing.
     fn backspace_at_start(&mut self, paragraph: NodeKey) -> Result<CommandOutcome, EditRefusal> {
         let source = self.source();
-        let here = EditRange::caret(caret(paragraph, 0));
+        let here = EditRange::caret(EditPosition::typing(paragraph, 0));
         let (start, first) = source.own_indents(paragraph);
         let properties = |properties| Edit::SetParagraphProperties {
             range: here,
@@ -395,7 +398,10 @@ impl<H: SourceHost> EditorSession<H> {
             return Ok(CommandOutcome::NoOp);
         }
         let at = if is_empty(range) {
-            EditRange::caret(caret(range.start.paragraph, range.start.offset))
+            EditRange::caret(EditPosition::typing(
+                range.start.paragraph,
+                range.start.offset,
+            ))
         } else {
             range
         };
@@ -413,7 +419,7 @@ impl<H: SourceHost> EditorSession<H> {
         self.caret_after(&commit);
         self.pending.clear();
         let end = self.selection.focus;
-        let start = caret(end.paragraph, end.offset.saturating_sub(text.len()));
+        let start = EditPosition::typing(end.paragraph, end.offset.saturating_sub(text.len()));
         self.ime = Some(ImeComposition {
             text,
             cursor_utf8,

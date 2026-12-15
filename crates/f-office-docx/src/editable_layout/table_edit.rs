@@ -9,7 +9,7 @@ use f_office_fonts::FontDb;
 
 use super::{DirtyBlocks, EditableLayoutEngine, IncrementalEditUpdate, tail};
 use crate::body::{Block, Paragraph};
-use crate::layout::{EarlierPass, FlowPlace};
+use crate::layout::{EarlierPass, FastPathBailout, FlowPlace, ReflowReason};
 use crate::table::{Cell, Row, Table};
 use crate::{ArtPictures, Error, text_addresses};
 
@@ -137,13 +137,15 @@ impl EditableLayoutEngine {
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> Result<IncrementalEditUpdate, Error> {
         let Some(Block::Table(old)) = self.parsed.body.blocks.get(block_idx) else {
-            return Ok(self.run_full_layout((fonts, art)));
+            return Ok(self.run_full_layout(ReflowReason::UnreadableEdit, (fonts, art)));
         };
         let Some(Block::Table(mut table)) = self.parse_single_block(table_xml, "tbl")? else {
-            return Ok(self.run_full_layout((fonts, art)));
+            return Ok(self.run_full_layout(ReflowReason::UnreadableEdit, (fonts, art)));
         };
         keep_from(&mut table, old, KeptIds::ByPlace);
-        Ok(self.lay_out_table(block_idx, *table, (fonts, art)))
+        Ok(self
+            .lay_out_table(block_idx, *table, (fonts, art))
+            .off_fast_path(FastPathBailout::NotParagraph))
     }
 
     /// Puts `table`, the body table `block_idx` as the change projection read it again, in its
@@ -158,6 +160,7 @@ impl EditableLayoutEngine {
             keep_from(&mut table, old, KeptIds::AsRead);
         }
         self.lay_out_table(block_idx, table, (fonts, art))
+            .off_fast_path(FastPathBailout::NotParagraph)
     }
 
     /// Puts `table`, whose paragraphs and runs keep the IDs and the text buffer marks of the
@@ -170,7 +173,7 @@ impl EditableLayoutEngine {
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> IncrementalEditUpdate {
         let Some(Block::Table(old)) = self.parsed.body.blocks.get(block_idx) else {
-            return self.run_full_layout((fonts, art));
+            return self.run_full_layout(ReflowReason::UnreadableEdit, (fonts, art));
         };
         let mut change = TableChange::of(old, &table);
         if let TableChange::Rows(rows) = &change {
@@ -256,7 +259,7 @@ impl EditableLayoutEngine {
         // marks: the text map is read again whole.
         if open_after || opened_before {
             self.mark_buffers_from(block_idx, 1, 1);
-            return self.run_full_layout((fonts, art));
+            return self.run_full_layout(ReflowReason::OpenLink, (fonts, art));
         }
         for (id, address) in addresses {
             let paragraph_marks = marks.remove(&id);

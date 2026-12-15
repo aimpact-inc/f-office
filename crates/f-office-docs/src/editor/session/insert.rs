@@ -8,7 +8,7 @@ use f_office::transaction::{
 };
 use f_office::{BorderLine, BorderSide, BorderStyle, Length, LineStyle, LinkTarget};
 
-use super::{EditorSession, caret, inserted, is_empty};
+use super::{EditorSession, inserted, is_empty};
 use crate::editor::commands::{CommandOutcome, EditorCommand, TableEdit};
 use crate::editor::{EditRefusal, Selection, SourceHost, words};
 
@@ -141,7 +141,7 @@ impl<H: SourceHost> EditorSession<H> {
         let rule = source
             .paragraph_before(self.selection.focus.paragraph)
             .ok_or(EditRefusal::InvalidPosition)?;
-        let place = EditRange::caret(caret(rule, 0));
+        let place = EditRange::caret(EditPosition::typing(rule, 0));
         self.commit(
             &[
                 Edit::ClearParagraphProperties { range: place },

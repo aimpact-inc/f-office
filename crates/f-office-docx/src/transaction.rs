@@ -79,6 +79,18 @@ impl EditPosition {
             affinity,
         }
     }
+
+    /// The place at the byte `offset` of the text of `paragraph` on the side that text typed
+    /// there joins: the text before it, or at the start of the paragraph the text after it.
+    #[must_use]
+    pub const fn typing(paragraph: NodeKey, offset: usize) -> Self {
+        let affinity = if offset == 0 {
+            Affinity::After
+        } else {
+            Affinity::Before
+        };
+        Self::new(paragraph, offset, affinity)
+    }
 }
 
 /// The text between two places of a document's source, the first before the second in the

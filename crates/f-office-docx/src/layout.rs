@@ -14,6 +14,7 @@ mod cursor;
 mod dashes;
 mod decisions;
 mod edit_cache;
+mod edit_route;
 mod endnotes;
 mod floating;
 mod frames;
@@ -46,8 +47,9 @@ pub(crate) use chart::chart_text_looks;
 pub(crate) use cursor::{Budget, LayoutCursor};
 pub(crate) use decisions::{break_texts, run_format, take_border_sides};
 pub(crate) use edit_cache::{
-    ConvergenceTarget, FlowPlace, PageCheckpoint, ParagraphSlot, RecordedNotes,
+    ConvergenceTarget, FastParagraphResult, FlowPlace, PageCheckpoint, ParagraphSlot, RecordedNotes,
 };
+pub use edit_route::{CheckpointDisabled, ContentKind, FastPathBailout, ReflowReason};
 pub use floating::{LaterAnchors, NoteHeights};
 pub(crate) use incremental_state::LayoutState;
 pub(crate) use line_text::RunSpan;

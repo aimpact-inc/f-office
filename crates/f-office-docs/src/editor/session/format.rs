@@ -2,12 +2,13 @@
 //! paragraphs, styles, lists and tab stops, and Format Painter.
 
 use f_office::transaction::{
-    BuiltInStyle, Edit, EditRange, FirstLine, FontSlot, HistoryMode, ListDefinition, ListKind,
-    ListPlace, NodeKey, ParagraphProperty, RunProperty, SelectionFormat, TabStopKind, TriState,
+    BuiltInStyle, Edit, EditPosition, EditRange, FirstLine, FontSlot, HistoryMode, ListDefinition,
+    ListKind, ListPlace, NodeKey, ParagraphProperty, RunProperty, SelectionFormat, TabStopKind,
+    TriState,
 };
 use f_office::{Underline, VerticalAlign};
 
-use super::{EditorSession, Painter, caret, is_empty};
+use super::{EditorSession, Painter, is_empty};
 use crate::editor::commands::{
     BulletChoice, CommandOutcome, EditorCommand, LineSpacingPreset, NumberingChoice, PaginationFlag,
 };
@@ -374,8 +375,8 @@ impl<H: SourceHost> EditorSession<H> {
             return range;
         }
         EditRange::new(
-            caret(at.paragraph, word.start),
-            caret(at.paragraph, word.end),
+            EditPosition::typing(at.paragraph, word.start),
+            EditPosition::typing(at.paragraph, word.end),
         )
     }
 
@@ -439,7 +440,7 @@ impl<H: SourceHost> EditorSession<H> {
     fn copy_formatting(&mut self, arm: bool) {
         let range = self.selection_range();
         let from = if is_empty(range) {
-            caret(range.start.paragraph, range.start.offset)
+            EditPosition::typing(range.start.paragraph, range.start.offset)
         } else {
             range.start
         };
@@ -527,7 +528,7 @@ impl<H: SourceHost> EditorSession<H> {
         let range = self.selection_range();
         let mut edits = Vec::new();
         for paragraph in self.source().paragraphs_of(range).unwrap_or_default() {
-            let here = EditRange::caret(caret(paragraph, 0));
+            let here = EditRange::caret(EditPosition::typing(paragraph, 0));
             if self.source().own_list(paragraph).is_some() {
                 edits.push(Edit::ChangeListLevel {
                     range: here,
@@ -593,7 +594,7 @@ impl<H: SourceHost> EditorSession<H> {
             let clears: Vec<Edit> = shown
                 .into_iter()
                 .map(|paragraph| Edit::SetParagraphProperties {
-                    range: EditRange::caret(caret(paragraph, 0)),
+                    range: EditRange::caret(EditPosition::typing(paragraph, 0)),
                     properties: vec![ParagraphProperty::Tab(from, Some(TabStopKind::Clear))],
                 })
                 .collect();

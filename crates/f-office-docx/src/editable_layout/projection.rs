@@ -27,7 +27,7 @@ use f_office_xml::{CROSS_BLOCK_ELEMENTS, NodeKey, XmlPart};
 use super::{BlockSplice, DocFeatureFlags, EditableLayoutEngine, IncrementalEditUpdate, tail};
 use crate::body::{Block, ParagraphId, SectionPart, Sections, all_paragraphs, paragraphs_mut};
 use crate::comments::Comments;
-use crate::layout::SectionLayout;
+use crate::layout::{ReflowReason, SectionLayout};
 use crate::ns::W;
 use crate::read_again::BodyAgain;
 use crate::transaction::{
@@ -659,7 +659,7 @@ impl EditableLayoutEngine {
             self.parsed.reader,
             &self.rel_target_lens,
         );
-        self.run_full_layout((fonts, art))
+        self.run_full_layout(ReflowReason::Body, (fonts, art))
     }
 
     /// Whether the sections of `again`, the body read again, are the engine's, whatever their
@@ -764,6 +764,9 @@ impl EditableLayoutEngine {
             deferred_fields_dirty: self.deferred_fields_dirty,
             total_pages: self.pages.len(),
             laid_out_blocks: 0..0,
+            fast_path_bailout: None,
+            reflow_reason: None,
+            converged_after_pages: Some(0),
         }
     }
 }

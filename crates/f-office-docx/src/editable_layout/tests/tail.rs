@@ -299,7 +299,7 @@ pub(super) fn assert_coherent(engine: &EditableLayoutEngine) {
     for slot in engine.slots.iter().flatten() {
         assert!(slot.start_page <= slot.page && slot.page < pages);
         let items = engine.pages()[slot.page].items().len();
-        assert!(!slot.fast_eligible || slot.items_range.end <= items);
+        assert!(slot.fast_bailout.is_some() || slot.items_range.end <= items);
     }
     assert!(engine.pending_tail_page().is_none_or(|page| page < pages));
 }
