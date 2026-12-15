@@ -2105,6 +2105,9 @@ impl<'a> Layout<'a> {
         let count = count_factor(self.output.pages.len());
         let stamped = self.stamp_pages_with_chrome(count);
         self.output.pages = stamped.pages;
+        if decisions::shape_shadow(&self.context.quirks, || ()).is_some() {
+            shadow::trim_effect_pictures(&mut self.output.pages);
+        }
         self.output.placed.extend(stamped.lines);
         let header_prefixes = stamped.prefixes;
         self.print_markup();

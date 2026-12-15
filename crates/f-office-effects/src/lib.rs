@@ -94,6 +94,33 @@ pub struct Picture {
     pub scene: Scene,
 }
 
+/// What kind of scene an encoded [`Picture`] holds, read from its header without decoding its
+/// outlines or raster data ([`Picture::encoded_header`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SceneKind {
+    /// A 3-D pie ([`Scene::Pie`]).
+    Pie,
+    /// A shape or picture outer shadow or glow ([`Scene::Shadow`]).
+    Shadow,
+    /// An inner shadow ([`Scene::InnerShadow`]).
+    InnerShadow,
+    /// A soft-edge raster picture ([`Scene::SoftEdge`]).
+    SoftEdge,
+    /// A shape gradient fill ([`Scene::Gradient`]).
+    Gradient,
+    /// A text reflection ([`Scene::Reflection`]).
+    Reflection,
+    /// A picture or shape surface reflection ([`Scene::SurfaceReflection`]).
+    SurfaceReflection,
+    /// A 3-D column chart ([`Scene::Columns`]).
+    Columns,
+    /// A 1-bit stencil ([`Scene::Stencil`]).
+    Stencil,
+    /// Explicit RGBA pixels ([`Scene::Pixels`]).
+    Pixels,
+}
+
 /// What an effect picture shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scene {
@@ -824,6 +851,13 @@ impl Picture {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         bytes::write(self)
+    }
+
+    /// Reads `(width, height, kind)` from bytes written by [`Self::encode`] without decoding the
+    /// scene body, or `None` when the header is missing or malformed.
+    #[must_use]
+    pub fn encoded_header(data: &[u8]) -> Option<(u32, u32, SceneKind)> {
+        bytes::read_header(data)
     }
 
     /// Where the point of a pie's top face at `reach` of its radius from its center, in the

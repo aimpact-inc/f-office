@@ -11,8 +11,8 @@
 use crate::{
     Angle, ColoredLayer, Column, ColumnChart, ColumnShape, FillRule, Gradient, GradientKind,
     GradientStop, InnerShadow, MaskFormat, MaskSource, Outline, Picture, PictureMask, Pie,
-    PixelLength, Pixels, Place, Reflection, ReflectionContent, Scene, Segment, Shadow, Share,
-    Slice, SliceGradient, SoftEdge, SoftEdgeBorder, Stencil, SurfaceReflection, WallLine,
+    PixelLength, Pixels, Place, Reflection, ReflectionContent, Scene, SceneKind, Segment, Shadow,
+    Share, Slice, SliceGradient, SoftEdge, SoftEdgeBorder, Stencil, SurfaceReflection, WallLine,
 };
 
 /// The first bytes of a picture.
@@ -86,6 +86,29 @@ const LINE_TO: u8 = 2;
 const CUBIC_TO: u8 = 3;
 const CLOSE: u8 = 4;
 const QUAD_TO: u8 = 5;
+
+/// Reads `(width, height, kind)` from the 14-byte `FEFP2` header without decoding the scene body.
+pub(crate) fn read_header(data: &[u8]) -> Option<(u32, u32, SceneKind)> {
+    if data.get(..5)? != MARK {
+        return None;
+    }
+    let width = u32::from_le_bytes(data.get(5..9)?.try_into().ok()?);
+    let height = u32::from_le_bytes(data.get(9..13)?.try_into().ok()?);
+    let kind = match *data.get(13)? {
+        PIE => SceneKind::Pie,
+        SHADOW => SceneKind::Shadow,
+        SOFT_EDGE => SceneKind::SoftEdge,
+        GRADIENT => SceneKind::Gradient,
+        REFLECTION => SceneKind::Reflection,
+        SURFACE_REFLECTION => SceneKind::SurfaceReflection,
+        COLUMNS => SceneKind::Columns,
+        STENCIL => SceneKind::Stencil,
+        INNER_SHADOW => SceneKind::InnerShadow,
+        PIXELS => SceneKind::Pixels,
+        _ => return None,
+    };
+    Some((width, height, kind))
+}
 
 /// The bytes of `picture`.
 pub(crate) fn write(picture: &Picture) -> Vec<u8> {

@@ -13,12 +13,12 @@ use f_office_effects::{
     ColoredLayer, FillRule as ShadowRule, Gradient as EffectGradient,
     GradientKind as EffectGradientKind, GradientStop as EffectGradientStop,
     InnerShadow as EffectInnerShadow, MaskFormat, MaskSource, Outline, Picture, PictureMask,
-    PixelLength, Place, Reflection as EffectReflection, ReflectionContent, Scene, Segment, Shadow,
-    Share, SoftEdge, SoftEdgeBorder, SurfaceReflection,
+    PixelLength, Place, Reflection as EffectReflection, ReflectionContent, Scene, SceneKind,
+    Segment, Shadow, Share, SoftEdge, SoftEdgeBorder, SurfaceReflection,
 };
 use f_office_paint::{
     FillRule, GroupPlaces, Image, ImageColor, ImageFormat, ImageItem, InkConversion, Item, Opacity,
-    PathCommand, PathItem, Point, Rect, Rgb, Turn, stroke,
+    Page, PathCommand, PathItem, Point, Rect, Rgb, Turn, stroke,
 };
 use f_office_units::scale::DRAWING_WHOLE;
 use f_office_units::{Edges, Length, div_round, div_round_i128};
@@ -191,20 +191,114 @@ pub(super) fn chart_items(cast: &ChartCast, items: &[Item]) -> Option<ChartShado
         (Length::ZERO, cast.blur),
         cast.color,
     )?;
-    let (trim, whole) = CHART_SHADOW_TRIM;
-    let trimmed = |side: Length, pixels: u32| -> Option<Length> {
-        let units = div_round_i128(
-            i128::from(side.units()) * i128::from(trim),
-            i128::from(whole) * i128::from(pixels),
-        );
-        Some(Length::from_units(i64::try_from(units).ok()?))
-    };
     let drawn = Edges {
-        right: frame.right - trimmed(frame.right - frame.left, picture.width)?,
-        bottom: frame.bottom - trimmed(frame.bottom - frame.top, picture.height)?,
+        right: frame.right - half_pixel_trim(frame.right - frame.left, picture.width)?,
+        bottom: frame.bottom - half_pixel_trim(frame.bottom - frame.top, picture.height)?,
         ..frame
     };
     Some(ChartShadow::Picture(effect_image_item(drawn, &picture)))
+}
+
+/// One side's inward half-pixel trim (`side * CHART_SHADOW_TRIM.0 / (CHART_SHADOW_TRIM.1 * pixels)`),
+/// rounded to the nearest unit.
+fn half_pixel_trim(side: Length, pixels: u32) -> Option<Length> {
+    if pixels == 0 {
+        return None;
+    }
+    let (trim, whole) = CHART_SHADOW_TRIM;
+    let units = div_round_i128(
+        i128::from(side.units()) * i128::from(trim),
+        i128::from(whole) * i128::from(pixels),
+    );
+    Some(Length::from_units(i64::try_from(units).ok()?))
+}
+
+/// Applies Word for Windows' document-wide half-pixel right/bottom trim to effect pictures
+/// (`Scene::Shadow`, `Scene::SoftEdge`, `Scene::Reflection`, `Scene::SurfaceReflection`).
+///
+/// Word leaves only the very first effect picture untrimmed when no prior image or `OfficeArt`
+/// graphic (`Item::Path`, `Item::Image`, `Item::Gradient`, `Item::Tiling`) has been painted yet
+/// in the document; native Word text (`Item::Glyphs`) and borders/shading (`Item::Rect`) do not
+/// flip that state. Once any prior image or `OfficeArt` graphic has been painted on the same or an
+/// earlier page, every subsequent effect picture keeps its exact pixel bitmap while its drawn box
+/// trims its right and bottom edges inward by [`CHART_SHADOW_TRIM`] (half) of one of its own
+/// pixels. Chart shadows inside `GroupPlaces::Own` are already trimmed by [`chart_items`] and are
+/// not trimmed a second time, though they still mark `OfficeArt` state as seen for later pages.
+pub(super) fn trim_effect_pictures(pages: &mut Vec<Page>) {
+    let mut seen_office_art = false;
+    *pages = std::mem::take(pages)
+        .into_iter()
+        .map(|page| {
+            page.map_items(|mut items| {
+                trim_items(&mut items, &mut seen_office_art);
+                items
+            })
+        })
+        .collect();
+}
+
+fn trim_items(items: &mut [Item], seen_office_art: &mut bool) {
+    for item in items {
+        match item {
+            Item::Group(group) => {
+                if group.places == GroupPlaces::Own {
+                    if contains_office_art(&group.items) {
+                        *seen_office_art = true;
+                    }
+                } else {
+                    trim_items(&mut group.items, seen_office_art);
+                }
+            }
+            Item::Path(_) | Item::Gradient(_) | Item::Tiling(_) => {
+                *seen_office_art = true;
+            }
+            Item::Image(image) => {
+                if *seen_office_art && image.image.format == ImageFormat::EffectPicture {
+                    trim_effect_image(image);
+                }
+                *seen_office_art = true;
+            }
+            Item::Glyphs(_) | Item::Rect(_) => {}
+        }
+    }
+}
+
+fn contains_office_art(items: &[Item]) -> bool {
+    items.iter().any(|item| match item {
+        Item::Path(_) | Item::Image(_) | Item::Gradient(_) | Item::Tiling(_) => true,
+        Item::Group(group) => contains_office_art(&group.items),
+        Item::Glyphs(_) | Item::Rect(_) => false,
+    })
+}
+
+/// Reads `(width, height)` from an encoded effect picture when its scene is one of Word's
+/// half-pixel-trimmed `OfficeArt` effects (`Shadow`, `SoftEdge`, `Reflection`, `SurfaceReflection`).
+fn trimmable_effect_pixels(bytes: &[u8]) -> Option<(u32, u32)> {
+    let (width, height, kind) = Picture::encoded_header(bytes)?;
+    matches!(
+        kind,
+        SceneKind::Shadow
+            | SceneKind::SoftEdge
+            | SceneKind::Reflection
+            | SceneKind::SurfaceReflection
+    )
+    .then_some((width, height))
+}
+
+fn trim_effect_image(image: &mut ImageItem) {
+    let Some(bytes) = image.image.load_bytes() else {
+        return;
+    };
+    let Some((width_px, height_px)) = trimmable_effect_pixels(&bytes) else {
+        return;
+    };
+    if let (Some(dw), Some(dh)) = (
+        half_pixel_trim(image.width, width_px),
+        half_pixel_trim(image.height, height_px),
+    ) {
+        image.width = (image.width - dw).max(Length::ZERO);
+        image.height = (image.height - dh).max(Length::ZERO);
+    }
 }
 
 /// The place of each point of a shape whose outline has the bounds `bounds` under the scale

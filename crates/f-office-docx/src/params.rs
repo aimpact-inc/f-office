@@ -850,8 +850,10 @@ pub const SHADOW_BOX_ROOM: i64 = 1;
 pub const CHART_SHADOW_CLIP_ROOM: i64 = 1;
 
 /// The share of one of the picture's own pixels (its box's width over its pixels across, its
-/// height over its pixels down) by which the right and bottom edges of the picture of a chart's
-/// shadow lie inside its box: a numerator and a denominator.
+/// height over its pixels down) by which the right and bottom edges of a Word-for-Windows effect
+/// picture (`Scene::Shadow`, `Scene::SoftEdge`, `Scene::Reflection`, `Scene::SurfaceReflection`,
+/// including chart shadows) lie inside its box once any earlier image or `OfficeArt` graphic has
+/// been painted in the document: a numerator and a denominator.
 ///
 /// - unit: share
 /// - status: measured

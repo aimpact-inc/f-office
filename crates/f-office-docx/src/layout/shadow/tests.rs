@@ -562,3 +562,164 @@ fn counts_a_quadratic_curve_by_its_furthest_point() {
     assert_eq!(curve_extreme([0, 5, 10]), None);
     assert_eq!(curve_extreme([0, 8, 10]), None);
 }
+
+fn page_of(items: Vec<Item>) -> Page {
+    Page::new(
+        hundredths(61_200),
+        hundredths(79_200),
+        f_office_paint::Orientation::Portrait,
+        items,
+    )
+}
+
+fn sample_shadow_item() -> Item {
+    let offset = ShadowOffset::of(Length::from_emus(38_100).unwrap(), 2_700_000);
+    let mut out = items(
+        Length::from_emus(50_800).unwrap(),
+        offset,
+        black(43_000),
+        &shape(),
+    )
+    .unwrap();
+    out.pop().unwrap()
+}
+
+fn image_size(item: &Item) -> (Length, Length) {
+    let Item::Image(img) = item else {
+        panic!("expected image item");
+    };
+    (img.width, img.height)
+}
+
+#[test]
+fn trims_only_effect_pictures_after_prior_office_art_or_image_across_pages() {
+    let first = sample_shadow_item();
+    let second = sample_shadow_item();
+    let third = sample_shadow_item();
+    let orig = image_size(&first);
+    // 212 x 112 px over 152.40 x 80.40 pt -> half pixel is 0.3594.. pt (36 hundredths).
+    let expected_trimmed = (
+        orig.0 - half_pixel_trim(orig.0, 212).unwrap(),
+        orig.1 - half_pixel_trim(orig.1, 112).unwrap(),
+    );
+
+    // Native table borders/shading (Item::Rect) before the first shadow do NOT trigger trimming.
+    let native_rect = Item::Rect(Rect {
+        x: hundredths(7_200),
+        y: hundredths(7_200),
+        width: hundredths(14_400),
+        height: hundredths(1_800),
+        color: Rgb { r: 0, g: 0, b: 0 },
+    });
+    let mut pages = vec![
+        page_of(vec![native_rect, first]),
+        page_of(vec![second]),
+        page_of(vec![third]),
+    ];
+    trim_effect_pictures(&mut pages);
+
+    assert_eq!(image_size(&pages[0].items()[1]), orig);
+    assert_eq!(image_size(&pages[1].items()[0]), expected_trimmed);
+    assert_eq!(image_size(&pages[2].items()[0]), expected_trimmed);
+}
+
+#[test]
+fn prior_path_or_raster_image_trims_even_first_effect_picture() {
+    let first = sample_shadow_item();
+    let orig = image_size(&first);
+    let expected_trimmed = (
+        orig.0 - half_pixel_trim(orig.0, 212).unwrap(),
+        orig.1 - half_pixel_trim(orig.1, 112).unwrap(),
+    );
+
+    // Prior DrawingML/VML vector shape (Item::Path) on page 1 trims shadow on page 2.
+    let mut by_path = vec![
+        page_of(vec![filled_box([7_200, 7_200, 10_800, 10_800])]),
+        page_of(vec![first.clone()]),
+    ];
+    trim_effect_pictures(&mut by_path);
+    assert_eq!(image_size(&by_path[1].items()[0]), expected_trimmed);
+
+    // Prior plain raster image on page 1 trims shadow on page 1.
+    let plain_png = Item::Image(ImageItem {
+        x: hundredths(7_200),
+        y: hundredths(7_200),
+        width: hundredths(3_600),
+        height: hundredths(3_600),
+        clip: None,
+        turn: None,
+        image: Image {
+            format: ImageFormat::Png,
+            data: Vec::<u8>::new().into(),
+            opacity: Opacity::FULL,
+            color: ImageColor::Original,
+            inks: InkConversion::EmbeddedProfile,
+        },
+    });
+    let mut by_image = vec![page_of(vec![plain_png, first])];
+    trim_effect_pictures(&mut by_image);
+    assert_eq!(image_size(&by_image[0].items()[1]), expected_trimmed);
+}
+
+#[test]
+fn does_not_double_trim_chart_shadow_inside_own_group_but_marks_office_art_seen() {
+    let cast = ChartCast {
+        blur: Length::from_emus(40_000).unwrap(),
+        offset: ShadowOffset::of(Length::from_emus(23_000).unwrap(), 5_400_000),
+        scale: ShadowScale::WHOLE,
+        color: black(35_000),
+        clip: edges_of(PLOT_CLIP),
+    };
+    let Some(ChartShadow::Picture(chart_pic)) = chart_items(&cast, &[filled_box(SERIES_COLUMNS)])
+    else {
+        panic!("not a picture");
+    };
+    let chart_size = image_size(&chart_pic);
+    let chart_group = Item::Group(f_office_paint::Group {
+        clip: None,
+        items: vec![chart_pic],
+        places: GroupPlaces::Own,
+        opacity: Opacity::FULL,
+    });
+    let later = sample_shadow_item();
+    let later_orig = image_size(&later);
+    let later_trimmed = (
+        later_orig.0 - half_pixel_trim(later_orig.0, 212).unwrap(),
+        later_orig.1 - half_pixel_trim(later_orig.1, 112).unwrap(),
+    );
+
+    let mut pages = vec![page_of(vec![chart_group]), page_of(vec![later])];
+    trim_effect_pictures(&mut pages);
+
+    let Item::Group(group) = &pages[0].items()[0] else {
+        panic!("expected group");
+    };
+    assert_eq!(image_size(&group.items[0]), chart_size);
+    assert_eq!(image_size(&pages[1].items()[0]), later_trimmed);
+}
+
+#[test]
+fn trimmable_effect_header_matches_encoded_scene_tags() {
+    let shadow_bytes = Picture {
+        width: 212,
+        height: 112,
+        scene: Scene::Shadow(Shadow {
+            outlines: Vec::new(),
+            mask: None,
+            blur: PixelLength::ZERO,
+            dilate: PixelLength::ZERO,
+            color: [0, 0, 0],
+            opacity: Share::ratio(1, 2).unwrap(),
+        }),
+    }
+    .encode();
+    assert_eq!(trimmable_effect_pixels(&shadow_bytes), Some((212, 112)));
+
+    let pixels_bytes = Picture {
+        width: 8,
+        height: 8,
+        scene: Scene::Pixels(f_office_effects::Pixels::new(vec![[0, 0, 0, 255]; 64])),
+    }
+    .encode();
+    assert_eq!(trimmable_effect_pixels(&pixels_bytes), None);
+}
