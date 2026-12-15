@@ -4214,3 +4214,140 @@ fn alone_on_break_segments_classifies_equations_across_breaks_and_siblings() {
         );
     }
 }
+
+#[test]
+fn swallows_trailing_comma_and_period_spaces_at_closed_inner_part_ends() {
+    let r = |t: &str| format!(r#"<m:r><m:t xml:space="preserve">{t}</m:t></m:r>"#);
+    let plain = |t: &str| {
+        format!(
+            r#"<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t xml:space="preserve">{t}</m:t></m:r>"#
+        )
+    };
+    let nor = |t: &str| {
+        format!(r#"<m:r><m:rPr><m:nor/></m:rPr><m:t xml:space="preserve">{t}</m:t></m:r>"#)
+    };
+    let shown = |list: Vec<Run>| {
+        let mut list = list;
+        list.retain(|run| {
+            !matches!(
+                run.content.first(),
+                Some(
+                    Content::Scripts(_)
+                        | Content::Stack(_)
+                        | Content::Matrix(_)
+                        | Content::MathBox(_)
+                )
+            )
+        });
+        text(&list)
+    };
+    let sub = |s: &str| format!("<m:sSub><m:e>{}</m:e><m:sub>{s}</m:sub></m:sSub>", r("H"));
+    let inline_cases = [
+        (sub(&plain("3, ")), "\u{1D43B}3,"),
+        (sub(&plain("3,  ")), "\u{1D43B}3,"),
+        (sub(&plain("3,   ")), "\u{1D43B}3,   "),
+        (sub(&plain("3. ")), "\u{1D43B}3."),
+        (sub(&plain("3.  ")), "\u{1D43B}3.  "),
+        (sub(&nor("3,  ")), "\u{1D43B}3,  "),
+        (
+            sub(&format!("{}{}", plain("3,"), plain("  "))),
+            "\u{1D43B}3,",
+        ),
+        (
+            sub(&format!("{}{}", plain("3, "), plain(" "))),
+            "\u{1D43B}3,",
+        ),
+        (
+            format!("<m:box><m:e>{}</m:e></m:box>{}", r("a,  "), r("y")),
+            "\u{1D44E},\u{1D466}",
+        ),
+        (
+            format!(
+                r#"<m:d><m:dPr><m:begChr m:val="("/><m:endChr m:val=""/></m:dPr><m:e>{}</m:e></m:d>{}"#,
+                r("a,  "),
+                r("y")
+            ),
+            "(\u{1D44E},\u{1D466}",
+        ),
+        (r("a,  "), "\u{1D44E},  "),
+    ];
+    for (xml, want) in inline_cases {
+        assert_eq!(shown(runs(&xml)), want, "inline case {xml}");
+    }
+    let display_cases = [
+        (
+            format!(
+                "<m:f><m:num>{}</m:num><m:den>{}</m:den></m:f>",
+                r("a,  "),
+                r("b, ")
+            ),
+            "\u{1D44E},\u{1D44F},",
+        ),
+        (r("a,  "), "\u{1D44E},  "),
+    ];
+    for (xml, want) in display_cases {
+        assert_eq!(shown(display_runs(&xml)), want, "display case {xml}");
+    }
+}
+
+#[test]
+fn spaces_trailing_punctuation_before_delimiter_tokens_and_after_base_structures() {
+    let r = |t: &str| format!(r#"<m:r><m:t xml:space="preserve">{t}</m:t></m:r>"#);
+    let thin = super::THIN_SPACE;
+    let en = super::EN_QUAD;
+    let em = super::EM_QUAD;
+    let delim = |inner: &str| format!("<m:d><m:e>{inner}</m:e></m:d>");
+    let nor = |t: &str| {
+        format!(r#"<m:r><m:rPr><m:nor/></m:rPr><m:t xml:space="preserve">{t}</m:t></m:r>"#)
+    };
+    let delim_cases = [
+        (delim(&r("a,")), format!("(\u{1D44E},{thin})")),
+        (delim(&r("a, ")), format!("(\u{1D44E},{thin})")),
+        (delim(&r("a,  ")), format!("(\u{1D44E},{en})")),
+        (delim(&r("a,   ")), "(\u{1D44E},   )".into()),
+        (delim(&r("a;")), format!("(\u{1D44E};{thin})")),
+        (delim(&r("a;  ")), "(\u{1D44E};  )".into()),
+        (delim(&r("a!")), "(\u{1D44E}!)".into()),
+        (delim(&nor("etc.")), "(etc.)".into()),
+        (delim(&nor("a,")), "(a,)".into()),
+    ];
+    for (xml, want) in delim_cases {
+        assert_eq!(text(&runs(&xml)), want, "delimiter case {xml}");
+    }
+    assert_eq!(
+        text(&display_runs(&delim(&r("a,  ")))),
+        format!("(\u{1D44E},{em}{em})")
+    );
+    let rad = |inner: &str, tail: &str| {
+        format!(
+            r#"<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e>{inner}</m:e></m:rad>{tail}"#
+        )
+    };
+    let strip_rad = |list: Vec<Run>| {
+        let mut list = list;
+        list.retain(|run| !matches!(run.content.first(), Some(Content::Radical(_))));
+        text(&list)
+    };
+    let rad_cases = [
+        (rad(&r("a,  "), ""), "\u{1D44E},"),
+        (
+            rad(&r("a, "), &r("\u{00D7}y")),
+            "\u{1D44E},\u{00D7}\u{00A0}\u{1D466}",
+        ),
+    ];
+    for (xml, want) in rad_cases {
+        assert_eq!(strip_rad(runs(&xml)), want, "radical case {xml}");
+    }
+    let rad_y = runs(&rad(&r("a,  "), &r("y")));
+    let end_pos = rad_y
+        .iter()
+        .position(|run| {
+            matches!(
+                run.content.first(),
+                Some(Content::Radical(crate::body::RadicalMark::End))
+            )
+        })
+        .expect("RadicalMark::End");
+    assert_eq!(texts(&rad_y[..end_pos]).join(""), "\u{1D44E},");
+    assert!(texts(&rad_y[end_pos + 1..]).join("").starts_with(en));
+}

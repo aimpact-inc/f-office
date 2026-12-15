@@ -80,6 +80,7 @@ pub(crate) fn emit_equation(
                 outer_next,
                 next_peer: next_items.first(),
                 next_peer_tail: next_items.get(1..).unwrap_or(&[]),
+                part_end: PartEnd::EquationEnd,
                 outer_script_followed: false,
             };
             emit_part(&eq.part, &ctx, &mut chain.state, None, runs);
@@ -87,7 +88,7 @@ pub(crate) fn emit_equation(
         EquationKind::Container => {
             chain.reset();
             let mut local = PrevState::default();
-            let ctx = PartEmitContext::closed(eq.script);
+            let ctx = PartEmitContext::equation(eq.script);
             emit_part(&eq.part, &ctx, &mut local, None, runs);
         }
     }
@@ -404,6 +405,26 @@ impl NextAfter {
     }
 }
 
+/// What immediately follows the end of a [`MathPart`] for trailing punctuation and comma/period
+/// space swallowing.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum PartEnd {
+    /// Outermost end of an equation (`m:oMath` without an adjacent following `m:oMath`, or
+    /// `m:oMathPara`): trailing spaces stay literal and trailing punctuation takes no thin space.
+    #[default]
+    EquationEnd,
+    /// End of a closed inner structure part (`m:sub`, `m:sup`, `m:num`, `m:den`, `m:rad/m:e`,
+    /// `m:bar/m:e`, `m:acc/m:e`, `m:sSub/m:e`, `m:m/m:mr/m:e`, `m:eqArr/m:e`, `m:box/m:e`,
+    /// `m:func/m:e`, `m:nary/m:e`, `m:lim`, open-ended `m:d/m:e`): swallows 1 trailing space after
+    /// `,`/`.` and 2 trailing spaces after `,` with zero replacement width, keeps 3+ spaces
+    /// literal, and emits no trailing thin space inside the part.
+    ClosedInner,
+    /// An `m:d` element immediately followed by a non-empty separator (`m:sepChr`) or closing
+    /// delimiter (`m:endChr`): behaves as a following math token (taking thin space after `,`,
+    /// `;`, `:`, `.`, `?`, `…` — not `!` — and expanding `,  ` into `clause_space(elem_script)`).
+    DelimiterToken,
+}
+
 /// Context passed into [`emit_part`] describing its script level and outer boundary.
 #[derive(Clone, Copy)]
 struct PartEmitContext<'a> {
@@ -413,17 +434,31 @@ struct PartEmitContext<'a> {
     /// punctuation spacing applies (otherwise `None`).
     next_peer: Option<&'a MathItem>,
     next_peer_tail: &'a [MathItem],
+    /// Boundary kind at the end of this part when neither `rest` nor `next_peer` follows.
+    part_end: PartEnd,
     /// True inside the base (`m:e`) of `sSub`/`sSup`/`sSubSup` so nested scripts keep `followed`.
     outer_script_followed: bool,
 }
 
 impl PartEmitContext<'_> {
+    const fn equation(script: MathScript) -> Self {
+        Self {
+            script,
+            outer_next: NextAfter::End,
+            next_peer: None,
+            next_peer_tail: &[],
+            part_end: PartEnd::EquationEnd,
+            outer_script_followed: false,
+        }
+    }
+
     const fn closed(script: MathScript) -> Self {
         Self {
             script,
             outer_next: NextAfter::End,
             next_peer: None,
             next_peer_tail: &[],
+            part_end: PartEnd::ClosedInner,
             outer_script_followed: false,
         }
     }
@@ -434,6 +469,26 @@ impl PartEmitContext<'_> {
             outer_next: NextAfter::from_continued(continued),
             next_peer: None,
             next_peer_tail: &[],
+            part_end: PartEnd::ClosedInner,
+            outer_script_followed: false,
+        }
+    }
+
+    const fn delimiter_element(
+        script: MathScript,
+        continued: bool,
+        has_following_token: bool,
+    ) -> Self {
+        Self {
+            script,
+            outer_next: NextAfter::from_continued(continued),
+            next_peer: None,
+            next_peer_tail: &[],
+            part_end: if has_following_token {
+                PartEnd::DelimiterToken
+            } else {
+                PartEnd::ClosedInner
+            },
             outer_script_followed: false,
         }
     }
@@ -444,6 +499,7 @@ impl PartEmitContext<'_> {
             outer_next: NextAfter::End,
             next_peer: None,
             next_peer_tail: &[],
+            part_end: PartEnd::ClosedInner,
             outer_script_followed: followed,
         }
     }
@@ -525,7 +581,7 @@ fn emit_item(
             emit_math_run(
                 run,
                 (rest, next_item, next_tail),
-                (ctx.script, ctx.outer_next),
+                (ctx.script, ctx.outer_next, ctx.part_end),
                 state,
                 align,
                 runs,
@@ -543,7 +599,7 @@ fn emit_item(
             let mut own = PrevState::default();
             emit_part(
                 part,
-                &PartEmitContext::closed(*script),
+                &PartEmitContext::equation(*script),
                 &mut own,
                 None,
                 runs,
@@ -579,7 +635,7 @@ fn emit_normal_run(
         state.operand = OperandState::Operand;
     }
     if let Some(Content::Text(s)) = out.content.last_mut()
-        && trailing_punct_needs_thin(s, prev_char, part_script, next_item)
+        && trailing_punct_needs_thin(s, prev_char, part_script, next_item, PartEnd::EquationEnd)
     {
         s.push(THIN_SPACE);
         state.on_space(THIN_SPACE);
@@ -590,7 +646,7 @@ fn emit_normal_run(
 fn emit_math_run(
     run: &MathRunAtom,
     (rest, next_item, next_tail): (&[MathItem], Option<&MathItem>, &[MathItem]),
-    (part_script, outer_next): (MathScript, NextAfter),
+    (part_script, outer_next, part_end): (MathScript, NextAfter, PartEnd),
     state: &mut PrevState,
     align: Option<&mut AlignState<'_>>,
     runs: &mut Vec<Run>,
@@ -606,7 +662,7 @@ fn emit_math_run(
     if let GrownEnd::After(size) = state.after_grown_end {
         emit_grown_space_before_runs((text, false), rest, (size, run.script), state, runs);
     }
-    let after = classify_after_items(rest);
+    let after = classify_after_items(rest, next_item, part_end);
     let next_after = next_after_in_items(rest, outer_next);
     let ctx = RunContext {
         before: state.before_run(),
@@ -616,25 +672,54 @@ fn emit_math_run(
         after_edge: state.preceding == Preceding::Edge,
         next_after,
     };
-    let next_takes_comma_space = next_run_swallows_comma_space(rest);
+    let next_takes_comma_space = next_run_swallows_comma_space(next_item, next_tail, part_end);
     let (mut shown_text, omitted_comma_space) =
         styled(text, run.style, ctx, run.script, next_takes_comma_space);
     let prev_char = state.last_char;
-    state.on_text_with_unary(&shown_text, false, run.unary_leading_sign);
-    if omitted_comma_space {
-        state.trailing_punct = TrailingPunct::CommaSpace;
-    } else if trailing_punct_needs_thin(&shown_text, prev_char, part_script, next_item)
-        || (shown_text.ends_with('\u{2061}') && next_item.is_some_and(func_app_item_takes_thin))
-    {
-        shown_text.push(THIN_SPACE);
-        state.on_space(THIN_SPACE);
-    }
-    let _ = next_tail;
+    update_math_run_state(
+        &mut shown_text,
+        (
+            prev_char,
+            part_script,
+            next_item,
+            part_end,
+            run.unary_leading_sign,
+            omitted_comma_space,
+        ),
+        state,
+    );
     let built = super::atoms::run_with_props(run.props.clone(), Content::Text(shown_text));
     if let Some(align) = align {
         push_aligned_run(built, align, state, runs);
     } else {
         runs.push(built);
+    }
+}
+
+fn update_math_run_state(
+    shown_text: &mut String,
+    (prev_char, part_script, next_item, part_end, unary_leading_sign, omitted_comma_space): (
+        Option<char>,
+        MathScript,
+        Option<&MathItem>,
+        PartEnd,
+        bool,
+        bool,
+    ),
+    state: &mut PrevState,
+) {
+    if shown_text.is_empty() {
+        state.trailing_punct = TrailingPunct::None;
+    } else {
+        state.on_text_with_unary(shown_text, false, unary_leading_sign);
+    }
+    if omitted_comma_space {
+        state.trailing_punct = TrailingPunct::CommaSpace;
+    } else if trailing_punct_needs_thin(shown_text, prev_char, part_script, next_item, part_end)
+        || (shown_text.ends_with('\u{2061}') && next_item.is_some_and(func_app_item_takes_thin))
+    {
+        shown_text.push(THIN_SPACE);
+        state.on_space(THIN_SPACE);
     }
 }
 
@@ -759,14 +844,17 @@ fn push_grown_space_after(
     }
 }
 
-/// Whether `rest.first()` is a non-normal math run whose leading `' '` will complete a cross-run
+/// Whether `next_item` is a non-normal math run whose leading `' '` will complete a cross-run
 /// `,  ` clause space when the current run ends in `, `.
-fn next_run_swallows_comma_space(rest: &[MathItem]) -> bool {
-    let Some(MathItem::MathRun(next_run)) = rest.first() else {
+fn next_run_swallows_comma_space(
+    next_item: Option<&MathItem>,
+    next_tail: &[MathItem],
+    part_end: PartEnd,
+) -> bool {
+    let Some(MathItem::MathRun(next_run)) = next_item else {
         return false;
     };
-    let tail = rest.get(1..).unwrap_or(&[]);
-    let after = classify_after_items(tail);
+    let after = classify_after_items(next_tail, next_tail.first(), part_end);
     let mut chars = next_run.text.chars().map(shown);
     if chars.next() != Some(' ') {
         return false;
@@ -790,14 +878,15 @@ fn emit_structure(
         rest,
         next_item,
         next_tail,
+        part_end: ctx.part_end,
         outer_followed,
         outer_script_followed: ctx.outer_script_followed,
     };
     match &structure.kind {
         StructureKind::Fraction(f) => emit_fraction(control, f, rest, state, runs),
-        StructureKind::Radical(r) => emit_radical(control, r, (rest, outer_followed), state, runs),
+        StructureKind::Radical(r) => emit_radical(control, r, emit_ctx, state, runs),
         StructureKind::Accent(a) => emit_accent(control, a, emit_ctx, state, runs),
-        StructureKind::Bar(b) => emit_bar(control, b, (rest, outer_followed), state, runs),
+        StructureKind::Bar(b) => emit_bar(control, b, emit_ctx, state, runs),
         StructureKind::BorderBox(b) => emit_border_box(control, b, emit_ctx, state, runs),
         StructureKind::MathBox(b) => emit_math_box(control, b, rest, state, runs),
         StructureKind::Function(f) => emit_function(control, f, rest, state, runs),
@@ -817,6 +906,7 @@ struct StructureEmitContext<'a> {
     rest: &'a [MathItem],
     next_item: Option<&'a MathItem>,
     next_tail: &'a [MathItem],
+    part_end: PartEnd,
     outer_followed: bool,
     outer_script_followed: bool,
 }
@@ -917,6 +1007,77 @@ fn trailing_relation_in_part(part: &MathPart) -> Option<char> {
             .find(|c| !c.is_whitespace())
             .filter(|&c| relation(c)),
         _ => None,
+    }
+}
+
+fn trailing_math_punct(part: &MathPart) -> Option<(Option<char>, char, usize)> {
+    let mut spaces = 0usize;
+    let mut found_mark: Option<char> = None;
+    for item in part.items.iter().rev() {
+        let MathItem::MathRun(run) = item else {
+            return found_mark.map(|m| (None, m, spaces));
+        };
+        for raw in run.text.chars().rev() {
+            let ch = shown(raw);
+            if let Some(mark) = found_mark {
+                return Some((Some(ch), mark, spaces));
+            }
+            if ch == ' ' {
+                spaces += 1;
+            } else {
+                found_mark = Some(ch);
+            }
+        }
+    }
+    found_mark.map(|m| (None, m, spaces))
+}
+
+/// Emits the trailing punctuation or `,  ` clause space carried out of a base structure (`m:rad`,
+/// `m:bar`, `m:acc`, or a scripted base) after its closing mark, keeping the structure itself tight
+/// around the base text while matching Word's outer spacing before what follows.
+fn emit_base_trailing_punct_space(
+    control: &ControlStyle,
+    base: Option<&MathPart>,
+    ctx: StructureEmitContext<'_>,
+    state: &mut PrevState,
+    runs: &mut Vec<Run>,
+) {
+    let Some((before, mark, spaces)) = base.and_then(trailing_math_punct) else {
+        return;
+    };
+    let after = classify_after_items(ctx.rest, ctx.next_item, ctx.part_end);
+    if mark == ',' && spaces == 2 && after.emits_clause_space() {
+        let space: String = clause_space(control.script).iter().collect();
+        if !space.is_empty() {
+            runs.push(control.symbol(&space));
+            state.on_text(&space, false);
+        }
+        return;
+    }
+    let next_is_sign = ctx
+        .next_item
+        .and_then(first_item_char)
+        .is_some_and(|(c, _)| operator_class(c) == Some(OperatorClass::Sign));
+    if next_is_sign {
+        return;
+    }
+    let takes_thin = match spaces {
+        1 => {
+            matches!(mark, ',' | '.')
+                && control.script.style() < MathStyle::Script
+                && after.comma_takes_thin()
+        }
+        0 => trailing_punct_needs_thin(
+            &mark.to_string(),
+            before,
+            control.script,
+            ctx.next_item,
+            ctx.part_end,
+        ),
+        _ => false,
+    };
+    if takes_thin {
+        emit_control_thin(control, state, runs);
     }
 }
 
@@ -1021,7 +1182,7 @@ fn emit_slashed_fraction(
 fn emit_radical(
     control: &ControlStyle,
     r: &RadicalAtom,
-    (rest, continued): (&[MathItem], bool),
+    ctx: StructureEmitContext<'_>,
     state: &mut PrevState,
     runs: &mut Vec<Run>,
 ) {
@@ -1050,14 +1211,15 @@ fn emit_radical(
     emit_part_or_placeholder(
         control,
         r.element.as_ref(),
-        &PartEmitContext::soft(r.element_script, continued),
+        &PartEmitContext::soft(r.element_script, ctx.outer_followed),
         state,
         runs,
     );
     runs.push(control.mark(Content::Radical(RadicalMark::End)));
     state.wants_fraction_space = true;
     state.after_grown_end = GrownEnd::None;
-    emit_fraction_space_after_base(control, r.element.as_ref(), rest, state, runs);
+    emit_base_trailing_punct_space(control, r.element.as_ref(), ctx, state, runs);
+    emit_fraction_space_after_base(control, r.element.as_ref(), ctx.rest, state, runs);
 }
 
 fn emit_accent(
@@ -1074,6 +1236,7 @@ fn emit_accent(
                 outer_next: NextAfter::from_continued(ctx.outer_followed),
                 next_peer: ctx.next_item,
                 next_peer_tail: ctx.next_tail,
+                part_end: ctx.part_end,
                 outer_script_followed: false,
             };
             emit_part(base, &inner_ctx, state, None, runs);
@@ -1101,12 +1264,13 @@ fn emit_accent(
     runs.push(control.mark(Content::Accent(AccentMark::End)));
     state.wants_fraction_space = true;
     state.after_grown_end = GrownEnd::None;
+    emit_base_trailing_punct_space(control, a.base.as_ref(), ctx, state, runs);
 }
 
 fn emit_bar(
     control: &ControlStyle,
     b: &BarAtom,
-    (rest, continued): (&[MathItem], bool),
+    ctx: StructureEmitContext<'_>,
     state: &mut PrevState,
     runs: &mut Vec<Run>,
 ) {
@@ -1118,7 +1282,7 @@ fn emit_bar(
         emit_part_or_placeholder(
             control,
             Some(base),
-            &PartEmitContext::soft(b.base_script, continued),
+            &PartEmitContext::soft(b.base_script, ctx.outer_followed),
             state,
             runs,
         );
@@ -1126,7 +1290,8 @@ fn emit_bar(
     runs.push(control.mark(Content::MathBar(BarMark::End)));
     state.wants_fraction_space = true;
     state.after_grown_end = GrownEnd::None;
-    emit_fraction_space_after_base(control, b.base.as_ref(), rest, state, runs);
+    emit_base_trailing_punct_space(control, b.base.as_ref(), ctx, state, runs);
+    emit_fraction_space_after_base(control, b.base.as_ref(), ctx.rest, state, runs);
 }
 
 fn emit_border_box(
@@ -1144,6 +1309,7 @@ fn emit_border_box(
                 outer_next: NextAfter::from_continued(ctx.outer_followed),
                 next_peer: ctx.next_item,
                 next_peer_tail: ctx.next_tail,
+                part_end: ctx.part_end,
                 outer_script_followed: false,
             };
             emit_part(content, &inner_ctx, &mut inner, None, runs);
@@ -1320,6 +1486,7 @@ fn emit_phantom(
             outer_next: NextAfter::End,
             next_peer: ctx.next_item,
             next_peer_tail: ctx.next_tail,
+            part_end: ctx.part_end,
             outer_script_followed: false,
         };
         emit_part(content, &inner_ctx, state, None, runs);
@@ -1434,7 +1601,13 @@ fn emit_delimiter_glyph(
 ) {
     let prev_char = state.last_char;
     let mut shown_text = text.to_owned();
-    let needs_thin = trailing_punct_needs_thin(&shown_text, prev_char, punct_script, next_item);
+    let needs_thin = trailing_punct_needs_thin(
+        &shown_text,
+        prev_char,
+        punct_script,
+        next_item,
+        PartEnd::EquationEnd,
+    );
     if needs_thin {
         shown_text.push(THIN_SPACE);
     }
@@ -1472,7 +1645,13 @@ fn emit_delimiter_elements(
         }
         let isolate = prev.is_some() && d.separator.is_empty();
         let continued = index < last_index && sep_continues;
-        let elem_ctx = PartEmitContext::soft(d.elem_script, continued);
+        let has_following_token = if index < last_index {
+            !d.separator.is_empty()
+        } else {
+            !d.close.is_empty()
+        };
+        let elem_ctx =
+            PartEmitContext::delimiter_element(d.elem_script, continued, has_following_token);
         if isolate {
             let mut part_state = PrevState::default();
             emit_part_or_placeholder(control, Some(element), &elem_ctx, &mut part_state, runs);
@@ -1750,6 +1929,7 @@ fn emit_group_chr(
                 outer_next: NextAfter::End,
                 next_peer: ctx.next_item,
                 next_peer_tail: ctx.next_tail,
+                part_end: ctx.part_end,
                 outer_script_followed: false,
             };
             emit_part(base, &inner_ctx, state, None, runs);
@@ -2167,6 +2347,7 @@ fn emit_script(
             }
         }
     }
+    emit_base_trailing_punct_space(control, s.base(), ctx, state, runs);
     emit_fraction_space_after_base(control, s.base(), ctx.rest, state, runs);
     emit_relation_space_after_base(control, s.base(), ctx.rest, state, runs);
 }
@@ -2305,18 +2486,21 @@ fn trailing_punct_needs_thin(
     prev_char: Option<char>,
     script: MathScript,
     next_item: Option<&MathItem>,
+    part_end: PartEnd,
 ) -> bool {
     if script.style() >= MathStyle::Script {
         return false;
     }
-    let Some(next_item) = next_item else {
-        return false;
-    };
-    let Some((next, in_script_base)) = first_item_char(next_item) else {
-        return false;
-    };
     let mut ends = text.chars().rev();
     let Some(mark) = ends.next() else {
+        return false;
+    };
+    let Some(next_item) = next_item else {
+        return part_end == PartEnd::DelimiterToken
+            && (ELLIPSES.contains(&mark)
+                || matches!(mark, ',' | ';' | ':' | '.' | '?' | '\u{00BF}' | '\u{2063}'));
+    };
+    let Some((next, in_script_base)) = first_item_char(next_item) else {
         return false;
     };
     let before = ends.next().or(prev_char);
@@ -2397,9 +2581,20 @@ fn next_after_in_items(rest: &[MathItem], outer: NextAfter) -> NextAfter {
     outer
 }
 
-fn classify_after_items(after: &[MathItem]) -> AfterRun {
-    let Some(next_item) = after.first() else {
-        return AfterRun::End;
+fn classify_after_items(
+    after: &[MathItem],
+    next_item: Option<&MathItem>,
+    part_end: PartEnd,
+) -> AfterRun {
+    let Some(next_item) = after.first().or(next_item) else {
+        return match part_end {
+            PartEnd::EquationEnd => AfterRun::End,
+            PartEnd::ClosedInner => AfterRun::ClosedInner,
+            PartEnd::DelimiterToken => AfterRun::Content {
+                comma_takes_thin: true,
+                ellipsis_takes_thin: true,
+            },
+        };
     };
     if matches!(next_item, MathItem::Break(_) | MathItem::Edge) {
         return AfterRun::End;
@@ -2537,6 +2732,7 @@ impl BeforeRun {
 #[derive(Clone, Copy)]
 enum AfterRun {
     End,
+    ClosedInner,
     Space {
         ellipsis_takes_thin: bool,
     },
@@ -2548,6 +2744,10 @@ enum AfterRun {
 
 impl AfterRun {
     const fn allows_trailing_comma_swallow(self) -> bool {
+        matches!(self, Self::ClosedInner | Self::Content { .. })
+    }
+
+    const fn emits_clause_space(self) -> bool {
         matches!(self, Self::Content { .. })
     }
 
@@ -2669,11 +2869,15 @@ fn consume_leading_comma_spaces(
 ) -> usize {
     match ctx.before {
         BeforeRun::CommaSpace if swallows_comma_space(chars, 0, ctx) => {
-            out.extend(clause_space(script));
+            if chars.get(1).is_some() || ctx.after.emits_clause_space() {
+                out.extend(clause_space(script));
+            }
             1
         }
         BeforeRun::Comma if swallows_clause_space(chars, 0, ctx) => {
-            out.extend(clause_space(script));
+            if chars.get(2).is_some() || ctx.after.emits_clause_space() {
+                out.extend(clause_space(script));
+            }
             2
         }
         BeforeRun::Comma | BeforeRun::Period if swallows_comma_space(chars, 0, ctx) => {
@@ -2803,8 +3007,11 @@ fn operand_char(
     }
     out.push(letter(ch, style));
     if ch == ',' && swallows_clause_space(chars, index + 1, ctx) {
-        out.extend(clause_space(script));
-        return 1 + 2;
+        let step = 1 + 2;
+        if chars.get(index + step).is_some() || ctx.after.emits_clause_space() {
+            out.extend(clause_space(script));
+        }
+        return step;
     }
     if matches!(ch, ',' | '.') && swallows_comma_space(chars, index + 1, ctx) {
         let next_takes_thin = chars
@@ -2887,7 +3094,9 @@ fn punctuation_space(
     }
     if next == ' ' {
         return matches!(ch, ';' | '?' | '!' | '\u{203C}' | '\u{00A1}' | '\u{00BF}')
-            && chars.get(index + 2).is_some();
+            && chars
+                .get(index + 2..)
+                .is_some_and(|tail| tail.iter().any(|&c| c != ' '));
     }
     if operator_class(next) == Some(OperatorClass::Binary)
         || (operator_class(next) == Some(OperatorClass::Sign) && ends_operand(ch))
