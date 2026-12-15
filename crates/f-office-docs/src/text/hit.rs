@@ -57,10 +57,19 @@ impl Texts {
         point: (f64, f64),
         story: Option<TextStory>,
     ) -> Option<TextPlace> {
-        let lines: Vec<&Line> = self
-            .lines(page)
-            .iter()
-            .filter(|line| story.is_none_or(|story| line.story == story))
+        self.hit_where(page, point, |line| story.is_none_or(|story| line == story))
+    }
+
+    /// The place nearest to the point `point` in points of page `page`, as [`Texts::hit`]
+    /// finds it, among the lines of the stories that `keep` holds.
+    pub(crate) fn hit_where(
+        &self,
+        page: usize,
+        point: (f64, f64),
+        keep: impl Fn(TextStory) -> bool,
+    ) -> Option<TextPlace> {
+        let lines: Vec<&Line> = (self.lines(page).iter())
+            .filter(|line| keep(line.story))
             .collect();
         let line = nearest_line(&lines, point)?;
         Some(self.place_in_line(line, line.own_point(point).0))

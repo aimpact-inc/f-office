@@ -200,6 +200,24 @@ struct Press {
     pointer: (f64, f64),
 }
 
+/// The stories that a hit of the pointer may land in.
+#[derive(Clone, Copy, Debug)]
+enum Reach {
+    /// The story of a selection's anchor, which a drag or a press with Shift extends.
+    Story(TextStory),
+    /// The stories of the **Press part** of the last press or the selection: a single press
+    /// stays in it.
+    Part,
+    /// Every story: a double or a triple press, which can go to the other part.
+    Any,
+}
+
+/// Whether `story` belongs to the headers and footers, and not to the main document with its
+/// notes, frames and text boxes: the two **Press parts**.
+const fn in_headers_and_footers(story: TextStory) -> bool {
+    matches!(story, TextStory::Header { .. } | TextStory::Footer { .. })
+}
+
 /// A zoom gesture that runs: the viewport's point that it zooms around, and the page point
 /// that it keeps there.
 #[derive(Clone, Copy, Debug)]
@@ -689,10 +707,14 @@ impl Viewer {
     pub(crate) fn pointer_down(&mut self, (x, y): (f64, f64), unit: Unit, extend: bool) {
         self.goal_x = None;
         let kept = self.selection.filter(|_| extend);
-        let place = match kept {
-            Some((anchor, _)) => self.text_place((x, y), Some(anchor.story)),
-            None => self.text_place((x, y), None),
+        // Word keeps a click in the part of the document that the insertion point lies in, the
+        // main document or the headers and footers, and a double click goes to the other.
+        let reach = match (kept, unit) {
+            (Some((anchor, _)), _) => Reach::Story(anchor.story),
+            (None, Unit::Grapheme | Unit::Sentence) => Reach::Part,
+            (None, Unit::Word | Unit::Paragraph) => Reach::Any,
         };
+        let place = self.text_place((x, y), reach);
         let Some(place) = place else {
             if !self.caret_mode {
                 self.selection = kept;
@@ -723,7 +745,7 @@ impl Viewer {
         };
         press.pointer = (x, y);
         let press = *press;
-        if let Some(place) = self.text_place((x, y), Some(press.anchor.0.story)) {
+        if let Some(place) = self.text_place((x, y), Reach::Story(press.anchor.0.story)) {
             self.select_to(press.anchor, place, press.unit);
         }
     }
@@ -806,11 +828,12 @@ impl Viewer {
         self.selection = places;
     }
 
-    /// Hit-tests `point` (in typographic points relative to `page`'s top-left corner) against
-    /// every story on `page`.
+    /// The place that a single press at `point` (in typographic points relative to `page`'s
+    /// top-left corner) lands on: the nearest among the lines of the **Press part** of the last
+    /// press or the selection.
     #[must_use]
     pub fn text_place_at(&self, page: usize, point: (f64, f64)) -> Option<TextPlace> {
-        self.texts.hit(page, point, None)
+        self.page_place(page, point, Reach::Part)
     }
 
     /// Hit-tests `point` (in typographic points relative to `page`'s top-left corner) constrained
@@ -1053,14 +1076,23 @@ impl Viewer {
         );
     }
 
-    /// The text place nearest to the point `at` of the viewport, on the page at its height:
-    /// among the lines of `story` when it is given, and else of any story.
-    fn text_place(&self, at: (f64, f64), story: Option<TextStory>) -> Option<TextPlace> {
+    /// The text place nearest to the point `at` of the viewport, on the page at its height,
+    /// among the lines of the stories that `reach` names.
+    fn text_place(&self, at: (f64, f64), reach: Reach) -> Option<TextPlace> {
         let point = self.page_point(at)?;
-        let at = (point.x, point.y);
-        match story {
-            Some(story) => self.texts.hit_in_story(point.page, at, story),
-            None => self.texts.hit(point.page, at, None),
+        self.page_place(point.page, (point.x, point.y), reach)
+    }
+
+    /// The text place nearest to the point `at` in points of page `page`, among the lines of
+    /// the stories that `reach` names.
+    fn page_place(&self, page: usize, at: (f64, f64), reach: Reach) -> Option<TextPlace> {
+        match reach {
+            Reach::Story(story) => self.texts.hit_in_story(page, at, story),
+            Reach::Part => {
+                let part = in_headers_and_footers(self.pressed_story);
+                (self.texts).hit_where(page, at, |story| in_headers_and_footers(story) == part)
+            }
+            Reach::Any => self.texts.hit(page, at, None),
         }
     }
 

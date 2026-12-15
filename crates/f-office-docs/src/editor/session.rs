@@ -12,7 +12,6 @@ mod format;
 mod insert;
 mod text;
 
-use std::cell::Cell;
 use std::fmt;
 use std::sync::Arc;
 
@@ -89,7 +88,6 @@ pub struct EditorSession<H = SourceDocument> {
     view_state: EditorViewState,
     last_refusal: Option<EditRefusal>,
     revision: u64,
-    document_words: Cell<Option<(u64, WordCount)>>,
 }
 
 impl EditorSession<SourceDocument> {
@@ -139,7 +137,6 @@ impl<H: SourceHost> EditorSession<H> {
             view_state: EditorViewState::default(),
             last_refusal: None,
             revision: 0,
-            document_words: Cell::new(None),
         })
     }
 
@@ -257,26 +254,11 @@ impl<H: SourceHost> EditorSession<H> {
         shown
     }
 
-    /// The counts of the selection's words and characters, or of the whole body at a caret.
+    /// The counts of the selection's words and characters, or of the whole body at a caret,
+    /// which reads the text of every paragraph of the body.
     #[must_use]
     pub fn word_count(&self) -> WordCount {
-        if self.selection.is_collapsed() {
-            return self.document_word_count();
-        }
         self.source().word_count(Some(self.selection_range()))
-    }
-
-    /// The counts of the words and characters of the whole body, counted once per revision.
-    #[must_use]
-    pub fn document_word_count(&self) -> WordCount {
-        if let Some((revision, count)) = self.document_words.get()
-            && revision == self.revision
-        {
-            return count;
-        }
-        let count = self.source().word_count(None);
-        self.document_words.set(Some((self.revision, count)));
-        count
     }
 
     /// The text that the Insert Link popover shows first: the selected text, or the word at

@@ -7,6 +7,7 @@ use f_office_xml::NodeKey;
 use super::super::{
     BuiltInStyle, Edit, EditRange, FindQuery, FirstLine, HistoryMode, ListKind, PageOrientation,
     PageSetup, ParagraphProperty, Refusal, SourceDocument, TabStop, TabStopKind, TriState,
+    WordCount,
 };
 use super::package::{open, word_package_styled};
 use super::{at, source};
@@ -115,6 +116,22 @@ fn found(
 
 fn fish() -> FindQuery {
     FindQuery::new("fish".to_owned())
+}
+
+#[test]
+fn the_counts_of_each_paragraph_add_up_to_the_count_of_the_body() {
+    let source = source(BODY);
+    let mut added = WordCount {
+        pages: 1,
+        ..WordCount::default()
+    };
+    for paragraph in source.paragraphs() {
+        let mut count = WordCount::default();
+        count.add_paragraph(source.text(paragraph).unwrap().text());
+        assert_eq!((count.pages, count.paragraphs), (0, 1));
+        added += count;
+    }
+    assert_eq!(added, source.word_count(None));
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //! the platform's; the core decides what each event does, from the time that each event
 //! carries, since it has no clock of its own.
 
-use crate::{Unit, Viewer};
+use crate::{Reach, Unit, Viewer};
 
 /// The longest time between two presses of quick clicks, in milliseconds, unless the shell
 /// gives the system's own ([`Viewer::set_click_time`]).
@@ -287,7 +287,7 @@ impl Viewer {
     fn released(&mut self) -> bool {
         match std::mem::take(&mut self.input) {
             Input::Pending { at } | Input::Touching { at, .. } => {
-                if let Some(place) = self.text_place(at, None) {
+                if let Some(place) = self.text_place(at, Reach::Part) {
                     self.pressed_story = place.story;
                     if self.caret_mode {
                         self.selection = Some((place, place));

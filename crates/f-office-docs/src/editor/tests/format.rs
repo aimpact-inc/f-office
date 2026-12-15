@@ -597,23 +597,14 @@ fn tab_stops_are_added_moved_and_removed() {
 }
 
 #[test]
-fn the_word_count_of_the_body_is_counted_once_per_revision() {
+fn the_word_count_counts_the_selection_or_the_body_at_a_caret() {
     let mut session = EditorSession::blank().unwrap();
-    let empty = session.document_word_count();
-    assert_eq!((empty.words, session.word_count()), (0, empty));
+    assert_eq!(session.word_count().words, 0);
     type_text(&mut session, "alpha beta gamma");
-    let three = session.document_word_count();
+    let three = session.word_count();
     assert_eq!((three.words, three.chars_no_spaces), (3, 14));
     select(&mut session, 0, 0, 5);
-    assert_eq!(
-        (
-            session.word_count().words,
-            session.document_word_count().words
-        ),
-        (1, 3)
-    );
-    run(&mut session, EditorCommand::Undo);
-    assert_eq!(session.document_word_count().words, 0);
-    run(&mut session, EditorCommand::Redo);
-    assert_eq!(session.document_word_count().words, 3);
+    assert_eq!(session.word_count().words, 1);
+    select(&mut session, 0, 5, 5);
+    assert_eq!(session.word_count(), three);
 }

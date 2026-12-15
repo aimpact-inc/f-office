@@ -163,7 +163,7 @@ fn replace_all_is_one_step_and_counts_the_matches() {
         CommandOutcome::Replaced { count: 3 }
     );
     assert_eq!(text(&session), "one lion\nlion lion");
-    assert_eq!(session.document_word_count().words, 4);
+    assert_eq!(session.source().word_count(None).words, 4);
     assert_eq!(
         session.selection().focus.offset,
         0,

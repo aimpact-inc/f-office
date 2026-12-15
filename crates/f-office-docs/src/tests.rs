@@ -417,12 +417,68 @@ fn keeps_a_drag_from_the_body_out_of_the_header() {
     // The press lies past the middle of the space, 97 to 102 points.
     assert_eq!(viewer.selected_text(), "Hello ");
     viewer.pointer_up();
-    // Ctrl+A selects the story of the last press: the header after a press in it.
+    // Ctrl+A selects the story of the last press.
     viewer.select_all();
     assert_eq!(viewer.selected_text(), "Hello World");
+}
+
+#[test]
+fn keeps_a_single_press_in_the_part_of_the_last_press_and_a_double_press_changes_it() {
+    let mut viewer = with_text(1, "Hello World");
+    let head = over(&mut viewer, 0, (73.0, 45.0));
+    // A single press over the header stays in the body, on its nearest line.
     viewer.pointer_down(head, Unit::Grapheme, false);
+    let (anchor, _) = viewer.selection().unwrap();
+    assert_eq!(anchor.story, TextStory::Body);
+    viewer.pointer_up();
+    // A double press opens the header; Ctrl+A then selects it.
+    viewer.pointer_down(head, Unit::Word, false);
+    viewer.pointer_up();
     viewer.select_all();
     assert_eq!(viewer.selected_text(), "Head");
+    // A single press over the body stays in the header, and a double press goes back.
+    let body = over(&mut viewer, 0, (100.0, 105.0));
+    viewer.pointer_down(body, Unit::Grapheme, false);
+    let (anchor, _) = viewer.selection().unwrap();
+    assert_eq!(anchor.story, TextStory::Header { page: 0 });
+    viewer.pointer_up();
+    viewer.pointer_down(body, Unit::Word, false);
+    viewer.pointer_up();
+    viewer.select_all();
+    assert_eq!(viewer.selected_text(), "Hello World");
+}
+
+#[test]
+fn puts_a_click_below_the_last_body_line_on_that_line_and_not_on_the_footer() {
+    let mut viewer = with_text(1, "Hello World");
+    let footer = TextStory::Footer { page: 0 };
+    let lines = [
+        line(
+            (TextStory::Body, 0),
+            &chars("Hello World", 0, 11),
+            (72, 100),
+            LineTextEnd::Paragraph,
+        ),
+        line(
+            (footer, 0),
+            &chars("Foot", 0, 4),
+            (72, 740),
+            LineTextEnd::Paragraph,
+        ),
+    ];
+    viewer.set_page_text(0, &lines);
+    viewer.set_story_text(footer, vec![paragraph("Foot")]);
+    viewer.set_caret_mode(true);
+    // Far below the body's line and just over the footer's: the body's line, at its end.
+    let low = over(&mut viewer, 0, (200.0, 735.0));
+    assert_eq!(
+        viewer.text_place_at(0, (200.0, 735.0)).unwrap().story,
+        TextStory::Body
+    );
+    viewer.pointer_down(low, Unit::Grapheme, false);
+    let (anchor, focus) = viewer.selection().unwrap();
+    assert_eq!((anchor, anchor.story), (focus, TextStory::Body));
+    assert_eq!(anchor.at.offset, 11);
 }
 
 #[test]

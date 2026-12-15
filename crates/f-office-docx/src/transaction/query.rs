@@ -237,7 +237,7 @@ impl SourceDocument {
 impl WordCount {
     /// Adds the paragraph whose text is `text`, whose objects in their text lines count as no
     /// word and no character.
-    pub(crate) fn add_paragraph(&mut self, text: &str) {
+    pub fn add_paragraph(&mut self, text: &str) {
         let text: String = text
             .chars()
             .filter(|&ch| ch != OBJECT_REPLACEMENT)
@@ -247,6 +247,18 @@ impl WordCount {
         self.chars_with_spaces += text.chars().count();
         self.chars_no_spaces += text.chars().filter(|c| !c.is_whitespace()).count();
         self.lines += text.chars().filter(|&c| c == '\n').count() + 1;
+    }
+}
+
+impl std::ops::AddAssign for WordCount {
+    /// Adds each count of `other` to the same count of these.
+    fn add_assign(&mut self, other: Self) {
+        self.pages += other.pages;
+        self.words += other.words;
+        self.chars_no_spaces += other.chars_no_spaces;
+        self.chars_with_spaces += other.chars_with_spaces;
+        self.paragraphs += other.paragraphs;
+        self.lines += other.lines;
     }
 }
 
