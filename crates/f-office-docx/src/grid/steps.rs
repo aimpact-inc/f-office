@@ -1427,7 +1427,10 @@ impl EdgeSteps {
         let delta = if edge > limit {
             -(1 + (edge - limit - 1) / two_dots)
         } else if edge <= -short {
-            1 + (-short - edge) / two_dots
+            // The synthetic bold short-side ease (`ease`) lowers the 0 -> +1 threshold from
+            // `-limit` to `-(limit - ease)`, while multi-dot moves (+2, +3, ...) keep their
+            // standard `-limit - 2k` dot boundaries.
+            1 + (-limit - edge).max(0) / two_dots
         } else {
             0
         };
@@ -2488,6 +2491,41 @@ pub(in crate::grid) mod tests {
             tabbed.place(&device, NUMBERS_AT_600_DPI, dot * 20, dot * 10),
             dot * 20
         );
+    }
+
+    #[test]
+    fn synthetic_bold_multi_dot_thresholds_stay_at_unshifted_limit() {
+        let base = Device::per_inch_with(600, |p| {
+            p.with_variant(crate::quirks::GlyphSegments::FromRestart)
+                .with_variant(GlyphEdgeCheck::Exact)
+        });
+        let dot = base.dots(1);
+        let segment = dot * 1_024;
+        let numbers = (Length::ZERO, Length::from_units(4_572), segment);
+        let device = base.with_advances(crate::grid::Advances::RightEdge {
+            bias: numbers.0,
+            limit: numbers.1,
+            segment,
+            point_steps: None,
+            start: f_office_paint::WriterOffset::NONE,
+        });
+        // Exact advance 120.488 dots with device width 119 dots (-1.488 dots/glyph, as in 15 pt
+        // synthetic bold SimSun with doubled w:spacing=-6): glyph 1 lands at -2.977 dots and
+        // glyph 2 at -3.465 dots (both > -3.5, so +1 dot to step 120), then glyph 3 crosses
+        // -3.5 dots at -3.953 dots and moves +2 dots to step 121.
+        let adv = Length::from_units(f_office_units::div_round(12_048_828 * dot.units(), 100_000));
+        let mut edge = EdgeSteps::default();
+        let mut places = Vec::new();
+        for k in 0..8 {
+            edge.with_device_width(Some((119, adv)));
+            edge.with_short_ease(dot);
+            places.push(edge.place(&device, numbers, adv * k, adv));
+        }
+        let steps: Vec<i64> = places
+            .windows(2)
+            .map(|w| (w[1] - w[0]).units() / dot.units())
+            .collect();
+        assert_eq!(steps, [120, 120, 121, 120, 121, 120, 121]);
     }
 
     #[test]
