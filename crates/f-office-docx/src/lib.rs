@@ -2425,24 +2425,40 @@ fn read_main_parts(
                 reading,
                 |reader, root| Numbering::read(reader, root, settings_of_reader),
             )?;
-            if numbering.has_picture_embeds() {
-                let rels = parts::relationships(package, &name, reading.warnings)?;
-                let inks = reading.settings.ink_conversion();
-                let mut find = images(
-                    package,
-                    image_loader,
-                    (&name, rels),
-                    inks,
-                    reading.metafiles,
-                    reading.warnings,
-                );
-                numbering.attach_images(&mut find);
-            }
+            attach_bullet_images(package, (image_loader, &name), &mut numbering, reading)?;
             numbering
         }
         None => Numbering::without_part(settings_of_reader),
     };
     Ok((settings, styles, theme, table, numbering))
+}
+
+/// Gives the picture bullets of `numbering`, which the numbering part `name` of `package`
+/// defines, the images that the part's relationships name, through `image_loader`.
+///
+/// # Errors
+///
+/// When the part's relationships part does not read and the policy stops the document.
+pub(crate) fn attach_bullet_images(
+    package: &Package,
+    (image_loader, name): (&Arc<PackageImageLoader>, &str),
+    numbering: &mut Numbering,
+    reading: &mut Reading<'_>,
+) -> Result<(), Error> {
+    if numbering.has_picture_embeds() {
+        let rels = parts::relationships(package, name, reading.warnings)?;
+        let inks = reading.settings.ink_conversion();
+        let mut find = images(
+            package,
+            image_loader,
+            (name, rels),
+            inks,
+            reading.metafiles,
+            reading.warnings,
+        );
+        numbering.attach_images(&mut find);
+    }
+    Ok(())
 }
 
 /// The styles and the theme of a package, from the parts that `related` names by relationship

@@ -348,6 +348,12 @@ impl SourceParts {
             })
     }
 
+    /// The name of the numbering part, which the main part's first numbering relationship
+    /// names.
+    pub(crate) fn numbering_name(&self) -> Option<String> {
+        self.part_by_type(crate::ns::REL_NUMBERING)
+    }
+
     /// The name of the part that the first relationship of the main part whose type ends in
     /// `suffix` names, such as `/numbering`.
     pub(crate) fn part_by_type(&self, suffix: &str) -> Option<String> {

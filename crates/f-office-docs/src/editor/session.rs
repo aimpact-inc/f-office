@@ -16,8 +16,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use f_office::transaction::{
-    Affinity, Commit, Edit, EditPosition, EditRange, FindQuery, HistoryMode, NodeKey, RunProperty,
-    SelectionFormat, SourceDocument, VersionId, WordCount,
+    Affinity, BlockChange, ChangeSet, Commit, Edit, EditPosition, EditRange, FindQuery,
+    HistoryMode, NodeKey, RunProperty, SelectionFormat, SourceDocument, VersionId, WordCount,
 };
 use f_office::{
     BlankDocument, BlankError, Limits, Options, PreparedDocument, WriteError, blank_document,
@@ -25,6 +25,16 @@ use f_office::{
 
 use super::commands::{CommandOutcome, EditorCommand, EditorViewState, ImeComposition, UiDialog};
 use super::{EditRefusal, Selection, SourceHost};
+
+/// Whether `changes` changed the content of its story: its text, or the elements that it added
+/// or removed, not only the look or the properties of the elements that stay.
+fn changes_content(changes: &ChangeSet) -> bool {
+    !changes.text.is_empty()
+        || changes
+            .blocks
+            .iter()
+            .any(|change| !matches!(change, BlockChange::Changed { .. }))
+}
 
 /// Why an editor session could not open a document.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +78,20 @@ struct Painter {
     pending: Vec<RunProperty>,
 }
 
+/// What the session holds while an input method composes: the composition that the source
+/// shows over its committed version, the committed text that it replaces, and the selection
+/// when it started.
+#[derive(Clone, Debug)]
+struct Composing {
+    /// The composition, with its range in the version that shows it.
+    shown: ImeComposition,
+    /// The range of the committed version that the composition replaces.
+    replaced: EditRange,
+    /// The selection when the composition started: its cancel gives it back, and its commit's
+    /// step of the history keeps it as the selection before the step.
+    selection_before: Selection,
+}
+
 /// An editor session on the document whose source `H` owns.
 #[derive(Debug)]
 pub struct EditorSession<H = SourceDocument> {
@@ -80,13 +104,18 @@ pub struct EditorSession<H = SourceDocument> {
     /// there: what the formatting commands set while the selection was a caret.
     pending: Vec<RunProperty>,
     painter: Option<Painter>,
-    ime: Option<ImeComposition>,
+    composing: Option<Composing>,
     /// The caret after the last typed text and the version that its transaction made, which the
     /// next typed text there joins in one step of the history.
     typing: Option<(EditPosition, VersionId)>,
     find: Find,
     view_state: EditorViewState,
     last_refusal: Option<EditRefusal>,
+    /// Whether the last command scrolls the view to the selection's focus
+    /// ([`Self::focus_scroll`]).
+    focus_scroll: bool,
+    /// Whether a transaction of the command that runs changed the content of the document.
+    content_changed: bool,
     revision: u64,
 }
 
@@ -131,11 +160,13 @@ impl<H: SourceHost> EditorSession<H> {
             selection: Selection::caret(start),
             pending: Vec::new(),
             painter: None,
-            ime: None,
+            composing: None,
             typing: None,
             find: Find::default(),
             view_state: EditorViewState::default(),
             last_refusal: None,
+            focus_scroll: false,
+            content_changed: false,
             revision: 0,
         })
     }
@@ -179,13 +210,28 @@ impl<H: SourceHost> EditorSession<H> {
     /// The composition of the input method, while one is open.
     #[must_use]
     pub const fn ime_composition(&self) -> Option<&ImeComposition> {
-        self.ime.as_ref()
+        match &self.composing {
+            Some(composing) => Some(&composing.shown),
+            None => None,
+        }
     }
 
     /// The state of the view: rulers, marks, chrome, zoom, theme, unit and the open dialog.
     #[must_use]
     pub const fn view_state(&self) -> &EditorViewState {
         &self.view_state
+    }
+
+    /// Whether the view scrolls to the selection's focus after the last command, and lays out
+    /// the paragraphs that wait through it first (**focus scroll**): the command moved the
+    /// selection, other than Select All, or changed the content of the document, its text or the
+    /// paragraphs and tables that it added or removed, also when the selection stayed. Select
+    /// All, a command of the view, a command that only changed the look or the properties of
+    /// what stays, and the undo or redo of such a command keep the view where it stands, so
+    /// that a change of the look of the whole document lays out no page past the viewport.
+    #[must_use]
+    pub const fn focus_scroll(&self) -> bool {
+        self.focus_scroll
     }
 
     /// Why the last refused command changed nothing, for the editor's notice.
@@ -347,7 +393,12 @@ impl<H: SourceHost> EditorSession<H> {
     ///
     /// Returns why the command changed nothing.
     pub fn dispatch(&mut self, cmd: EditorCommand) -> Result<CommandOutcome, EditRefusal> {
+        let before = self.selection;
+        let select_all = matches!(cmd, EditorCommand::SelectAll);
+        self.content_changed = false;
         let result = self.dispatch_inner(cmd);
+        self.focus_scroll =
+            result.is_ok() && (self.content_changed || (self.selection != before && !select_all));
         if let Err(refusal) = &result
             && !matches!(
                 refusal,
@@ -359,32 +410,30 @@ impl<H: SourceHost> EditorSession<H> {
         result
     }
 
+    /// Runs `cmd`. A command that reads or changes the document or the selection, other than
+    /// the composition's own, first commits an open composition, as an input method does when
+    /// the user clicks or types elsewhere; a command of the view keeps it.
     fn dispatch_inner(&mut self, cmd: EditorCommand) -> Result<CommandOutcome, EditRefusal> {
+        if leaves_to_view(&cmd) {
+            return Ok(self.dispatch_view(&cmd));
+        }
         let typing = self.typing.take();
+        if !text::composes(&cmd)
+            && let Some(composing) = &self.composing
+        {
+            let text = composing.shown.text.clone();
+            self.end_composition(&text)?;
+        }
         match cmd {
             EditorCommand::Undo => self.undo(),
             EditorCommand::Redo => self.redo(),
             EditorCommand::SaveNow => Ok(CommandOutcome::SaveRequested),
             EditorCommand::InsertText(text) => self.type_text(&text, typing),
-            EditorCommand::Copy
-            | EditorCommand::CopyLink
-            | EditorCommand::Cut
-            | EditorCommand::Paste(_)
-            | EditorCommand::PasteTextOnly(_) => self.dispatch_clipboard(cmd),
-            EditorCommand::SetFindQuery(_)
-            | EditorCommand::FindNext
-            | EditorCommand::FindPrevious
-            | EditorCommand::ReplaceCurrent(_)
-            | EditorCommand::ReplaceAll(_)
-            | EditorCommand::CloseFind => self.dispatch_find(cmd),
+            cmd if clipboard::handles(&cmd) => self.dispatch_clipboard(cmd),
+            cmd if find::handles(&cmd) => self.dispatch_find(cmd),
             cmd if text::handles(&cmd) => self.dispatch_text(cmd),
             cmd if format::handles(&cmd) => self.dispatch_format(cmd),
-            cmd if insert::handles(&cmd) => self.dispatch_insert(cmd),
-            cmd => {
-                let outcome = self.dispatch_view(&cmd);
-                self.typing = typing;
-                Ok(outcome)
-            }
+            cmd => self.dispatch_insert(cmd),
         }
     }
 
@@ -452,7 +501,6 @@ impl<H: SourceHost> EditorSession<H> {
             self.selection = Selection::of(selection);
         }
         self.pending.clear();
-        self.ime = None;
     }
 
     /// Runs `edits` as one transaction with the selection before it, recorded in the history
@@ -488,14 +536,12 @@ impl<H: SourceHost> EditorSession<H> {
     /// Moves the places that the session keeps through `commit`, and counts a revision.
     fn follow(&mut self, commit: &Commit) {
         self.revision += 1;
+        self.content_changed |= changes_content(&commit.changes);
         if let Some(painter) = &mut self.painter {
             painter.from = commit.positions.map(painter.from);
         }
         for found in &mut self.find.matches {
             *found = commit.positions.map_range(*found);
-        }
-        if let Some(ime) = &mut self.ime {
-            ime.range = commit.positions.map_range(ime.range);
         }
     }
 
@@ -519,6 +565,23 @@ const fn inserted(range: EditRange) -> EditRange {
         EditPosition::new(range.start.paragraph, range.start.offset, Affinity::Before),
         EditPosition::new(range.end.paragraph, range.end.offset, Affinity::After),
     )
+}
+
+/// Whether the session leaves `cmd` to the state of its view or to the editor's view
+/// ([`EditorSession::dispatch_view`]): it reads and changes neither the document nor the
+/// selection.
+const fn leaves_to_view(cmd: &EditorCommand) -> bool {
+    !(matches!(
+        cmd,
+        EditorCommand::Undo
+            | EditorCommand::Redo
+            | EditorCommand::SaveNow
+            | EditorCommand::InsertText(_)
+    ) || clipboard::handles(cmd)
+        || find::handles(cmd)
+        || text::handles(cmd)
+        || format::handles(cmd)
+        || insert::handles(cmd))
 }
 
 /// Whether `range` holds no text.

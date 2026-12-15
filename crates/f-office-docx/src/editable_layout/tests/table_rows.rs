@@ -190,7 +190,7 @@ fn pages_resumed_from(
     page: usize,
     (fonts, art): (&FontDb, &ArtPictures),
 ) -> Vec<Page> {
-    let ckpt = engine.checkpoints[page].clone();
+    let ckpt = engine.checkpoints.to_vec()[page].clone();
     let old_total_pages = engine.pages.len();
     let (_, _, pages) = engine.with_layout(
         (fonts, art),
@@ -200,7 +200,7 @@ fn pages_resumed_from(
                 old_checkpoints: ckpts,
                 old_notes: recorded_notes,
                 last_dirty: FlowPlace::through(usize::MAX),
-                last_spliced: FlowPlace::through(usize::MAX),
+                same_paragraphs_from: FlowPlace::through(usize::MAX),
                 waiting_blocks: &[],
                 block_delta: 0,
                 start_page: page,
@@ -208,7 +208,8 @@ fn pages_resumed_from(
                 has_bookmark_refs: false,
                 pause_after_page: None,
             };
-            let reflow = layout.reflow_from_checkpoint(&parsed.body, &ckpt, convergence);
+            let reflow =
+                layout.reflow_from(&parsed.body, ReflowStart::Checkpoint(&ckpt), convergence);
             font_choice
                 .draw_symbol_stand_ins(DisplayList::new(reflow.pages))
                 .into_pages()
@@ -221,9 +222,10 @@ fn pages_resumed_from(
 fn row_checkpoint_pages(engine: &EditableLayoutEngine) -> Vec<usize> {
     engine
         .checkpoints
+        .to_vec()
         .iter()
         .enumerate()
-        .filter(|(_, ckpt)| ckpt.resumable && ckpt.table_row.is_some())
+        .filter(|(_, ckpt)| ckpt.resumable() && ckpt.table_row.is_some())
         .map(|(page, _)| page)
         .collect()
 }
@@ -495,8 +497,9 @@ fn an_edit_that_keeps_the_lines_of_a_cell_lays_out_two_pages_at_most() {
 fn checkpoint_places(engine: &EditableLayoutEngine) -> Vec<(FlowPlace, bool)> {
     engine
         .checkpoints
+        .to_vec()
         .iter()
-        .map(|ckpt| (ckpt.place(), ckpt.resumable))
+        .map(|ckpt| (ckpt.place(), ckpt.resumable()))
         .collect()
 }
 
@@ -595,8 +598,9 @@ fn an_edit_that_shortens_a_kept_row_lets_its_chain_go_back_a_page() {
     let chains: Vec<usize> = session
         .engine
         .checkpoints
+        .to_vec()
         .iter()
-        .filter(|ckpt| ckpt.resumable && ckpt.starts_in_kept_chain())
+        .filter(|ckpt| ckpt.resumable() && ckpt.starts_in_kept_rows())
         .filter_map(|ckpt| ckpt.table_row.as_ref().map(|start| start.row()))
         .collect();
     assert!(!chains.is_empty(), "no page starts with a kept chain");

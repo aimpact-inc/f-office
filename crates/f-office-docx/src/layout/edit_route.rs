@@ -23,8 +23,7 @@ pub enum ContentKind {
     Break,
     /// A tab that goes to a fixed place, or a fixed advance.
     PositionTab,
-    /// The edge of a hyperlink, of a content control or of a removed revision, or a comment's
-    /// anchor or mark.
+    /// The edge of a content control or of a removed revision, or a comment's anchor or mark.
     Mark,
     /// A ruby (phonetic guide) mark.
     Ruby,
@@ -40,7 +39,8 @@ pub enum ContentKind {
 
 impl ContentKind {
     /// The kind of `content`, which the fast path does not lay out; `None` for the content that
-    /// it lays out: text, tabs, line and page breaks and note references.
+    /// it lays out: text, tabs, line and page breaks, note references and the edges of
+    /// hyperlinks, which show nothing and change nothing past their paragraph.
     pub(crate) const fn of(content: &Content) -> Option<Self> {
         match content {
             Content::Text(_)
@@ -48,15 +48,15 @@ impl ContentKind {
             | Content::LineBreak
             | Content::PageBreak
             | Content::FootnoteReference(..)
-            | Content::EndnoteReference(..) => None,
+            | Content::EndnoteReference(..)
+            | Content::HyperlinkEdge => None,
             Content::Bookmark(_) => Some(Self::Bookmark),
             Content::CheckBox(_) | Content::DropDown(_) | Content::DropDownMark(_) => {
                 Some(Self::FormField)
             }
             Content::ClearingBreak | Content::ColumnBreak => Some(Self::Break),
             Content::PositionTab { .. } | Content::Advance(_) => Some(Self::PositionTab),
-            Content::HyperlinkEdge
-            | Content::ControlEdge
+            Content::ControlEdge
             | Content::RemovedEdge
             | Content::CommentAnchor(_)
             | Content::CommentMark => Some(Self::Mark),
@@ -123,10 +123,6 @@ impl ContentKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum FastPathBailout {
-    /// The paragraph is kept with the next one (`w:keepNext`).
-    KeepNext,
-    /// The paragraph keeps its lines together (`w:keepLines`).
-    KeepLines,
     /// The paragraph has a border.
     Borders,
     /// The paragraph has a shading.
@@ -141,13 +137,17 @@ pub enum FastPathBailout {
     PageBreakBefore,
     /// The edit changed whether the paragraph starts a new page.
     PageBreakBeforeChanged,
+    /// The edit changed the paragraph's page keeps: whether it is kept with the next block, keeps
+    /// its lines together or leaves no lone line at a page's foot or top.
+    PageKeepsChanged,
     /// The paragraph holds content of a kind that the fast path does not lay out.
     NonFastContent(ContentKind),
     /// The paragraph holds a page break after content of its own.
     PageBreak,
     /// The paragraph runs over more than one page.
     MultiPage,
-    /// The paragraph's items on its page are not one run of plain items.
+    /// The paragraph's page does not paint its items in place: a cell clip of a table names
+    /// items of the page by their places, or a page fill goes before them.
     MixedItems,
     /// The notes of the paragraph or of its page cannot be kept as they are.
     Notes,
@@ -169,8 +169,6 @@ pub enum FastPathBailout {
     FloatingItems,
     /// The paragraph shares a border with the paragraphs around it.
     HeldBorders,
-    /// The paragraph before is kept with this one.
-    PreviousKept,
     /// The fill of the paragraph before reaches this one.
     PreviousFill,
     /// The page's items do not hold the paragraph's items in the place that the layout kept.
@@ -196,6 +194,9 @@ pub enum FastPathBailout {
     NumberingChanged,
     /// The paragraph's height changed, or it moved to another page.
     HeightChanged,
+    /// A line of the paragraph got another page, top or height, on which the breaks of the chain
+    /// of kept blocks that the paragraph belongs to depend.
+    LineBoxesChanged,
     /// The state of the layout after the paragraph changed, such as the paragraph that the next
     /// one follows.
     StateMismatch,
@@ -207,8 +208,6 @@ impl FastPathBailout {
     pub const fn name(self) -> &'static str {
         match self {
             Self::NonFastContent(_) => "NonFastContent",
-            Self::KeepNext => "KeepNext",
-            Self::KeepLines => "KeepLines",
             Self::Borders => "Borders",
             Self::Shading => "Shading",
             Self::Frame => "Frame",
@@ -216,6 +215,7 @@ impl FastPathBailout {
             Self::Div => "Div",
             Self::PageBreakBefore => "PageBreakBefore",
             Self::PageBreakBeforeChanged => "PageBreakBeforeChanged",
+            Self::PageKeepsChanged => "PageKeepsChanged",
             Self::PageBreak => "PageBreak",
             Self::MultiPage => "MultiPage",
             Self::MixedItems => "MixedItems",
@@ -229,7 +229,6 @@ impl FastPathBailout {
             Self::TableChain => "TableChain",
             Self::FloatingItems => "FloatingItems",
             Self::HeldBorders => "HeldBorders",
-            Self::PreviousKept => "PreviousKept",
             Self::PreviousFill => "PreviousFill",
             Self::PagePrefix => "PagePrefix",
             Self::TurnedText => "TurnedText",
@@ -242,6 +241,7 @@ impl FastPathBailout {
             Self::SectionChanged => "SectionChanged",
             Self::NumberingChanged => "NumberingChanged",
             Self::HeightChanged => "HeightChanged",
+            Self::LineBoxesChanged => "LineBoxesChanged",
             Self::StateMismatch => "StateMismatch",
         }
     }
@@ -265,7 +265,6 @@ pub struct CheckpointDisabled(u16);
 /// The reasons of [`CheckpointDisabled`], whose order gives each its bit.
 #[derive(Clone, Copy)]
 enum DisabledBit {
-    BalancedSection,
     Wraps,
     LaterAnchors,
     NotePlaces,
@@ -285,8 +284,6 @@ impl DisabledBit {
 impl CheckpointDisabled {
     /// No reason: the checkpoints can start a reflow.
     pub const NONE: Self = Self(0);
-    /// A section balances its columns.
-    pub const BALANCED_SECTION: Self = DisabledBit::BalancedSection.set();
     /// Text wraps around a floating object.
     pub const WRAPS: Self = DisabledBit::Wraps.set();
     /// A floating object is anchored after the page that it lies on.
@@ -303,8 +300,7 @@ impl CheckpointDisabled {
     pub const TURNED_TEXT: Self = DisabledBit::TurnedText.set();
 
     /// Each reason with its name, in their order.
-    const NAMED: [(Self, &'static str); 8] = [
-        (Self::BALANCED_SECTION, "BalancedSection"),
+    const NAMED: [(Self, &'static str); 7] = [
         (Self::WRAPS, "Wraps"),
         (Self::LATER_ANCHORS, "LaterAnchors"),
         (Self::NOTE_PLACES, "NotePlaces"),
@@ -366,6 +362,9 @@ impl fmt::Display for CheckpointDisabled {
 pub enum ReflowReason {
     /// The update laid out from the checkpoint of a page before the first changed block.
     Checkpoint,
+    /// The update laid out from the start of the body, as after a change of the sections, whose
+    /// geometry each page checkpoint holds.
+    BodyStart,
     /// The document's checkpoints cannot start a reflow, for these reasons.
     CheckpointsDisabled(CheckpointDisabled),
     /// No checkpoint lies at or before the first changed block.
@@ -390,7 +389,7 @@ impl ReflowReason {
     /// Whether the update laid out the whole document.
     #[must_use]
     pub const fn is_whole(self) -> bool {
-        !matches!(self, Self::Checkpoint)
+        !matches!(self, Self::Checkpoint | Self::BodyStart)
     }
 
     /// The reason's name, without the reasons of [`Self::CheckpointsDisabled`].
@@ -398,6 +397,7 @@ impl ReflowReason {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Checkpoint => "Checkpoint",
+            Self::BodyStart => "BodyStart",
             Self::CheckpointsDisabled(_) => "CheckpointsDisabled",
             Self::NoCheckpoint => "NoCheckpoint",
             Self::CheckpointNotResumable => "CheckpointNotResumable",

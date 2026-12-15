@@ -46,9 +46,23 @@ pub trait SourceHost {
     /// Returns the host's failure when it cannot make the version current.
     fn redo(&mut self) -> Result<Option<Commit>, Self::Failure>;
 
-    /// Drops the undone transactions from the history, so that no redo makes them current
-    /// again.
-    fn drop_redo(&mut self);
+    /// Shows `edits`, run on the committed version, as the composition of an input method, in
+    /// place of the composition that the source showed, with no new version and no step of the
+    /// history ([`SourceDocument::compose`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's failure when the composition refuses an edit, and then changes
+    /// nothing.
+    fn compose(&mut self, edits: &[Edit]) -> Result<Commit, Self::Failure>;
+
+    /// Takes back the composition that the source shows ([`SourceDocument::end_composition`]);
+    /// `None` when it shows none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's failure when it cannot show the committed version.
+    fn end_composition(&mut self) -> Result<Option<Commit>, Self::Failure>;
 }
 
 impl SourceHost for SourceDocument {
@@ -75,8 +89,12 @@ impl SourceHost for SourceDocument {
         Ok(Self::redo(self))
     }
 
-    fn drop_redo(&mut self) {
-        Self::drop_redo(self);
+    fn compose(&mut self, edits: &[Edit]) -> Result<Commit, Refusal> {
+        Self::compose(self, edits)
+    }
+
+    fn end_composition(&mut self) -> Result<Option<Commit>, Refusal> {
+        Ok(Self::end_composition(self))
     }
 }
 

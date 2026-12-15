@@ -17,7 +17,7 @@ use f_office_units::Length;
 
 use super::{DirtyBlocks, DirtyPage, EditableLayoutEngine, IncrementalEditUpdate};
 use crate::ArtPictures;
-use crate::layout::{FlowPlace, PageCheckpoint};
+use crate::layout::{CheckpointMove, FlowPlace, PageCheckpoint, ReflowStart};
 
 /// How many pages each reflow lays out that lays out the waiting paragraphs before an edit of a
 /// later paragraph.
@@ -39,12 +39,14 @@ impl TailResume {
     fn shift(&mut self, stop: usize, (block_delta, page_delta, line_delta): (isize, isize, isize)) {
         self.page = self.page.saturating_add_signed(page_delta);
         self.dirty_through = self.dirty_through.shifted(block_delta);
-        let checkpoint = &mut self.checkpoint;
-        checkpoint.first_block_idx = checkpoint
-            .first_block_idx
-            .saturating_add_signed(block_delta);
-        checkpoint.first_line_idx = checkpoint.first_line_idx.saturating_add_signed(line_delta);
-        checkpoint.shift_section_pages(stop, page_delta);
+        self.checkpoint.shift_after(
+            stop,
+            CheckpointMove {
+                blocks: block_delta,
+                lines: line_delta,
+                section_pages: page_delta,
+            },
+        );
     }
 }
 
@@ -247,13 +249,13 @@ impl EditableLayoutEngine {
     ) -> IncrementalEditUpdate {
         let first = resume.checkpoint.place();
         let dirty = DirtyBlocks {
-            last_spliced: first,
+            same_paragraphs_from: first,
             last_dirty: resume.dirty_through.max(first),
             block_delta: 0,
         };
         self.reflow_pass(
             resume.page,
-            &resume.checkpoint,
+            ReflowStart::Checkpoint(&resume.checkpoint),
             (dirty, last_page),
             (fonts, art),
         )

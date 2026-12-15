@@ -241,44 +241,38 @@ impl PageItems {
         self.page_fills.len()
     }
 
-    /// Flat item range inside `entries` for `range` when no clips precede it and every entry in
-    /// `range` is a single plain [`Item`].
-    pub(in crate::layout) fn flat_plain_range(&self, range: Range<usize>) -> Option<Range<usize>> {
+    /// The range of the items that the entries of `range` paint among the items of the entries,
+    /// in the order of painting, when no cell clip names items by their places: an item, or the
+    /// fills of a fills entry, such as the run backgrounds of a line.
+    pub(in crate::layout) fn flat_range(&self, range: Range<usize>) -> Option<Range<usize>> {
         if self.clips.count() != 0 {
             return None;
         }
-        let slice = self.entries.get(range.clone())?;
-        if !slice.iter().all(|entry| matches!(entry, Entry::Item(_))) {
-            return None;
-        }
-        let start: usize = self
-            .entries
-            .get(..range.start)?
-            .iter()
-            .map(|entry| entry.items().len())
-            .sum();
-        Some(start..(start + slice.len()))
+        let items =
+            |entries: &[Entry]| -> usize { entries.iter().map(|entry| entry.items().len()).sum() };
+        let start = items(self.entries.get(..range.start)?);
+        Some(start..start + items(self.entries.get(range)?))
     }
 
-    /// Whether every entry is a plain [`Item`] with no page-level fills or dashed groups.
-    pub(in crate::layout) fn is_plain_only(&self) -> bool {
-        self.page_fills.is_empty()
-            && self
-                .entries
-                .iter()
-                .all(|entry| matches!(entry, Entry::Item(_)))
+    /// Whether the entries paint their items in place: no cell clip names items by their places
+    /// and no page fill goes before them.
+    pub(in crate::layout) fn paints_in_place(&self) -> bool {
+        self.page_fills.is_empty() && self.clips.count() == 0
     }
 
-    /// Consumes all plain [`Item`] entries in painting order.
-    pub(in crate::layout) fn take_plain_items(&mut self) -> Vec<Item> {
+    /// Takes the items of every entry, in the order of painting: each item, and the fills of
+    /// each fills entry.
+    pub(in crate::layout) fn take_items(&mut self) -> Vec<Item> {
         self.count = 0;
-        self.entries
-            .drain(..)
-            .filter_map(|entry| match entry {
-                Entry::Item(item) => Some(item),
-                Entry::Fills(..) | Entry::Empty => None,
-            })
-            .collect()
+        let mut items = Vec::with_capacity(self.entries.len());
+        for entry in self.entries.drain(..) {
+            match entry {
+                Entry::Item(item) => items.push(item),
+                Entry::Fills(_, fills) => items.extend(fills),
+                Entry::Empty => {}
+            }
+        }
+        items
     }
 
     /// The count of the items that the entries before the place `at` paint.

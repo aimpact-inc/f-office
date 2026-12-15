@@ -29,7 +29,9 @@ mod work;
 pub use compare::Equality;
 pub use escape::{empty_element, escaped, qualified};
 pub use fragment::Fragment;
-pub use part::{ChildKeys, NodeKey, ResolvedAttribute, ResolvedName, XmlPart, XmlRoot};
+pub use part::{
+    ChildChanges, ChildKeys, ChildList, NodeKey, ResolvedAttribute, ResolvedName, XmlPart, XmlRoot,
+};
 pub use stream::{CROSS_BLOCK_ELEMENTS, StreamedBody, scan_body_children};
 #[cfg(feature = "work-counters")]
 pub use work::{XmlWork, xml_work};

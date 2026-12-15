@@ -454,6 +454,24 @@ impl TextMap {
         self.replace_lines(start..end, replacement)
     }
 
+    /// Whether the body lines among the lines in `range` lie on the pages and have the tops and
+    /// heights of the body lines of `lines`, one for one, so that every break across pages that
+    /// their boxes decide stays where it was.
+    pub(crate) fn same_body_line_boxes(&self, range: Range<usize>, lines: &[PlacedLine]) -> bool {
+        let own =
+            |story: LineStory, part: StoryPart| story == LineStory::Body && part == StoryPart::Own;
+        let end = range.end.min(self.lines.len());
+        let start = range.start.min(end);
+        let old = counted_lines(self.lines.get(start..end).unwrap_or_default())
+            .filter(|line| own(line.story, line.part))
+            .map(|line| (line.page, line.top, line.height));
+        let new = lines
+            .iter()
+            .filter(|line| own(line.story, line.part))
+            .map(|line| (line.page, line.top, line.height));
+        old.eq(new)
+    }
+
     /// Replaces the body lines in `range` with `new_lines` in place while preserving any
     /// interleaved non-body lines (such as footnotes flushed on a leading page break) at the page
     /// boundary after `start_page`. Returns the total number of lines written into `range`.
@@ -565,21 +583,26 @@ impl TextMap {
         self.addresses.insert(id, address);
     }
 
-    /// Registers or updates the address and hyperlink/bookmark marks of a paragraph.
-    pub(crate) fn upsert_paragraph_meta(
+    /// Registers or updates the address and the hyperlink and bookmark marks of each paragraph
+    /// of `addresses`, with its marks of `marks`; a paragraph without marks there loses those
+    /// that it had.
+    pub(crate) fn upsert_paragraphs(
         &mut self,
-        id: ParagraphId,
-        address: Address,
-        marks: Option<RunMarks>,
+        (addresses, mut marks): (
+            HashMap<ParagraphId, Address>,
+            HashMap<ParagraphId, RunMarks>,
+        ),
     ) {
-        self.addresses.insert(id, address);
-        match marks {
-            Some(m) => {
-                self.marks.insert(id, m);
+        for (id, address) in addresses {
+            match marks.remove(&id) {
+                Some(paragraph_marks) => {
+                    self.marks.insert(id, paragraph_marks);
+                }
+                None => {
+                    self.marks.remove(&id);
+                }
             }
-            None => {
-                self.marks.remove(&id);
-            }
+            self.addresses.insert(id, address);
         }
     }
 

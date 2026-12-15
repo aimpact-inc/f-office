@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::text_blocks::{Address, AddressStep};
-use crate::text_map::{ParagraphHead, TextMap, TextStory};
+use crate::text_map::{ParagraphHead, StoryParagraph, TextMap, TextStory};
 
 /// A paragraph of a test document's body: its paragraph properties as markup (a `w:pPr` element
 /// or nothing) and the text of each of its runs, which keep their spaces. The session's edits
@@ -261,6 +261,33 @@ impl Session {
             .collect()
     }
 
+    /// Checks that the body's story text holds every paragraph of a layout from scratch, that
+    /// each paragraph on the pages that show the document has its text from that layout and each
+    /// other paragraph either that text or its text in `before`, the story text of an earlier
+    /// version, and returns how many have their text in `before`.
+    fn paragraphs_with_text_before(&self, before: &[StoryParagraph]) -> usize {
+        let first_waiting = self.engine.pending_tail_page();
+        let fresh = cold_layout_of(&self.bytes(), &self.fonts, &self.art);
+        let after = fresh.text_map.story(TextStory::Body);
+        let text_map = self.engine.text_map();
+        let story = text_map.story(TextStory::Body);
+        assert_eq!(story.len(), after.len());
+        let all: Vec<usize> = (0..story.len()).collect();
+        let first_pages = text_map.story_first_pages(TextStory::Body, &all);
+        let shows =
+            |page: Option<(usize, _)>| page.is_some_and(|(page, _)| Some(page) < first_waiting);
+        let mut with_text_before = 0;
+        for (index, page) in first_pages.into_iter().enumerate() {
+            let waits_with_text_before = !shows(page) && story[index] == before[index];
+            if waits_with_text_before {
+                with_text_before += 1;
+            } else {
+                assert_eq!(story[index], after[index], "paragraph {index}");
+            }
+        }
+        with_text_before
+    }
+
     /// Checks that no paragraph waits, that the caller's copy holds every page, and that the
     /// pages equal those of a layout from scratch.
     fn assert_cold(&self) {
@@ -280,6 +307,19 @@ fn body_heads(text_map: &TextMap) -> Vec<ParagraphHead> {
         .unwrap_or_default()
 }
 
+/// Checks that the places of the engine's page checkpoints never go back from one page to the
+/// next, so that a search among them may halve.
+pub(super) fn assert_checkpoints_in_order(engine: &EditableLayoutEngine) {
+    assert!(
+        engine
+            .checkpoints
+            .to_vec()
+            .windows(2)
+            .all(|pair| pair[0].place() <= pair[1].place()),
+        "the places of the page checkpoints never go back"
+    );
+}
+
 /// Checks the engine's state while paragraphs may wait: a checkpoint for each page, a slot place
 /// for each block, every text map line and slot on a page that exists, and the first page that
 /// waits among the pages.
@@ -291,12 +331,13 @@ pub(super) fn assert_coherent(engine: &EditableLayoutEngine) {
         "one checkpoint for each page"
     );
     assert_eq!(engine.slots.len(), engine.parsed.body.blocks.len());
+    assert_checkpoints_in_order(engine);
     let last_line_page = engine.text_map().line_pages().max();
     assert!(
         last_line_page.is_none_or(|page| page < pages),
         "a text map line on page {last_line_page:?} of {pages}"
     );
-    for slot in engine.slots.iter().flatten() {
+    for slot in engine.slots.to_vec().iter().flatten() {
         assert!(slot.start_page <= slot.page && slot.page < pages);
         let items = engine.pages()[slot.page].items().len();
         assert!(slot.fast_bailout.is_some() || slot.items_range.end <= items);
@@ -406,6 +447,49 @@ fn a_reflow_pauses_only_after_the_pasted_paragraphs() {
     session.assert_story_complete();
     session.steps_to_end(2);
     session.assert_cold();
+}
+
+/// A change of the properties of every paragraph that keeps each paragraph, as a bold of the
+/// whole document does, lays out the pages through the page after the horizon and pauses: the
+/// paragraphs after wait with the lines of their layout before the change, the body's story text
+/// keeps every paragraph with its text, and the steps lay out the rest to the layout from scratch.
+#[test]
+fn a_change_of_every_paragraph_pauses_after_the_horizon() {
+    let mut session = Session::open(multi_page(400), docx_of_body, Some(1));
+    let pages = session.engine.pages().len();
+    assert!(pages >= 10, "{pages} pages");
+    let count = session.body.len();
+    for paragraph in &mut session.body {
+        paragraph.properties = r#"<w:pPr><w:spacing w:after="240"/></w:pPr>"#.to_owned();
+    }
+    let update = session.splice(0..count, count);
+    assert!(update.reflowed_pages <= 4, "{update:?}");
+    assert!(session.engine.pending_tail_page().is_some(), "{update:?}");
+    session.assert_shown();
+    session.assert_story_complete();
+    assert!(session.steps_to_end(3) >= 2);
+    session.assert_cold();
+}
+
+/// A change of the text of every paragraph, as a replacement of every match of a word, pauses
+/// after the horizon too: the paragraphs on the pages that show the document have their new
+/// text, each other paragraph keeps the text of its layout before the change until a step lays
+/// it out, and the steps lay out the rest to the layout from scratch.
+#[test]
+fn a_paragraph_whose_text_changed_waits_with_its_text_before() {
+    let mut session = Session::open(multi_page(400), docx_of_body, Some(1));
+    let before = session.engine.text_map().story(TextStory::Body);
+    let count = session.body.len();
+    for paragraph in &mut session.body {
+        paragraph.type_at_start("New ");
+    }
+    let update = session.splice(0..count, count);
+    assert!(session.engine.pending_tail_page().is_some(), "{update:?}");
+    session.assert_shown();
+    assert!(session.paragraphs_with_text_before(&before) > 0);
+    session.steps_to_end(3);
+    session.assert_cold();
+    session.assert_story_complete();
 }
 
 /// Enters, typing and a join between the steps, on the pages that show the document and past
@@ -526,7 +610,7 @@ fn a_reflow_pauses_before_the_paragraphs_whose_buffer_starts_moved() {
         .rev()
         .find(|&block| before[block] != after[block]);
     let pending = session.engine.pending_tail_page();
-    let kept_first = pending.map(|page| session.engine.checkpoints[page].first_block_idx);
+    let kept_first = pending.map(|page| session.engine.checkpoints.to_vec()[page].first_block_idx);
     assert!(
         last_moved
             .zip(kept_first)
@@ -595,12 +679,12 @@ fn three_run_paragraphs_with_break(
 fn type_above_waiting_paragraphs(words: usize, letters: usize) -> (Session, IncrementalEditUpdate) {
     let body = three_run_paragraphs_with_break(200, words, 75);
     let mut session = Session::open(body, docx_of_body, Some(1));
-    let third_page = session.engine.checkpoints[2].first_block_idx;
+    let third_page = session.engine.checkpoints.to_vec()[2].first_block_idx;
     let before = buffer_starts(&session.engine);
     session.type_at(third_page + 1, BUFFER_SHIFT);
     let first_moved = last_moved(&before, &buffer_starts(&session.engine));
     assert_eq!(session.engine.pending_tail_page(), Some(3));
-    let kept_first = session.engine.checkpoints[3].first_block_idx;
+    let kept_first = session.engine.checkpoints.to_vec()[3].first_block_idx;
     assert!(
         first_moved.is_some_and(|moved| moved >= kept_first),
         "the first edit moved buffer starts through {first_moved:?}, before {kept_first}"

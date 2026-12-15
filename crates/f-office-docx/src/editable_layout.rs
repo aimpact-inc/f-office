@@ -18,8 +18,9 @@ use f_office_units::Length;
 use crate::body::{Block, Content, Paragraph, ParagraphId, all_paragraphs};
 use crate::font_choice::FontChoice;
 use crate::layout::{
-    CheckpointDisabled, Context, ConvergenceTarget, EarlierPass, FastParagraphResult,
-    FastPathBailout, FlowPlace, Layout, PageCheckpoint, ParagraphSlot, RecordedNotes, ReflowReason,
+    CheckpointDisabled, CheckpointMove, Context, ConvergenceTarget, EarlierPass,
+    FastParagraphResult, FastPathBailout, FlowPlace, Layout, Moved, PageCheckpoint, ParagraphSlot,
+    RecordedNotes, ReflowReason, ReflowStart, ShiftList, SlotMove,
 };
 use crate::parts::{self, Reading};
 use crate::pass_loop::{PassDecision, PassLoop};
@@ -43,25 +44,55 @@ use tail::{PassOutcome, TailReflow};
 /// The blocks that an edit changed, for the reflow after it.
 #[derive(Clone, Copy, Debug)]
 struct DirtyBlocks {
-    /// The place through which the edit replaced or added blocks or rows.
-    last_spliced: FlowPlace,
+    /// The place where the edit's **same-paragraph blocks** start, after the blocks or rows that
+    /// it added: from it on, each block holds the paragraphs of the cached block `block_delta`
+    /// blocks before it, so that a reflow may pause there or after and keep the cached pages that
+    /// start there or after, whose layout then waits.
+    same_paragraphs_from: FlowPlace,
     /// The place through which the layout may differ from the cached layout, such as through a
-    /// block whose text buffer start marks the edit moved; at or after `last_spliced`.
+    /// block whose text buffer start marks the edit moved; through the blocks that it put in
+    /// place at least.
     last_dirty: FlowPlace,
     /// The blocks that the edit added, less those that it removed.
     block_delta: isize,
 }
 
 impl DirtyBlocks {
-    /// The blocks of an edit that replaced or added the blocks through `last_spliced`, and moved
-    /// the text buffer start marks of the blocks through `moved`, if any.
-    fn through(last_spliced: usize, moved: Option<usize>, block_delta: isize) -> Self {
+    /// The blocks of an edit that put `added` blocks in place from block `start`, of which the
+    /// last `same` are same-paragraph blocks, and moved the text buffer start marks of the blocks
+    /// through `moved`, if any.
+    fn of_splice(
+        start: usize,
+        (added, same): (usize, usize),
+        moved: Option<usize>,
+        block_delta: isize,
+    ) -> Self {
+        let last_spliced = start.saturating_add(added.saturating_sub(1));
         Self {
-            last_spliced: FlowPlace::through(last_spliced),
+            same_paragraphs_from: FlowPlace::start(
+                start.saturating_add(added.saturating_sub(same)),
+            ),
             last_dirty: FlowPlace::through(moved.map_or(last_spliced, |m| m.max(last_spliced))),
             block_delta,
         }
     }
+}
+
+/// How many of the last blocks of `new`, which take the place of `old`, are **same-paragraph
+/// blocks**: counted from the end, each holds the same paragraphs, those of its cells among them,
+/// by ID and in order, as the block of `old` at the same place from the end.
+fn same_paragraph_blocks(old: &[Block], new: &[Block]) -> usize {
+    let ids = |block: &Block| -> Vec<ParagraphId> {
+        all_paragraphs(std::slice::from_ref(block))
+            .into_iter()
+            .map(|paragraph| paragraph.id)
+            .collect()
+    };
+    old.iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take_while(|&(old, new)| ids(old) == ids(new))
+        .count()
 }
 
 /// Blocks that take the place of blocks of the body.
@@ -149,8 +180,8 @@ pub struct EditableLayoutEngine {
     pages: Vec<Page>,
     text_map: TextMap,
     fonts: FontDb,
-    slots: Vec<Option<ParagraphSlot>>,
-    checkpoints: Vec<PageCheckpoint>,
+    slots: ShiftList<Option<ParagraphSlot>>,
+    checkpoints: ShiftList<PageCheckpoint>,
     recorded_notes: RecordedNotes,
     body_line_count: usize,
     /// The text map's lines through the end of the body's flow: the body's lines, then those
@@ -217,8 +248,8 @@ impl EditableLayoutEngine {
             pages: Vec::new(),
             text_map: TextMap::default(),
             fonts: FontDb::default(),
-            slots: Vec::new(),
-            checkpoints: Vec::new(),
+            slots: ShiftList::new(Vec::new(), Counter::BlocksVisited),
+            checkpoints: ShiftList::new(Vec::new(), Counter::CheckpointsInspected),
             recorded_notes: RecordedNotes::default(),
             body_line_count: 0,
             ended_line_count: 0,
@@ -402,7 +433,8 @@ impl EditableLayoutEngine {
             Ok(update) => return Ok(update),
             Err(bailout) => bailout,
         };
-        let dirty = DirtyBlocks::through(block_idx, moved, 0);
+        // The paragraph keeps its ID, so it is a same-paragraph block.
+        let dirty = DirtyBlocks::of_splice(block_idx, (1, 1), moved, 0);
         Ok(self
             .reflow_dirty_range(FlowPlace::start(block_idx), dirty, (fonts, art))
             .off_fast_path(bailout))
@@ -506,6 +538,7 @@ impl EditableLayoutEngine {
         let had_open_links = text_addresses::blocks_leave_link_open(old);
         let renumbered = text_addresses::paragraphs_and_tables(old)
             != text_addresses::paragraphs_and_tables(&blocks);
+        let same = same_paragraph_blocks(old, &blocks);
         self.parsed.body.blocks.splice(start_block..end, blocks);
         let moved = self.mark_buffers_from(start_block, removed, added);
         self.move_section_ends(end, block_delta, &ends);
@@ -523,8 +556,7 @@ impl EditableLayoutEngine {
         } else {
             FastPathBailout::BlockCount
         };
-        let last_spliced = start_block.saturating_add(added.saturating_sub(1));
-        let dirty = DirtyBlocks::through(last_spliced, moved, block_delta);
+        let dirty = DirtyBlocks::of_splice(start_block, (added, same), moved, block_delta);
         self.reflow_dirty_range(FlowPlace::start(start_block), dirty, (fonts, art))
             .off_fast_path(bailout)
     }
@@ -583,13 +615,9 @@ impl EditableLayoutEngine {
         let body = &self.parsed.body.blocks;
         let before =
             text_addresses::paragraphs_and_tables(body.get(..blocks.start).unwrap_or_default());
-        let ((addresses, mut marks), open) =
+        let (paragraphs, open) =
             text_addresses::body_paragraphs(body.get(blocks).unwrap_or_default(), before);
-        for (id, address) in addresses {
-            let paragraph_marks = marks.remove(&id);
-            self.text_map
-                .upsert_paragraph_meta(id, address, paragraph_marks);
-        }
+        self.text_map.upsert_paragraphs(paragraphs);
         open
     }
 
@@ -887,9 +915,9 @@ impl EditableLayoutEngine {
         let slot = self
             .slots
             .get(block_idx)
-            .and_then(Option::as_ref)
+            .and_then(Moved::transpose)
             .ok_or(FastPathBailout::NoSlot)?
-            .clone();
+            .cloned();
         if let Some(bailout) = slot.fast_bailout {
             return Err(bailout);
         }
@@ -905,6 +933,15 @@ impl EditableLayoutEngine {
             },
         );
         let fast = fast?;
+        // Where the paragraph and the chain of kept blocks that it belongs to break across
+        // pages depends on the boxes of its lines, also of lines that the layout of it alone
+        // does not test, such as the first lines of the paragraph after a kept one.
+        if !self
+            .text_map
+            .same_body_line_boxes(slot.lines_range.clone(), &fast.lines)
+        {
+            return Err(FastPathBailout::LineBoxesChanged);
+        }
         self.splice_fast(block_idx, &slot, fast, effective)
             .ok_or(FastPathBailout::PagePrefix)
     }
@@ -1000,46 +1037,60 @@ impl EditableLayoutEngine {
         (visual_top, visual_bottom): (Length, Length),
     ) {
         let page_idx = old_slot.page;
-        if let Some(Some(edited)) = self.slots.get_mut(block_idx) {
-            edited.items_range =
-                edited.items_range.start..(edited.items_range.start + new_items_len);
-            edited.lines_range =
-                edited.lines_range.start..(edited.lines_range.start + new_lines_len);
-            edited.visual_top = visual_top;
-            edited.visual_bottom = visual_bottom;
-        }
-        if items_delta == 0 && lines_delta == 0 {
-            return;
-        }
-        self.shift_slots_after_fast_splice(block_idx, page_idx, items_delta, lines_delta);
-        if lines_delta != 0 {
-            for ckpt in self.checkpoints.iter_mut().skip(page_idx + 1) {
-                work::count(Counter::CheckpointsInspected, 1);
-                ckpt.first_line_idx = ckpt.first_line_idx.saturating_add_signed(lines_delta);
+        self.slots.update(block_idx, |edited| {
+            if let Some(edited) = edited {
+                edited.items_range =
+                    edited.items_range.start..(edited.items_range.start + new_items_len);
+                edited.lines_range =
+                    edited.lines_range.start..(edited.lines_range.start + new_lines_len);
+                edited.visual_top = visual_top;
+                edited.visual_bottom = visual_bottom;
             }
+        });
+        if items_delta != 0 {
+            self.shift_items_after_fast_splice(block_idx, page_idx, items_delta);
+        }
+        if lines_delta != 0 {
+            let lines = SlotMove {
+                pages: 0,
+                lines: lines_delta,
+            };
+            self.slots.shift_from(block_idx + 1, lines);
+            let lines = CheckpointMove {
+                lines: lines_delta,
+                ..CheckpointMove::default()
+            };
+            self.checkpoints.shift_from(page_idx + 1, lines);
             self.tail.shift_lines_after(page_idx, lines_delta);
         }
     }
 
-    fn shift_slots_after_fast_splice(
+    /// Moves the items of the paragraphs after body block `block_idx` on its page `page_idx` by
+    /// `items_delta`, after the fast path changed the number of the block's items.
+    fn shift_items_after_fast_splice(
         &mut self,
         block_idx: usize,
         page_idx: usize,
         items_delta: isize,
-        lines_delta: isize,
     ) {
-        for slot in self.slots.iter_mut().skip(block_idx + 1).flatten() {
+        let mut block = block_idx + 1;
+        while block < self.slots.len() {
             work::count(Counter::BlocksVisited, 1);
-            if slot.page == page_idx && items_delta != 0 {
+            let on_page = self.slots.update(block, |slot| {
+                let Some(slot) = slot else {
+                    return true;
+                };
+                if slot.page != page_idx {
+                    return false;
+                }
                 slot.items_range = slot.items_range.start.saturating_add_signed(items_delta)
                     ..slot.items_range.end.saturating_add_signed(items_delta);
-            }
-            if lines_delta != 0 {
-                slot.lines_range = slot.lines_range.start.saturating_add_signed(lines_delta)
-                    ..slot.lines_range.end.saturating_add_signed(lines_delta);
-            } else if slot.page > page_idx {
+                true
+            });
+            if on_page != Some(true) {
                 break;
             }
+            block += 1;
         }
     }
 
@@ -1055,7 +1106,12 @@ impl EditableLayoutEngine {
         };
         let (start_page, ckpt) = ckpt;
         let pause_after_page = self.viewport_horizon.map(|last| last.saturating_add(1));
-        self.reflow_pass(start_page, &ckpt, (dirty, pause_after_page), (fonts, art))
+        self.reflow_pass(
+            start_page,
+            ReflowStart::Checkpoint(&ckpt),
+            (dirty, pause_after_page),
+            (fonts, art),
+        )
     }
 
     /// The page and the checkpoint from which a reflow of the blocks from `first_dirty` on
@@ -1069,22 +1125,22 @@ impl EditableLayoutEngine {
         }
         let ckpt = self
             .choose_reflow_start_page(first_dirty)
-            .and_then(|page| Some((page, self.checkpoints.get(page)?.clone())))
+            .and_then(|page| Some((page, self.checkpoints.get(page)?.cloned())))
             .ok_or(ReflowReason::NoCheckpoint)?;
-        if !ckpt.1.resumable || ckpt.1.first_block_idx >= self.parsed.body.blocks.len() {
+        if !ckpt.1.resumable() || ckpt.1.first_block_idx >= self.parsed.body.blocks.len() {
             return Err(ReflowReason::CheckpointNotResumable);
         }
         Ok(ckpt)
     }
 
-    /// Lays out the body again from `ckpt`, the checkpoint of page `start_page`, after the
+    /// Lays out the body again from `start`, the reflow start of page `start_page`, after the
     /// blocks of `dirty` changed, until the pages converge with those before after the changed
     /// blocks and the changed blocks of the paragraphs that wait, the body ends, or the reflow
     /// pauses past `pause_after_page`, and puts the new pages in place of the old.
     fn reflow_pass(
         &mut self,
         start_page: usize,
-        ckpt: &PageCheckpoint,
+        start: ReflowStart<'_>,
         (dirty, pause_after_page): (DirtyBlocks, Option<usize>),
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> IncrementalEditUpdate {
@@ -1099,7 +1155,7 @@ impl EditableLayoutEngine {
                     old_checkpoints: ckpts,
                     old_notes: recorded_notes,
                     last_dirty: dirty.last_dirty,
-                    last_spliced: dirty.last_spliced,
+                    same_paragraphs_from: dirty.same_paragraphs_from,
                     waiting_blocks: &waiting_blocks,
                     block_delta: dirty.block_delta,
                     start_page,
@@ -1107,7 +1163,7 @@ impl EditableLayoutEngine {
                     has_bookmark_refs,
                     pause_after_page,
                 };
-                let mut reflow = layout.reflow_from_checkpoint(&parsed.body, ckpt, convergence);
+                let mut reflow = layout.reflow_from(&parsed.body, start, convergence);
                 let drawn_pages = font_choice
                     .draw_symbol_stand_ins(DisplayList::new(std::mem::take(&mut reflow.pages)))
                     .into_pages();
@@ -1126,11 +1182,11 @@ impl EditableLayoutEngine {
             .map(PageCheckpoint::place)
             .or(reflow.converged_place)
             .map_or(self.parsed.body.blocks.len(), FlowPlace::first_whole_block);
-        let laid_out_blocks = ckpt.first_block_idx..laid_out_end.max(ckpt.first_block_idx);
+        let laid_out_blocks = start.first_block()..laid_out_end.max(start.first_block());
 
         let (page_delta, line_delta) = self.apply_reflow_result(
             start_page,
-            ckpt,
+            start,
             dirty.block_delta,
             drawn_pages,
             (reflow.lines, reflow.header_footer_lines, &waiting),
@@ -1163,7 +1219,7 @@ impl EditableLayoutEngine {
             total_pages: self.pages.len(),
             laid_out_blocks,
             fast_path_bailout: None,
-            reflow_reason: Some(ReflowReason::Checkpoint),
+            reflow_reason: Some(start.reason()),
             converged_after_pages: converged_early.then_some(reflowed_pages),
         }
     }
@@ -1185,21 +1241,46 @@ impl EditableLayoutEngine {
             .collect()
     }
 
+    /// The last block of the chain of kept blocks from the paragraph of body block `first`: the
+    /// first paragraph from it that is not kept with the next block, as the slots of the
+    /// paragraphs say; `None` when a block of the chain has no slot or no known keeps, such as a
+    /// table.
+    fn kept_chain_end(&self, first: usize) -> Option<usize> {
+        let mut block = first;
+        loop {
+            work::count(Counter::BlocksVisited, 1);
+            let kept = self
+                .slots
+                .get(block)?
+                .transpose()?
+                .stored()
+                .kept_with_next()?;
+            if !kept {
+                return Some(block);
+            }
+            block += 1;
+        }
+    }
+
     fn choose_reflow_start_page(&self, first_dirty: FlowPlace) -> Option<usize> {
         let slot_page = || {
-            let slot = self.slots.get(first_dirty.block)?.as_ref()?;
-            first_dirty.row.is_none().then_some(slot.start_page)
+            let slot = self.slots.get(first_dirty.block)?.transpose()?;
+            first_dirty.row.is_none().then_some(slot.start_page())
         };
         let mut page = slot_page().or_else(|| {
-            self.checkpoints.iter().rposition(|c| {
+            // The last page that starts at or before the place, found by halving: the places
+            // of the checkpoints never go back from one page to the next.
+            let after = self.checkpoints.partition_point(|c| {
                 work::count(Counter::CheckpointsInspected, 1);
                 c.place() <= first_dirty
-            })
+            });
+            after.checked_sub(1)
         })?;
         // Walk back one page if editing the very first block or row of a page (in case shrinking
         // pulls it back onto the preceding page!), and then past each page from which no reflow
-        // resumes or that starts with a row of a chain of kept rows, whose place the page before
-        // decided.
+        // resumes, that starts with a row of a chain of kept rows, or that starts with a chain of
+        // kept blocks that the edit changes and that the page before moved there: the page before
+        // decided the place of such a chain.
         if page > 0
             && self
                 .checkpoints
@@ -1209,10 +1290,9 @@ impl EditableLayoutEngine {
             page -= 1;
         }
         while page > 0
-            && !self
-                .checkpoints
-                .get(page)
-                .is_some_and(|c| c.resumable && !c.starts_in_kept_chain())
+            && !self.checkpoints.get(page).is_some_and(|c| {
+                c.starts_layout_of(first_dirty, |first| self.kept_chain_end(first))
+            })
         {
             work::count(Counter::CheckpointsInspected, 1);
             page -= 1;
@@ -1220,8 +1300,8 @@ impl EditableLayoutEngine {
         Some(page)
     }
 
-    /// Puts the pages, lines, checkpoints and slots of a reflow from `start_ckpt`, the checkpoint
-    /// of page `start_page`, in place of the old, keeping the old lines of the paragraphs
+    /// Puts the pages, lines, checkpoints and slots of a reflow from `start`, the reflow start of
+    /// page `start_page`, in place of the old, keeping the old lines of the paragraphs
     /// `waiting` after the new lines as waiting lines, and returns how many pages and text map
     /// lines the pages after it moved by.
     #[expect(
@@ -1231,7 +1311,7 @@ impl EditableLayoutEngine {
     fn apply_reflow_result(
         &mut self,
         start_page: usize,
-        start_ckpt: &PageCheckpoint,
+        start: ReflowStart<'_>,
         block_delta: isize,
         drawn_pages: Vec<Page>,
         (new_lines, header_footer_lines, waiting): (
@@ -1254,22 +1334,22 @@ impl EditableLayoutEngine {
             Some(page) => self
                 .checkpoints
                 .get(page)
-                .map_or(self.body_line_count, |c| c.first_line_idx),
+                .map_or(self.body_line_count, Moved::first_line_idx),
             None => self.ended_line_count,
         };
-        let old_lines_replaced = old_line_end.saturating_sub(start_ckpt.first_line_idx);
+        let old_lines_replaced = old_line_end.saturating_sub(start.first_line());
         let page_delta = isize::try_from(start_page + reflowed_pages).unwrap_or(0)
             - isize::try_from(old_page_end).unwrap_or(0);
 
         self.pages.splice(start_page..old_page_end, drawn_pages);
         let written =
             self.text_map
-                .splice_lines(start_ckpt.first_line_idx..old_line_end, new_lines, waiting);
+                .splice_lines(start.first_line()..old_line_end, new_lines, waiting);
         let line_delta = isize::try_from(written).unwrap_or(0)
             - isize::try_from(old_lines_replaced).unwrap_or(0);
         if let Some(before_end) = ended_from {
-            self.body_line_count = start_ckpt.first_line_idx + before_end;
-            self.ended_line_count = start_ckpt.first_line_idx + new_lines_len;
+            self.body_line_count = start.first_line() + before_end;
+            self.ended_line_count = start.first_line() + new_lines_len;
         } else {
             self.body_line_count = self.body_line_count.saturating_add_signed(line_delta);
             self.ended_line_count = self.ended_line_count.saturating_add_signed(line_delta);
@@ -1277,7 +1357,7 @@ impl EditableLayoutEngine {
         // The lines of the body after the new pages move with their pages; the lines of the
         // headers and footers, which follow the body's lines, are those of the new pages for
         // the new pages, and move with their pages after them.
-        let tail_line_start = start_ckpt.first_line_idx + written;
+        let tail_line_start = start.first_line() + written;
         self.text_map
             .shift_pages(tail_line_start..self.ended_line_count, page_delta);
         self.text_map.splice_header_footer_lines(
@@ -1294,7 +1374,7 @@ impl EditableLayoutEngine {
             (block_delta, page_delta, line_delta),
         );
         self.rebuild_slots_after_reflow(
-            start_ckpt.first_block_idx,
+            start.first_block(),
             touched_slots,
             converged_block_idx,
             (block_delta, page_delta, line_delta),
@@ -1302,6 +1382,11 @@ impl EditableLayoutEngine {
         (page_delta, line_delta)
     }
 
+    /// Puts `new_checkpoints`, those of the new pages from `start_page`, in place of the
+    /// checkpoints of the old pages from `start_page` to `old_page_end`, and moves the
+    /// checkpoints of the old pages after them by the blocks, pages and text map lines that the
+    /// new pages added: the first page of a section moves only for the sections that start at or
+    /// after `old_page_end`.
     fn splice_checkpoints(
         &mut self,
         start_page: usize,
@@ -1309,22 +1394,29 @@ impl EditableLayoutEngine {
         new_checkpoints: Vec<PageCheckpoint>,
         (block_delta, page_delta, line_delta): (isize, isize, isize),
     ) {
-        let mut tail_ckpts = if old_page_end < self.checkpoints.len() {
-            self.checkpoints.split_off(old_page_end)
-        } else {
-            Vec::new()
+        let tail = start_page + new_checkpoints.len();
+        self.checkpoints
+            .splice(start_page..old_page_end, new_checkpoints);
+        let moved = CheckpointMove {
+            blocks: block_delta,
+            lines: line_delta,
+            section_pages: 0,
         };
-        self.checkpoints.truncate(start_page);
-        self.checkpoints.extend(new_checkpoints);
-        work::count(Counter::CheckpointsInspected, tail_ckpts.len());
-        for ckpt in &mut tail_ckpts {
-            ckpt.first_block_idx = ckpt.first_block_idx.saturating_add_signed(block_delta);
-            ckpt.first_line_idx = ckpt.first_line_idx.saturating_add_signed(line_delta);
-            if page_delta != 0 {
-                ckpt.shift_section_pages(old_page_end, page_delta);
-            }
+        self.checkpoints.shift_from(tail, moved);
+        if page_delta != 0 {
+            // The first pages of the sections never go back from one page to the next.
+            let first_moved =
+                self.checkpoints
+                    .partition_point_in(tail..self.checkpoints.len(), |ckpt| {
+                        work::count(Counter::CheckpointsInspected, 1);
+                        ckpt.section_first_page() < old_page_end
+                    });
+            let moved = CheckpointMove {
+                section_pages: page_delta,
+                ..CheckpointMove::default()
+            };
+            self.checkpoints.shift_from(first_moved, moved);
         }
-        self.checkpoints.extend(tail_ckpts);
     }
 
     fn rebuild_slots_after_reflow(
@@ -1353,19 +1445,57 @@ impl EditableLayoutEngine {
             }
         }
         self.slots.splice(span_start..old_span_end, replacement);
-        if let Some(conv_block) = converged_block_idx
-            && (block_delta != 0 || page_delta != 0 || line_delta != 0)
-        {
-            for slot in self.slots.iter_mut().skip(conv_block).flatten() {
-                work::count(Counter::BlocksVisited, 1);
-                slot.block_idx = slot.block_idx.saturating_add_signed(block_delta);
-                slot.start_page = slot.start_page.saturating_add_signed(page_delta);
-                slot.page = slot.page.saturating_add_signed(page_delta);
-                slot.lines_range = slot.lines_range.start.saturating_add_signed(line_delta)
-                    ..slot.lines_range.end.saturating_add_signed(line_delta);
-            }
+        if converged_block_idx.is_some() {
+            let moved = SlotMove {
+                pages: page_delta,
+                lines: line_delta,
+            };
+            self.slots.shift_from(new_span_end, moved);
         }
-        self.slots.resize(new_block_count, None);
+        let block_count = self.slots.len();
+        if block_count > new_block_count {
+            self.slots.truncate(new_block_count);
+        } else {
+            self.slots.extend(vec![None; new_block_count - block_count]);
+        }
+    }
+
+    /// Lays out the body again from its start, as after a change of its sections, whose
+    /// geometry each page checkpoint holds: when a viewport horizon is set and the cached pages
+    /// allow a reflow, up to the page after the horizon, pausing at a page that starts at or
+    /// after the last `same` blocks, which hold the paragraphs of the cached blocks
+    /// `block_delta` blocks before them, and keeping the cached pages from there, whose layout
+    /// then waits; else the whole document. The text map takes the address and marks of every
+    /// paragraph again.
+    fn reflow_from_body_start(
+        &mut self,
+        (same, block_delta): (usize, isize),
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> IncrementalEditUpdate {
+        let block_count = self.parsed.body.blocks.len();
+        let Some(last_shown) = self.viewport_horizon else {
+            return self.run_full_layout(ReflowReason::Body, (fonts, art));
+        };
+        if !self.checkpoint_disabled.is_empty() {
+            let reason = ReflowReason::CheckpointsDisabled(self.checkpoint_disabled);
+            return self.run_full_layout(reason, (fonts, art));
+        }
+        if self.checkpoints.is_empty() || block_count == 0 {
+            return self.run_full_layout(ReflowReason::Body, (fonts, art));
+        }
+        self.text_map
+            .upsert_paragraphs(text_addresses::story_paragraphs(
+                &self.parsed.body.blocks,
+                &self.parsed.sections,
+                (&self.parsed.notes, &self.parsed.endnotes),
+            ));
+        let dirty = DirtyBlocks::of_splice(0, (block_count, same), None, block_delta);
+        self.reflow_pass(
+            0,
+            ReflowStart::BodyStart,
+            (dirty, Some(last_shown.saturating_add(1))),
+            (fonts, art),
+        )
     }
 
     /// Lays out the whole document again, for `reason`, and records its slots and checkpoints.
@@ -1437,18 +1567,19 @@ impl EditableLayoutEngine {
         self.pages = drawn_pages;
         self.text_map = text_map;
         self.fonts = effective;
-        self.slots = slots;
-        self.checkpoints = checkpoints;
+        let mut slots = slots;
+        if !turned_empty {
+            for slot in slots.iter_mut().flatten() {
+                slot.fast_bailout.get_or_insert(FastPathBailout::TurnedText);
+            }
+        }
+        self.slots = ShiftList::new(slots, Counter::BlocksVisited);
+        self.checkpoints = ShiftList::new(checkpoints, Counter::CheckpointsInspected);
         self.recorded_notes = recorded_notes;
         (self.body_line_count, self.ended_line_count) = line_counts;
         self.checkpoint_disabled =
             checkpoint_disabled.with(CheckpointDisabled::TURNED_TEXT, !turned_empty);
         self.tail = TailReflow::default();
-        if !turned_empty {
-            for slot in self.slots.iter_mut().flatten() {
-                slot.fast_bailout.get_or_insert(FastPathBailout::TurnedText);
-            }
-        }
         self.deferred_fields_dirty = false;
         let dirty_pages = (0..total_pages)
             .map(|page| DirtyPage { page, strip: None })
@@ -1473,7 +1604,7 @@ impl EditableLayoutEngine {
         earlier: EarlierPass,
         run: impl FnOnce(
             &ParsedDocx,
-            &[PageCheckpoint],
+            &ShiftList<PageCheckpoint>,
             &RecordedNotes,
             &FontChoice<'_>,
             Layout<'_>,

@@ -11,6 +11,19 @@ use super::{EditorSession, Find};
 use crate::editor::commands::{CommandOutcome, EditorCommand, UiDialog};
 use crate::editor::{EditRefusal, Selection, SourceHost};
 
+/// Whether the commands of Find and Replace run `cmd`.
+pub(super) const fn handles(cmd: &EditorCommand) -> bool {
+    matches!(
+        cmd,
+        EditorCommand::SetFindQuery(_)
+            | EditorCommand::FindNext
+            | EditorCommand::FindPrevious
+            | EditorCommand::ReplaceCurrent(_)
+            | EditorCommand::ReplaceAll(_)
+            | EditorCommand::CloseFind
+    )
+}
+
 impl<H: SourceHost> EditorSession<H> {
     pub(super) fn dispatch_find(
         &mut self,

@@ -480,16 +480,109 @@ fn an_undo_makes_the_version_before_current_again_as_it_was() {
     assert!(source.undo().is_none());
 }
 
+/// An edit that puts `text` at the byte `offset` of `paragraph`, as an input method's
+/// composition does.
+fn composed(paragraph: NodeKey, offset: usize, text: &str) -> Edit {
+    Edit::ReplaceText {
+        range: EditRange::caret(at(paragraph, offset, Affinity::Before)),
+        text: text.to_owned(),
+    }
+}
+
+/// What a composition keeps of `source`: its version, its revision and the entries of its
+/// history.
+fn kept(source: &SourceDocument) -> (super::VersionId, super::PublicationRevision, usize) {
+    (
+        source.version(),
+        source.revision(),
+        source.history_entry_count(),
+    )
+}
+
 #[test]
-fn a_dropped_redo_leaves_the_undone_transaction_undone() {
-    let (mut source, [_, once, _], _) = typed_twice();
+fn a_composition_shows_over_the_committed_version_and_keeps_its_version() {
+    let (mut source, _, _) = typed_twice();
+    let paragraph = paragraphs(source.main())[0];
+    let before = kept(&source);
+    let first = source
+        .compose(&[composed(paragraph, 5, "\u{304b}")])
+        .unwrap();
+    let second = source
+        .compose(&[composed(paragraph, 5, "\u{304b}\u{306a}")])
+        .unwrap();
+    assert_eq!(texts(&source), ["abcxy\u{304b}\u{306a}"]);
+    assert_eq!(
+        (
+            kept(&source),
+            first.changes.text.len(),
+            second.changes.text.len()
+        ),
+        (before, 1, 2),
+        "the composition before goes, then the new one comes"
+    );
+    assert_eq!(
+        [first, second].map(|commit| (commit.before, commit.after, commit.revision)),
+        [(before.0, before.0, before.1); 2]
+    );
+}
+
+#[test]
+fn the_end_of_a_composition_gives_the_committed_version_back() {
+    let (mut source, [_, _, twice], _) = typed_twice();
+    let paragraph = paragraphs(source.main())[0];
+    let shown = source
+        .compose(&[composed(paragraph, 5, "\u{304b}\u{306a}")])
+        .unwrap();
+    let ended = source.end_composition().unwrap();
+    assert_eq!(source.main().to_bytes(), twice);
+    assert_eq!(ended.changes.text, [shown.changes.text[0].inverse()]);
+    let after_shown = at(paragraph, 11, Affinity::Before);
+    assert_eq!(ended.positions.map(after_shown).offset, 5);
+    assert!(source.end_composition().is_none());
+}
+
+#[test]
+fn a_transaction_under_a_composition_takes_it_back_first() {
+    let (mut source, [_, _, twice], _) = typed_twice();
+    let paragraph = paragraphs(source.main())[0];
+    let shown = source
+        .compose(&[composed(paragraph, 5, "\u{304b}\u{306a}")])
+        .unwrap();
+    let refused = source.apply(&[composed(paragraph, 12, "z")], None, HistoryMode::New);
+    assert_eq!(
+        (refused.is_err(), texts(&source)),
+        (true, vec!["abcxy\u{304b}\u{306a}".to_owned()]),
+        "a place past the committed text is refused, and the composition stays"
+    );
+    let typed = source
+        .apply(&[composed(paragraph, 5, "z")], None, HistoryMode::New)
+        .unwrap();
+    assert_eq!(
+        (texts(&source), &typed.changes.text[0]),
+        (vec!["abcxyz".to_owned()], &shown.changes.text[0].inverse())
+    );
     source.undo().unwrap();
-    assert!(source.can_redo());
-    source.drop_redo();
-    assert!(!source.can_redo());
-    assert!(source.redo().is_none());
-    assert_eq!(source.main().to_bytes(), once);
-    assert!(source.can_undo());
+    assert_eq!(
+        source.main().to_bytes(),
+        twice,
+        "the history holds no composition"
+    );
+    assert!(source.end_composition().is_none());
+}
+
+#[test]
+fn an_undo_under_a_composition_takes_it_back_first() {
+    let (mut source, [_, once, _], _) = typed_twice();
+    let paragraph = paragraphs(source.main())[0];
+    source
+        .compose(&[composed(paragraph, 5, "\u{304b}")])
+        .unwrap();
+    let undone = source.undo().unwrap();
+    assert_eq!(
+        (source.main().to_bytes(), undone.changes.text.len()),
+        (once, 2)
+    );
+    assert!(source.end_composition().is_none());
 }
 
 #[test]

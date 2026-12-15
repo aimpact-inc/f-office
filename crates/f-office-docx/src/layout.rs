@@ -34,6 +34,7 @@ mod pattern_fills;
 mod piece_borders;
 mod sections;
 mod shadow;
+mod shift_list;
 mod style_refs;
 mod svg;
 mod table;
@@ -46,8 +47,11 @@ mod text_path;
 pub(crate) use chart::chart_text_looks;
 pub(crate) use cursor::{Budget, LayoutCursor};
 pub(crate) use decisions::{break_texts, run_format, take_border_sides};
+#[cfg(test)]
+pub(crate) use edit_cache::Resume;
 pub(crate) use edit_cache::{
-    ConvergenceTarget, FastParagraphResult, FlowPlace, PageCheckpoint, ParagraphSlot, RecordedNotes,
+    CheckpointMove, ConvergenceTarget, FastParagraphResult, FlowPlace, PageCheckpoint,
+    ParagraphSlot, RecordedNotes, ReflowStart, SlotMove,
 };
 pub use edit_route::{CheckpointDisabled, ContentKind, FastPathBailout, ReflowReason};
 pub use floating::{LaterAnchors, NoteHeights};
@@ -57,6 +61,7 @@ pub use line_text::{LineText, LineTextEnd, LineTurn, TextCluster};
 pub(crate) use measure::{label_space_props, list_label_props, mark_run_props};
 pub(crate) use metafile::metafile_props;
 pub use notes::NotePlaces;
+pub(crate) use shift_list::{Moved, ShiftList};
 
 use std::borrow::Cow;
 use std::rc::Rc;

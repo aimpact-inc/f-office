@@ -146,17 +146,12 @@ impl Work<'_> {
         }
     }
 
-    /// The name of the numbering part.
-    fn numbering_name(&self) -> Option<String> {
-        self.parts.part_by_type(crate::ns::REL_NUMBERING)
-    }
-
     /// Checks that `place` names a level of a list of the numbering part.
     fn check_list(&self, place: ListPlace) -> Result<(), Refusal> {
         if usize::from(place.level) >= LIST_LEVELS || place.list == 0 {
             return Err(Refusal::InvalidValue);
         }
-        let name = self.numbering_name().ok_or(Refusal::NoSuchPart)?;
+        let name = self.parts.numbering_name().ok_or(Refusal::NoSuchPart)?;
         let part = self.parts.xml(&name).ok_or(Refusal::NoSuchPart)?;
         let root = part.root_element()?;
         let id = place.list.to_string();
@@ -297,7 +292,7 @@ impl Work<'_> {
     /// list after the last one and a list of it after the last list, each with the first ID
     /// above those of its kind. Gives the new list's ID.
     fn new_list(&mut self, list: &ListDefinition) -> Result<u32, Refusal> {
-        let name = match self.numbering_name() {
+        let name = match self.parts.numbering_name() {
             Some(name) => name,
             None => self.add_numbering()?,
         };

@@ -81,6 +81,26 @@ impl ParsedDocx {
         reading
     }
 
+    /// Gives the picture bullets of `numbering`, which the numbering part `name` of `package`
+    /// defines, their images through `image_loader`, as the reading of the document did.
+    ///
+    /// # Errors
+    ///
+    /// When the part's relationships part does not read and the policy stops the document.
+    pub(crate) fn bullet_images_again(
+        &self,
+        (package, image_loader): (
+            &Package,
+            &std::sync::Arc<crate::image_loader::PackageImageLoader>,
+        ),
+        name: &str,
+        numbering: &mut crate::numbering::Numbering,
+    ) -> Result<(), Error> {
+        let mut warnings = Warnings::new();
+        let mut reading = self.reading_again(&mut warnings);
+        crate::attach_bullet_images(package, (image_loader, name), numbering, &mut reading)
+    }
+
     /// The main part of `package`, which this document was read from, as an editable part.
     ///
     /// # Errors

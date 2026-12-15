@@ -1,21 +1,22 @@
 //! Per-paragraph placement slots, per-page layout checkpoints, fast single-paragraph relayout,
 //! and early-stopping checkpoint reflow for interactive editing.
 
-use std::ops::{Range, RangeInclusive};
+use std::ops::{Add, Neg, Range, RangeInclusive};
 
 use f_office_paint::{Item, Page};
 use f_office_units::Length;
 
 use crate::body::{Body, Content, PageAlign, Paragraph, Section};
 use crate::note_setup::NoteRestart;
-use crate::numbering::Numbering;
+use crate::numbering::{ListCounters, Numbering};
 
 use super::cursor::{BodyObserver, Budget, LayoutCursor};
-use super::edit_route::{CheckpointDisabled, ContentKind, FastPathBailout};
+use super::edit_route::{CheckpointDisabled, ContentKind, FastPathBailout, ReflowReason};
 use super::notes::{NoteNumbers, NumberedNote, PageNotes};
 use super::output::BodyArea;
 use super::paragraph::{HeldBorders, NewPageSpace, ParagraphChunkState, Previous};
 use super::sections::SectionIndex;
+use super::shift_list::{Moved, Shift, ShiftList};
 use super::table::RowStart;
 use super::{
     BodyEastAsian, BodyTop, Layout, Pass, PlacedLine, Resolved, Rest, TableChain, TwipsRest,
@@ -122,8 +123,6 @@ struct SlotPlacement {
 /// Cached placement record for one body paragraph, enabling same-height fast-path splicing.
 #[derive(Clone, Debug)]
 pub(crate) struct ParagraphSlot {
-    /// Zero-based index into `Body::blocks`.
-    pub(crate) block_idx: usize,
     /// Zero-based page index where the paragraph starts (equals `page` unless `breaks_before_items`).
     pub(crate) start_page: usize,
     /// Zero-based page index where this paragraph's drawn items live.
@@ -133,9 +132,10 @@ pub(crate) struct ParagraphSlot {
     /// Flow cursor state entering and leaving this paragraph.
     before: SlotFlowState,
     after: SlotFlowState,
-    /// List numbering counters entering and leaving this paragraph when it carries a list label
-    /// or mutates counters.
-    numbering: Option<Box<(Numbering, Numbering)>>,
+    /// List counters entering and leaving this paragraph when it carries a list label or
+    /// mutates counters. A layout that goes on from the slot takes its list definitions from
+    /// its own context.
+    numbering: Option<Box<(ListCounters, ListCounters)>>,
     /// Footnote/endnote state when the paragraph or its page involves notes.
     notes: Option<Box<SlotNotesState>>,
     /// Exact item index range inside `pages[page].items()` (including header/page-color prefix).
@@ -148,6 +148,123 @@ pub(crate) struct ParagraphSlot {
     /// Why this paragraph does not qualify for the zero-repagination fast path; `None` when it
     /// does.
     pub(crate) fast_bailout: Option<FastPathBailout>,
+    /// The paragraph's settings that decide where its lines and those of a chain of kept blocks
+    /// break across pages, which a layout of it alone must keep; `None` when the layout did
+    /// not resolve the paragraph's properties, so that it lays out alone never.
+    keeps: Option<PageKeeps>,
+}
+
+impl ParagraphSlot {
+    /// Whether the paragraph is kept with the next block (`w:keepNext`); `None` when the layout
+    /// did not resolve its properties.
+    #[must_use]
+    pub(crate) fn kept_with_next(&self) -> Option<bool> {
+        self.keeps.map(|keeps| keeps.keep_next)
+    }
+}
+
+/// A move of the places of a paragraph slot after an edit before it: of its pages and of its
+/// text map lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SlotMove {
+    /// The pages that the slot's pages move by.
+    pub(crate) pages: isize,
+    /// The text map lines that the slot's lines move by.
+    pub(crate) lines: isize,
+}
+
+impl Add for SlotMove {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            pages: self.pages.wrapping_add(other.pages),
+            lines: self.lines.wrapping_add(other.lines),
+        }
+    }
+}
+
+impl Neg for SlotMove {
+    type Output = Self;
+
+    fn neg(self) -> Self {
+        Self {
+            pages: self.pages.wrapping_neg(),
+            lines: self.lines.wrapping_neg(),
+        }
+    }
+}
+
+impl Shift for ParagraphSlot {
+    type Delta = SlotMove;
+
+    fn shift(&mut self, delta: SlotMove) {
+        self.start_page = self.start_page.wrapping_add_signed(delta.pages);
+        self.page = self.page.wrapping_add_signed(delta.pages);
+        self.lines_range = self.lines_range.start.wrapping_add_signed(delta.lines)
+            ..self.lines_range.end.wrapping_add_signed(delta.lines);
+    }
+}
+
+impl Moved<'_, ParagraphSlot> {
+    /// The page where the paragraph starts.
+    pub(crate) fn start_page(self) -> usize {
+        self.stored()
+            .start_page
+            .wrapping_add_signed(self.by().pages)
+    }
+}
+
+/// The settings of a paragraph that decide where its lines break across pages, and where the
+/// chain of kept blocks that it belongs to breaks: whether it is kept with the next block
+/// (`w:keepNext`), keeps its lines together (`w:keepLines`), and leaves no lone line at a page's
+/// foot or top (`w:widowControl`). Where a chain or the paragraph breaks also depends on the
+/// boxes of its lines, so a layout of the paragraph alone stands for the layout of the body only
+/// when it keeps these settings and gives its lines the boxes that they had.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PageKeeps {
+    keep_next: bool,
+    keep_lines: bool,
+    widow_control: bool,
+}
+
+impl PageKeeps {
+    /// The settings of the paragraph whose resolved properties are `props`.
+    fn of(props: &crate::props::ParaProps) -> Self {
+        let flags = props.flags();
+        Self {
+            keep_next: flags.keep_next,
+            keep_lines: flags.keep_lines,
+            widow_control: flags.widow_control,
+        }
+    }
+}
+
+/// Whether a layout resumes from the page of a checkpoint, converges with it or pauses at it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Resume {
+    /// A layout resumes from the page, converges with it and pauses at it.
+    Here,
+    /// A layout converges with the page and pauses at it, and a layout of an edit after the
+    /// chain of kept blocks that starts the page resumes from it, but not one of an edit of the
+    /// chain: the page starts with a paragraph kept with the next block that the page before
+    /// moved here whole, because the chain, or the paragraph itself, did not fit there, so the
+    /// page before decided its place from the lines of the chain.
+    AfterMovedChain,
+    /// No layout resumes from the page, converges with it or pauses at it.
+    Never,
+}
+
+impl Resume {
+    /// How a layout resumes from a page whose state allows a resume when `resumable`, and that
+    /// starts with a kept paragraph that the page before moved there when `moved_kept`.
+    const fn of(resumable: bool, moved_kept: bool) -> Self {
+        match (resumable, moved_kept) {
+            (false, _) => Self::Never,
+            (true, false) => Self::Here,
+            (true, true) => Self::AfterMovedChain,
+        }
+    }
 }
 
 /// Snapshot of layout state captured at the first body block of a fresh page.
@@ -164,7 +281,9 @@ pub(crate) struct PageCheckpoint {
     /// paragraph of the section takes only the part of its space before beyond that
     /// paragraph's space after.
     section_previous: Option<Previous>,
-    numbering: Numbering,
+    /// The list counters at the start of the page. A layout that goes on from the checkpoint
+    /// takes its list definitions from its own context.
+    counters: ListCounters,
     /// Count of footnotes numbered on pages before this checkpoint (indexing `RecordedNotes::footnotes`).
     notes_count: usize,
     /// Count of endnotes numbered on pages before this checkpoint (indexing `RecordedNotes::endnotes`).
@@ -194,8 +313,8 @@ pub(crate) struct PageCheckpoint {
     header_prefix_len: usize,
     /// First body line index in `TextMap` belonging to this page.
     pub(crate) first_line_idx: usize,
-    /// Whether reflow may safely resume from this page checkpoint.
-    pub(crate) resumable: bool,
+    /// Whether a layout resumes from the page, converges with it or pauses at it.
+    pub(crate) resume: Resume,
     /// For a page that starts between two rows of the table `first_block_idx`, what the layout
     /// of its rows holds there (**row checkpoint**).
     pub(crate) table_row: Option<Box<RowStart>>,
@@ -211,25 +330,19 @@ impl PageCheckpoint {
         }
     }
 
-    /// Whether the page starts with a row of a chain of kept rows, whose place the page before
-    /// decided: the chain moved there from the row, or a chain from above holds the row.
+    /// Whether a layout resumes from the page, converges with it or pauses at it.
     #[must_use]
-    pub(crate) fn starts_in_kept_chain(&self) -> bool {
+    pub(crate) fn resumable(&self) -> bool {
+        self.resume != Resume::Never
+    }
+
+    /// Whether the page starts with a row of a chain of kept rows, whose place the page before
+    /// decided: the chain moved there from a kept row, or a chain from above holds the row.
+    #[must_use]
+    pub(crate) fn starts_in_kept_rows(&self) -> bool {
         self.table_row
             .as_ref()
             .is_some_and(|start| start.in_kept_chain())
-    }
-
-    /// Shifts section-page anchors that began at or after `old_page_end` by `page_delta`.
-    pub(crate) fn shift_section_pages(&mut self, old_page_end: usize, page_delta: isize) {
-        if self.section_first_page >= old_page_end {
-            self.section_first_page = self.section_first_page.saturating_add_signed(page_delta);
-        }
-        if let Some(tp) = self.section_title_page
-            && tp >= old_page_end
-        {
-            self.section_title_page = Some(tp.saturating_add_signed(page_delta));
-        }
     }
 
     /// Whether a newly laid-out page boundary matches this cached checkpoint (accounting for
@@ -244,14 +357,14 @@ impl PageCheckpoint {
         start_counts: (usize, usize),
     ) -> bool {
         crate::work::count(crate::work::Counter::CheckpointsInspected, 1);
-        let base_match = self.resumable
-            && live.resumable
+        let base_match = self.resumable()
+            && live.resume == self.resume
             && live.first_block_idx == self.first_block_idx.saturating_add_signed(block_delta)
             && live.section_index == self.section_index
             && live.section == self.section
             && live.previous == self.previous
             && live.section_previous == self.section_previous
-            && live.numbering.counters_eq(&self.numbering)
+            && live.counters == self.counters
             && live.after_break == self.after_break
             && live.new_page_space == self.new_page_space
             && live.started == self.started
@@ -278,6 +391,143 @@ impl PageCheckpoint {
                 start_counts.1,
                 self.endnotes_count,
             )
+    }
+}
+
+/// A move of the places of a page checkpoint after an edit before its page: of its first block,
+/// of its first text map line and of the first page of its section.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CheckpointMove {
+    /// The body blocks that the first block moves by.
+    pub(crate) blocks: isize,
+    /// The text map lines that the first line moves by.
+    pub(crate) lines: isize,
+    /// The pages that the first page of the section moves by.
+    pub(crate) section_pages: isize,
+}
+
+impl Add for CheckpointMove {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            blocks: self.blocks.wrapping_add(other.blocks),
+            lines: self.lines.wrapping_add(other.lines),
+            section_pages: self.section_pages.wrapping_add(other.section_pages),
+        }
+    }
+}
+
+impl Neg for CheckpointMove {
+    type Output = Self;
+
+    fn neg(self) -> Self {
+        Self {
+            blocks: self.blocks.wrapping_neg(),
+            lines: self.lines.wrapping_neg(),
+            section_pages: self.section_pages.wrapping_neg(),
+        }
+    }
+}
+
+impl Shift for PageCheckpoint {
+    type Delta = CheckpointMove;
+
+    fn shift(&mut self, delta: CheckpointMove) {
+        self.first_block_idx = self.first_block_idx.wrapping_add_signed(delta.blocks);
+        self.first_line_idx = self.first_line_idx.wrapping_add_signed(delta.lines);
+        self.section_first_page = self
+            .section_first_page
+            .wrapping_add_signed(delta.section_pages);
+        self.section_title_page = self
+            .section_title_page
+            .map(|page| page.wrapping_add_signed(delta.section_pages));
+    }
+}
+
+impl PageCheckpoint {
+    /// Moves the checkpoint's first block and first text map line by `delta`, and the pages of
+    /// its section by `delta` only when the section starts at or after page `stop`, the first
+    /// page of a layout that the move follows. The section's title page is its first page or
+    /// none, so the one test moves both.
+    pub(crate) fn shift_after(&mut self, stop: usize, delta: CheckpointMove) {
+        let section_pages = if self.section_first_page >= stop {
+            delta.section_pages
+        } else {
+            0
+        };
+        self.shift(CheckpointMove {
+            section_pages,
+            ..delta
+        });
+    }
+}
+
+impl Moved<'_, PageCheckpoint> {
+    /// The first body block that starts on the page.
+    pub(crate) fn first_block_idx(self) -> usize {
+        self.stored()
+            .first_block_idx
+            .wrapping_add_signed(self.by().blocks)
+    }
+
+    /// The first text map line of the page's body.
+    pub(crate) fn first_line_idx(self) -> usize {
+        self.stored()
+            .first_line_idx
+            .wrapping_add_signed(self.by().lines)
+    }
+
+    /// The first page of the page's section.
+    pub(crate) fn section_first_page(self) -> usize {
+        self.stored()
+            .section_first_page
+            .wrapping_add_signed(self.by().section_pages)
+    }
+
+    /// Where the page starts in the flow of the body.
+    pub(crate) fn place(self) -> FlowPlace {
+        self.stored().place().shifted(self.by().blocks)
+    }
+
+    /// Whether a layout of an edit whose first changed place is `first_dirty` may start at the
+    /// page. It may not when no layout resumes from the page, when the page starts with a row of
+    /// a chain of kept rows, or when the page starts with a chain of kept blocks that the page
+    /// before moved there and the edit changes a block of that chain, whose last block
+    /// `chain_end` gives from its first, `None` when the layout does not know it: the page
+    /// before decided the place of such a chain from the lines of its blocks.
+    pub(crate) fn starts_layout_of(
+        self,
+        first_dirty: FlowPlace,
+        chain_end: impl FnOnce(usize) -> Option<usize>,
+    ) -> bool {
+        match self.stored().resume {
+            Resume::Never => false,
+            Resume::Here => !self.stored().starts_in_kept_rows(),
+            Resume::AfterMovedChain => {
+                chain_end(self.first_block_idx()).is_some_and(|end| first_dirty.block > end)
+            }
+        }
+    }
+
+    /// Whether a newly laid-out page boundary `live` matches the page, as
+    /// [`PageCheckpoint::matches_boundary`] says, after `block_delta` blocks that the edit added
+    /// before it.
+    pub(super) fn matches_boundary(
+        self,
+        live: &PageCheckpoint,
+        block_delta: isize,
+        notes: (&[NumberedNote], &[NumberedNote]),
+        old_notes: &RecordedNotes,
+        start_counts: (usize, usize),
+    ) -> bool {
+        self.stored().matches_boundary(
+            live,
+            block_delta.wrapping_add(self.by().blocks),
+            notes,
+            old_notes,
+            start_counts,
+        )
     }
 }
 
@@ -367,17 +617,56 @@ struct PreParagraphSnap {
     resumable_context: bool,
 }
 
-/// Convergence check target passed into [`Layout::reflow_from_checkpoint`].
+/// Where a reflow of the body starts (**reflow start**): at the checkpoint of a page of the
+/// cached layout, or at the start of the body with the state of a layout from scratch, as after
+/// a change of the sections, whose geometry every page checkpoint holds.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ReflowStart<'a> {
+    /// The checkpoint of a page of the cached layout.
+    Checkpoint(&'a PageCheckpoint),
+    /// The start of the body, on its first page.
+    BodyStart,
+}
+
+impl ReflowStart<'_> {
+    /// The first body block that the reflow lays out.
+    pub(crate) const fn first_block(self) -> usize {
+        match self {
+            Self::Checkpoint(ckpt) => ckpt.first_block_idx,
+            Self::BodyStart => 0,
+        }
+    }
+
+    /// The first body line of the text map that the reflow lays out again.
+    pub(crate) const fn first_line(self) -> usize {
+        match self {
+            Self::Checkpoint(ckpt) => ckpt.first_line_idx,
+            Self::BodyStart => 0,
+        }
+    }
+
+    /// The reflow reason of a reflow from this start.
+    pub(crate) const fn reason(self) -> ReflowReason {
+        match self {
+            Self::Checkpoint(_) => ReflowReason::Checkpoint,
+            Self::BodyStart => ReflowReason::BodyStart,
+        }
+    }
+}
+
+/// Convergence check target passed into [`Layout::reflow_from`].
 pub(crate) struct ConvergenceTarget<'a> {
-    pub(crate) old_checkpoints: &'a [PageCheckpoint],
+    pub(crate) old_checkpoints: &'a ShiftList<PageCheckpoint>,
     pub(crate) old_notes: &'a RecordedNotes,
     /// The place through which the layout may differ from the cached layout: the reflow
     /// converges only after it.
     pub(crate) last_dirty: FlowPlace,
-    /// The place through which the edit replaced or added blocks or rows: a pause comes only at
-    /// a page that starts after it, and keeps only the cached pages that start after it, whose
-    /// blocks move by `block_delta` alone.
-    pub(crate) last_spliced: FlowPlace,
+    /// The place where the edit's same-paragraph blocks start, after the blocks or rows that it
+    /// added: a pause comes only at a page that starts there or after, and keeps only the cached
+    /// pages that start there or after, whose blocks move by `block_delta` alone and hold the
+    /// paragraphs of the cached blocks, so that each paragraph that waits has the lines of an
+    /// earlier layout.
+    pub(crate) same_paragraphs_from: FlowPlace,
     /// The places of cached pages whose layout waits for a later reflow, which hold blocks or
     /// rows whose layout earlier edits changed: the reflow converges inside none of them.
     pub(crate) waiting_blocks: &'a [RangeInclusive<FlowPlace>],
@@ -386,9 +675,9 @@ pub(crate) struct ConvergenceTarget<'a> {
     pub(crate) old_total_pages: usize,
     pub(crate) has_bookmark_refs: bool,
     /// The last page that the reflow must lay out: past it, the reflow pauses at the first page
-    /// that starts cleanly after the spliced blocks, and the cached pages from the first that
-    /// starts at or after the same block and after the spliced blocks stay in place. `None` lays
-    /// out until convergence or the end.
+    /// that starts cleanly at or after `same_paragraphs_from`, and the cached pages from the
+    /// first that starts at or after the same block stay in place. `None` lays out until
+    /// convergence or the end.
     pub(crate) pause_after_page: Option<usize>,
 }
 
@@ -425,8 +714,6 @@ struct Recorder<'a> {
     paused: Option<PageCheckpoint>,
     /// Whether a pause found no cached page to keep after it, so that no later page tries again.
     no_kept_tail: bool,
-    /// Whether no section balanced its columns.
-    simple_only: bool,
     /// The state before the paragraph that the layout lays out now, for its slot.
     before: Option<PreParagraphSnap>,
 }
@@ -444,7 +731,6 @@ impl<'a> Recorder<'a> {
             converged: None,
             paused: None,
             no_kept_tail: false,
-            simple_only: true,
             before: None,
         }
     }
@@ -467,7 +753,6 @@ impl<'a> Recorder<'a> {
             converged: None,
             paused: None,
             no_kept_tail: false,
-            simple_only: true,
             before: None,
         }
     }
@@ -522,9 +807,12 @@ impl BodyObserver for Recorder<'_> {
             return true;
         };
         let pages_after = layout.output.pages.len();
+        let kept = state
+            .resolved_at(index)
+            .is_some_and(|r| r.props.flags().keep_next);
         if pages_after > pages_before
             && layout.handle_post_step_page_boundary(
-                block,
+                (block, kept),
                 section,
                 (pages_before, pages_after),
                 &snap,
@@ -550,10 +838,6 @@ impl BodyObserver for Recorder<'_> {
         start: &RowStart,
     ) -> bool {
         !layout.record_row_page_start(block, section, start, self)
-    }
-
-    fn balanced_section(&mut self) {
-        self.simple_only = false;
     }
 }
 
@@ -584,14 +868,6 @@ fn props_bailout(
     let starts_page = either(|props| props.flags().page_break_before);
     let breaks_away = !at_page_top || resolved.space_before() != Length::ZERO;
     [
-        (
-            either(|props| props.flags().keep_next),
-            FastPathBailout::KeepNext,
-        ),
-        (
-            either(|props| props.flags().keep_lines),
-            FastPathBailout::KeepLines,
-        ),
         (
             either(|props| props.borders.is_some()),
             FastPathBailout::Borders,
@@ -640,21 +916,6 @@ fn has_leading_page_break_only(para: &Paragraph) -> bool {
         }
     }
     seen_break
-}
-
-/// `kept` when the paragraph `previous` is kept with the next one, `fill` when its fill reaches
-/// the next one, in that order; `None` for neither or no paragraph.
-fn previous_bailout(
-    previous: Option<&Previous>,
-    kept: FastPathBailout,
-    fill: FastPathBailout,
-) -> Option<FastPathBailout> {
-    let previous = previous?;
-    if previous.kept {
-        Some(kept)
-    } else {
-        previous.has_fill().then_some(fill)
-    }
 }
 
 impl ParagraphSlot {
@@ -723,7 +984,6 @@ impl Layout<'_> {
             final_pages,
         );
         let checkpoint_disabled = CheckpointDisabled::NONE
-            .with(CheckpointDisabled::BALANCED_SECTION, !rec.simple_only)
             .with(CheckpointDisabled::WRAPS, !pass.wraps.is_empty())
             .with(
                 CheckpointDisabled::LATER_ANCHORS,
@@ -762,13 +1022,20 @@ impl Layout<'_> {
         mut self,
         para: &Paragraph,
         slot: &ParagraphSlot,
-        (ckpts, recorded_notes, has_bookmark_refs): (&[PageCheckpoint], &RecordedNotes, bool),
+        (ckpts, recorded_notes, has_bookmark_refs): (
+            &ShiftList<PageCheckpoint>,
+            &RecordedNotes,
+            bool,
+        ),
     ) -> Result<FastParagraphResult, FastPathBailout> {
         if let Some(bailout) = slot.fast_bailout {
             return Err(bailout);
         }
-        let (Some(ckpt_start), Some(ckpt_end)) = (ckpts.get(slot.start_page), ckpts.get(slot.page))
-        else {
+        // The fast layout reads only what no move of the checkpoints changes.
+        let (Some(ckpt_start), Some(ckpt_end)) = (
+            ckpts.get(slot.start_page).map(Moved::stored),
+            ckpts.get(slot.page).map(Moved::stored),
+        ) else {
             return Err(FastPathBailout::NoCheckpoint);
         };
         self.init_fast_paragraph(slot, ckpt_start, ckpt_end, recorded_notes)?;
@@ -778,6 +1045,9 @@ impl Layout<'_> {
         let resolved = pstate.resolved_at(0).ok_or(FastPathBailout::Unresolved)?;
         if resolved.props.flags().page_break_before != slot.placement.page_break_before {
             return Err(FastPathBailout::PageBreakBeforeChanged);
+        }
+        if Some(PageKeeps::of(&resolved.props)) != slot.keeps {
+            return Err(FastPathBailout::PageKeepsChanged);
         }
         if let Some(bailout) = paragraph_bailout(
             para,
@@ -807,7 +1077,7 @@ impl Layout<'_> {
         };
         let (visual_top, visual_bottom) =
             lines_vertical_bounds_on_page(&lines, slot.page, fallback_top, slot.after.y);
-        let items = self.items.take_plain_items();
+        let items = self.items.take_items();
         Ok(FastParagraphResult {
             items,
             lines,
@@ -851,7 +1121,7 @@ impl Layout<'_> {
         self.started = slot.before.started;
         self.east_asian_text = ckpt_end.east_asian_text;
         if let Some(nums) = &slot.numbering {
-            self.numbering.clone_from(&nums.0);
+            self.numbering.restore_counters(&nums.0);
         }
         self.seed_fast_notes(slot, recorded_notes);
         Ok(())
@@ -884,7 +1154,7 @@ impl Layout<'_> {
         para: &Paragraph,
     ) -> bool {
         match &slot.numbering {
-            Some(nums) => self.numbering.counters_eq(&nums.1),
+            Some(nums) => *self.numbering.counters() == nums.1,
             None => !pstate.has_label(0) && para.props.numbering.is_none(),
         }
     }
@@ -908,14 +1178,12 @@ impl Layout<'_> {
             && self.after_break == slot.after.after_break
             && self.new_page_space == slot.after.new_page_space
             && self.started == slot.after.started;
-        let plain = self.behind.is_empty()
-            && self.front.is_empty()
-            && self.items.is_plain_only()
-            && self.items.clip_count() == 0;
+        let floating_kept = self.behind.is_empty() && self.front.is_empty();
         [
             (height_kept, FastPathBailout::HeightChanged),
             (state_kept, FastPathBailout::StateMismatch),
-            (plain, FastPathBailout::FloatingItems),
+            (floating_kept, FastPathBailout::FloatingItems),
+            (self.items.paints_in_place(), FastPathBailout::MixedItems),
             (
                 self.fast_notes_match(slot, recorded),
                 FastPathBailout::Notes,
@@ -995,27 +1263,37 @@ impl Layout<'_> {
                 .all(|(a, b)| a.numbers_as(b))
     }
 
-    /// Resumes body layout from `ckpt` on `convergence.start_page`, stopping as soon as a
-    /// downstream page boundary converges with `convergence.old_checkpoints`.
+    /// Lays out the body from `start`, on page `convergence.start_page`, stopping as soon as a
+    /// downstream page boundary converges with `convergence.old_checkpoints` or the reflow
+    /// pauses.
     #[must_use]
-    pub(crate) fn reflow_from_checkpoint(
+    pub(crate) fn reflow_from(
         mut self,
         body: &Body,
-        ckpt: &PageCheckpoint,
+        start: ReflowStart<'_>,
         convergence: ConvergenceTarget<'_>,
     ) -> ReflowResult {
         let start_page = convergence.start_page;
         let old_total_pages = convergence.old_total_pages;
-        self.restore_checkpoint(body, ckpt, start_page, convergence.old_notes);
-
-        let mut rec = Recorder::new_reflow(
-            start_page,
-            ckpt.first_line_idx,
-            (ckpt.notes_count, ckpt.endnotes_count),
-            convergence,
-        );
-        let row = ckpt.table_row.as_deref().cloned();
-        let mut cursor = LayoutCursor::at_page((ckpt.section_index, ckpt.first_block_idx), row);
+        let (mut rec, mut cursor) = match start {
+            ReflowStart::Checkpoint(ckpt) => {
+                self.restore_checkpoint(body, ckpt, start_page, convergence.old_notes);
+                let rec = Recorder::new_reflow(
+                    start_page,
+                    ckpt.first_line_idx,
+                    (ckpt.notes_count, ckpt.endnotes_count),
+                    convergence,
+                );
+                let row = ckpt.table_row.as_deref().cloned();
+                let cursor = LayoutCursor::at_page((ckpt.section_index, ckpt.first_block_idx), row);
+                (rec, cursor)
+            }
+            ReflowStart::BodyStart => {
+                self.begin_body(body);
+                let rec = Recorder::new_reflow(0, 0, (0, 0), convergence);
+                (rec, LayoutCursor::default())
+            }
+        };
         self.step_body(
             &body.blocks,
             &mut cursor,
@@ -1121,7 +1399,7 @@ impl Layout<'_> {
         self.number_start = ckpt
             .number_start
             .saturating_add(f_office_units::count_factor(pages_into_section));
-        self.numbering.clone_from(&ckpt.numbering);
+        self.numbering.restore_counters(&ckpt.counters);
         self.output.notes = NoteNumbers::seeded(
             0,
             old_notes
@@ -1227,7 +1505,7 @@ impl Layout<'_> {
             section: self.section,
             previous: self.previous.clone(),
             section_previous: self.section_previous.clone(),
-            numbering: numbering.clone(),
+            counters: numbering.counters().clone(),
             notes_count: self.output.notes.count(),
             endnotes_count: self.output.endnotes.len(),
             flushed_endnotes: self.output.flushed_endnotes,
@@ -1247,7 +1525,7 @@ impl Layout<'_> {
             bottoms: self.bottoms,
             header_prefix_len: 0,
             first_line_idx: rec.line_offset + self.output.placed.len(),
-            resumable,
+            resume: Resume::of(resumable, false),
             table_row: None,
         }
     }
@@ -1271,17 +1549,18 @@ impl Layout<'_> {
                 .unwrap_or(self.output.placed.len());
             rec.checkpoints.push(PageCheckpoint {
                 first_line_idx: rec.line_offset + first_line,
-                resumable: false,
+                resume: Resume::Never,
                 ..next.clone()
             });
         }
     }
 
     /// Detects when a paragraph jumped wholly to a new page during `flow_step`, records the true
-    /// page-top checkpoint for that page, and stops reflow immediately on convergence.
+    /// page-top checkpoint for that page, with whether the paragraph is `kept` with the next
+    /// block, and stops reflow immediately on convergence.
     fn handle_post_step_page_boundary(
         &mut self,
-        block_idx: usize,
+        (block_idx, kept): (usize, bool),
         section_index: usize,
         (pages_before, pages_after): (usize, usize),
         snap: &PreParagraphSnap,
@@ -1312,7 +1591,7 @@ impl Layout<'_> {
             section: snap.section_before,
             previous: None,
             section_previous: snap.section_previous_before.clone(),
-            numbering: snap.numbering_before.clone(),
+            counters: snap.numbering_before.counters().clone(),
             notes_count: snap.notes_before,
             endnotes_count: snap.endnotes_before,
             flushed_endnotes: snap.flushed_endnotes_before,
@@ -1332,7 +1611,7 @@ impl Layout<'_> {
             bottoms: self.bottoms,
             header_prefix_len: 0,
             first_line_idx: rec.line_offset + snap.lines_start,
-            resumable: snap.resumable_context && goes_at_top,
+            resume: Resume::of(snap.resumable_context && goes_at_top, kept),
             table_row: None,
         };
         let notes_before_para = self
@@ -1369,9 +1648,12 @@ impl Layout<'_> {
         }
     }
 
+    /// Whether a later layout may resume at the page that starts now, from the page's
+    /// checkpoint: no balance of columns runs, no note waits for the page, and no float, frame,
+    /// wrap or chain of table rows runs on into it. A page of a section of several columns starts
+    /// in its first column, which a resume sets up again from the section.
     fn is_resumable_context(&self) -> bool {
-        self.section.columns.count <= 1
-            && self.balance.is_none()
+        self.balance.is_none()
             && self.page_notes.is_empty()
             && self.squares.is_empty()
             && self.bands.is_empty()
@@ -1589,7 +1871,7 @@ impl Layout<'_> {
                 snap.items_start == 0 && snap.y_start == self.page_top(snap.page),
             )
         };
-        let flat_range = self.items.flat_plain_range(items_start..items_end);
+        let flat_range = self.items.flat_range(items_start..items_end);
         let (slot_notes, notes_ok) =
             self.build_slot_notes(para, section_index, &snap, breaks_before_items);
         let fast_bailout = self.fast_bailout(
@@ -1619,8 +1901,8 @@ impl Layout<'_> {
                 .resolved_at(local_i)
                 .is_some_and(|r| r.props.flags().page_break_before),
         };
+        let keeps = pstate.resolved_at(local_i).map(|r| PageKeeps::of(&r.props));
         let slot = ParagraphSlot {
-            block_idx,
             start_page: rec.page_offset + start_local_page,
             page: rec.page_offset + slot_local_page,
             placement,
@@ -1633,6 +1915,7 @@ impl Layout<'_> {
             visual_top,
             visual_bottom,
             fast_bailout,
+            keeps,
         };
         rec.slots.put(block_idx, slot);
     }
@@ -1643,12 +1926,17 @@ impl Layout<'_> {
         local_i: usize,
         pstate: &ParagraphChunkState,
         numbering_before: &Numbering,
-    ) -> Option<Box<(Numbering, Numbering)>> {
+    ) -> Option<Box<(ListCounters, ListCounters)>> {
         let numbering_after = pstate.numbering_after(local_i, &self.numbering);
         let needs = pstate.has_label(local_i)
             || para.props.numbering.is_some()
             || !numbering_before.counters_eq(numbering_after);
-        needs.then(|| Box::new((numbering_before.clone(), numbering_after.clone())))
+        needs.then(|| {
+            Box::new((
+                numbering_before.counters().clone(),
+                numbering_after.counters().clone(),
+            ))
+        })
     }
 
     fn capture_after_state(&self) -> SlotFlowState {
@@ -1678,7 +1966,7 @@ impl Layout<'_> {
             section: self.section,
             previous: None,
             section_previous: self.section_previous.clone(),
-            numbering: snap.numbering_before.clone(),
+            counters: snap.numbering_before.counters().clone(),
             notes_count: snap.notes_before,
             endnotes_count: snap.endnotes_before,
             flushed_endnotes: snap.flushed_endnotes_before,
@@ -1698,7 +1986,7 @@ impl Layout<'_> {
             bottoms: self.bottoms,
             header_prefix_len: 0,
             first_line_idx: rec.line_offset + first_on_page,
-            resumable: false,
+            resume: Resume::Never,
             table_row: None,
         };
         self.fill_page_checkpoints(page_after, &ckpt, rec);
@@ -1734,18 +2022,14 @@ impl Layout<'_> {
             (self.held_borders != HeldBorders::NONE).then_some(FastPathBailout::HeldBorders)
         })
         .or_else(|| {
-            previous_bailout(
-                previous_before,
-                FastPathBailout::PreviousKept,
-                FastPathBailout::PreviousFill,
-            )
+            previous_before
+                .is_some_and(Previous::has_fill)
+                .then_some(FastPathBailout::PreviousFill)
         })
         .or_else(|| {
-            previous_bailout(
-                self.previous.as_ref(),
-                FastPathBailout::KeepNext,
-                FastPathBailout::Shading,
-            )
+            (self.previous.as_ref())
+                .is_some_and(Previous::has_fill)
+                .then_some(FastPathBailout::Shading)
         })
     }
 }
@@ -1778,6 +2062,21 @@ fn build_before_state(
     }
 }
 
+/// The index of the first of `checkpoints`, the page checkpoints of a layout in page order, whose
+/// place moved by `block_delta` blocks is at or after `place`, or their count when none is. The
+/// places of a layout's checkpoints never go back from one page to the next, so the search
+/// halves the checkpoints at each look.
+fn first_checkpoint_from(
+    checkpoints: &ShiftList<PageCheckpoint>,
+    place: FlowPlace,
+    block_delta: isize,
+) -> usize {
+    checkpoints.partition_point(|ckpt| {
+        crate::work::count(crate::work::Counter::CheckpointsInspected, 1);
+        ckpt.place().shifted(block_delta) < place
+    })
+}
+
 fn check_convergence(
     ckpt: &PageCheckpoint,
     local_page: usize,
@@ -1799,29 +2098,36 @@ fn check_convergence(
         return pause_at(ckpt, local_page, place, live_notes, rec);
     }
     let start_counts = rec.start_notes_counts;
-    let Some(old_page) = conv.old_checkpoints.iter().position(|old| {
-        old.matches_boundary(
-            ckpt,
-            conv.block_delta,
-            live_notes,
-            conv.old_notes,
-            start_counts,
-        )
-    }) else {
+    // Only a cached page that starts at the same place can match the new one.
+    let from = first_checkpoint_from(conv.old_checkpoints, place, conv.block_delta);
+    let matched = (conv.old_checkpoints.iter_from(from))
+        .map(|(_, old)| old)
+        .take_while(|old| old.place().shifted(conv.block_delta) == place)
+        .position(|old| {
+            old.matches_boundary(
+                ckpt,
+                conv.block_delta,
+                live_notes,
+                conv.old_notes,
+                start_counts,
+            )
+        });
+    let Some(offset) = matched else {
         return pause_at(ckpt, local_page, place, live_notes, rec);
     };
-    rec.converged = Some((old_page, place));
+    rec.converged = Some((from + offset, place));
     true
 }
 
 /// Pauses the reflow at the page that `ckpt` starts, a page past the reflow's last page to lay
-/// out which starts cleanly at `place`, after the spliced blocks, when the notes numbered so far
-/// are those of the cached notes and a cached page from the reflow's first on starts cleanly at
-/// or after the same place and after the spliced blocks: the cached pages from that page on stay
+/// out which starts cleanly at `place`, at or after the edit's same-paragraph blocks start, when
+/// the notes numbered so far are those of the cached notes and a cached page from the reflow's
+/// first on starts cleanly at or after the same place: the cached pages from that page on stay
 /// in place, and the paragraphs before it wait for a later reflow from `ckpt`.
 /// So every paragraph that waits has the lines of an earlier layout, whose text the text map
-/// keeps for it. The cached pages kept may hold blocks whose layout changed, through the last
-/// dirty block; they wait too, and the later reflows converge only after that block.
+/// keeps for it: the text before the edit, for a paragraph whose text the edit changed. The
+/// cached pages kept may hold blocks whose layout changed, through the last dirty block; they
+/// wait too, and the later reflows converge only after that block.
 fn pause_at(
     ckpt: &PageCheckpoint,
     local_page: usize,
@@ -1835,7 +2141,8 @@ fn pause_at(
     let past_last_page = conv
         .pause_after_page
         .is_some_and(|last| rec.page_offset + local_page > last);
-    if !past_last_page || rec.no_kept_tail || !ckpt.resumable || place <= conv.last_spliced {
+    if !past_last_page || rec.no_kept_tail || !ckpt.resumable() || place < conv.same_paragraphs_from
+    {
         return false;
     }
     let start = rec.start_notes_counts;
@@ -1853,14 +2160,12 @@ fn pause_at(
     if !notes_kept {
         return false;
     }
-    let kept = conv
-        .old_checkpoints
-        .iter()
-        .enumerate()
-        .skip(conv.start_page)
-        .map(|(page, old)| (page, old.resumable, old.place().shifted(conv.block_delta)))
-        .find(|&(_, resumable, first)| resumable && first >= place && first > conv.last_spliced);
-    let Some((old_page, _, first_place)) = kept else {
+    let from = first_checkpoint_from(conv.old_checkpoints, place, conv.block_delta);
+    let kept = (conv.old_checkpoints.iter_from(from.max(conv.start_page)))
+        .inspect(|_| crate::work::count(crate::work::Counter::CheckpointsInspected, 1))
+        .find(|(_, old)| old.stored().resumable())
+        .map(|(page, old)| (page, old.place().shifted(conv.block_delta)));
+    let Some((old_page, first_place)) = kept else {
         rec.no_kept_tail = true;
         return false;
     };

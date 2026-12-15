@@ -105,6 +105,9 @@ pub(super) enum HistoryStep {
     Undone,
     /// A redo of the last undone entry.
     Redone,
+    /// A step that left the history as it was, such as a change of the composition that the
+    /// source shows.
+    Kept,
 }
 
 /// The history of the transactions of a document's source.
@@ -213,6 +216,7 @@ impl History {
             HistoryStep::Redone => {
                 self.undo();
             }
+            HistoryStep::Kept => {}
         }
     }
 
@@ -221,13 +225,6 @@ impl History {
         let done = self.done.pop_back()?;
         self.undone.push(done);
         self.undone.last().map(|(entry, _)| entry)
-    }
-
-    /// Drops the undone entries, so that no redo makes them current again.
-    pub(super) fn drop_undone(&mut self) {
-        for (_, cost) in self.undone.drain(..) {
-            self.bytes -= cost;
-        }
     }
 
     /// The last undone entry, which is done again now.

@@ -2,12 +2,10 @@
 //! read alone from the reading state before them, and kept when they end in the reading state
 //! of the child after them and change nothing that the reading of other children looks up.
 
-use std::ops::Range;
-
 use f_office_xml::{Document, NodeId, NodeKey, XmlPart};
 
 use super::states::{self, RawChildren, ReadingState, ReadingStates, ScannedChildren};
-use super::{Children, Projection, Window, WindowBlocks, WindowRead, takes_marks};
+use super::{Projection, Window, WindowBlocks, WindowRead, takes_marks};
 use crate::Error;
 use crate::body::{Block, Content};
 use crate::editable_layout::{EditableLayoutEngine, blocks_any_content};
@@ -16,12 +14,14 @@ use crate::read_again::WindowAgain;
 use crate::reader::settings::ReaderSettings;
 use crate::revisions::WaitingDeletion;
 
-/// The reading states of the body `body` of `part`, a version of the main part whose root
-/// element is `root`, as the reader whose settings are `settings` reads it; `None` when the
-/// reader cannot read a window of its children alone.
+/// The reading states of the element children `children`, in order, of the body `body` of
+/// `part`, a version of the main part whose root element is `root`, as the reader whose
+/// settings are `settings` reads it; `None` when the reader cannot read a window of its children
+/// alone.
 pub(super) fn first_states(
     part: &XmlPart,
     (root, body): (NodeKey, NodeKey),
+    children: &[NodeKey],
     settings: ReaderSettings,
 ) -> Option<ReadingStates> {
     if !reads_windows(part, (root, body)) {
@@ -31,7 +31,7 @@ pub(super) fn first_states(
     let found = raw_of(&raw, settings)?;
     let mut shown = raw;
     settings.accept_revisions(&mut shown);
-    states_of(part, body, &shown, &found)
+    states_of(part, &shown, children, &found)
 }
 
 /// Whether the reader can read a window of the children of the body `body` of `part` alone:
@@ -52,17 +52,17 @@ pub(super) fn raw_of(doc: &Document, settings: ReaderSettings) -> Option<RawChil
     Some(found)
 }
 
-/// The reading states of the body `body` of `part`, from `shown`, the version as the reader's
-/// markup mode shows it, and `raw`, what the scan of it with its tracked changes found.
+/// The reading states of the element children `children`, in order, of the body of `part`,
+/// from `shown`, the version as the reader's markup mode shows it, and `raw`, what the scan of
+/// it with its tracked changes found.
 pub(super) fn states_of(
     part: &XmlPart,
-    body: NodeKey,
     shown: &Document,
+    children: &[NodeKey],
     raw: &RawChildren,
 ) -> Option<ReadingStates> {
     let shown_body = shown.child(shown.root().ok()?, W, "body")?;
-    let children = Children::of(part, body).keys;
-    ReadingStates::of(shown, shown_body, &children, (raw, &marks_taken(part)))
+    ReadingStates::of(shown, shown_body, children, (raw, &marks_taken(part)))
 }
 
 /// Whether each block of `part` surely takes the marks that wait before it for a block, as
@@ -72,13 +72,11 @@ fn marks_taken(part: &XmlPart) -> impl Fn(NodeKey) -> bool + '_ {
 }
 
 /// A window made ready to read: its children as a document of their own with their tracked
-/// changes, what the scan of them found, the reading state before them, and the places among
-/// the children of the states of the children that they replace.
+/// changes, what the scan of them found, and the reading state before them.
 struct Prepared {
     doc: Document,
     raw: RawChildren,
     entry: ReadingState,
-    places: Range<usize>,
 }
 
 impl EditableLayoutEngine {
@@ -92,12 +90,7 @@ impl EditableLayoutEngine {
         let Some(prepared) = prepare(&self.projection, window, self.parsed.reader) else {
             return Ok(None);
         };
-        let Prepared {
-            doc,
-            raw,
-            entry,
-            places,
-        } = prepared;
+        let Prepared { doc, raw, entry } = prepared;
         let comments = entry.comments.clone();
         let read = (doc, window.children.as_slice());
         let again =
@@ -106,7 +99,7 @@ impl EditableLayoutEngine {
         let checked = again.and_then(|again| self.checked(window, (entry, &raw), again));
         Ok(checked.map(|(scanned, blocks)| WindowRead {
             blocks,
-            states: Some((places, scanned)),
+            states: Some(scanned),
         }))
     }
 
@@ -119,7 +112,7 @@ impl EditableLayoutEngine {
         (entry, raw): (ReadingState, &RawChildren),
         again: WindowAgain,
     ) -> Option<(ScannedChildren, WindowBlocks)> {
-        let states = self.projection.states.as_ref()?;
+        let states = self.projection.windows.as_ref()?.states.as_ref()?;
         let part = self.projection.source.main();
         let takes = marks_taken(part);
         let scanning = (entry, (raw, &takes as states::TakesMarks<'_>));
@@ -153,11 +146,12 @@ impl EditableLayoutEngine {
 /// The window `window` of the body of `projection`'s source made ready to read, as the reader
 /// whose settings are `settings` reads it; `None` when it needs a reading of the whole body.
 fn prepare(projection: &Projection, window: &Window, settings: ReaderSettings) -> Option<Prepared> {
-    let states = projection.states.as_ref()?;
+    let windows = projection.windows.as_ref()?;
+    let states = windows.states.as_ref()?;
     let part = projection.source.main();
-    let places = states
-        .between(window.before, window.after)
-        .filter(|places| !states.marked(places))?;
+    if states.marked(windows.children.keys(window.places.clone())) {
+        return None;
+    }
     let joined = settings.accepts_revisions()
         && window
             .before
@@ -172,12 +166,7 @@ fn prepare(projection: &Projection, window: &Window, settings: ReaderSettings) -
     if raw.values().any(|child| child.marked) {
         return None;
     }
-    Some(Prepared {
-        doc,
-        raw,
-        entry,
-        places,
-    })
+    Some(Prepared { doc, raw, entry })
 }
 
 /// The reading state after the child `before`, or at the body's start when there is none.

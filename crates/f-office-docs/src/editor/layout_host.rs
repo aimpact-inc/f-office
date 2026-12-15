@@ -84,13 +84,14 @@ impl LayoutHost {
     }
 
     /// Takes what the commits since the editor last took them changed, in their order: those
-    /// of the transactions, undos and redos that the engine laid out.
+    /// of the transactions, undos and redos, and of the changes of the composition, that the
+    /// engine laid out.
     pub fn take_changes(&mut self) -> Vec<Arc<ChangeSet>> {
         std::mem::take(&mut self.changes)
     }
 
-    /// Keeps the update of a step of the source's history, when it made a version current, and
-    /// what it changed.
+    /// Keeps the update of a step of the source's history or of the end of its composition,
+    /// when there was one, and what it changed.
     fn keep_step(&mut self, step: Option<(Commit, IncrementalEditUpdate)>) -> Option<Commit> {
         step.map(|(commit, update)| {
             self.keep_commit(&commit, update);
@@ -135,7 +136,14 @@ impl SourceHost for LayoutHost {
         Ok(self.keep_step(step))
     }
 
-    fn drop_redo(&mut self) {
-        self.engine.drop_redo();
+    fn compose(&mut self, edits: &[Edit]) -> Result<Commit, EditFailure> {
+        let (commit, update) = self.engine.compose(edits, (&self.fonts, &self.art))?;
+        self.keep_commit(&commit, update);
+        Ok(commit)
+    }
+
+    fn end_composition(&mut self) -> Result<Option<Commit>, EditFailure> {
+        let step = self.engine.end_composition((&self.fonts, &self.art))?;
+        Ok(self.keep_step(step))
     }
 }

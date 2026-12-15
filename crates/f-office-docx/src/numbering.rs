@@ -6,7 +6,8 @@ mod references;
 pub use forms::Form;
 pub use references::{NumberContext, ReferenceKind};
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
@@ -387,7 +388,7 @@ struct PictureBullet {
     image: Option<Image>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Instance {
     abstract_id: String,
     starts: HashMap<usize, i64>,
@@ -396,7 +397,7 @@ struct Instance {
 
 /// The list definitions of the numbering part: its abstract lists, its list instances and its
 /// picture bullets, which the layout only reads.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct ListDefinitions {
     abstracts: HashMap<String, HashMap<usize, Level>>,
     instances: HashMap<NonZeroU32, Instance>,
@@ -407,6 +408,49 @@ struct ListDefinitions {
     /// Whether the built-in list numbers the lists that the part does not define, as instances
     /// that share its counters (`BuiltInList::ForUndefined`).
     built_in_for_undefined: bool,
+    /// The lookups that the definitions did not answer from what the part defines.
+    missed: RefCell<MissedLists>,
+}
+
+/// Whether `now` keeps every entry of `before` as it is under its key.
+fn kept<K: Eq + std::hash::Hash, V: PartialEq>(
+    now: &HashMap<K, V>,
+    before: &HashMap<K, V>,
+) -> bool {
+    before
+        .iter()
+        .all(|(key, value)| now.get(key) == Some(value))
+}
+
+/// The lookups in list definitions that the part did not answer: the list IDs that took the
+/// built-in list or no list in place of an instance of the part, and the IDs of abstract lists
+/// and picture bullets that it does not define. They are what the text read and laid out with
+/// the definitions took for a missing definition.
+#[derive(Clone, Debug, Default)]
+struct MissedLists {
+    lists: HashSet<NonZeroU32>,
+    abstracts: HashSet<Box<str>>,
+    pictures: HashSet<Box<str>>,
+}
+
+impl MissedLists {
+    /// Notes the ID `id` in `ids`, once.
+    fn note(ids: &mut HashSet<Box<str>>, id: &str) {
+        if !ids.contains(id) {
+            ids.insert(Box::from(id));
+        }
+    }
+
+    /// Takes the lookups of `other` as its own.
+    fn take(&mut self, other: &Self) {
+        self.lists.extend(other.lists.iter().copied());
+        for id in &other.abstracts {
+            Self::note(&mut self.abstracts, id);
+        }
+        for id in &other.pictures {
+            Self::note(&mut self.pictures, id);
+        }
+    }
 }
 
 /// The numbering part with its counters.
@@ -538,6 +582,18 @@ impl ListDefinitions {
 }
 
 impl ListDefinitions {
+    /// The abstract list of a list instance, and the instance if the part defines it.
+    fn list(&self, num_id: NonZeroU32) -> Option<(&str, Option<&Instance>)> {
+        if let Some(instance) = self.instances.get(&num_id)
+            && (!self.built_in_for_undefined || self.abstracts.contains_key(&instance.abstract_id))
+        {
+            return Some((&instance.abstract_id, Some(instance)));
+        }
+        self.abstracts
+            .contains_key(BUILT_IN)
+            .then_some((BUILT_IN, None))
+    }
+
     /// No definitions, with Word's built-in list for the lists that a part does not define
     /// where `built_in` numbers them.
     fn for_undefined(built_in: BuiltIn) -> Self {
@@ -666,9 +722,7 @@ impl Numbering {
     /// Attaches decoded images from `word/_rels/numbering.xml.rels` to each picture bullet that
     /// names a relationship ID.
     pub(crate) fn attach_images(&mut self, find: &mut impl FnMut(&str) -> Option<Image>) {
-        let Some(definitions) = Rc::get_mut(&mut self.definitions) else {
-            return;
-        };
+        let definitions = Rc::make_mut(&mut self.definitions);
         let mut keys: Vec<String> = definitions.pictures.keys().cloned().collect();
         keys.sort();
         for key in keys {
@@ -695,19 +749,81 @@ impl Numbering {
         }
     }
 
-    /// The abstract list of a list instance, and the instance if the part defines it.
+    /// The abstract list of a list instance, and the instance if the part defines it, which
+    /// notes the list ID when the part gives it no instance of its own.
     fn list(&self, num_id: NonZeroU32) -> Option<(&str, Option<&Instance>)> {
-        let definitions = &self.definitions;
-        if let Some(instance) = definitions.instances.get(&num_id)
-            && (!definitions.built_in_for_undefined
-                || definitions.abstracts.contains_key(&instance.abstract_id))
-        {
-            return Some((&instance.abstract_id, Some(instance)));
+        let list = self.definitions.list(num_id);
+        if !matches!(list, Some((_, Some(_)))) {
+            self.definitions.missed.borrow_mut().lists.insert(num_id);
         }
+        list
+    }
+
+    /// The levels of the abstract list `abstract_id`, which notes the ID when the part does
+    /// not define it.
+    fn abstract_levels(&self, abstract_id: &str) -> Option<&HashMap<usize, Level>> {
+        let levels = self.definitions.abstracts.get(abstract_id);
+        if levels.is_none() {
+            MissedLists::note(
+                &mut self.definitions.missed.borrow_mut().abstracts,
+                abstract_id,
+            );
+        }
+        levels
+    }
+
+    /// The picture bullet `id`, which notes the ID when the part does not define it.
+    fn picture_bullet(&self, id: &str) -> Option<&PictureBullet> {
+        let bullet = self.definitions.pictures.get(id);
+        if bullet.is_none() {
+            MissedLists::note(&mut self.definitions.missed.borrow_mut().pictures, id);
+        }
+        bullet
+    }
+
+    /// Whether these definitions only add lists to `earlier`, so that every lookup that asked
+    /// `earlier` gets the same answer from them: the built-in list numbers the same lists,
+    /// every abstract list, list instance and picture bullet of `earlier` stays as it is under
+    /// its ID, each list ID that `earlier` gave no instance of its own takes the same list, and
+    /// no added abstract list or picture bullet has an ID that a lookup asked `earlier` for and
+    /// did not find. The part may come where `earlier` had none, while no text asked for a list.
+    pub(crate) fn only_add_to(&self, earlier: &Self) -> bool {
+        let (now, before) = (&*self.definitions, &*earlier.definitions);
+        let missed = before.missed.borrow();
+        let asked =
+            !missed.lists.is_empty() || !missed.abstracts.is_empty() || !missed.pictures.is_empty();
+        now.built_in_for_undefined == before.built_in_for_undefined
+            && (now.part == before.part || before.instances.is_empty() && !asked)
+            && kept(&now.abstracts, &before.abstracts)
+            && kept(&now.instances, &before.instances)
+            && kept(&now.pictures, &before.pictures)
+            && missed
+                .lists
+                .iter()
+                .all(|id| now.list(*id) == before.list(*id))
+            && missed
+                .abstracts
+                .iter()
+                .all(|id| !now.abstracts.contains_key(&**id))
+            && missed
+                .pictures
+                .iter()
+                .all(|id| !now.pictures.contains_key(&**id))
+    }
+
+    /// Takes the lookups that `earlier` did not answer from its part as lookups of these
+    /// definitions, which [`Self::only_add_to`] says answer them alike.
+    pub(crate) fn take_missed(&self, earlier: &Self) {
         self.definitions
-            .abstracts
-            .contains_key(BUILT_IN)
-            .then_some((BUILT_IN, None))
+            .missed
+            .borrow_mut()
+            .take(&earlier.definitions.missed.borrow());
+    }
+
+    /// Puts the list counters `counters` in place of its own, as they were at a place of the
+    /// layout that it goes on from.
+    pub(crate) fn restore_counters(&mut self, counters: &ListCounters) {
+        self.counters.clone_from(counters);
     }
 
     /// Returns the level that a paragraph with this list and level uses.
@@ -728,7 +844,7 @@ impl Numbering {
         let (abstract_id, instance) = self.list(num_id)?;
         instance
             .and_then(|i| i.levels.get(&ilvl))
-            .or_else(|| self.definitions.abstracts.get(abstract_id)?.get(&ilvl))
+            .or_else(|| self.abstract_levels(abstract_id)?.get(&ilvl))
     }
 
     /// The first number that a list gives a level: the list instance's `w:startOverride`, or
@@ -747,9 +863,7 @@ impl Numbering {
     fn own_start(&self, num_id: NonZeroU32, ilvl: usize) -> Option<i64> {
         let (abstract_id, _) = self.list(num_id)?;
         let used = self.used_level(num_id, ilvl)?;
-        self.definitions
-            .abstracts
-            .get(abstract_id)
+        self.abstract_levels(abstract_id)
             .and_then(|levels| levels.get(&used))
             .or_else(|| self.own_level(num_id, used))
             .map(|l| l.start)
@@ -920,7 +1034,7 @@ impl Numbering {
         let bullet = level
             .picture
             .as_ref()
-            .and_then(|id| self.definitions.pictures.get(id));
+            .and_then(|id| self.picture_bullet(id));
         let picture = bullet.is_some();
         let bullet_image = bullet.and_then(|bullet| bullet.image.clone());
         let bullet_size = bullet.and_then(|bullet| bullet.size);

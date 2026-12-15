@@ -4770,6 +4770,25 @@ pub const MAX_EDIT_TABLE_COLUMNS: usize = 63;
 /// - status: limit
 pub const MAX_EDIT_TABLE_ROWS: usize = 32_767;
 
+// The indexes of an editing session.
+
+/// The distance between the numbers of two element children of a body next to each other after
+/// the body index of the change projection numbers them all: 2^24. The children that an edit
+/// puts between two children take numbers between theirs, and the index numbers all the
+/// children again when no number lies between. A bound of the work, not a measure of Word.
+///
+/// - unit: index numbers
+/// - status: limit
+pub const BODY_INDEX_GAP: u64 = 1 << 24;
+
+/// The most moves that a shift list of the editable layout keeps owed: one more makes it pay the
+/// owed move whose items lie nearest to those of the next one, so that a move costs at most the
+/// list's length over this number of steps. A bound of the work, not a measure of Word.
+///
+/// - unit: moves
+/// - status: limit
+pub const SHIFT_LIST_OWED_MOVES: usize = 64;
+
 // Rules whose reason is not known.
 //
 // Each of these is a condition or a choice of F-Office in a place where Word's rule is not

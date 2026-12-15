@@ -6,7 +6,7 @@ use f_office::transaction::{
     ParagraphProperty, VersionId,
 };
 
-use super::{EditorSession, inserted, is_empty};
+use super::{Composing, EditorSession, inserted, is_empty};
 use crate::editor::commands::{CommandOutcome, EditorCommand, ImeComposition};
 use crate::editor::{EditRefusal, Selection, SourceHost, words};
 
@@ -36,6 +36,15 @@ pub(super) const fn handles(cmd: &EditorCommand) -> bool {
             | EditorCommand::ImePreedit { .. }
             | EditorCommand::ImeCommit(_)
             | EditorCommand::ImeCancel
+    )
+}
+
+/// Whether `cmd` is a command of the input method's composition, which keeps it open or ends
+/// it.
+pub(super) const fn composes(cmd: &EditorCommand) -> bool {
+    matches!(
+        cmd,
+        EditorCommand::ImePreedit { .. } | EditorCommand::ImeCommit(_) | EditorCommand::ImeCancel
     )
 }
 
@@ -85,14 +94,7 @@ impl<H: SourceHost> EditorSession<H> {
         if text.is_empty() && collapsed {
             return Ok(CommandOutcome::NoOp);
         }
-        let at = if collapsed {
-            EditRange::caret(EditPosition::typing(
-                range.start.paragraph,
-                range.start.offset,
-            ))
-        } else {
-            range
-        };
+        let (at, edits) = self.typed(range, text);
         let version = self.source().version();
         let joins = collapsed
             && !text.contains('\n')
@@ -101,16 +103,6 @@ impl<H: SourceHost> EditorSession<H> {
                     && end.paragraph == at.start.paragraph
                     && end.offset == at.start.offset
             });
-        let mut edits = vec![Edit::ReplaceText {
-            range: at,
-            text: text.to_owned(),
-        }];
-        if !self.pending.is_empty() && !text.is_empty() {
-            edits.push(Edit::SetRunProperties {
-                range: inserted(at),
-                properties: self.pending.clone(),
-            });
-        }
         let mode = if joins {
             HistoryMode::Join
         } else {
@@ -123,6 +115,31 @@ impl<H: SourceHost> EditorSession<H> {
             self.typing = Some((self.selection.focus, self.source().version()));
         }
         Ok(self.changed())
+    }
+
+    /// The edits that type `text` in place of `range`, with the formatting that text typed at
+    /// the caret takes when the session holds one, and the range that they replace: at a
+    /// caret, a place that takes the formatting of the text before it.
+    fn typed(&self, range: EditRange, text: &str) -> (EditRange, Vec<Edit>) {
+        let at = if is_empty(range) {
+            EditRange::caret(EditPosition::typing(
+                range.start.paragraph,
+                range.start.offset,
+            ))
+        } else {
+            range
+        };
+        let mut edits = vec![Edit::ReplaceText {
+            range: at,
+            text: text.to_owned(),
+        }];
+        if !self.pending.is_empty() && !text.is_empty() {
+            edits.push(Edit::SetRunProperties {
+                range: inserted(at),
+                properties: self.pending.clone(),
+            });
+        }
+        (at, edits)
     }
 
     fn delete_selection(&mut self) -> Result<CommandOutcome, EditRefusal> {
@@ -367,8 +384,7 @@ impl<H: SourceHost> EditorSession<H> {
         Ok(CommandOutcome::SelectionChanged)
     }
 
-    /// Takes `selection`, whose ends must be places of the text of the current version. An
-    /// open composition stays in the text as it is.
+    /// Takes `selection`, whose ends must be places of the text of the current version.
     fn set_selection(&mut self, selection: Selection) -> Result<CommandOutcome, EditRefusal> {
         for end in [selection.anchor, selection.focus] {
             let text = self.paragraph_text(end.paragraph)?;
@@ -378,89 +394,80 @@ impl<H: SourceHost> EditorSession<H> {
         }
         self.selection = selection;
         self.pending.clear();
-        self.ime = None;
         Ok(CommandOutcome::SelectionChanged)
     }
 
-    /// Puts the composed `text` in place of the composition, or of the selection when the
-    /// composition starts. The composition's first transaction is a new step of the history,
-    /// and each later one joins it.
+    /// Shows the composed `text` in place of the committed text that the composition replaces,
+    /// or of the selection when the composition starts, with the formatting that text typed at
+    /// the caret takes: the source shows it over its committed version, with no new version and
+    /// no step of the history ([`SourceHost::compose`]), and the caret stands after it.
     fn compose(
         &mut self,
         text: String,
         cursor_utf8: Option<usize>,
     ) -> Result<CommandOutcome, EditRefusal> {
-        let (range, mode) = match &self.ime {
-            Some(ime) => (ime.range, HistoryMode::Join),
-            None => (self.selection_range(), HistoryMode::New),
+        let (replaced, selection_before) = match &self.composing {
+            Some(composing) => (composing.replaced, composing.selection_before),
+            None => (self.selection_range(), self.selection),
         };
-        if self.ime.is_none() && text.is_empty() && is_empty(range) {
+        if self.composing.is_none() && text.is_empty() && is_empty(replaced) {
             return Ok(CommandOutcome::NoOp);
         }
-        let at = if is_empty(range) {
-            EditRange::caret(EditPosition::typing(
-                range.start.paragraph,
-                range.start.offset,
-            ))
-        } else {
-            range
-        };
-        let mut edits = vec![Edit::ReplaceText {
-            range: at,
-            text: text.clone(),
-        }];
-        if mode == HistoryMode::New && !self.pending.is_empty() && !text.is_empty() {
-            edits.push(Edit::SetRunProperties {
-                range: inserted(at),
-                properties: self.pending.clone(),
-            });
-        }
-        let commit = self.commit(&edits, mode)?;
+        let (_, edits) = self.typed(replaced, &text);
+        let commit = self.host.compose(&edits).map_err(Into::into)?;
+        self.follow(&commit);
         self.caret_after(&commit);
-        self.pending.clear();
         let end = self.selection.focus;
         let start = EditPosition::typing(end.paragraph, end.offset.saturating_sub(text.len()));
-        self.ime = Some(ImeComposition {
-            text,
-            cursor_utf8,
-            range: EditRange::new(start, end),
+        self.composing = Some(Composing {
+            shown: ImeComposition {
+                text,
+                cursor_utf8,
+                range: EditRange::new(start, end),
+            },
+            replaced,
+            selection_before,
         });
         Ok(self.changed())
     }
 
-    /// Ends the composition with `text`, in its step of the history; without a composition,
-    /// types `text` as one step of its own. Ending it with no text cancels it.
-    fn end_composition(&mut self, text: &str) -> Result<CommandOutcome, EditRefusal> {
-        let Some(range) = self.ime.as_ref().map(|ime| ime.range) else {
+    /// Ends the composition with `text`: the source takes the composition back and puts `text`
+    /// in place of the committed text that it replaced, with the formatting that text typed at
+    /// the caret takes, as one step of the history whose selection before it is the selection
+    /// when the composition started. Without a composition, types `text` as one step of its
+    /// own. Ending it with no text cancels it.
+    pub(super) fn end_composition(&mut self, text: &str) -> Result<CommandOutcome, EditRefusal> {
+        let Some(composing) = &self.composing else {
             return self.type_text(text, None);
         };
         if text.is_empty() {
             return self.cancel_composition();
         }
-        let commit = self.commit(
-            &[Edit::ReplaceText {
-                range,
-                text: text.to_owned(),
-            }],
-            HistoryMode::Join,
-        )?;
+        let before = composing.selection_before.range(self.source());
+        let (_, edits) = self.typed(composing.replaced, text);
+        let commit = self
+            .host
+            .apply(&edits, Some(before), HistoryMode::New)
+            .map_err(Into::into)?;
+        self.follow(&commit);
         self.caret_after(&commit);
-        self.ime = None;
+        self.composing = None;
+        self.pending.clear();
         Ok(self.changed())
     }
 
-    /// Cancels the composition: its step of the history is undone and leaves no redo.
+    /// Cancels the composition: the source takes it back, and the selection when it started
+    /// comes back.
     fn cancel_composition(&mut self) -> Result<CommandOutcome, EditRefusal> {
-        if self.ime.is_none() {
+        let Some(composing) = &self.composing else {
             return Ok(CommandOutcome::NoOp);
+        };
+        let selection_before = composing.selection_before;
+        if let Some(commit) = self.host.end_composition().map_err(Into::into)? {
+            self.follow(&commit);
         }
-        let commit = self
-            .host
-            .undo()
-            .map_err(Into::into)?
-            .ok_or(EditRefusal::NothingToUndo)?;
-        self.host.drop_redo();
-        self.after_history(&commit);
+        self.selection = selection_before;
+        self.composing = None;
         Ok(self.changed())
     }
 

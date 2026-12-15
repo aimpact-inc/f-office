@@ -1,25 +1,29 @@
 //! The parts beside the main part that a step of the source changed or added, such as a new
-//! picture, a hyperlink's relationship or the styles: the engine reads its package again with
-//! them. A step that adds pictures or changes only the main part's relationships or the content
-//! types keeps the store of the pictures, so that the pictures that both versions show stay
-//! equal; a step that changes a picture that the engine read, or another part, such as the
-//! styles, the numbering, the theme, the settings or a header, reads the whole document again
+//! picture, a hyperlink's relationship, the styles or the numbering: the engine reads its
+//! package again with them. A step that adds pictures, changes only the main part's
+//! relationships or the content types, or only adds styles or lists keeps the store of the
+//! pictures, so that the pictures that both versions show stay equal, and reads again only the
+//! text that the step changed; a step that changes a picture that the engine read, changes or
+//! removes a style or a list, defines a style or a list that the text named before, or changes
+//! another part, such as the theme, the settings or a header, reads the whole document again
 //! and lays it out again.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use f_office_fonts::FontDb;
 use f_office_opc::{Package, relationships_part};
 
-use super::states::ReadingStates;
+use super::Windows;
 use crate::editable_layout::{
     DocFeatureFlags, EditableLayoutEngine, IncrementalEditUpdate, compute_buffer_fills,
     read_rel_target_lens,
 };
 use crate::image_loader::PackageImageLoader;
 use crate::layout::ReflowReason;
-use crate::{ArtPictures, Error, ParsedDocx};
+use crate::numbering::Numbering;
+use crate::{ArtPictures, Error, ParsedDocx, Styles};
 
 /// The parts beside the main part of the current version of the source, after one of its
 /// steps.
@@ -36,18 +40,23 @@ pub(crate) struct PartsChange<'a> {
 pub(super) enum PartsRead {
     /// No part beside the main part changed.
     Same,
-    /// Pictures, the main part's relationships or the content types changed.
-    Pictures(Pictures),
+    /// Only parts that the text that shows them reads again changed: pictures, the main
+    /// part's relationships, the content types, or styles and list definitions that only add
+    /// styles and lists.
+    Alone(Box<PartsAgain>),
     /// Another part changed: the whole document, read again.
     Whole(Box<Reparsed>),
 }
 
-/// The package of a version, with the loader of its pictures and the lengths of the targets
-/// of the main part's relationships.
-pub(super) struct Pictures {
+/// The package of a version, with the loader of its pictures, the lengths of the targets of
+/// the main part's relationships, and its styles and its list definitions when the version
+/// changed them.
+pub(super) struct PartsAgain {
     package: Package,
     loader: Arc<PackageImageLoader>,
     lens: HashMap<String, usize>,
+    styles: Option<Styles>,
+    numbering: Option<Rc<Numbering>>,
 }
 
 /// The whole document of a version, read again from its package.
@@ -56,8 +65,7 @@ pub(super) struct Reparsed {
     parsed: ParsedDocx,
     lens: HashMap<String, usize>,
     fills: Vec<usize>,
-    owners: Option<Vec<f_office_xml::NodeKey>>,
-    states: Option<ReadingStates>,
+    windows: Option<Windows>,
 }
 
 impl EditableLayoutEngine {
@@ -71,20 +79,74 @@ impl EditableLayoutEngine {
             .opened
             .with_parts(change.parts.iter().copied())
             .map_err(Error::Package)?;
-        let alone = change
-            .changed
-            .iter()
-            .all(|name| self.reads_alone(&package, name));
-        if !alone {
+        let source = &self.projection.source;
+        let (styles_part, numbering_part) = (source.styles_part(), source.numbering_part());
+        let named = |part: &Option<String>, name: &str| {
+            part.as_deref().is_some_and(|part| {
+                part.trim_start_matches('/')
+                    .eq_ignore_ascii_case(name.trim_start_matches('/'))
+            })
+        };
+        let changed = |part: &Option<String>| change.changed.iter().any(|name| named(part, name));
+        let alone = change.changed.iter().all(|name| {
+            self.reads_alone(&package, name)
+                || named(&styles_part, name)
+                || named(&numbering_part, name)
+        });
+        let loader = self.parsed.image_loader.with_package(&package);
+        let styles = changed(&styles_part).then(|| self.added_styles());
+        let numbering = match &numbering_part {
+            Some(name) if changed(&numbering_part) => {
+                Some(self.added_numbering((&package, &loader), name)?)
+            }
+            _ => None,
+        };
+        let refused = matches!(styles, Some(None)) || matches!(numbering, Some(None));
+        if !alone || refused {
             return Ok(PartsRead::Whole(Box::new(self.reparse(&package)?)));
         }
-        let loader = self.parsed.image_loader.with_package(&package);
         let lens = read_rel_target_lens(&package, &self.parsed.main)?;
-        Ok(PartsRead::Pictures(Pictures {
+        Ok(PartsRead::Alone(Box::new(PartsAgain {
             package,
             loader,
             lens,
-        }))
+            styles: styles.flatten(),
+            numbering: numbering.flatten(),
+        })))
+    }
+
+    /// The styles of the current version of the source, as its reader read them, when they only
+    /// add styles to the engine's ([`Styles::only_add_to`]), with the lookups that did not find
+    /// a style in the engine's.
+    fn added_styles(&self) -> Option<Styles> {
+        let styles = self.projection.source.styles()?;
+        styles.only_add_to(&self.parsed.styles).then(|| {
+            let styles = styles.clone();
+            styles.take_missed(&self.parsed.styles);
+            styles
+        })
+    }
+
+    /// The list definitions of the current version of the source, as its reader read them from
+    /// the numbering part `name` of `package` with the images of its picture bullets through
+    /// `loader`, when they only add lists to the engine's ([`Numbering::only_add_to`]), with the
+    /// lookups that the engine's did not answer from its part.
+    fn added_numbering(
+        &self,
+        (package, loader): (&Package, &Arc<PackageImageLoader>),
+        name: &str,
+    ) -> Result<Option<Rc<Numbering>>, Error> {
+        let Some(numbering) = self.projection.source.numbering() else {
+            return Ok(None);
+        };
+        if !numbering.only_add_to(&self.parsed.numbering) {
+            return Ok(None);
+        }
+        let mut numbering = numbering.clone();
+        self.parsed
+            .bullet_images_again((package, loader), name, &mut numbering)?;
+        numbering.take_missed(&self.parsed.numbering);
+        Ok(Some(Rc::new(numbering)))
     }
 
     /// Whether the part `name`, which a step changed, is read again with the blocks that show
@@ -120,23 +182,28 @@ impl EditableLayoutEngine {
         let mut parsed = ParsedDocx::parse(&package, &self.options, &self.profile)?;
         let lens = read_rel_target_lens(&package, &parsed.main)?;
         let fills = compute_buffer_fills(&mut parsed.body.blocks, parsed.reader, &lens);
-        let (owners, states) = self.projection.windows_of(&parsed);
+        let windows = self.projection.windows_of(&parsed);
         Ok(Reparsed {
             package,
             parsed,
             lens,
             fills,
-            owners,
-            states,
+            windows,
         })
     }
 
-    /// Puts the package `pictures` in place, and gives back the one that it replaced.
-    pub(super) fn swap_pictures(&mut self, pictures: Pictures) -> Pictures {
-        Pictures {
-            package: std::mem::replace(&mut self.package, pictures.package),
-            loader: std::mem::replace(&mut self.parsed.image_loader, pictures.loader),
-            lens: std::mem::replace(&mut self.rel_target_lens, pictures.lens),
+    /// Puts the parts `again` in place, and gives back those that they replaced.
+    pub(super) fn swap_parts(&mut self, again: PartsAgain) -> PartsAgain {
+        PartsAgain {
+            package: std::mem::replace(&mut self.package, again.package),
+            loader: std::mem::replace(&mut self.parsed.image_loader, again.loader),
+            lens: std::mem::replace(&mut self.rel_target_lens, again.lens),
+            styles: again
+                .styles
+                .map(|styles| std::mem::replace(&mut self.parsed.styles, styles)),
+            numbering: again
+                .numbering
+                .map(|numbering| std::mem::replace(&mut self.parsed.numbering, numbering)),
         }
     }
 
@@ -151,8 +218,7 @@ impl EditableLayoutEngine {
         self.parsed = whole.parsed;
         self.rel_target_lens = whole.lens;
         self.buffer_fills = whole.fills;
-        self.projection.owners = whole.owners;
-        self.projection.states = whole.states;
+        self.projection.windows = whole.windows;
         self.html_divs_cache = None;
         self.run_full_layout(ReflowReason::Document, (fonts, art))
     }

@@ -90,6 +90,102 @@ fn a_composition_ends_as_one_step_of_the_history() {
     assert_eq!(text(&session), "Hi ");
 }
 
+/// Runs the input method's composition of `text`, with its cursor at the end.
+fn preedit(session: &mut EditorSession, text: &str) {
+    run(
+        session,
+        EditorCommand::ImePreedit {
+            text: text.to_owned(),
+            cursor_utf8: None,
+        },
+    );
+}
+
+#[test]
+fn a_composition_is_no_version_and_a_save_writes_the_committed_text() {
+    let mut session = EditorSession::blank().unwrap();
+    type_text(&mut session, "Hi ");
+    let saved = session.to_docx_bytes().unwrap();
+    let (version, entries) = (
+        session.source().version(),
+        session.source().history_entry_count(),
+    );
+    for composed in ["に", "にほ", "にほん"] {
+        preedit(&mut session, composed);
+        assert_eq!(text(&session), format!("Hi {composed}"));
+        assert_eq!(session.selection().focus.offset, 3 + composed.len());
+    }
+    assert_eq!(
+        (
+            session.source().version(),
+            session.source().history_entry_count()
+        ),
+        (version, entries),
+        "a composition makes no version and no step of the history"
+    );
+    assert_eq!(session.to_docx_bytes().unwrap(), saved);
+    run(&mut session, EditorCommand::ImeCommit("日本".to_owned()));
+    assert_ne!(session.source().version(), version);
+    let reopened = EditorSession::from_docx_bytes(&session.to_docx_bytes().unwrap()).unwrap();
+    assert_eq!(text(&reopened), "Hi 日本");
+}
+
+#[test]
+fn a_cancelled_composition_gives_the_selection_back() {
+    let mut session = EditorSession::blank().unwrap();
+    type_text(&mut session, "Hi there");
+    select(&mut session, 0, 3, 8);
+    preedit(&mut session, "か");
+    assert_eq!(text(&session), "Hi か");
+    run(&mut session, EditorCommand::ImeCancel);
+    assert_eq!(text(&session), "Hi there");
+    assert_eq!(
+        (
+            session.selection().anchor.offset,
+            session.selection().focus.offset
+        ),
+        (3, 8)
+    );
+}
+
+#[test]
+fn a_command_of_the_view_keeps_the_composition_and_a_click_commits_it() {
+    let mut session = EditorSession::blank().unwrap();
+    type_text(&mut session, "Hi ");
+    preedit(&mut session, "にほん");
+    run(
+        &mut session,
+        EditorCommand::SetZoom(ZoomLevel::Percent(150)),
+    );
+    assert!(
+        session.ime_composition().is_some(),
+        "a zoom keeps the composition"
+    );
+    select(&mut session, 0, 1, 1);
+    assert_eq!(
+        (
+            session.ime_composition(),
+            text(&session),
+            session.selection().focus.offset
+        ),
+        (None, "Hi にほん".to_owned(), 1),
+        "the click commits the composition and puts the caret where it clicked"
+    );
+}
+
+#[test]
+fn a_command_commits_the_composition_as_a_step_of_its_own() {
+    let mut session = EditorSession::blank().unwrap();
+    type_text(&mut session, "Hi");
+    preedit(&mut session, "か");
+    type_text(&mut session, "!");
+    assert_eq!(text(&session), "Hiか!");
+    for left in ["Hiか", "Hi"] {
+        run(&mut session, EditorCommand::Undo);
+        assert_eq!(text(&session), left, "each commit is a step of its own");
+    }
+}
+
 #[test]
 fn backspace_and_delete_take_one_character_and_join_paragraphs_at_their_ends() {
     let mut session = session_of(concat!(

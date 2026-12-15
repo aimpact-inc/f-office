@@ -7,6 +7,18 @@ use super::{EditorSession, inserted, is_empty};
 use crate::editor::commands::{CommandOutcome, EditorCommand};
 use crate::editor::{EditRefusal, SourceHost};
 
+/// Whether the commands of the clipboard run `cmd`.
+pub(super) const fn handles(cmd: &EditorCommand) -> bool {
+    matches!(
+        cmd,
+        EditorCommand::Copy
+            | EditorCommand::CopyLink
+            | EditorCommand::Cut
+            | EditorCommand::Paste(_)
+            | EditorCommand::PasteTextOnly(_)
+    )
+}
+
 impl<H: SourceHost> EditorSession<H> {
     pub(super) fn dispatch_clipboard(
         &mut self,

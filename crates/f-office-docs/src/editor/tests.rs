@@ -265,3 +265,89 @@ fn the_measurement_unit_is_a_view_setting() {
     assert_eq!(session.revision(), revision, "no edit of the document");
     assert!(!session.can_undo(), "no undo step");
 }
+
+/// Runs each command of `steps` in turn and asserts whether the view scrolls to the selection's
+/// focus after it.
+fn assert_scrolls(session: &mut EditorSession, steps: Vec<(EditorCommand, bool, &str)>) {
+    for (command, scrolls, what) in steps {
+        run(session, command);
+        assert_eq!(session.focus_scroll(), scrolls, "{what}");
+    }
+}
+
+/// A session of two paragraphs.
+fn two_paragraphs() -> EditorSession {
+    session_of(concat!(
+        "<w:p><w:r><w:t>one</w:t></w:r></w:p>",
+        "<w:p><w:r><w:t>two</w:t></w:r></w:p>",
+    ))
+}
+
+/// The command that puts the caret at `offset` of the body's paragraph `index`.
+fn caret_at(session: &EditorSession, index: usize, offset: usize) -> EditorCommand {
+    EditorCommand::SetSelection(Selection::caret(place(session, index, offset)))
+}
+
+#[test]
+fn the_view_scrolls_to_the_focus_after_a_move_or_an_edit_of_the_content() {
+    let mut session = two_paragraphs();
+    let steps = vec![
+        (caret_at(&session, 0, 1), true, "a move of the caret"),
+        (
+            EditorCommand::InsertText("x".to_owned()),
+            true,
+            "typed text",
+        ),
+        (
+            EditorCommand::DeleteForward,
+            true,
+            "Delete, which leaves the caret",
+        ),
+        (
+            caret_at(&session, 0, 3),
+            true,
+            "a move to the paragraph's end",
+        ),
+        (
+            EditorCommand::DeleteForward,
+            true,
+            "a join of two paragraphs",
+        ),
+        // A user who scrolled away sees what the undo and the redo of an edit at the caret
+        // changed, although the caret stays.
+        (EditorCommand::Undo, true, "the undo of the join"),
+        (EditorCommand::Redo, true, "the redo of the join"),
+    ];
+    assert_scrolls(&mut session, steps);
+    assert_eq!(text(&session), "oxetwo");
+}
+
+#[test]
+fn select_all_and_a_change_of_the_look_keep_the_view() {
+    let mut session = two_paragraphs();
+    let steps = vec![
+        (EditorCommand::SelectAll, false, "Select All"),
+        (
+            EditorCommand::ToggleBold,
+            false,
+            "a bold of the whole document",
+        ),
+        (EditorCommand::Undo, false, "the undo of the bold"),
+        (EditorCommand::Redo, false, "the redo of the bold"),
+        (caret_at(&session, 0, 2), true, "a move of the caret"),
+        // A bold at a caret inside a word changes the look of the word only.
+        (
+            EditorCommand::ToggleBold,
+            false,
+            "a bold at a caret in a word",
+        ),
+    ];
+    assert_scrolls(&mut session, steps);
+    assert!(session.dispatch(EditorCommand::Redo).is_err());
+    assert!(!session.focus_scroll(), "a refused command");
+    assert_eq!(
+        bold(&mut session, 0, 0, 3),
+        TriState::Off,
+        "the word is bold no more"
+    );
+}

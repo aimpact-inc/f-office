@@ -69,6 +69,56 @@ pub struct ResolvedAttribute<'a> {
     pub value: &'a str,
 }
 
+/// The children of an element in one version of an [`XmlPart`] (**child list**), which a list
+/// of the same element's children in another version tells its changes from
+/// ([`ChildList::changes_since`]). A list costs a few references: the versions of a part share
+/// the parts of their lists that no edit changed.
+#[derive(Clone, Debug)]
+pub struct ChildList(Children);
+
+impl ChildList {
+    /// The number of children.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether the list holds no child.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.len() == 0
+    }
+
+    /// The child at `index`.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<NodeKey> {
+        self.0.get(index)
+    }
+
+    /// Where this list differs from `older`, a list of the same element's children in another
+    /// version: the children that both share from their start and from their end are the same.
+    /// The parts that the two versions share pass whole, so the cost follows the depth of the
+    /// lists and the children that changed, not the number of children.
+    #[must_use]
+    pub fn changes_since(&self, older: &Self) -> ChildChanges {
+        self.0.changes_since(&older.0)
+    }
+}
+
+/// Where a list of an element's children differs from an older one (**child changes**): the
+/// children of the older list from `start`, `removed` of them, gave way to `inserted` children of
+/// the newer list from `start`, and the children before and after them are the same in both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ChildChanges {
+    /// The place of the first child that differs.
+    pub start: usize,
+    /// The children of the older list from `start` that the newer list does not have there.
+    pub removed: usize,
+    /// The children of the newer list from `start` that take their place.
+    pub inserted: usize,
+}
+
 /// Bytes with the tree that was parsed from them: the part as read, or the new XML of an edit.
 pub(crate) struct Source {
     bytes: Arc<[u8]>,
@@ -393,6 +443,18 @@ impl XmlPart {
             None => ChildKeysInner::Source(&self.shared.original, [].iter()),
         };
         ChildKeys { inner }
+    }
+
+    /// The children of `key` in the current version as a [`ChildList`], to compare with its
+    /// children in another version; `None` for a key that is no node of the part.
+    #[must_use]
+    pub fn child_list(&self, key: NodeKey) -> Option<ChildList> {
+        let view = self.view(key)?;
+        let children = match view.element_edit().and_then(|edit| edit.children.as_ref()) {
+            Some(children) => children.clone(),
+            None => Children::of_source(view.source, view.id),
+        };
+        Some(ChildList(children))
     }
 
     /// The number of children of `key` in the current version.

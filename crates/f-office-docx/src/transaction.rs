@@ -372,13 +372,15 @@ impl PublicationRevision {
     }
 }
 
-/// What a transaction, an undo or a redo did (**Commit**).
+/// What a transaction, an undo or a redo did, or a change of the composition that the source
+/// shows (**Commit**).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Commit {
     /// The version before it.
     pub before: VersionId,
-    /// The version after it.
+    /// The version after it: the version before it after a change of the composition, which
+    /// makes no version.
     pub after: VersionId,
     /// Its publication revision.
     pub revision: PublicationRevision,
@@ -615,8 +617,9 @@ pub struct EditDefinitions {
     pub listed: HashMap<String, u8>,
 }
 
-/// What one transaction, undo or redo of a source changed (**Source step**), which
-/// [`SourceDocument::take_back`] takes back exactly, so that the source is as it was before it.
+/// What one transaction, undo or redo of a source, or a change of its composition, changed
+/// (**Source step**), which [`SourceDocument::take_back`] takes back exactly, so that the source
+/// is as it was before it.
 #[derive(Debug)]
 #[must_use]
 pub(crate) struct SourceStep {
@@ -625,17 +628,54 @@ pub(crate) struct SourceStep {
 }
 
 /// What a publication of a source replaced: its part version, its other parts and the
-/// definitions of its edits, its version and revision, and the next numbers that it gives.
+/// definitions of its edits, its version and revision, the next numbers that it gives, and the
+/// composition that it showed.
 #[derive(Debug)]
 struct Replaced {
     root: f_office_xml::XmlRoot,
     parts: SourceParts,
     /// The definitions of the edits that the step read again, if it read them.
     definitions: Option<EditDefinitions>,
+    /// The format context before the step, which reads it again when it changes the styles or
+    /// the numbering.
+    formats: Formats,
     version: VersionId,
     next_version: u64,
     revision: PublicationRevision,
     numbers: NextNumbers,
+    composed: Option<Composed>,
+}
+
+/// The composition of an input method that a source shows over its committed version (the
+/// **display document**): the main part's root and the other parts of the committed version,
+/// and what the composition changed from it.
+#[derive(Clone, Debug)]
+struct Composed {
+    root: f_office_xml::XmlRoot,
+    parts: SourceParts,
+    /// What the composition's edits changed in the committed version.
+    changes: Arc<ChangeSet>,
+    /// Where each place of the committed version's text lies in the version that shows the
+    /// composition.
+    positions: PositionMap,
+}
+
+/// `commit`, a step from the committed version, as a step from the version that shows `shown`,
+/// the composition that the source showed before it, if any: its changes and its places take
+/// the composition back first.
+fn shown_before(shown: Option<&Composed>, commit: Commit) -> Commit {
+    let Some(composed) = shown else {
+        return commit;
+    };
+    let mut changes = composed.changes.inverse();
+    changes.then(&commit.changes);
+    let mut positions = composed.positions.inverse();
+    positions.then(&commit.positions);
+    Commit {
+        changes: Arc::new(changes),
+        positions,
+        ..commit
+    }
 }
 
 /// The name of the main part of a source whose parts are not known.
@@ -660,6 +700,9 @@ pub struct SourceDocument {
     /// The styles, the theme, the numbering and the settings that its text's formatting is read
     /// with.
     formats: Formats,
+    /// The composition of an input method that the current version shows over the committed
+    /// version, while one is open.
+    composed: Option<Composed>,
 }
 
 impl SourceDocument {
@@ -681,6 +724,7 @@ impl SourceDocument {
             history: History::new(HistoryLimits::default()),
             numbers,
             formats: Formats::default(),
+            composed: None,
         }
     }
 
@@ -705,12 +749,26 @@ impl SourceDocument {
         self.parts.changed()
     }
 
+    /// The name of the styles part of the current version, which the main part's first styles
+    /// relationship names.
+    pub(crate) fn styles_part(&self) -> Option<String> {
+        self.parts.part_by_type(crate::ns::REL_STYLES)
+    }
+
+    /// The name of the numbering part of the current version, which the main part's first
+    /// numbering relationship names.
+    pub(crate) fn numbering_part(&self) -> Option<String> {
+        self.parts.numbering_name()
+    }
+
     /// The package `original`, from which the source was read, written with the main part and
-    /// the changed parts of the current version ([`Self::changed_parts`]), the relationships
-    /// part without each relationship that an edit stopped naming and no attribute of the main
-    /// part names; every other part keeps its bytes. A main part that differs from the main part as read in no node keeps
-    /// its entry, so that a source that no transaction changed, or whose transactions are all
-    /// undone, writes `original` byte for byte.
+    /// the changed parts of the committed version, the relationships part without each
+    /// relationship that an edit stopped naming and no attribute of the main part names; every
+    /// other part keeps its bytes. The committed version is the current version, without the
+    /// composition that the source shows while one is open ([`Self::compose`]). A main part
+    /// that differs from the main part as read in no node keeps its entry, so that a source
+    /// that no transaction changed, or whose transactions are all undone, writes `original`
+    /// byte for byte.
     ///
     /// # Errors
     ///
@@ -721,16 +779,17 @@ impl SourceDocument {
         original: &[u8],
         limits: &f_office_opc::Limits,
     ) -> Result<Vec<u8>, f_office_opc::WriteError> {
-        let main = self.main.is_edited().then(|| self.main.to_bytes());
-        let parts = self.parts.written(|| named_relationships(&self.main));
-        let mut changes: Vec<f_office_opc::PartChange<'_>> = main
+        let (main, parts) = self.committed();
+        let main_bytes = main.is_edited().then(|| main.to_bytes());
+        let written = parts.written(|| named_relationships(&main));
+        let mut changes: Vec<f_office_opc::PartChange<'_>> = main_bytes
             .iter()
-            .map(|main| f_office_opc::PartChange::Replace {
-                name: self.parts.main_name(),
-                data: main,
+            .map(|data| f_office_opc::PartChange::Replace {
+                name: parts.main_name(),
+                data,
             })
             .collect();
-        changes.extend(parts.iter().map(|part| {
+        changes.extend(written.iter().map(|part| {
             if part.added {
                 f_office_opc::PartChange::Add {
                     name: &part.name,
@@ -811,9 +870,11 @@ impl SourceDocument {
         self.history.can_redo()
     }
 
-    /// Runs `edits` as one transaction on the current version, with `selection` the selection
-    /// before it, and publishes the new version. A refused edit leaves the version, the history
-    /// and the revision as they were.
+    /// Runs `edits` as one transaction on the committed version, with `selection` the selection
+    /// before it, and publishes the new version. A composition that the source shows goes: the
+    /// commit runs from the version that shows it, and its changes and places take it back
+    /// first. A refused edit leaves the version, the history, the revision and the composition
+    /// as they were.
     ///
     /// # Errors
     ///
@@ -836,7 +897,7 @@ impl SourceDocument {
         mode: HistoryMode,
     ) -> Result<(Commit, SourceStep), Refusal> {
         let mut work = Work::new(
-            (self.main.clone(), self.parts.clone()),
+            self.committed(),
             (self.markup_mode, &self.definitions),
             self.numbers,
         );
@@ -846,8 +907,7 @@ impl SourceDocument {
         let (part, parts, done) = work.finish();
         let mut replaced = self.replaced();
         let before = self.version;
-        let before_root = self.main.root().clone();
-        let before_parts = std::mem::replace(&mut self.parts, parts);
+        let (shown, before_root, before_parts) = self.leave_composition(parts);
         self.main = part;
         self.numbers = done.numbers;
         self.version = VersionId(self.next_version);
@@ -874,11 +934,98 @@ impl SourceDocument {
             positions: done.positions,
             selection: done.selection,
         };
-        Ok((commit, SourceStep { replaced, history }))
+        Ok((
+            shown_before(shown.as_ref(), commit),
+            SourceStep { replaced, history },
+        ))
+    }
+
+    /// Shows `edits`, run on the committed version, as the composition of an input method, in
+    /// place of the composition that the source showed, if any: the current version is then
+    /// the **display document**, which shows the composition, while the source keeps the
+    /// version, the revision and the history of the committed version, and
+    /// [`Self::write_package`] writes the committed version. The commit runs from the version that showed the composition
+    /// before, or from the committed version, to the version that shows this one, and keeps
+    /// the version and the revision. [`Self::apply`], [`Self::undo`] and [`Self::redo`] take
+    /// the composition back first, and [`Self::end_composition`] takes it back alone. A refused
+    /// edit leaves the composition before.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Refusal`] of the first edit that cannot be made.
+    pub fn compose(&mut self, edits: &[Edit]) -> Result<Commit, Refusal> {
+        self.compose_step(edits).map(|(commit, _)| commit)
+    }
+
+    /// [`Self::compose`], with what the composition changed, for [`Self::take_back`].
+    pub(crate) fn compose_step(&mut self, edits: &[Edit]) -> Result<(Commit, SourceStep), Refusal> {
+        let mut work = Work::new(
+            self.committed(),
+            (self.markup_mode, &self.definitions),
+            self.numbers,
+        );
+        for edit in edits {
+            work.edit(edit)?;
+        }
+        let (part, parts, done) = work.finish();
+        let replaced = self.replaced();
+        let (shown, root, committed_parts) = self.leave_composition(parts);
+        self.main = part;
+        let composed = Composed {
+            root,
+            parts: committed_parts,
+            changes: Arc::new(done.changes),
+            positions: done.positions,
+        };
+        let commit = Commit {
+            before: self.version,
+            after: self.version,
+            revision: self.revision,
+            changes: Arc::clone(&composed.changes),
+            positions: composed.positions.clone(),
+            selection: done.selection,
+        };
+        self.composed = Some(composed);
+        let step = SourceStep {
+            replaced,
+            history: HistoryStep::Kept,
+        };
+        Ok((shown_before(shown.as_ref(), commit), step))
+    }
+
+    /// Takes back the composition that the source shows, so that the current version is the
+    /// committed version again; `None` when it shows none. The commit runs from the version
+    /// that showed the composition, and keeps the version and the revision.
+    pub fn end_composition(&mut self) -> Option<Commit> {
+        self.end_composition_step().map(|(commit, _)| commit)
+    }
+
+    /// [`Self::end_composition`], with what ending it changed, for [`Self::take_back`].
+    pub(crate) fn end_composition_step(&mut self) -> Option<(Commit, SourceStep)> {
+        let replaced = self.replaced();
+        let composed = self.composed.take()?;
+        // The committed version's root is a version of this part, which restore takes.
+        let restored = self.main.restore(composed.root.clone());
+        debug_assert!(restored.is_ok());
+        self.parts = composed.parts.clone();
+        let commit = Commit {
+            before: self.version,
+            after: self.version,
+            revision: self.revision,
+            changes: Arc::new(ChangeSet::new()),
+            positions: PositionMap::default(),
+            selection: None,
+        };
+        let step = SourceStep {
+            replaced,
+            history: HistoryStep::Kept,
+        };
+        Some((shown_before(Some(&composed), commit), step))
     }
 
     /// Makes the version before the last transaction current again, as it was, and publishes it
-    /// with the next revision; `None` when no transaction is left to undo.
+    /// with the next revision; `None` when no transaction is left to undo. A composition that
+    /// the source shows goes first, as [`Self::apply`] says.
     pub fn undo(&mut self) -> Option<Commit> {
         self.undo_step().map(|(commit, _)| commit)
     }
@@ -896,15 +1043,9 @@ impl SourceDocument {
         Some(self.publish(kept, (replaced, HistoryStep::Undone)))
     }
 
-    /// Drops the undone transactions from the history, so that no redo makes them current
-    /// again, as a new transaction does: an input method's cancelled composition, which an undo
-    /// took back, leaves nothing to redo.
-    pub fn drop_redo(&mut self) {
-        self.history.drop_undone();
-    }
-
     /// Makes the version after the last undone transaction current again, and publishes it with
-    /// the next revision; `None` when no undone transaction is left.
+    /// the next revision; `None` when no undone transaction is left. A composition that the
+    /// source shows goes first, as [`Self::apply`] says.
     pub fn redo(&mut self) -> Option<Commit> {
         self.redo_step().map(|(commit, _)| commit)
     }
@@ -923,8 +1064,8 @@ impl SourceDocument {
     }
 
     /// Takes back `step`, the last step of the source, so that its version, its other parts,
-    /// the definitions of its edits, its revision, the next numbers that it gives and its
-    /// history are as they were before it.
+    /// the definitions of its edits, its revision, the next numbers that it gives, its
+    /// composition and its history are as they were before it.
     pub(crate) fn take_back(&mut self, step: SourceStep) {
         let SourceStep { replaced, history } = step;
         // The part version that a step replaced is a version of this part, which restore takes.
@@ -934,10 +1075,12 @@ impl SourceDocument {
         if let Some(definitions) = replaced.definitions {
             self.definitions = definitions;
         }
+        self.formats = replaced.formats;
         self.version = replaced.version;
         self.next_version = replaced.next_version;
         self.revision = replaced.revision;
         self.numbers = replaced.numbers;
+        self.composed = replaced.composed;
         self.history.take_back(history);
     }
 
@@ -947,16 +1090,49 @@ impl SourceDocument {
             root: self.main.root().clone(),
             parts: self.parts.clone(),
             definitions: None,
+            formats: self.formats.clone(),
             version: self.version,
             next_version: self.next_version,
             revision: self.revision,
             numbers: self.numbers,
+            composed: self.composed.clone(),
+        }
+    }
+
+    /// The main part and the other parts of the committed version: the current version, or
+    /// the version under the composition that the source shows.
+    fn committed(&self) -> (XmlPart, SourceParts) {
+        let Some(composed) = &self.composed else {
+            return (self.main.clone(), self.parts.clone());
+        };
+        let mut main = self.main.clone();
+        // The committed version's root is a version of this part, which restore takes.
+        let restored = main.restore(composed.root.clone());
+        debug_assert!(restored.is_ok());
+        (main, composed.parts.clone())
+    }
+
+    /// Takes the composition that the source shows, if any, and puts `parts` in place of the
+    /// current other parts. Gives the composition, and the main part's root and the other parts
+    /// of the committed version before the step.
+    fn leave_composition(
+        &mut self,
+        parts: SourceParts,
+    ) -> (Option<Composed>, f_office_xml::XmlRoot, SourceParts) {
+        let current = std::mem::replace(&mut self.parts, parts);
+        match self.composed.take() {
+            Some(composed) => {
+                let (root, parts) = (composed.root.clone(), composed.parts.clone());
+                (Some(composed), root, parts)
+            }
+            None => (None, self.main.root().clone(), current),
         }
     }
 
     /// Makes the kept version `(id, root, parts)` current and publishes it, with what the step
     /// to it changed, how it moved the places of the text, and the selection after it, as the
-    /// step `history` of the history that replaced `replaced`.
+    /// step `history` of the history that replaced `replaced`. A composition that the source
+    /// shows goes first, as [`Self::apply`] says.
     fn publish(
         &mut self,
         ((id, root, parts), changes, positions, selection): (
@@ -968,10 +1144,10 @@ impl SourceDocument {
         (mut replaced, history): (Replaced, HistoryStep),
     ) -> (Commit, SourceStep) {
         let before = self.version;
+        let (shown, _, before_parts) = self.leave_composition(parts);
         // A kept version is a version of this part, which restore takes.
         let restored = self.main.restore(root);
         debug_assert!(restored.is_ok());
-        let before_parts = std::mem::replace(&mut self.parts, parts);
         self.version = id;
         self.revision = PublicationRevision(self.revision.0 + 1);
         replaced.definitions = self.read_definitions_again(&before_parts, &changes);
@@ -983,7 +1159,10 @@ impl SourceDocument {
             positions,
             selection,
         };
-        (commit, SourceStep { replaced, history })
+        (
+            shown_before(shown.as_ref(), commit),
+            SourceStep { replaced, history },
+        )
     }
 
     /// Reads the definitions that the edits take from the styles part again when `changes`,

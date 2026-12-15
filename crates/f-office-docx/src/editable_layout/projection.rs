@@ -8,12 +8,14 @@
 //! body again whole, and only its blocks that differ take the place of the old ones. A change of
 //! the content of a table's cells lays out the table again from the rows that it changed.
 
+mod body_index;
 mod parts;
 mod states;
 mod tree;
 
+use body_index::BodyIndex;
 pub(crate) use parts::PartsChange;
-use states::ScannedChildren;
+use states::{ReadingStates, ScannedChildren};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -22,12 +24,12 @@ use std::rc::Rc;
 
 use f_office_fonts::FontDb;
 use f_office_opc::Package;
-use f_office_xml::{CROSS_BLOCK_ELEMENTS, NodeKey, XmlPart};
+use f_office_xml::{CROSS_BLOCK_ELEMENTS, ChildList, NodeKey, XmlPart};
 
 use super::{BlockSplice, DocFeatureFlags, EditableLayoutEngine, IncrementalEditUpdate, tail};
 use crate::body::{Block, ParagraphId, SectionPart, Sections, all_paragraphs, paragraphs_mut};
 use crate::comments::Comments;
-use crate::layout::{ReflowReason, SectionLayout};
+use crate::layout::SectionLayout;
 use crate::ns::W;
 use crate::read_again::BodyAgain;
 use crate::transaction::{
@@ -80,12 +82,77 @@ pub(super) struct Projection {
     source: SourceDocument,
     /// The `w:body` element of the main part.
     body: NodeKey,
-    /// For each block of the body, the child of the body whose reading gave it, while the
-    /// engine can read a window of the children alone and each block has one.
-    owners: Option<Vec<NodeKey>>,
-    /// The reading state at each child of a body that the reader reads as a tree, while a
-    /// window of its children can be read alone.
-    states: Option<states::ReadingStates>,
+    /// Where the blocks of the body come from among its children, while the engine can read a
+    /// window of the children alone.
+    windows: Option<Windows>,
+}
+
+/// Where the blocks of a body come from among its children, which the engine keeps while it
+/// can read a window of the children alone: each block has a child that gave it, and the
+/// children that gave the blocks follow the blocks' order.
+#[derive(Debug)]
+struct Windows {
+    /// For each block of the body, the child of the body whose reading gave it.
+    owners: Vec<NodeKey>,
+    /// The element children of the body, of the version that the blocks show.
+    children: BodyIndex,
+    /// All the children of the body, of the same version.
+    list: ChildList,
+    /// The reading state at each child of a body that the reader reads as a tree.
+    states: Option<ReadingStates>,
+}
+
+impl Windows {
+    /// Where the blocks `blocks` of the body `body` of `part` come from, with the reading states
+    /// that `states` gives for the element children in order, in a body that the reader reads
+    /// as a tree (`streams` false); `None` when a block has no child that gave it, the children
+    /// that gave the blocks do not follow their order, or a body that the reader reads as a
+    /// tree has no reading states.
+    fn of(
+        part: &XmlPart,
+        (body, blocks): (NodeKey, &[Block]),
+        (streams, states): (bool, impl FnOnce(&[NodeKey]) -> Option<ReadingStates>),
+    ) -> Option<Self> {
+        let list = part.child_list(body)?;
+        let keys: Vec<NodeKey> = part
+            .children(body)
+            .filter(|child| part.name(*child).is_some())
+            .collect();
+        let states = if streams { None } else { Some(states(&keys)?) };
+        let children = BodyIndex::new(keys);
+        let owners = owners_of(part, body, blocks)?;
+        let numbers: Option<Vec<u64>> =
+            owners.iter().map(|owner| children.number(*owner)).collect();
+        numbers.filter(|numbers| numbers.is_sorted())?;
+        Some(Self {
+            owners,
+            children,
+            list,
+            states,
+        })
+    }
+
+    /// The first block that the child `key` gave, or where its blocks would stand among the
+    /// blocks when it gave none; `None` when `key` is no child.
+    fn first_block_of(&self, key: NodeKey) -> Option<usize> {
+        let number = self.children.number(key)?;
+        let below = |owner: &NodeKey| self.children.number(*owner) < Some(number);
+        Some(self.owners.partition_point(below))
+    }
+
+    /// Whether the child `key` gave a block.
+    fn gave_block(&self, key: NodeKey) -> bool {
+        let first = self.first_block_of(key);
+        first.and_then(|block| self.owners.get(block)) == Some(&key)
+    }
+
+    /// The last block that the child `key` gave; `None` when it gave none.
+    fn last_block_of(&self, key: NodeKey) -> Option<usize> {
+        let number = self.children.number(key)?;
+        let up_to = |owner: &NodeKey| self.children.number(*owner) <= Some(number);
+        let block = self.owners.partition_point(up_to).checked_sub(1)?;
+        (self.owners.get(block) == Some(&key)).then_some(block)
+    }
 }
 
 impl Projection {
@@ -101,29 +168,21 @@ impl Projection {
         let mut projection = Self {
             source,
             body,
-            owners: None,
-            states: None,
+            windows: None,
         };
-        (projection.owners, projection.states) = projection.windows_of(parsed);
+        projection.windows = projection.windows_of(parsed);
         Ok(projection)
     }
 
-    /// The child of the body that gave each block of `parsed`, a reading of the source's current
-    /// version, and the reading states of the children of a body that the reader reads as a
-    /// tree, while the engine can read a window of the children alone.
-    fn windows_of(
-        &self,
-        parsed: &ParsedDocx,
-    ) -> (Option<Vec<NodeKey>>, Option<states::ReadingStates>) {
+    /// Where the blocks of `parsed`, a reading of the source's current version, come from among
+    /// the children of the body, while the engine can read a window of the children alone.
+    fn windows_of(&self, parsed: &ParsedDocx) -> Option<Windows> {
         let part = self.source.main();
-        let states = part
-            .root_element()
-            .ok()
-            .filter(|_| !parsed.body_streams)
-            .and_then(|root| tree::first_states(part, (root, self.body), parsed.reader));
-        let owners = owners_of(part, self.body, &parsed.body.blocks)
-            .filter(|_| parsed.body_streams || states.is_some());
-        (owners, states)
+        let root = part.root_element().ok()?;
+        let states =
+            |keys: &[NodeKey]| tree::first_states(part, (root, self.body), keys, parsed.reader);
+        let blocks = (self.body, parsed.body.blocks.as_slice());
+        Windows::of(part, blocks, (parsed.body_streams, states))
     }
 }
 
@@ -144,6 +203,42 @@ impl EditableLayoutEngine {
     /// The document's source, for the tests to change its settings.
     pub(super) fn source_mut(&mut self) -> &mut SourceDocument {
         &mut self.projection.source
+    }
+
+    /// Checks that what the engine keeps of where the blocks come from among the body's
+    /// children is what a walk of the current version's body finds: its element children in
+    /// order with growing numbers, its child list, and the child that gave each block.
+    pub(super) fn assert_windows_fresh(&self) {
+        let projection = &self.projection;
+        let Some(windows) = &projection.windows else {
+            return;
+        };
+        let (part, body) = (projection.source.main(), projection.body);
+        let fresh: Vec<NodeKey> = part
+            .children(body)
+            .filter(|child| part.name(*child).is_some())
+            .collect();
+        let index = &windows.children;
+        assert_eq!(
+            index.keys(0..index.len()),
+            fresh.as_slice(),
+            "the body index"
+        );
+        let numbers: Vec<Option<u64>> = fresh.iter().map(|key| index.number(*key)).collect();
+        assert!(
+            numbers.is_sorted_by(|a, b| a < b),
+            "the numbers of the body index"
+        );
+        let list = part.child_list(body).unwrap_or_else(|| unreachable!());
+        let changes = list.changes_since(&windows.list);
+        let changes = (changes.start, changes.removed, changes.inserted);
+        assert_eq!(changes, (list.len(), 0, 0), "the kept child list");
+        let owners = owners_of(part, body, &self.parsed.body.blocks);
+        assert_eq!(
+            owners.as_ref(),
+            Some(&windows.owners),
+            "the children that gave the blocks"
+        );
     }
 }
 
@@ -173,16 +268,14 @@ enum Read {
 /// that they replace, with their own states.
 struct WindowRead {
     blocks: WindowBlocks,
-    states: Option<(Range<usize>, ScannedChildren)>,
+    states: Option<ScannedChildren>,
 }
 
 /// What a reading of the whole body gave, with what the engine takes from it.
 struct WholeRead {
     again: BodyAgain,
-    /// The reading states of the children, while a window of them can be read alone.
-    states: Option<states::ReadingStates>,
-    /// The child that gave each block, while a window of the children can be read alone.
-    owners: Option<Vec<NodeKey>>,
+    /// Where the blocks come from among the children, while a window of them can be read alone.
+    windows: Option<Windows>,
     /// The comments read again, with the identities of the engine's paragraphs; `None` when
     /// they are the engine's.
     comments: Option<Comments>,
@@ -196,6 +289,11 @@ struct WholeRead {
 struct Window {
     /// The children, in order, in the current version.
     children: Vec<NodeKey>,
+    /// The places among the element children before the change of the children that they
+    /// replace.
+    places: Range<usize>,
+    /// All the children of the body in the current version.
+    list: ChildList,
     /// The blocks that they gave before the change.
     blocks: Range<usize>,
     /// Whether they run to the body's last child before its own `w:sectPr`.
@@ -293,6 +391,47 @@ impl EditableLayoutEngine {
         Ok(Some((commit, update)))
     }
 
+    /// Shows `edits` on the source's committed version as the composition of an input method,
+    /// in place of the composition that it showed before ([`SourceDocument::compose`]), and
+    /// lays out again what the composition changed, as [`EditableLayoutEngine::edit`] does,
+    /// with no new version and no step of the history.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`EditableLayoutEngine::edit`].
+    pub fn compose(
+        &mut self,
+        edits: &[Edit],
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> Result<(Commit, IncrementalEditUpdate), EditFailure> {
+        self.in_source()?;
+        let (commit, step) = self
+            .projection
+            .source
+            .compose_step(edits)
+            .map_err(EditFailure::Refused)?;
+        let update = self.project_commit(&commit.changes, step, (fonts, art))?;
+        Ok((commit, update))
+    }
+
+    /// Takes back the composition that the source shows ([`SourceDocument::end_composition`])
+    /// and lays out again what it changed; `None` when the source shows none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`EditableLayoutEngine::undo`].
+    pub fn end_composition(
+        &mut self,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> Result<Option<(Commit, IncrementalEditUpdate)>, EditFailure> {
+        self.in_source()?;
+        let Some((commit, step)) = self.projection.source.end_composition_step() else {
+            return Ok(None);
+        };
+        let update = self.project_commit(&commit.changes, step, (fonts, art))?;
+        Ok(Some((commit, update)))
+    }
+
     /// Whether the engine takes edits of its source: [`EditFailure::SourceLeft`] once its blocks
     /// left it.
     const fn in_source(&self) -> Result<(), EditFailure> {
@@ -309,26 +448,8 @@ impl EditableLayoutEngine {
     #[must_use]
     pub fn body_block_of(&self, key: NodeKey) -> Option<usize> {
         let projection = &self.projection;
-        let part = projection.source.main();
-        let mut child = key;
-        loop {
-            let parent = part.parent(child)?;
-            if parent == projection.body {
-                break;
-            }
-            child = parent;
-        }
-        projection
-            .owners
-            .as_ref()?
-            .iter()
-            .rposition(|owner| *owner == child)
-    }
-
-    /// Drops the undone transactions from the history of the document's source, so that no redo
-    /// makes them current again. The pages show the current version and stay as they are.
-    pub fn drop_redo(&mut self) {
-        self.projection.source.drop_redo();
+        let child = child_of(projection.source.main(), projection.body, key)?;
+        projection.windows.as_ref()?.last_block_of(child)
     }
 
     /// Lays out again what a commit of the source changed: the change set `changes`, with the
@@ -371,9 +492,9 @@ impl EditableLayoutEngine {
         step: SourceStep,
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> Result<IncrementalEditUpdate, EditFailure> {
-        let pictures = match self.read_parts(parts) {
+        let replaced = match self.read_parts(parts) {
             Ok(parts::PartsRead::Same) => None,
-            Ok(parts::PartsRead::Pictures(pictures)) => Some(self.swap_pictures(pictures)),
+            Ok(parts::PartsRead::Alone(again)) => Some(self.swap_parts(*again)),
             Ok(parts::PartsRead::Whole(whole)) => {
                 return Ok(self.put_reparsed(*whole, (fonts, art)));
             }
@@ -382,8 +503,8 @@ impl EditableLayoutEngine {
         match self.read_changes(changes) {
             Ok(read) => Ok(self.put(read, (fonts, art))),
             Err(error) => {
-                if let Some(kept) = pictures {
-                    self.swap_pictures(kept);
+                if let Some(kept) = replaced {
+                    self.swap_parts(kept);
                 }
                 Err(self.refuse(step, error))
             }
@@ -409,7 +530,9 @@ impl EditableLayoutEngine {
             Reach::Window(window) => window,
             Reach::Whole => return Ok(Read::Whole(Box::new(self.read_whole()?))),
         };
-        let read = if self.projection.states.is_some() {
+        let windows = self.projection.windows.as_ref();
+        let tree = windows.is_some_and(|windows| windows.states.is_some());
+        let read = if tree {
             self.read_tree_window(&window)?
         } else {
             self.read_window(&window)?
@@ -436,21 +559,20 @@ impl EditableLayoutEngine {
         if changes.blocks.is_empty() {
             return Reach::Nothing;
         }
-        let Some(owners) = &projection.owners else {
+        let Some(windows) = &projection.windows else {
             return Reach::Whole;
         };
         let part = projection.source.main();
-        if let Some(states) = &projection.states
-            && removes_child(states, owners, changes)
-        {
+        if removes_child(windows, changes) {
             return Reach::Whole;
         }
-        let children = Children::of(part, projection.body);
-        let Some(span) = children.changed(part, (owners, projection.body), changes) else {
+        let Some(children) = Children::since(part, projection.body, windows) else {
+            return Reach::Whole;
+        };
+        let Some(span) = children.changed(part, (windows, projection.body), changes) else {
             return Reach::Nothing;
         };
-        let reading = (owners.as_slice(), projection.states.as_ref());
-        match children.window(part, reading, (span, &self.section_ends())) {
+        match children.window(part, windows, (span, &self.section_ends())) {
             Some(window) => Reach::Window(window),
             None => Reach::Whole,
         }
@@ -519,18 +641,22 @@ impl EditableLayoutEngine {
             states: scanned,
         } = read;
         let projection = &mut *self.projection;
-        if let (Some(states), Some((places, scanned))) = (&mut projection.states, scanned) {
-            states.splice(places, &window.children, scanned);
-        }
         let blocks = &self.parsed.body.blocks;
         let old = blocks.get(window.blocks.clone()).unwrap_or_default();
         keep_identities(projection.source.main(), old, &mut read.blocks);
-        if let Some(owners) = &mut projection.owners {
+        if let Some(windows) = &mut projection.windows {
+            if let (Some(states), Some(scanned)) = (&mut windows.states, scanned) {
+                states.splice(windows.children.keys(window.places.clone()), scanned);
+            }
+            windows
+                .children
+                .splice(window.places.clone(), &window.children);
+            windows.list = window.list.clone();
             let given = read
                 .children
                 .iter()
                 .filter_map(|index| window.children.get(*index).copied());
-            owners.splice(window.blocks.clone(), given);
+            windows.owners.splice(window.blocks.clone(), given);
         }
         if DocFeatureFlags::read_in(old) || DocFeatureFlags::read_in(&read.blocks) {
             let before = blocks.get(..window.blocks.start).unwrap_or_default();
@@ -604,9 +730,10 @@ impl EditableLayoutEngine {
             self.parsed.reader,
             &self.rel_target_lens,
         );
-        let states = raw.and_then(|raw| tree::states_of(part, projection.body, &again.doc, &raw));
-        let reads_windows = self.parsed.body_streams || states.is_some();
-        let owners = owners_of(part, projection.body, &again.body.blocks).filter(|_| reads_windows);
+        let states =
+            |keys: &[NodeKey]| raw.and_then(|raw| tree::states_of(part, &again.doc, keys, &raw));
+        let blocks = (projection.body, again.body.blocks.as_slice());
+        let windows = Windows::of(part, blocks, (self.parsed.body_streams, states));
         let comments = self.comments_again(std::mem::take(&mut again.comments));
         let sections = if comments.is_none() && self.same_sections(&again) {
             None
@@ -616,8 +743,7 @@ impl EditableLayoutEngine {
         };
         Ok(WholeRead {
             again,
-            states,
-            owners,
+            windows,
             comments,
             sections,
         })
@@ -630,8 +756,7 @@ impl EditableLayoutEngine {
         mut whole: WholeRead,
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> IncrementalEditUpdate {
-        self.projection.states = whole.states;
-        self.projection.owners = whole.owners;
+        self.projection.windows = whole.windows;
         if let Some(comments) = whole.comments {
             self.parsed.comments = Rc::new(comments);
         }
@@ -643,14 +768,19 @@ impl EditableLayoutEngine {
         }
     }
 
-    /// Takes the body `again` read again, with its sections `sections`, and lays out the whole
-    /// document again.
+    /// Takes the body `again` read again, with its sections `sections`, and lays out the pages
+    /// again from the body's start, as far as the viewport needs them when it can.
     fn lay_out_again(
         &mut self,
         again: BodyAgain,
         sections: Sections<SectionLayout>,
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> IncrementalEditUpdate {
+        let old = &self.parsed.body.blocks;
+        let new = &again.body.blocks;
+        let same = super::same_paragraph_blocks(old, new);
+        let block_delta =
+            isize::try_from(new.len()).unwrap_or(0) - isize::try_from(old.len()).unwrap_or(0);
         self.parsed.sections = sections;
         self.parsed.body = again.body;
         self.doc_flags = DocFeatureFlags::of(&self.parsed, &[&self.parsed.body.blocks]);
@@ -659,7 +789,7 @@ impl EditableLayoutEngine {
             self.parsed.reader,
             &self.rel_target_lens,
         );
-        self.run_full_layout(ReflowReason::Body, (fonts, art))
+        self.reflow_from_body_start((same, block_delta), (fonts, art))
     }
 
     /// Whether the sections of `again`, the body read again, are the engine's, whatever their
@@ -771,39 +901,112 @@ impl EditableLayoutEngine {
     }
 }
 
-/// The element children of the body of a version.
-struct Children {
-    /// The children in order.
-    keys: Vec<NodeKey>,
-    /// The index of each child.
-    at: HashMap<NodeKey, usize>,
+/// The element children of the body of the current version, as the body index of the version
+/// that the engine shows and the changes since it give them: the children at the places
+/// `at..at + removed` of the index left, and `inserted` took their place.
+struct Children<'a> {
+    index: &'a BodyIndex,
+    /// All the children of the body in the current version.
+    list: ChildList,
+    at: usize,
+    removed: usize,
+    inserted: Vec<NodeKey>,
+    /// The place among `inserted` of each of them.
+    inserted_at: HashMap<NodeKey, usize>,
     /// The number of children before the body's own `w:sectPr`, or of all children.
     last: usize,
 }
 
-impl Children {
-    fn of(part: &XmlPart, body: NodeKey) -> Self {
-        let keys: Vec<NodeKey> = part
-            .children(body)
-            .filter(|child| part.name(*child).is_some())
+impl<'a> Children<'a> {
+    /// The element children of the body `body` of `part`, the current version, from the
+    /// children of the version that `windows` shows and the child changes since it; `None`
+    /// when the body has no child list.
+    fn since(part: &XmlPart, body: NodeKey, windows: &'a Windows) -> Option<Self> {
+        let list = part.child_list(body)?;
+        let old = &windows.list;
+        let index = &windows.children;
+        let changes = list.changes_since(old);
+        let old_place = |at: usize| old.get(at).and_then(|key| index.place(key));
+        let gone = changes.start..changes.start + changes.removed;
+        let removed = gone.clone().filter(|at| old_place(*at).is_some()).count();
+        let at = gone.clone().find_map(old_place).unwrap_or_else(|| {
+            let before = (0..changes.start).rev().find_map(old_place);
+            before.map_or(0, |place| place + 1)
+        });
+        let inserted: Vec<NodeKey> = (changes.start..changes.start + changes.inserted)
+            .filter_map(|at| list.get(at))
+            .filter(|key| part.name(*key).is_some())
             .collect();
-        let at = keys
+        let inserted_at = inserted
             .iter()
             .enumerate()
-            .map(|(index, key)| (*key, index))
+            .map(|(at, key)| (*key, at))
             .collect();
-        let own_section = keys.last().is_some_and(|key| part.is(*key, W, "sectPr"));
-        let last = keys.len() - usize::from(own_section);
-        Self { keys, at, last }
+        let mut children = Self {
+            index,
+            list,
+            at,
+            removed,
+            inserted,
+            inserted_at,
+            last: 0,
+        };
+        let count = children.len();
+        let own_section = count
+            .checked_sub(1)
+            .and_then(|place| children.key(place))
+            .is_some_and(|key| part.is(key, W, "sectPr"));
+        children.last = count - usize::from(own_section);
+        Some(children)
+    }
+
+    /// The number of children.
+    fn len(&self) -> usize {
+        self.index.len() - self.removed + self.inserted.len()
+    }
+
+    /// The child at the place `place`.
+    fn key(&self, place: usize) -> Option<NodeKey> {
+        let after = self.at + self.inserted.len();
+        if place < self.at {
+            self.index.key(place)
+        } else if place < after {
+            self.inserted.get(place - self.at).copied()
+        } else {
+            self.index.key(place - after + self.at + self.removed)
+        }
+    }
+
+    /// The place of the child `key`; `None` when it is no child.
+    fn place(&self, key: NodeKey) -> Option<usize> {
+        if let Some(at) = self.inserted_at.get(&key) {
+            return Some(self.at + at);
+        }
+        let old = self.index.place(key)?;
+        if old < self.at {
+            Some(old)
+        } else if old < self.at + self.removed {
+            None
+        } else {
+            Some(old - self.removed + self.inserted.len())
+        }
+    }
+
+    /// The places among the children of the version that the engine shows of the children
+    /// that the children at the places `span` replace, when `span` holds the places of the
+    /// children that the change put in.
+    fn old_places(&self, span: &Range<usize>) -> Range<usize> {
+        span.start..span.end - self.inserted.len() + self.removed
     }
 
     /// The children that `changes` changed or added, with the places of the children that gave
-    /// the blocks `owners` and that it removed: the first of them and the place after the last;
-    /// `None` when it changed none of the body's children.
+    /// blocks of `windows` and that it removed, and the places of the children that the
+    /// changes put in or took out: the first of them and the place after the last; `None`
+    /// when it changed none of the body's children.
     fn changed(
         &self,
         part: &XmlPart,
-        (owners, body): (&[NodeKey], NodeKey),
+        (windows, body): (&Windows, NodeKey),
         changes: &ChangeSet,
     ) -> Option<Range<usize>> {
         let mut span: Option<Range<usize>> = None;
@@ -813,21 +1016,22 @@ impl Children {
                 None => place,
             });
         };
-        let mut removed = HashSet::new();
+        if self.removed > 0 || !self.inserted.is_empty() {
+            widen(self.at..self.at + self.inserted.len());
+        }
+        let owners = &windows.owners;
         for change in &changes.blocks {
             if let BlockChange::Removed { node } = change {
-                removed.insert(*node);
+                let first = windows.first_block_of(*node);
+                if let Some(block) = first.filter(|block| owners.get(*block) == Some(node)) {
+                    let place = self.place_after(owners.get(..block).unwrap_or_default());
+                    widen(place..place);
+                }
                 continue;
             }
-            let index = child_of(part, body, change.node()).and_then(|child| self.at.get(&child));
-            if let Some(&index) = index {
+            let index = child_of(part, body, change.node()).and_then(|child| self.place(child));
+            if let Some(index) = index {
                 widen(index..index + 1);
-            }
-        }
-        for (block, owner) in owners.iter().enumerate() {
-            if removed.contains(owner) {
-                let place = self.place_after(owners.get(..block).unwrap_or_default());
-                widen(place..place);
             }
         }
         span
@@ -838,7 +1042,7 @@ impl Children {
         owners
             .iter()
             .rev()
-            .find_map(|owner| self.at.get(owner))
+            .find_map(|owner| self.place(*owner))
             .map_or(0, |index| index + 1)
     }
 
@@ -850,9 +1054,10 @@ impl Children {
     fn window(
         &self,
         part: &XmlPart,
-        (owners, states): (&[NodeKey], Option<&states::ReadingStates>),
+        windows: &Windows,
         (mut span, ends): (Range<usize>, &HashSet<usize>),
     ) -> Option<Window> {
+        let (owners, states) = (windows.owners.as_slice(), windows.states.as_ref());
         loop {
             let mut wider = self.settled(part, span.clone(), states.is_some());
             if let Some(states) = states {
@@ -862,14 +1067,12 @@ impl Children {
             let wider = self.through_section_end((owners, ends), &blocks, wider);
             if wider == span {
                 return Some(Window {
-                    children: self.keys.get(span.clone()).unwrap_or_default().to_vec(),
+                    children: span.clone().filter_map(|at| self.key(at)).collect(),
+                    places: self.old_places(&span),
+                    list: self.list.clone(),
                     at_end: span.end >= self.last,
-                    before: span
-                        .start
-                        .checked_sub(1)
-                        .and_then(|at| self.keys.get(at))
-                        .copied(),
-                    after: self.keys.get(span.end).copied(),
+                    before: span.start.checked_sub(1).and_then(|at| self.key(at)),
+                    after: self.key(span.end),
                     blocks,
                 });
             }
@@ -885,9 +1088,9 @@ impl Children {
     /// body's level pass a block without a first run, so only [`takes_marks`] counts.
     fn settled(&self, part: &XmlPart, mut span: Range<usize>, tree: bool) -> Range<usize> {
         let quiet = |index: usize| {
-            self.keys.get(index).is_some_and(|key| {
-                let block = part.is(*key, W, "p") || part.is(*key, W, "tbl");
-                block && (!tree || takes_marks(part, *key))
+            self.key(index).is_some_and(|key| {
+                let block = part.is(key, W, "p") || part.is(key, W, "tbl");
+                block && (!tree || takes_marks(part, key))
             })
         };
         while span.start > 0 && !quiet(span.start - 1) {
@@ -902,8 +1105,8 @@ impl Children {
 
     /// `span` widened to children before and after which no complex field is open, as the
     /// reading states `states` of the children outside it say.
-    fn carried(&self, states: &states::ReadingStates, mut span: Range<usize>) -> Range<usize> {
-        let state = |index: usize| self.keys.get(index).and_then(|key| states.get(*key));
+    fn carried(&self, states: &ReadingStates, mut span: Range<usize>) -> Range<usize> {
+        let state = |index: usize| self.key(index).and_then(|key| states.get(key));
         while span.start > 0 && state(span.start - 1).is_some_and(|state| state.exit.fields > 0) {
             span.start -= 1;
         }
@@ -926,21 +1129,24 @@ impl Children {
         let next = owners
             .get(blocks.end)
             .filter(|_| ends.contains(&(blocks.end + 1)))
-            .and_then(|owner| self.at.get(owner));
+            .and_then(|owner| self.place(*owner));
         match next {
-            Some(&next) if next >= span.end => span.start..next + 1,
+            Some(next) if next >= span.end => span.start..next + 1,
             _ => span,
         }
     }
 
     /// The blocks that the children `span` gave, of the blocks `owners` gave before: those
     /// after the blocks of children before `span` and before the blocks of children after it;
-    /// `None` when a child outside `span` gave a block among them.
+    /// `None` when a child outside `span` gave a block among them. The children that gave the
+    /// blocks follow the blocks' order, and `span` holds the places of the children that the
+    /// change put in or took out, so the children before `span` gave the first blocks and
+    /// those after it the last, and a halving finds where they end.
     fn blocks(&self, owners: &[NodeKey], span: &Range<usize>) -> Option<Range<usize>> {
-        let before = |owner: &NodeKey| self.at.get(owner).is_some_and(|at| *at < span.start);
-        let after = |owner: &NodeKey| self.at.get(owner).is_some_and(|at| *at >= span.end);
-        let start = owners.iter().take_while(|owner| before(owner)).count();
-        let end = owners.len() - owners.iter().rev().take_while(|owner| after(owner)).count();
+        let before = |owner: &NodeKey| self.place(*owner).is_some_and(|at| at < span.start);
+        let after = |owner: &NodeKey| self.place(*owner).is_some_and(|at| at >= span.end);
+        let start = owners.partition_point(before);
+        let end = owners.partition_point(|owner| !after(owner));
         let inside = owners.get(start..end)?;
         inside
             .iter()
@@ -1009,11 +1215,14 @@ fn takes_marks(part: &XmlPart, block: NodeKey) -> bool {
 }
 
 /// Whether a change of `changes` removed a child of a body that the reader reads as a tree,
-/// whose reading states are `states`, that gave none of the blocks `owners` gave: its place
-/// among the children is lost, and the body is read again whole.
-fn removes_child(states: &states::ReadingStates, owners: &[NodeKey], changes: &ChangeSet) -> bool {
+/// whose blocks come from its children as `windows` says, that gave none of the blocks: its
+/// place among the children is lost, and the body is read again whole.
+fn removes_child(windows: &Windows, changes: &ChangeSet) -> bool {
+    let Some(states) = &windows.states else {
+        return false;
+    };
     changes.blocks.iter().any(|change| match change {
-        BlockChange::Removed { node } => states.knows(*node) && !owners.contains(node),
+        BlockChange::Removed { node } => states.knows(*node) && !windows.gave_block(*node),
         _ => false,
     })
 }

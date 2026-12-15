@@ -9,7 +9,7 @@ use f_office_fonts::FontDb;
 
 use super::{DirtyBlocks, EditableLayoutEngine, IncrementalEditUpdate, tail};
 use crate::body::{Block, Paragraph};
-use crate::layout::{EarlierPass, FastPathBailout, FlowPlace, ReflowReason};
+use crate::layout::{EarlierPass, FastPathBailout, FlowPlace, Moved, ReflowReason};
 use crate::table::{Cell, Row, Table};
 use crate::{ArtPictures, Error, text_addresses};
 
@@ -246,7 +246,7 @@ impl EditableLayoutEngine {
             .filter(|block| matches!(block, Block::Table(_)))
             .count()
             + 1;
-        let ((addresses, mut marks), open_after) =
+        let (paragraphs, open_after) =
             text_addresses::table_rows_paragraphs(&table, table_number, rows.clone());
         let opened_before = match self.parsed.body.blocks.get(block_idx) {
             Some(Block::Table(old)) => text_addresses::table_rows_leave_link_open(old, rows.end),
@@ -261,17 +261,13 @@ impl EditableLayoutEngine {
             self.mark_buffers_from(block_idx, 1, 1);
             return self.run_full_layout(ReflowReason::OpenLink, (fonts, art));
         }
-        for (id, address) in addresses {
-            let paragraph_marks = marks.remove(&id);
-            self.text_map
-                .upsert_paragraph_meta(id, address, paragraph_marks);
-        }
+        self.text_map.upsert_paragraphs(paragraphs);
         let moved = self.mark_buffers_from(block_idx, 1, 1);
         let (first_dirty, dirty) = match change {
             TableChange::Rows(changed) => self.rows_dirty(block_idx, changed, moved, (fonts, art)),
             TableChange::Nothing | TableChange::Table => (
                 FlowPlace::start(block_idx),
-                DirtyBlocks::through(block_idx, moved, 0),
+                DirtyBlocks::of_splice(block_idx, (1, 0), moved, 0),
             ),
         };
         self.reflow_dirty_range(first_dirty, dirty, (fonts, art))
@@ -301,7 +297,7 @@ impl EditableLayoutEngine {
         };
         let moved_through = moved.map(FlowPlace::through);
         let dirty = DirtyBlocks {
-            last_spliced,
+            same_paragraphs_from: FlowPlace::before_row(block_idx, last.saturating_add(1)),
             last_dirty: moved_through.map_or(last_dirty, |m| m.max(last_dirty)),
             block_delta: 0,
         };
@@ -322,7 +318,7 @@ impl EditableLayoutEngine {
         else {
             return true;
         };
-        let Some(ckpt) = self.checkpoints.get(page).cloned() else {
+        let Some(ckpt) = self.checkpoints.get(page).map(Moved::cloned) else {
             return true;
         };
         if ckpt.first_block_idx != block_idx || ckpt.table_row.is_none() {

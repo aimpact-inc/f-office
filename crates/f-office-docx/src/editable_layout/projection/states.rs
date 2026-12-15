@@ -8,7 +8,6 @@
 //! the comment ranges and the fields.
 
 use std::collections::HashMap;
-use std::ops::Range;
 use std::rc::Rc;
 
 use f_office_xml::{Document, NodeId, NodeKey, XmlPart};
@@ -64,11 +63,10 @@ pub(super) type ScannedChildren = Vec<(NodeKey, ChildState)>;
 /// before it for a block.
 pub(super) type TakesMarks<'a> = &'a dyn Fn(NodeKey) -> bool;
 
-/// The reading states of the children of a body that the reader reads as a tree, with the
-/// children in order and the VML shape types of the part.
+/// The reading states of the children of a body that the reader reads as a tree, with the VML
+/// shape types of the part.
 #[derive(Debug, Default)]
 pub(super) struct ReadingStates {
-    order: Vec<NodeKey>,
     by_child: HashMap<NodeKey, ChildState>,
     shape_types: Vec<NodeKey>,
 }
@@ -89,19 +87,19 @@ impl ReadingStates {
         let nodes: Vec<NodeId> = doc.child_elements(body).collect();
         let (scanned, _) = scan(doc, (body, &nodes), ReadingState::default(), (raw, takes))?;
         let mut states = Self {
-            order: children.to_vec(),
             by_child: scanned.into_iter().collect(),
             shape_types: shape_types(doc, doc.root().ok()?),
         };
-        states.fill(raw);
+        states.fill(children, raw);
         Some(states)
     }
 
-    /// Gives each child that no scan met, as one that a paragraph after it took in, the state
-    /// where the next child starts, with what the scan with its tracked changes found in it.
-    fn fill(&mut self, raw: &RawChildren) {
+    /// Gives each of the children `children`, in order, that no scan met, as one that a
+    /// paragraph after it took in, the state where the next child starts, with what the scan
+    /// with its tracked changes found in it.
+    fn fill(&mut self, children: &[NodeKey], raw: &RawChildren) {
         let mut next = ReadingState::default();
-        for key in self.order.iter().rev() {
+        for key in children.iter().rev() {
             if let Some(state) = self.by_child.get(key) {
                 next = state.entry.clone();
                 continue;
@@ -133,39 +131,18 @@ impl ReadingStates {
         self.by_child.contains_key(&key)
     }
 
-    /// The places among the children of the version of the states that lie after the child
-    /// `before` and before the child `after`, from the first child and to the last when there
-    /// is none; `None` when one of them is no child of that version.
-    pub(super) fn between(
-        &self,
-        before: Option<NodeKey>,
-        after: Option<NodeKey>,
-    ) -> Option<Range<usize>> {
-        let place = |key: NodeKey| self.order.iter().position(|known| *known == key);
-        let start = before.map_or(Some(0), |key| place(key).map(|at| at + 1))?;
-        let end = after.map_or(Some(self.order.len()), place)?;
-        (start <= end).then_some(start..end)
-    }
-
-    /// Whether one of the children at the places `places` holds a mark that only a reading of
-    /// the whole body reads.
-    pub(super) fn marked(&self, places: &Range<usize>) -> bool {
-        let children = self.order.get(places.clone()).unwrap_or_default();
+    /// Whether one of the children `children` holds a mark that only a reading of the whole
+    /// body reads.
+    pub(super) fn marked(&self, children: &[NodeKey]) -> bool {
         children
             .iter()
             .any(|key| self.by_child.get(key).is_none_or(|state| state.marked))
     }
 
-    /// Puts the children `children`, with their states `scanned`, in place of those at the
-    /// places `places`.
-    pub(super) fn splice(
-        &mut self,
-        places: Range<usize>,
-        children: &[NodeKey],
-        scanned: ScannedChildren,
-    ) {
-        for key in self.order.splice(places, children.iter().copied()) {
-            self.by_child.remove(&key);
+    /// Puts the children of the states `scanned` in place of the children `removed`.
+    pub(super) fn splice(&mut self, removed: &[NodeKey], scanned: ScannedChildren) {
+        for key in removed {
+            self.by_child.remove(key);
         }
         self.by_child.extend(scanned);
     }

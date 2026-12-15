@@ -9,7 +9,10 @@ use crate::revisions::MarkupMode;
 use crate::text_blocks::Address;
 use crate::text_map::TextStory;
 use crate::text_source::Affinity;
-use crate::transaction::{Edit, EditPosition, EditRange, HistoryMode, NewTable};
+use crate::transaction::{
+    Edit, EditPosition, EditRange, HistoryMode, NewTable, PageOrientation, RunProperty,
+    SectionProperty,
+};
 
 /// A paragraph of the test documents, of `words` words.
 fn paragraph(index: usize, words: usize) -> String {
@@ -119,7 +122,31 @@ fn check_fresh_styled(
 ) {
     let main = engine.source().main().to_bytes();
     let bytes = docx_of_main(String::from_utf8(main).unwrap(), styles);
-    let package = Package::open(&bytes, &Limits::default()).unwrap();
+    check_fresh_package(engine, (fonts, art), (mode, &bytes));
+}
+
+/// [`check_fresh`] with every part that the source's edits changed: the package that the source
+/// writes from `original`, the package that the engine opened.
+fn check_fresh_written(
+    engine: &mut EditableLayoutEngine,
+    fonts: (&FontDb, &ArtPictures),
+    original: &[u8],
+) {
+    let bytes = engine
+        .source()
+        .write_package(original, &Limits::default())
+        .unwrap();
+    check_fresh_package(engine, fonts, (MarkupMode::NoMarkup, &bytes));
+}
+
+/// Checks that the engine's pages and blocks are those of a layout and a reading from scratch of
+/// the package `bytes`, shown in the markup mode `mode`.
+fn check_fresh_package(
+    engine: &mut EditableLayoutEngine,
+    (fonts, art): (&FontDb, &ArtPictures),
+    (mode, bytes): (MarkupMode, &[u8]),
+) {
+    let package = Package::open(bytes, &Limits::default()).unwrap();
     let options = Options {
         markup_mode: mode,
         ..Options::default()
@@ -127,9 +154,11 @@ fn check_fresh_styled(
     let fresh = crate::layout_lines(&package, (fonts, art), &options)
         .unwrap()
         .value;
+    super::tail::assert_checkpoints_in_order(engine);
+    engine.assert_windows_fresh();
     assert_eq!(engine.pages().len(), fresh.list.pages().len());
     assert_first_pages_match(engine, &fresh, engine.pages().len());
-    let opened = EditableLayoutEngine::open_bytes(&bytes, options, (fonts, art)).unwrap();
+    let opened = EditableLayoutEngine::open_bytes(bytes, options, (fonts, art)).unwrap();
     let mut blocks = engine.parsed.body.blocks.clone();
     let fresh_paragraphs = crate::body::all_paragraphs(&opened.parsed.body.blocks);
     for (paragraph, fresh) in crate::body::paragraphs_mut(&mut blocks)
@@ -219,6 +248,71 @@ fn typing_lays_out_the_paragraph_in_place() {
     check_fresh(&mut engine, (&fonts, &art));
 }
 
+/// A body of `count` paragraphs of different lengths whose paragraph 25 holds a highlighted
+/// word and a hyperlink to a bookmark.
+fn marked_words_body(count: usize) -> String {
+    (0..count)
+        .map(|index| {
+            if index == 25 {
+                "<w:p><w:r><w:t xml:space=\"preserve\">The quick </w:t></w:r>\
+                 <w:r><w:rPr><w:highlight w:val=\"yellow\"/></w:rPr><w:t>brown</w:t></w:r>\
+                 <w:r><w:t xml:space=\"preserve\"> fox jumps over the </w:t></w:r>\
+                 <w:hyperlink w:anchor=\"target\"><w:r><w:t>lazy</w:t></w:r></w:hyperlink>\
+                 <w:r><w:t xml:space=\"preserve\"> dogs</w:t></w:r></w:p>"
+                    .to_owned()
+            } else {
+                paragraph(index, 6 + index % 23)
+            }
+        })
+        .collect()
+}
+
+/// A highlight of a word keeps the lines of its paragraph, which the layout lays out alone in
+/// place with the fills of the highlight before the text of their line.
+#[test]
+fn a_highlight_of_a_word_lays_out_its_paragraph_in_place() {
+    let (mut engine, fonts, art) = open(&paragraphs_body(80));
+    let (key, _) = paragraph_of(&mut engine, 25);
+    let highlight = Edit::SetRunProperties {
+        range: EditRange::new(at(key, 4), at(key, 9)),
+        properties: vec![RunProperty::Highlight(Some(
+            crate::props::HighlightColor::Yellow,
+        ))],
+    };
+    let update = edit(&mut engine, &[highlight], (&fonts, &art));
+    assert!(update.fast_path, "{update:?}");
+    assert_eq!(update.laid_out_blocks, 25..26);
+    check_fresh(&mut engine, (&fonts, &art));
+    let typed = Edit::ReplaceText {
+        range: EditRange::caret(at(key, 0)),
+        text: "X".to_owned(),
+    };
+    let update = edit(&mut engine, &[typed], (&fonts, &art));
+    assert!(
+        update.fast_path,
+        "typing in a highlighted paragraph: {update:?}"
+    );
+    check_fresh(&mut engine, (&fonts, &art));
+}
+
+/// Typing in a paragraph with a highlighted word and a hyperlink lays the paragraph out alone in
+/// place: the edges of the hyperlink show nothing and change nothing past it.
+#[test]
+fn typing_beside_a_highlight_and_in_a_hyperlink_lays_out_the_paragraph_in_place() {
+    let (mut engine, fonts, art) = open(&marked_words_body(80));
+    let (key, text) = paragraph_of(&mut engine, 25);
+    for place in [0, text.find("lazy").unwrap() + 2] {
+        let typed = Edit::ReplaceText {
+            range: EditRange::caret(at(key, place)),
+            text: "X".to_owned(),
+        };
+        let update = edit(&mut engine, &[typed], (&fonts, &art));
+        assert!(update.fast_path, "typing at {place}: {update:?}");
+        assert_eq!(update.laid_out_blocks, 25..26);
+        check_fresh(&mut engine, (&fonts, &art));
+    }
+}
+
 /// Enter and Backspace read the paragraphs that they change again and lay out the pages from
 /// the first that holds one of them, and undo and redo lay out the versions that they make
 /// current.
@@ -284,24 +378,45 @@ fn a_node_of_the_source_lies_in_the_block_of_its_child_of_the_body() {
     );
 }
 
-/// An undone transaction that the history drops is not redone, and the pages stay those of the
-/// version before it.
-#[test]
-fn a_dropped_redo_leaves_nothing_to_redo_and_the_pages_as_they_are() {
-    let (mut engine, fonts, art) = open(&paragraphs_body(12));
-    let fonts = (&fonts, &art);
-    let (key, _) = paragraph_of(&mut engine, 3);
-    let typed = Edit::ReplaceText {
-        range: EditRange::caret(at(key, 0)),
-        text: "X".to_owned(),
+/// Shows `text` at the byte 4 of the body's paragraph 25 as a composition, and checks that the
+/// engine laid out that paragraph alone in place, with no new version of the source.
+fn compose_in_paragraph_25(
+    engine: &mut EditableLayoutEngine,
+    text: &str,
+    fonts: (&FontDb, &ArtPictures),
+) {
+    let (key, _) = paragraph_of(engine, 25);
+    let version = engine.source().version();
+    let composed = Edit::ReplaceText {
+        range: EditRange::caret(at(key, 4)),
+        text: text.to_owned(),
     };
-    edit(&mut engine, &[typed], fonts);
-    assert!(engine.undo(fonts).unwrap().is_some());
+    let (commit, update) = engine.compose(&[composed], fonts).unwrap();
+    assert!(update.fast_path, "composing {text}: {update:?}");
+    assert_eq!(
+        (update.laid_out_blocks, commit.before, commit.after),
+        (25..26, version, version)
+    );
+    assert_eq!(&paragraph_of(engine, 25).1[4..4 + text.len()], text);
+    check_fresh(engine, fonts);
+}
+
+/// Each change of a composition lays out its paragraph alone in place and makes no version and
+/// no step of the history, and its end gives the pages of the committed version back.
+#[test]
+fn a_composition_lays_out_its_paragraph_alone_and_its_end_gives_the_pages_back() {
+    let (mut engine, fonts, art) = open(&paragraphs_body(80));
+    let fonts = (&fonts, &art);
     let pages = engine.pages().to_vec();
-    engine.drop_redo();
-    assert!(engine.redo(fonts).unwrap().is_none());
+    for text in ["\u{304b}", "\u{304b}\u{306a}", "\u{4eee}\u{540d}"] {
+        compose_in_paragraph_25(&mut engine, text, fonts);
+    }
+    assert!(!engine.source().can_undo());
+    let (_, update) = engine.end_composition(fonts).unwrap().unwrap();
+    assert!(update.fast_path, "the end of the composition: {update:?}");
     assert_eq!(engine.pages(), pages.as_slice());
     check_fresh(&mut engine, fonts);
+    assert!(engine.end_composition(fonts).unwrap().is_none());
 }
 
 /// The seeded source of the random edits.
@@ -484,7 +599,7 @@ fn a_picture_before_an_edit_keeps_the_pages_before_it() {
     let count = paragraphs(engine.source().main()).len();
     let block = engine.parsed.body.blocks.len() - 20;
     let (key, text) = paragraph_of(&mut engine, count - 20);
-    let page = engine.slots[block].as_ref().map(|slot| slot.page);
+    let page = engine.slots.to_vec()[block].as_ref().map(|slot| slot.page);
     assert!(page > Some(2), "the edits run pages after the first");
     let typed = Edit::ReplaceText {
         range: EditRange::caret(at(key, text.len() / 2)),
@@ -781,25 +896,54 @@ fn part_text(engine: &EditableLayoutEngine, name: &str) -> String {
     String::from_utf8(engine.package.read_part(name).unwrap().unwrap()).unwrap()
 }
 
-/// A step that changes the styles lays out the whole document again with them.
+/// A paragraph that takes the style `Large` ([`LARGE_STYLE`]).
+fn large_paragraph(index: usize) -> String {
+    paragraph(index, 12).replacen(
+        "<w:p>",
+        "<w:p><w:pPr><w:pStyle w:val=\"Large\"/></w:pPr>",
+        1,
+    )
+}
+
+/// A copy of a paragraph that takes the style `Large`, from a document that defines it: a
+/// paste of it adds the style to a document that lacks it.
+fn large_fragment(fonts: (&FontDb, &ArtPictures)) -> crate::transaction::Fragment {
+    let body = format!("{}{}", large_paragraph(0), large_paragraph(1));
+    let bytes = docx_of_body_and_styles(&body, LARGE_STYLE);
+    let other = EditableLayoutEngine::open_bytes(&bytes, Options::default(), fonts).unwrap();
+    let keys = paragraphs(other.source().main());
+    other
+        .source()
+        .copy(EditRange::new(at(keys[0], 0), at(keys[1], 0)))
+        .unwrap()
+}
+
+/// Pastes `fragment` at the start of the paragraph `index`.
+fn paste_at(
+    engine: &mut EditableLayoutEngine,
+    (index, fragment): (usize, crate::transaction::Fragment),
+    fonts: (&FontDb, &ArtPictures),
+) -> IncrementalEditUpdate {
+    let (key, _) = paragraph_of(engine, index);
+    let paste = Edit::Paste {
+        range: EditRange::caret(at(key, 0)),
+        fragment,
+        text_only: false,
+    };
+    edit(engine, &[paste], fonts)
+}
+
+/// A step that defines a style that paragraphs named before, which the engine read as a
+/// missing style, lays out the whole document again with it.
 #[test]
-fn a_change_of_the_styles_lays_out_the_document_again_with_them() {
-    let body: String = (0..30)
-        .map(|index| {
-            paragraph(index, 12).replacen(
-                "<w:p>",
-                "<w:p><w:pPr><w:pStyle w:val=\"Large\"/></w:pPr>",
-                1,
-            )
-        })
-        .collect();
+fn a_style_that_the_text_named_before_lays_out_the_document_again_with_it() {
+    let body: String = (0..120).map(large_paragraph).collect();
     let (mut engine, fonts, art) = open(&body);
     let fonts = (&fonts, &art);
     let pages = engine.pages().len();
-    let styles = part_text(&engine, "word/styles.xml")
-        .replace("</w:styles>", &format!("{LARGE_STYLE}</w:styles>"));
-    let parts = [("word/styles.xml", styles.as_bytes())];
-    step_with_parts(&mut engine, (&parts, &["word/styles.xml"]), fonts).unwrap();
+    assert!(pages > 2);
+    let fragment = large_fragment(fonts);
+    paste_at(&mut engine, (110, fragment), fonts);
     assert!(
         engine.pages().len() > pages,
         "the large style made more pages"
@@ -812,6 +956,176 @@ fn a_change_of_the_styles_lays_out_the_document_again_with_them() {
     };
     edit(&mut engine, &[typed], fonts);
     check_fresh_styled(&mut engine, fonts, (MarkupMode::NoMarkup, LARGE_STYLE));
+}
+
+/// A step that only adds a style, which no text named before, lays out again only from the
+/// text that it changed, and a later step that applies the style lays out with it.
+#[test]
+fn a_style_that_only_adds_lays_out_again_from_the_changed_text() {
+    let (mut engine, fonts, art) = open(&paragraphs_body(60));
+    let fonts = (&fonts, &art);
+    assert!(engine.pages().len() > 2);
+    let fragment = large_fragment(fonts);
+    let update = paste_at(&mut engine, (50, fragment), fonts);
+    assert!(
+        update.laid_out_blocks.start > 0,
+        "the step laid out the blocks {:?}, not only those from the page of the paste",
+        update.laid_out_blocks
+    );
+    check_fresh_styled(&mut engine, fonts, (MarkupMode::NoMarkup, LARGE_STYLE));
+    let (key, _) = paragraph_of(&mut engine, 12);
+    let styled = Edit::SetParagraphProperties {
+        range: EditRange::caret(at(key, 0)),
+        properties: vec![crate::transaction::ParagraphProperty::Style(Some(
+            "Large".to_owned(),
+        ))],
+    };
+    edit(&mut engine, &[styled], fonts);
+    check_fresh_styled(&mut engine, fonts, (MarkupMode::NoMarkup, LARGE_STYLE));
+}
+
+/// A step that adds a style, whose version the engine cannot read, leaves the styles of the
+/// source's format context as they were, and the same step after it lays out with the style.
+#[test]
+fn a_refused_step_that_adds_a_style_keeps_the_styles() {
+    let (mut engine, fonts, art) = open(&paragraphs_body(60));
+    let fonts = (&fonts, &art);
+    let fragment = large_fragment(fonts);
+    let paste = |engine: &mut EditableLayoutEngine| {
+        let (key, _) = paragraph_of(engine, 50);
+        let paste = Edit::Paste {
+            range: EditRange::caret(at(key, 0)),
+            fragment: fragment.clone(),
+            text_only: false,
+        };
+        engine.edit(&[paste], (None, HistoryMode::New), fonts)
+    };
+    let large = |engine: &EditableLayoutEngine| {
+        engine
+            .source()
+            .styles()
+            .is_some_and(|styles| styles.has("Large"))
+    };
+    refused(&mut engine, paste);
+    assert!(!large(&engine), "the refused step left its styles");
+    paste(&mut engine).unwrap();
+    assert!(large(&engine));
+    check_fresh_styled(&mut engine, fonts, (MarkupMode::NoMarkup, LARGE_STYLE));
+}
+
+/// A numbered list of one level whose labels read "(1)", "(2)" and on.
+fn numbered_list() -> crate::transaction::ListDefinition {
+    crate::transaction::ListDefinition::new(vec![crate::transaction::LevelDefinition::new(
+        "decimal",
+        "(%1)",
+        1,
+        (720, 360),
+    )])
+}
+
+/// Puts the paragraphs `paragraphs` into a new list ([`numbered_list`]).
+fn new_list(
+    engine: &mut EditableLayoutEngine,
+    paragraphs: std::ops::Range<usize>,
+    fonts: (&FontDb, &ArtPictures),
+) -> IncrementalEditUpdate {
+    let (first, _) = paragraph_of(engine, paragraphs.start);
+    let (last, _) = paragraph_of(engine, paragraphs.end - 1);
+    let listed = Edit::NewList {
+        range: EditRange::new(at(first, 0), at(last, 0)),
+        list: numbered_list(),
+    };
+    edit(engine, &[listed], fonts)
+}
+
+/// The XML `xml` without the empty element that names `target`, such as a relationship or an
+/// override of a content type.
+fn without_element_naming(xml: &str, target: &str) -> String {
+    let at = xml.find(target).unwrap();
+    let start = xml[..at].rfind('<').unwrap();
+    let end = at + xml[at..].find("/>").unwrap() + 2;
+    format!("{}{}", &xml[..start], &xml[end..])
+}
+
+/// The package of the document of `body` without a numbering part, as of a document that has
+/// no list.
+fn docx_without_numbering(body: &str) -> Vec<u8> {
+    let mut parts = BlankDocument::default().parts().unwrap();
+    parts.retain(|(name, _)| *name != "word/numbering.xml");
+    for (name, xml) in &mut parts {
+        match *name {
+            "word/document.xml" => *xml = crate::testing::word_2013_document(body),
+            "word/_rels/document.xml.rels" | "[Content_Types].xml" => {
+                *xml = without_element_naming(xml, "numbering.xml");
+            }
+            _ => {}
+        }
+    }
+    let refs: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (*n, d.as_bytes())).collect();
+    write_new_package(&refs, &Limits::default()).unwrap()
+}
+
+/// A step that only adds a list, which no text named before, lays out again only from the
+/// text that it changed, the first list of a document without a numbering part and a list that
+/// joins the part, and the pages after it number their paragraphs with the lists of the version.
+#[test]
+fn a_list_that_only_adds_lays_out_again_from_the_changed_text() {
+    let fonts = test_fonts();
+    let art = ArtPictures::default();
+    let fonts = (&fonts, &art);
+    let bytes = docx_without_numbering(&paragraphs_body(60));
+    let mut engine = EditableLayoutEngine::open_bytes(&bytes, Options::default(), fonts).unwrap();
+    assert!(engine.pages().len() > 2);
+    let update = new_list(&mut engine, 50..53, fonts);
+    assert!(
+        update.laid_out_blocks.start > 0,
+        "the first list laid out the blocks {:?}",
+        update.laid_out_blocks
+    );
+    check_fresh_written(&mut engine, fonts, &bytes);
+    let update = new_list(&mut engine, 55..57, fonts);
+    assert!(
+        update.laid_out_blocks.start > 0,
+        "the second list laid out the blocks {:?}",
+        update.laid_out_blocks
+    );
+    check_fresh_written(&mut engine, fonts, &bytes);
+    let (key, _) = paragraph_of(&mut engine, 51);
+    let typed = Edit::ReplaceText {
+        range: EditRange::caret(at(key, 0)),
+        text: "y".to_owned(),
+    };
+    edit(&mut engine, &[typed], fonts);
+    check_fresh_written(&mut engine, fonts, &bytes);
+}
+
+/// A step that defines a list that paragraphs named before, which the engine numbered as a
+/// list that the part lacks, lays out the whole document again with it. The numbering part of
+/// the test documents defines the lists 1 and 2, so the new lists take the IDs 3 and 4.
+#[test]
+fn a_list_that_the_text_named_before_lays_out_the_document_again_with_it() {
+    let fonts = test_fonts();
+    let art = ArtPictures::default();
+    let fonts = (&fonts, &art);
+    let named =
+        "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"4\"/></w:numPr></w:pPr>";
+    let body: String = (0..120)
+        .map(|index| {
+            let text = paragraph(index, 12);
+            if index < 30 {
+                text.replacen("<w:p>", named, 1)
+            } else {
+                text
+            }
+        })
+        .collect();
+    let bytes = docx_of_body(&body);
+    let mut engine = EditableLayoutEngine::open_bytes(&bytes, Options::default(), fonts).unwrap();
+    assert!(engine.pages().len() > 2);
+    new_list(&mut engine, 100..101, fonts);
+    check_fresh_written(&mut engine, fonts, &bytes);
+    new_list(&mut engine, 110..111, fonts);
+    check_fresh_written(&mut engine, fonts, &bytes);
 }
 
 /// A step that adds a picture keeps the store of the pictures, so that the pictures that the
@@ -1012,4 +1326,347 @@ fn a_new_table_gives_its_cells_and_the_blocks_after_it_their_addresses() {
         "{heads:?}"
     );
     assert_eq!(heads, head_addresses(&fresh));
+}
+
+/// A change of the margins, the columns or the page size of a section that a page break ends,
+/// whose geometry every page holds, lays out the pages again from the body's start only through
+/// the page after the viewport horizon: the pages that show the document are those of a layout
+/// from scratch, the cached pages after them wait, and the steps lay out the rest to the layout
+/// from scratch.
+#[test]
+fn a_change_of_the_section_pauses_after_the_horizon() {
+    let changes = [
+        SectionProperty::Margins {
+            top: 1440,
+            right: 1440,
+            bottom: 1440,
+            left: 2880,
+            header: 720,
+            footer: 720,
+            gutter: 0,
+        },
+        SectionProperty::Columns {
+            count: 2,
+            space: 720,
+        },
+        SectionProperty::PageSize {
+            width: 15840,
+            height: 12240,
+            orientation: PageOrientation::Landscape,
+        },
+    ];
+    let body = [
+        paragraphs_body(400),
+        section_end("nextPage"),
+        paragraphs_body(3),
+    ]
+    .concat();
+    for change in changes {
+        let (mut engine, fonts, art) = open(&body);
+        engine.set_viewport_horizon(Some(1));
+        let pages = engine.pages().len();
+        assert!(pages >= 10, "{pages} pages");
+        let (key, _) = paragraph_of(&mut engine, 0);
+        let update = edit(
+            &mut engine,
+            &[Edit::SetSectionProperties {
+                range: EditRange::caret(at(key, 0)),
+                properties: vec![change],
+            }],
+            (&fonts, &art),
+        );
+        assert!(update.reflowed_pages <= 4, "{change:?}: {update:?}");
+        let shown = engine.pending_tail_page();
+        assert!(shown.is_some(), "{change:?}: {update:?}");
+        let main = engine.source().main().to_bytes();
+        let bytes = docx_of_main(String::from_utf8(main).unwrap(), "");
+        let fresh = cold_layout_of(&bytes, &fonts, &art);
+        assert_first_pages_match(&engine, &fresh, shown.unwrap_or_default());
+        let mut steps = 0;
+        while engine.step_tail_reflow(3, (&fonts, &art)).is_some() {
+            steps += 1;
+        }
+        assert!(steps >= 2, "{change:?}: {steps} steps");
+        check_fresh(&mut engine, (&fonts, &art));
+        assert_eq!(
+            engine.text_map().story(TextStory::Body),
+            fresh.text_map.story(TextStory::Body)
+        );
+    }
+}
+
+/// A paragraph that ends a section of the kind `kind` of `count` columns.
+fn columns_section_end(kind: &str, count: usize) -> String {
+    format!(
+        "<w:p><w:pPr><w:sectPr><w:type w:val=\"{kind}\"/><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+         <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>\
+         <w:cols w:num=\"{count}\" w:space=\"720\"/></w:sectPr></w:pPr><w:r><w:t>Section end</w:t></w:r></w:p>"
+    )
+}
+
+/// Forty random edits, undos and redos of the document of `body`, from each of `seeds`, give
+/// the pages of a layout from scratch after each step that changes the document, and at least
+/// twenty steps change it.
+fn random_steps_match_a_layout_from_scratch(body: &str, seeds: [u64; 2]) {
+    for seed in seeds {
+        let (mut engine, fonts, art) = open(body);
+        let mut seeded = Seeded(seed);
+        let mut changed = 0;
+        for _ in 0..40 {
+            if random_step(&mut seeded, &mut engine, (&fonts, &art)) {
+                changed += 1;
+                check_fresh(&mut engine, (&fonts, &art));
+            }
+        }
+        assert!(changed >= 20, "only {changed} steps changed the document");
+    }
+}
+
+/// A body of a section of two columns over several pages, with a table, a section of three
+/// columns and a last section of one column.
+fn columns_body() -> String {
+    format!(
+        "{}{TABLE}{}{}{}{}{}",
+        paragraphs_body(40),
+        paragraphs_body(140),
+        columns_section_end("nextPage", 2),
+        paragraphs_body(90),
+        columns_section_end("nextPage", 3),
+        paragraphs_body(30),
+    )
+}
+
+/// Typing on a later page of a section of columns lays out the pages again from a page of the
+/// section, not from the first page, and gives the pages of a layout from scratch; so do random
+/// edits, undos and redos there.
+#[test]
+fn edits_in_columns_lay_out_from_a_page_of_the_columns() {
+    let (mut engine, fonts, art) = open(&columns_body());
+    let pages = engine.pages().len();
+    assert!(pages >= 6, "{pages} pages");
+    let (key, _) = paragraph_of(&mut engine, 150);
+    let update = edit(
+        &mut engine,
+        &[Edit::ReplaceText {
+            range: EditRange::caret(at(key, 0)),
+            text: "More words in the column ".to_owned(),
+        }],
+        (&fonts, &art),
+    );
+    assert!(update.laid_out_blocks.start > 0, "{update:?}");
+    check_fresh(&mut engine, (&fonts, &art));
+    random_steps_match_a_layout_from_scratch(&columns_body(), [0x9e37_79b9, 0x85eb_ca6b]);
+}
+
+/// A body of a section of one column over several pages, a section of two columns that starts
+/// on its last page and balances its columns over more than one page, as a continuous section
+/// break after it asks, and a section of one column over several pages after it.
+fn balanced_columns_body() -> String {
+    format!(
+        "{}{}{}{}{}{}{}",
+        paragraphs_body(120),
+        columns_section_end("nextPage", 1),
+        paragraphs_body(130),
+        columns_section_end("continuous", 2),
+        paragraphs_body(160),
+        columns_section_end("continuous", 1),
+        paragraphs_body(3),
+    )
+}
+
+/// A section that balances its columns keeps the page checkpoints of the pages before and
+/// after it: an edit that adds lines on a page after it lays out from a page after it, an edit
+/// in it from a page before it, and both give the pages of a layout from scratch; so do random
+/// edits, undos and redos.
+#[test]
+fn a_section_of_balanced_columns_keeps_the_checkpoints_around_it() {
+    let (mut engine, fonts, art) = open(&balanced_columns_body());
+    let pages = engine.pages().len();
+    assert!(pages >= 8, "{pages} pages");
+    assert!(engine.checkpoint_disabled.is_empty());
+    let words = "Words that make the paragraph longer by more than one line of the page, \
+                 so that the lines after it move down. ";
+    for (paragraph, first_block) in [(400, 260), (180, 1)] {
+        let (key, _) = paragraph_of(&mut engine, paragraph);
+        let update = edit(
+            &mut engine,
+            &[Edit::ReplaceText {
+                range: EditRange::caret(at(key, 0)),
+                text: words.repeat(2),
+            }],
+            (&fonts, &art),
+        );
+        assert!(!update.fast_path, "{update:?}");
+        assert!(
+            update.laid_out_blocks.start >= first_block,
+            "paragraph {paragraph}: {update:?}"
+        );
+        assert!(
+            update.reflowed_pages < pages,
+            "paragraph {paragraph}: {update:?}"
+        );
+        check_fresh(&mut engine, (&fonts, &art));
+    }
+    random_steps_match_a_layout_from_scratch(&balanced_columns_body(), [0x9e37_79b9, 0x85eb_ca6b]);
+}
+
+/// A heading kept with the next paragraph and its lines together, as the built-in heading
+/// styles keep them, of `index`.
+fn kept_heading(index: usize) -> String {
+    format!(
+        "<w:p><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before=\"240\"/></w:pPr>\
+         <w:r><w:rPr><w:sz w:val=\"32\"/></w:rPr><w:t>Heading {index:03}</w:t></w:r></w:p>"
+    )
+}
+
+/// Sections of a kept heading and three paragraphs after it, `count` of them.
+fn headings_body(count: usize) -> String {
+    let mut body = String::new();
+    for index in 0..count {
+        body.push_str(&kept_heading(index));
+        body.push_str(&paragraph(4 * index, 30 + index % 11));
+        body.push_str(&paragraph(4 * index + 1, 12));
+        body.push_str(&paragraph(4 * index + 2, 20));
+    }
+    body
+}
+
+/// The first page that holds a line of the body's paragraph `index`.
+fn page_of_paragraph(engine: &EditableLayoutEngine, index: usize) -> Option<usize> {
+    (0..engine.pages().len()).find(|&page| {
+        engine
+            .text_map()
+            .page(page)
+            .iter()
+            .any(|line| line.story == TextStory::Body && line.paragraph == index)
+    })
+}
+
+/// Typing in a heading kept with the next paragraph, and in the paragraph after it, lays out
+/// that paragraph alone, as typing in any other paragraph does, and gives the pages of a layout
+/// from scratch; so do random edits, undos and redos among kept headings.
+#[test]
+fn typing_in_a_kept_heading_and_after_it_lays_out_the_paragraph_alone() {
+    let (mut engine, fonts, art) = open(&headings_body(60));
+    let pages = engine.pages().len();
+    assert!(pages >= 8, "{pages} pages");
+    // The heading of section 30 and the paragraph after it.
+    for paragraph in [120, 121] {
+        let (key, text) = paragraph_of(&mut engine, paragraph);
+        let update = edit(
+            &mut engine,
+            &[Edit::ReplaceText {
+                range: EditRange::caret(at(key, text.len() / 2)),
+                text: "x".to_owned(),
+            }],
+            (&fonts, &art),
+        );
+        assert!(update.fast_path, "paragraph {paragraph}: {update:?}");
+        check_fresh(&mut engine, (&fonts, &art));
+    }
+    random_steps_match_a_layout_from_scratch(&headings_body(40), [0x27d4_eb2f, 0x1656_67b1]);
+}
+
+/// A page that starts with a kept heading that the chain of the heading and the paragraph after
+/// it moved there starts the layout of an edit after that chain: an edit that adds lines to the
+/// second paragraph after the heading lays out from the heading's page, not from the page
+/// before, and gives the pages of a layout from scratch.
+#[test]
+fn an_edit_after_a_moved_chain_lays_out_from_its_page() {
+    let (mut engine, fonts, art) = open(&headings_body(60));
+    let first = engine
+        .checkpoints
+        .to_vec()
+        .iter()
+        .find(|ckpt| ckpt.resume == crate::layout::Resume::AfterMovedChain)
+        .map(|ckpt| ckpt.first_block_idx)
+        .expect("a page that starts with a moved chain");
+    let (key, _) = paragraph_of(&mut engine, first + 2);
+    let words = "Words that make the paragraph longer by more than one line of the page. ";
+    let update = edit(
+        &mut engine,
+        &[Edit::ReplaceText {
+            range: EditRange::caret(at(key, 0)),
+            text: words.repeat(2),
+        }],
+        (&fonts, &art),
+    );
+    assert!(!update.fast_path, "{update:?}");
+    assert!(
+        update.laid_out_blocks.start >= first,
+        "block {first}: {update:?}"
+    );
+    check_fresh(&mut engine, (&fonts, &art));
+}
+
+/// A paragraph with the space before `before` twips, a kept heading, and after it a paragraph of
+/// five lines that line breaks end, each one run, whose line `tall` holds text of 28 pt and the
+/// others text of 12 pt.
+fn chain_body(before: usize, tall: usize) -> String {
+    let lines: Vec<String> = (0..5)
+        .map(|line| {
+            let size = if line == tall { 56 } else { 24 };
+            format!(
+                "<w:r><w:rPr><w:sz w:val=\"{size}\"/></w:rPr>\
+                 <w:t xml:space=\"preserve\">Line{line} words</w:t></w:r>"
+            )
+        })
+        .collect();
+    format!(
+        "<w:p><w:pPr><w:spacing w:before=\"{before}\"/></w:pPr><w:r><w:t>Spacer</w:t></w:r></w:p>\
+         {}<w:p>{}</w:p><w:p><w:r><w:t>End</w:t></w:r></w:p>",
+        kept_heading(0),
+        lines.join("<w:r><w:br/></w:r>"),
+    )
+}
+
+/// Whether the kept heading of [`chain_body`] with `before` and `tall` lies on the second page.
+fn heading_moves(before: usize, tall: usize) -> bool {
+    let (engine, _, _) = open(&chain_body(before, tall));
+    page_of_paragraph(&engine, 1) == Some(1)
+}
+
+/// The paragraph after a kept heading that a chain moved to the next page, whose first lines
+/// become lower while its height stays, lets the heading and its first lines stay on the page
+/// before: the layout of the paragraph alone, which keeps its height and its page, does not
+/// stand, the layout starts at the page before the heading, which decided where the heading
+/// goes, and the pages are those of a layout from scratch.
+#[test]
+fn lower_first_lines_after_a_kept_heading_lay_out_the_chain_again() {
+    // The least space before the first paragraph that moves the chain when the tall line is
+    // the paragraph's first; with the tall line last, the chain then stays.
+    let (mut low, mut high) = (0, 14_400);
+    while low < high {
+        let middle = usize::midpoint(low, high);
+        if heading_moves(middle, 0) {
+            high = middle;
+        } else {
+            low = middle + 20;
+        }
+    }
+    assert!(heading_moves(low, 0) && !heading_moves(low, 4), "{low}");
+    let (mut engine, fonts, art) = open(&chain_body(low, 0));
+    let (key, text) = paragraph_of(&mut engine, 2);
+    let range_of = |line: usize| {
+        let word = format!("Line{line} words");
+        let start = text.find(&word).unwrap();
+        EditRange::new(at(key, start), at(key, start + word.len()))
+    };
+    let update = edit(
+        &mut engine,
+        &[
+            Edit::SetRunProperties {
+                range: range_of(0),
+                properties: vec![RunProperty::Size(Some(24))],
+            },
+            Edit::SetRunProperties {
+                range: range_of(4),
+                properties: vec![RunProperty::Size(Some(56))],
+            },
+        ],
+        (&fonts, &art),
+    );
+    assert!(!update.fast_path, "{update:?}");
+    check_fresh(&mut engine, (&fonts, &art));
+    assert_eq!(page_of_paragraph(&engine, 1), Some(0));
 }

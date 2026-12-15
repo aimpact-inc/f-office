@@ -1,5 +1,6 @@
 //! Styles, theme fonts and document settings.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use f_office_drawingml::color::SchemeColors;
@@ -63,7 +64,7 @@ pub(crate) fn is_default(doc: &Document, node: NodeId) -> bool {
         .is_some_and(on_off::on_only_for_1_or_true)
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Style {
     kind: StyleKind,
     /// The name (`w:name`), as the part writes it.
@@ -322,6 +323,25 @@ pub struct Styles {
     character_kind_only: bool,
     /// Whether the run defaults are Word's own template's, as the part has no `w:rPrDefault`.
     template_run_defaults: bool,
+    /// The style IDs and names that a lookup asked for and the part does not define.
+    missed: RefCell<Missed>,
+}
+
+/// The style IDs and the names, in lowercase, that lookups in the styles asked for and did not
+/// find: what the text read and laid out with the styles took for a missing style.
+#[derive(Clone, Debug, Default)]
+struct Missed {
+    ids: HashSet<Box<str>>,
+    names: HashSet<Box<str>>,
+}
+
+impl Missed {
+    /// Notes `key` in `keys`, once.
+    fn note(keys: &mut HashSet<Box<str>>, key: &str) {
+        if !keys.contains(key) {
+            keys.insert(Box::from(key));
+        }
+    }
 }
 
 impl Default for Styles {
@@ -339,6 +359,7 @@ impl Default for Styles {
             paragraph_kind_only: false,
             character_kind_only: false,
             template_run_defaults: false,
+            missed: RefCell::default(),
         }
     }
 }
@@ -520,8 +541,7 @@ impl Styles {
     /// style's aliases names the style too.
     #[must_use]
     pub fn id_of<'s>(&'s self, name: &'s str) -> &'s str {
-        self.names
-            .get(&name.to_lowercase())
+        self.id_named(&name.to_lowercase())
             .map_or(name, String::as_str)
     }
 
@@ -615,8 +635,7 @@ impl Styles {
         let style = style.filter(|id| {
             !self.paragraph_kind_only
                 || self
-                    .by_id
-                    .get(*id)
+                    .style(id)
                     .is_some_and(|s| s.kind == StyleKind::Paragraph)
         });
         style.or(self.default_paragraph_style.as_deref())
@@ -638,7 +657,7 @@ impl Styles {
         let normal = self
             .default_paragraph_style
             .as_deref()
-            .and_then(|id| self.by_id.get(id));
+            .and_then(|id| self.style(id));
         self.chain(self.paragraph_style_id(style))
             .into_iter()
             .any(|s| normal.is_none_or(|n| !std::ptr::eq(s, n)) && s.run.size.is_some())
@@ -699,7 +718,7 @@ impl Styles {
 
     /// The name, as the part writes it, of the style of the ID `id`.
     pub(crate) fn name_of(&self, id: &str) -> Option<&str> {
-        self.by_id.get(id)?.name.as_deref()
+        self.style(id)?.name.as_deref()
     }
 
     /// The name, as the part writes it, of the style whose chain a paragraph whose `w:pStyle`
@@ -712,7 +731,7 @@ impl Styles {
     /// the part defines it, and else the default table style.
     fn table_style_id<'s>(&'s self, style: Option<&'s str>) -> Option<&'s str> {
         style
-            .filter(|id| self.by_id.contains_key(*id))
+            .filter(|id| self.style(id).is_some())
             .or(self.default_table_style.as_deref())
     }
 
@@ -762,8 +781,7 @@ impl Styles {
         let mut run = RunProps::default();
         let named = (!self.character_kind_only
             || self
-                .by_id
-                .get(style)
+                .style(style)
                 .is_some_and(|s| s.kind == StyleKind::Character))
         .then_some(style);
         for style in self.chain(named) {
@@ -783,7 +801,7 @@ impl Styles {
     pub(crate) fn is_link_style(&self, id: &str) -> bool {
         ["hyperlink", "followedhyperlink"]
             .iter()
-            .any(|name| self.names.get(*name).is_some_and(|own| own == id))
+            .any(|name| self.id_named(name).is_some_and(|own| own == id))
     }
 
     /// The selected character style's full underline value after its style chain.
@@ -794,20 +812,81 @@ impl Styles {
             .find_map(|style| style.underline_kind)
     }
 
-    /// Returns a style and its ancestors, the oldest ancestor first.
     /// Whether the styles part defines a style with this ID.
     #[must_use]
     pub fn has(&self, id: &str) -> bool {
-        self.by_id.contains_key(id)
+        self.style(id).is_some()
     }
 
+    /// The style of the ID `id`, which notes the ID when the part does not define it.
+    fn style(&self, id: &str) -> Option<&Style> {
+        let style = self.by_id.get(id);
+        if style.is_none() {
+            Missed::note(&mut self.missed.borrow_mut().ids, id);
+        }
+        style
+    }
+
+    /// The ID of the style of the lowercase name `name`, which notes the name when no style of
+    /// the part has it.
+    fn id_named(&self, name: &str) -> Option<&String> {
+        let id = self.names.get(name);
+        if id.is_none() {
+            Missed::note(&mut self.missed.borrow_mut().names, name);
+        }
+        id
+    }
+
+    /// Whether these styles only add styles to `earlier`, so that every lookup that asked
+    /// `earlier` gets the same answer from them: the document defaults, the default styles and
+    /// how paragraphs and runs refer to styles stay, every style of `earlier` stays as it is
+    /// under its ID and its names, and no added style has an ID or a name that a lookup asked
+    /// `earlier` for and did not find.
+    pub(crate) fn only_add_to(&self, earlier: &Self) -> bool {
+        let missed = earlier.missed.borrow();
+        self.default_para == earlier.default_para
+            && self.default_run == earlier.default_run
+            && self.default_paragraph_style == earlier.default_paragraph_style
+            && self.default_table_style == earlier.default_table_style
+            && self.paragraph_kind_only == earlier.paragraph_kind_only
+            && self.character_kind_only == earlier.character_kind_only
+            && self.template_run_defaults == earlier.template_run_defaults
+            && earlier
+                .by_id
+                .iter()
+                .all(|(id, style)| self.by_id.get(id) == Some(style))
+            && earlier
+                .names
+                .iter()
+                .all(|(name, id)| self.names.get(name) == Some(id))
+            && missed.ids.iter().all(|id| !self.by_id.contains_key(&**id))
+            && missed
+                .names
+                .iter()
+                .all(|name| !self.names.contains_key(&**name))
+    }
+
+    /// Takes the lookups that asked `earlier` and did not find, as lookups of these styles,
+    /// which [`Self::only_add_to`] says answer them alike.
+    pub(crate) fn take_missed(&self, earlier: &Self) {
+        let earlier = earlier.missed.borrow();
+        let mut missed = self.missed.borrow_mut();
+        for id in &earlier.ids {
+            Missed::note(&mut missed.ids, id);
+        }
+        for name in &earlier.names {
+            Missed::note(&mut missed.names, name);
+        }
+    }
+
+    /// Returns a style and its ancestors, the oldest ancestor first.
     fn chain(&self, id: Option<&str>) -> Vec<&Style> {
         let mut chain = Vec::new();
         let mut next = id;
         // A style ID that the part does not define stands for no style.
         let find = |id: &str| {
-            self.by_id.get(id).or_else(|| {
-                params::MISSING_STYLE_FALLBACK.and_then(|fallback| self.by_id.get(fallback))
+            self.style(id).or_else(|| {
+                params::MISSING_STYLE_FALLBACK.and_then(|fallback| self.style(fallback))
             })
         };
         while let Some(style) = next.and_then(find) {

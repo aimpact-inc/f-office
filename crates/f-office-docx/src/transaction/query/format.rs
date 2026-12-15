@@ -319,6 +319,19 @@ impl SourceDocument {
         self
     }
 
+    /// The styles of the current version, as the reader of the source's target reads its
+    /// styles part; none for a source made without its reader.
+    pub(crate) fn styles(&self) -> Option<&Styles> {
+        self.formats.0.as_ref().map(|context| &context.styles)
+    }
+
+    /// The list definitions of the current version, as the reader of the source's target reads
+    /// its numbering part, without the images of its picture bullets; none for a source made
+    /// without its reader.
+    pub(crate) fn numbering(&self) -> Option<&Numbering> {
+        self.formats.0.as_ref().map(|context| &context.numbering)
+    }
+
     /// The formatting at the caret `range` or of the selection `range` of the body's
     /// paragraphs, as the toolbar and the menus show it ([`SelectionFormat`]).
     ///

@@ -221,9 +221,6 @@ pub(super) trait BodyObserver {
     ) -> bool {
         true
     }
-
-    /// Sees a section whose columns balanced, which the walk lays out in one step.
-    fn balanced_section(&mut self) {}
 }
 
 impl BodyObserver for () {}
@@ -312,7 +309,6 @@ impl Layout<'_> {
         match outcome {
             SectionFlow::Missing => cursor.advance_section(None),
             SectionFlow::Balanced { end, block_count } => {
-                observer.balanced_section();
                 cursor.blocks_done += block_count;
                 budget.spend(block_count.max(1));
                 cursor.advance_section(Some(end));
