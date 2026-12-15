@@ -91,15 +91,11 @@ impl VisualOrder<'_> {
 
 impl Layout<'_> {
     /// Whether the glyph at `place` starts a piece of its paragraph's text, counted from
-    /// `from`, and with it a new text object. In the body lines of a section with line
-    /// numbers, or when `self.text_piece_length` is `None` (pre-mode-15 shaded or bordered
-    /// paragraph), no piece starts a text object.
+    /// `from`, and with it a new text object. When `self.text_piece_length` is `None`
+    /// (pre-mode-15 shaded or bordered paragraph), no piece starts a text object.
     fn starts_piece(&self, place: crate::text::TextPlace, from: (u32, u32)) -> bool {
-        let Some(length) = self.text_piece_length else {
-            return false;
-        };
-        let numbered = self.section.line_numbers.is_some() && self.column.cell.is_none();
-        !numbered && place.starts_piece(from, length)
+        self.text_piece_length
+            .is_some_and(|length| place.starts_piece(from, length))
     }
 
     /// Whether the PDF writer counts `glyph` as the start of a run of text in reading order: at

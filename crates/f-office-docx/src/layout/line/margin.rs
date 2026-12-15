@@ -21,7 +21,8 @@ impl Layout<'_> {
     /// baseline, in the run properties of the default paragraph style with the character
     /// style "Line Number" on top. Lines in table cells and paragraphs with
     /// `w:suppressLineNumbers` are not counted. Where its digits lie on the device is the
-    /// variant of the quirk `DeviceAdvance` that the device carries.
+    /// variant of the quirk `DeviceAdvance` that the device carries. Drawing a margin line
+    /// number resets the paragraph's text-piece counter at the first character of the next line.
     pub(super) fn line_number(&mut self, props: &ParaProps, line: &Line, baseline: Length) {
         let Some(numbers) = self.section.line_numbers else {
             return;
@@ -129,6 +130,9 @@ impl Layout<'_> {
         if only_numbers {
             self.break_numbers.0 = self.items.count();
         }
+        // Drawing a margin line number resets the paragraph's text-piece counter at the start of
+        // the next line (just as a page break does).
+        self.text_part.0.0 = usize::MAX;
     }
 
     /// Marks a line that holds a tracked change with a black bar 0.72 pt wide in the margin,

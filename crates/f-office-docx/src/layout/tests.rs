@@ -6367,3 +6367,51 @@ fn justified_last_glyph_with_character_spacing_moves_by_trailing_space() {
         );
     }
 }
+
+#[test]
+fn drawn_line_number_resets_text_piece_count_on_next_line() {
+    use super::testing::passes_mode;
+    use crate::grid::ObjectStart;
+
+    // 700 letters in Fake 10 pt (5 pt/glyph, 6.5 in = 468 pt -> 93 glyphs/line -> 8 lines).
+    let text = "a".repeat(700);
+    let piece_splits = |body: &str| -> Vec<usize> {
+        let pass = passes_mode(body, Some(15));
+        let mut pos = 0;
+        let mut splits = Vec::new();
+        for line in &pass.lines {
+            for glyph in &line.drawn {
+                if glyph.object_start == Some(ObjectStart::Piece) {
+                    splits.push(pos);
+                }
+                pos += 1;
+            }
+        }
+        splits
+    };
+
+    // countBy=1 without suppressLineNumbers: every line draws a number and resets the next
+    // line's piece counter, so no 256-char split occurs on 93-char lines.
+    let c1_norm = format!(
+        r#"<w:p><w:r><w:t>{text}</w:t></w:r></w:p><w:sectPr><w:lnNumType w:countBy="1"/></w:sectPr>"#
+    );
+    assert_eq!(piece_splits(&c1_norm), Vec::<usize>::new());
+
+    // countBy=1 with <w:suppressLineNumbers/>: no number is drawn, so 256 and 512 split.
+    let c1_sup = format!(
+        r#"<w:p><w:pPr><w:suppressLineNumbers/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p><w:sectPr><w:lnNumType w:countBy="1"/></w:sectPr>"#
+    );
+    assert_eq!(piece_splits(&c1_sup), vec![256, 512]);
+
+    // countBy=5 with start=3: draws "5" on line 2 (ending at 2 * 93 = 186), resetting line 3
+    // so the split shifts from 256 to 186 + 256 = 442 (and no split at 256 or 512).
+    let c5_s3 = format!(
+        r#"<w:p><w:r><w:t>{text}</w:t></w:r></w:p><w:sectPr><w:lnNumType w:countBy="5" w:start="3"/></w:sectPr>"#
+    );
+    let splits = piece_splits(&c5_s3);
+    assert_eq!(splits.len(), 1, "expected one reset split, got {splits:?}");
+    assert!(
+        splits[0] > 400 && splits[0] < 480,
+        "expected split at end(line 2) + 256, got {splits:?}"
+    );
+}
