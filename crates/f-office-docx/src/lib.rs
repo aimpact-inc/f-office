@@ -32,6 +32,7 @@ mod layout;
 mod lengths;
 mod lines;
 mod math;
+mod metafile;
 mod mode;
 mod note_setup;
 mod ns;
@@ -885,6 +886,7 @@ pub(crate) struct ParsedDocx {
     pub(crate) warnings: Warnings,
     pub(crate) now: Option<DateTime>,
     pub(crate) file_name: Option<String>,
+    pub(crate) metafile_inspections: metafile::InspectionCache,
 }
 
 impl ParsedDocx {
@@ -905,8 +907,10 @@ impl ParsedDocx {
         let related = |suffix: &str| {
             Relationship::by_type(relationships, suffix).map(|rel| rel.target.clone())
         };
+        let metafiles = metafile::InspectionCache::default();
         // Each part reader takes the reading until the last part is read; the passes warn after it.
         let mut reading = Reading::new(&mut warnings, &paragraph_ids, reader);
+        reading.metafiles = Some(&metafiles);
         // The application that saved the document decides how its chart parts read a flag that
         // they do not write.
         let saving_application = read_saving_application(package, &mut reading)?;
@@ -915,19 +919,7 @@ impl ParsedDocx {
         let authors = authors::AuthorPalette::read(package, (&main, relationships), &mut reading);
         reading.authors = Some(&authors);
         let image_loader = PackageImageLoader::new(package);
-        let LoadedMain {
-            settings,
-            styles,
-            theme,
-            table,
-            numbering,
-            notes,
-            endnotes,
-            comments,
-            revisions,
-            raw_comments,
-            mut body,
-        } = read_main_document(
+        let mut loaded = read_main_document(
             package,
             &image_loader,
             &main,
@@ -935,36 +927,41 @@ impl ParsedDocx {
             reader,
             &mut reading,
         )?;
-        reading.styles = Some(&styles);
-        reading.small_frac = settings.small_frac;
+        reading.styles = Some(&loaded.styles);
+        reading.small_frac = loaded.settings.small_frac;
         warn_of_missing_patterns(
-            (&settings, related(ns::REL_SETTINGS)),
+            (&loaded.settings, related(ns::REL_SETTINGS)),
             reader.hyphenated_languages(profile.proofing_languages()),
             &options.hyphenation_patterns,
             reading.warnings,
         );
-        body.place_pages(reader, settings.gutter_at_top);
+        loaded
+            .body
+            .place_pages(reader, loaded.settings.gutter_at_top);
         attach_parts(
             package,
             &image_loader,
             (&main, relationships),
-            &theme,
-            &mut [&mut body.blocks],
+            &loaded.theme,
+            &mut [&mut loaded.body.blocks],
             &mut reading,
         );
-        mark_buffers(&mut body.blocks, reader, relationships);
-        let mut stories = StoryParts::new(
+        mark_buffers(&mut loaded.body.blocks, reader, relationships);
+        let sections = build_story_sections(
             package,
             &image_loader,
             relationships,
-            (reader, &styles, &theme, settings.small_frac),
-            &paragraph_ids,
-        )
-        .with_authors(&authors)
-        .with_trees(std::mem::take(&mut reading.trees));
-        let sections = build_sections(&body.sections, &mut stories, &settings, reading.warnings)?;
-        warn_of_note_positions(&sections, (&notes, &endnotes), &main, reading.warnings);
-        let font_parts = (related(ns::REL_FONT_TABLE), table.embedded_refs());
+            (reader, &loaded, &paragraph_ids, &authors),
+            &mut reading,
+            &metafiles,
+        )?;
+        warn_of_note_positions(
+            &sections,
+            (&loaded.notes, &loaded.endnotes),
+            &main,
+            reading.warnings,
+        );
+        let font_parts = (related(ns::REL_FONT_TABLE), loaded.table.embedded_refs());
         let embedded_fonts = embedded_fonts::load(package, font_parts, reading.warnings)?;
         let properties = Arc::new(read_custom_properties(package, &mut reading)?);
         Ok(Self {
@@ -981,24 +978,62 @@ impl ParsedDocx {
             authors,
             paragraph_ids,
             properties,
-            settings,
-            styles,
-            theme,
-            table,
+            settings: loaded.settings,
+            styles: loaded.styles,
+            theme: loaded.theme,
+            table: loaded.table,
             embedded_fonts,
-            numbering: Rc::new(numbering),
-            notes: Rc::new(notes),
-            endnotes: Rc::new(endnotes),
-            comments: Rc::new(comments),
-            revisions,
-            raw_comments,
-            body,
+            numbering: Rc::new(loaded.numbering),
+            notes: Rc::new(loaded.notes),
+            endnotes: Rc::new(loaded.endnotes),
+            comments: Rc::new(loaded.comments),
+            revisions: loaded.revisions,
+            raw_comments: loaded.raw_comments,
+            body: loaded.body,
             sections,
             warnings,
             now: options.now,
             file_name: options.file_name.clone(),
+            metafile_inspections: metafiles,
         })
     }
+}
+
+/// Builds section layouts with header/footer stories sharing `reading`'s trees and `metafiles`.
+fn build_story_sections(
+    package: &Package,
+    image_loader: &Arc<PackageImageLoader>,
+    relationships: &[Relationship],
+    (reader, loaded, paragraph_ids, authors): (
+        ReaderSettings,
+        &LoadedMain,
+        &ParagraphIds,
+        &authors::AuthorPalette,
+    ),
+    reading: &mut Reading<'_>,
+    metafiles: &metafile::InspectionCache,
+) -> Result<Sections<SectionLayout>, Error> {
+    let mut stories = StoryParts::new(
+        package,
+        image_loader,
+        relationships,
+        (
+            reader,
+            &loaded.styles,
+            &loaded.theme,
+            loaded.settings.small_frac,
+        ),
+        paragraph_ids,
+    )
+    .with_authors(authors)
+    .with_trees(std::mem::take(&mut reading.trees))
+    .with_metafiles(metafiles);
+    build_sections(
+        &loaded.body.sections,
+        &mut stories,
+        &loaded.settings,
+        reading.warnings,
+    )
 }
 
 /// Lays out an already-parsed DOCX package with `fonts` for `profile`.
@@ -1038,6 +1073,7 @@ fn lay_out_parsed(
         warnings,
         now,
         file_name,
+        metafile_inspections: _,
     } = parsed;
     let shaper_settings = text::ShaperSettings::of(&settings, &quirks, device.dot_size())
         .with_sea_line_break(profile.sea_line_break())
@@ -1346,6 +1382,7 @@ fn read_main_streamed(
             paragraph_properties: std::mem::take(&mut reading.paragraph_properties),
             authors: reading.authors,
             trees: std::mem::take(&mut reading.trees),
+            metafiles: reading.metafiles,
         };
         let (notes, endnotes) = read_footnotes_and_endnotes(
             package,
@@ -1414,6 +1451,7 @@ fn read_main_dom(
             paragraph_properties: std::mem::take(&mut reading.paragraph_properties),
             authors: reading.authors,
             trees: std::mem::take(&mut reading.trees),
+            metafiles: reading.metafiles,
         };
         reader.prepare_toc_links(&mut doc, (main, sub.ids), &styles);
         let (notes, endnotes) = read_footnotes_and_endnotes(
@@ -1690,7 +1728,14 @@ fn attach_parts(
         }
     }
     let inks = reading.settings.ink_conversion();
-    let mut find = images(package, image_loader, part, inks, reading.warnings);
+    let mut find = images(
+        package,
+        image_loader,
+        part,
+        inks,
+        reading.metafiles,
+        reading.warnings,
+    );
     for blocks in stories.iter_mut() {
         picture::attach_images(blocks, &mut find);
         body::links::give_addresses(blocks, part.1);
@@ -1706,6 +1751,7 @@ fn images<'a>(
     image_loader: &'a Arc<PackageImageLoader>,
     (source, relationships): (&'a str, &'a [Relationship]),
     inks: InkConversion,
+    metafiles: Option<&'a metafile::InspectionCache>,
     warnings: &'a mut Warnings,
 ) -> impl FnMut(&str) -> Option<Image> + 'a {
     let mut loaded: HashMap<&str, Option<Image>> = HashMap::new();
@@ -1730,12 +1776,17 @@ fn images<'a>(
                     format = ImageFormat::Svg;
                 }
                 if matches!(format, ImageFormat::Emf | ImageFormat::Wmf) {
-                    let data = package.read_part(&rel.target).ok().flatten()?;
+                    let data = match metafiles {
+                        Some(cache) => cache.load_part(&rel.target, || {
+                            package.read_part(&rel.target).ok().flatten()
+                        })?,
+                        None => package.read_part(&rel.target).ok().flatten()?.into(),
+                    };
                     let image = Image {
                         inks,
                         ..Image::new(data)
                     };
-                    warnings::of_metafile(&image, &rel.target, warnings);
+                    warnings::of_metafile(&image, &rel.target, metafiles, warnings);
                     return Some(image);
                 }
                 let byte_len = package
@@ -1908,6 +1959,7 @@ fn chart_shapes(
         image_loader,
         (&name, relationships),
         inks,
+        reading.metafiles,
         reading.warnings,
     );
     for (_, _, shape) in &mut shapes {
@@ -2071,6 +2123,8 @@ struct StoryParts<'p> {
     /// The trees of the headers and the footers that the author order parsed, which the story
     /// readers take in place of parsing them again.
     trees: parts::PartTrees,
+    /// Document-scoped cache of one-inch EMF/WMF inspections and deduplicated metafile media bytes.
+    metafiles: Option<&'p metafile::InspectionCache>,
 }
 
 impl<'p> StoryParts<'p> {
@@ -2099,6 +2153,7 @@ impl<'p> StoryParts<'p> {
             header_footer_filled: buffers::header_footer_first_fill(),
             authors: None,
             trees: parts::PartTrees::default(),
+            metafiles: None,
         }
     }
 
@@ -2112,6 +2167,12 @@ impl<'p> StoryParts<'p> {
     /// it parsed.
     fn with_trees(mut self, trees: parts::PartTrees) -> Self {
         self.trees = trees;
+        self
+    }
+
+    /// The story reader with the document's shared one-inch metafile inspection cache.
+    const fn with_metafiles(mut self, metafiles: &'p metafile::InspectionCache) -> Self {
+        self.metafiles = Some(metafiles);
         self
     }
 
@@ -2195,6 +2256,7 @@ impl<'p> StoryParts<'p> {
             paragraph_properties: LastShared::default(),
             authors: self.authors,
             trees: std::mem::take(&mut self.trees),
+            metafiles: self.metafiles,
         };
         let story = parts::read_text(
             package,
@@ -2292,7 +2354,14 @@ fn read_main_parts(
             if numbering.has_picture_embeds() {
                 let rels = parts::relationships(package, &name, reading.warnings)?;
                 let inks = reading.settings.ink_conversion();
-                let mut find = images(package, image_loader, (&name, rels), inks, reading.warnings);
+                let mut find = images(
+                    package,
+                    image_loader,
+                    (&name, rels),
+                    inks,
+                    reading.metafiles,
+                    reading.warnings,
+                );
                 numbering.attach_images(&mut find);
             }
             numbering

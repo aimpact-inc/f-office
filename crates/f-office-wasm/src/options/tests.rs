@@ -33,9 +33,85 @@ impl RandomAccessRead for VecSource {
 }
 
 #[test]
-fn parses_default_open_options_json() {
-    assert_eq!(options_from_json(None), Ok(Options::default()));
-    assert_eq!(options_from_json(Some("{}")), Ok(Options::default()));
+fn parses_default_open_options_json_to_word_for_windows() {
+    let none = options_from_json(None).unwrap();
+    let empty = options_from_json(Some("{}")).unwrap();
+    assert_eq!(none, Options::default());
+    assert_eq!(empty, Options::default());
+    assert!(Target::all().any(|target| target == Target::default()));
+    assert_eq!(
+        none.configuration,
+        f_office::Configuration::of(Target::default())
+    );
+    assert_eq!(
+        empty.configuration,
+        f_office::Configuration::of(Target::default())
+    );
+}
+
+#[test]
+fn parses_all_markup_modes_and_session_agrees_with_renderer() {
+    for (raw, want) in [
+        ("no-markup", MarkupMode::NoMarkup),
+        ("simple-markup", MarkupMode::SimpleMarkup),
+        ("all-markup", MarkupMode::AllMarkup),
+        ("original", MarkupMode::Original),
+    ] {
+        let json = format!(r#"{{"markupMode":"{raw}"}}"#);
+        let opts = options_from_json(Some(&json)).unwrap();
+        assert_eq!(opts.markup_mode, want, "{raw}");
+    }
+
+    // Session font discovery, open, staging, and relayout share the exact same OpenOptions parser.
+    let bytes = docx(&TWO_PAGES.replace("Calibri", "Andalus"));
+    let target = Target::default().to_string();
+    let opts_json =
+        format!(r#"{{"target":"{target}","limits":"mobile","installedFonts":["andalus"]}}"#);
+    let renderer_needs =
+        Renderer::fonts_needed(&bytes, &options_from_json(Some(&opts_json)).unwrap()).unwrap();
+    let session_needs: serde_json::Value =
+        serde_json::from_str(&crate::Session::fonts_needed(&bytes, Some(&opts_json)).unwrap())
+            .unwrap();
+    let session_source_needs: serde_json::Value = serde_json::from_str(
+        &crate::Session::fonts_needed_source(Arc::new(VecSource(bytes.clone())), Some(&opts_json))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(session_needs, session_source_needs);
+    let session_andalus = session_needs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["family"] == "Andalus")
+        .unwrap();
+    let renderer_andalus = renderer_needs
+        .iter()
+        .find(|n| n.family.as_deref() == Some("Andalus"))
+        .unwrap();
+    let tried: Vec<&str> = session_andalus["tried"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(tried, renderer_andalus.tried);
+
+    // Session::open and relayout preserve installedFonts from OpenOptions.
+    let mut session = crate::Session::new();
+    session.add_font(CARLITO).unwrap();
+    let carlito_bytes = docx(&TWO_PAGES.replace("Calibri", "Carlito"));
+    let carlito_opts = r#"{"installedFonts":["Carlito"]}"#;
+    session.open(&carlito_bytes, Some(carlito_opts)).unwrap();
+    let after_open: serde_json::Value =
+        serde_json::from_str(&session.font_needs().unwrap()).unwrap();
+    assert!(after_open.as_array().unwrap().is_empty(), "{after_open}");
+    session.relayout().unwrap();
+    let after_relayout: serde_json::Value =
+        serde_json::from_str(&session.font_needs().unwrap()).unwrap();
+    assert!(
+        after_relayout.as_array().unwrap().is_empty(),
+        "{after_relayout}"
+    );
 }
 
 #[test]

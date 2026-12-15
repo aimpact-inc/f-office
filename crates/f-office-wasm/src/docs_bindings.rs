@@ -26,26 +26,28 @@ impl JsSession {
         Self::default()
     }
 
-    /// The fonts that `docx` asks for on `target`, as JSON ([`Session::fonts_needed`]).
+    /// The fonts that `docx` asks for under optional JSON `OpenOptions`, as JSON
+    /// ([`Session::fonts_needed`]).
     ///
     /// # Errors
     ///
-    /// Throws when no target has the ID or the file cannot be opened.
+    /// Throws when `options_json` is invalid or the file cannot be opened.
     #[wasm_bindgen(js_name = fontsNeeded)]
     #[expect(
         clippy::needless_pass_by_value,
         reason = "wasm-bindgen gives an optional JavaScript string only as an owned String"
     )]
-    pub fn fonts_needed(docx: &[u8], target: Option<String>) -> Result<String, JsError> {
-        Session::fonts_needed(docx, target.as_deref()).map_err(js)
+    pub fn fonts_needed(docx: &[u8], options_json: Option<String>) -> Result<String, JsError> {
+        Session::fonts_needed(docx, options_json.as_deref()).map_err(js)
     }
 
-    /// The fonts that a random-access DOCX source asks for on `target`, as JSON, without copying
-    /// the whole archive into WASM linear memory ([`Session::fonts_needed_source`]).
+    /// The fonts that a random-access DOCX source asks for under optional JSON `OpenOptions`, as
+    /// JSON, without copying the whole archive into WASM linear memory
+    /// ([`Session::fonts_needed_source`]).
     ///
     /// # Errors
     ///
-    /// Throws when `byteLength` is invalid, no target has the ID, or the source cannot be opened.
+    /// Throws when `byteLength` or `options_json` is invalid, or the source cannot be opened.
     #[wasm_bindgen(js_name = fontsNeededSource)]
     #[expect(
         clippy::needless_pass_by_value,
@@ -54,11 +56,11 @@ impl JsSession {
     pub fn fonts_needed_source(
         byte_length: f64,
         read_at: Function,
-        target: Option<String>,
+        options_json: Option<String>,
     ) -> Result<String, JsError> {
         let len = js_byte_length(byte_length)?;
         let source = Arc::new(JsRandomAccessSource::new(len, read_at));
-        Session::fonts_needed_source(source, target.as_deref()).map_err(js)
+        Session::fonts_needed_source(source, options_json.as_deref()).map_err(js)
     }
 
     /// Enables or disables two-pass progressive drawing (fast 96 DPI draft before `HiDPI`).
@@ -111,28 +113,33 @@ impl JsSession {
         self.0.add_dictionaries(blob).map_err(js)
     }
 
-    /// Opens and parses `docx` once, stages it on the session for [`JsSession::begin_open_staged`],
-    /// and returns its font needs as JSON without running a dummy layout pass.
+    /// Opens and parses `docx` once under optional JSON `OpenOptions`, stages it on the session
+    /// for [`JsSession::begin_open_staged`], and returns its font needs as JSON without running a
+    /// dummy layout pass.
     ///
     /// # Errors
     ///
-    /// Throws when no target has the ID or the file cannot be opened.
+    /// Throws when `options_json` is invalid or the file cannot be opened.
     #[wasm_bindgen(js_name = stageDocx)]
     #[expect(
         clippy::needless_pass_by_value,
         reason = "wasm-bindgen gives an optional JavaScript string only as an owned String"
     )]
-    pub fn stage_docx(&mut self, docx: &[u8], target: Option<String>) -> Result<String, JsError> {
-        self.0.stage_docx(docx, target.as_deref()).map_err(js)
+    pub fn stage_docx(
+        &mut self,
+        docx: &[u8],
+        options_json: Option<String>,
+    ) -> Result<String, JsError> {
+        self.0.stage_docx(docx, options_json.as_deref()).map_err(js)
     }
 
-    /// Opens and parses a random-access DOCX source once, stages it on the session for
-    /// [`JsSession::begin_open_staged`], and returns its font needs as JSON without running a
-    /// dummy layout pass.
+    /// Opens and parses a random-access DOCX source once under optional JSON `OpenOptions`,
+    /// stages it on the session for [`JsSession::begin_open_staged`], and returns its font needs
+    /// as JSON without running a dummy layout pass.
     ///
     /// # Errors
     ///
-    /// Throws when `byteLength` is invalid, no target has the ID, or the source cannot be opened.
+    /// Throws when `byteLength` or `options_json` is invalid, or the source cannot be opened.
     #[wasm_bindgen(js_name = stageSource)]
     #[expect(
         clippy::needless_pass_by_value,
@@ -142,11 +149,13 @@ impl JsSession {
         &mut self,
         byte_length: f64,
         read_at: Function,
-        target: Option<String>,
+        options_json: Option<String>,
     ) -> Result<String, JsError> {
         let len = js_byte_length(byte_length)?;
         let source = Arc::new(JsRandomAccessSource::new(len, read_at));
-        self.0.stage_source(source, target.as_deref()).map_err(js)
+        self.0
+            .stage_source(source, options_json.as_deref())
+            .map_err(js)
     }
 
     /// The fonts that the staged document asks for and the session's fonts lack, as JSON in the
@@ -193,26 +202,26 @@ impl JsSession {
         self.0.finish_layout().map_err(js)
     }
 
-    /// Opens `docx` for `target`, and returns its page count and outline as JSON
-    /// ([`Session::open`]).
+    /// Opens `docx` under optional JSON `OpenOptions`, and returns its page count and outline as
+    /// JSON ([`Session::open`]).
     ///
     /// # Errors
     ///
-    /// Throws when no target has the ID or the file cannot be opened.
+    /// Throws when `options_json` is invalid or the file cannot be opened.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "wasm-bindgen gives an optional JavaScript string only as an owned String"
     )]
-    pub fn open(&mut self, docx: &[u8], target: Option<String>) -> Result<String, JsError> {
-        self.0.open(docx, target.as_deref()).map_err(js)
+    pub fn open(&mut self, docx: &[u8], options_json: Option<String>) -> Result<String, JsError> {
+        self.0.open(docx, options_json.as_deref()).map_err(js)
     }
 
-    /// Opens a random-access DOCX source for `target` without copying the full archive into WASM
-    /// linear memory ([`Session::open_source`]).
+    /// Opens a random-access DOCX source under optional JSON `OpenOptions` without copying the
+    /// full archive into WASM linear memory ([`Session::open_source`]).
     ///
     /// # Errors
     ///
-    /// Throws when `byteLength` is invalid, no target has the ID, or the source cannot be opened.
+    /// Throws when `byteLength` or `options_json` is invalid, or the source cannot be opened.
     #[wasm_bindgen(js_name = openSource)]
     #[expect(
         clippy::needless_pass_by_value,
@@ -222,11 +231,13 @@ impl JsSession {
         &mut self,
         byte_length: f64,
         read_at: Function,
-        target: Option<String>,
+        options_json: Option<String>,
     ) -> Result<String, JsError> {
         let len = js_byte_length(byte_length)?;
         let source = Arc::new(JsRandomAccessSource::new(len, read_at));
-        self.0.open_source(source, target.as_deref()).map_err(js)
+        self.0
+            .open_source(source, options_json.as_deref())
+            .map_err(js)
     }
 
     /// Gives the viewer the viewport's size in CSS pixels and the device pixel ratio.

@@ -34,9 +34,9 @@ type WorkerPayload =
   | { op: "init"; source?: WasmInitSource }
   | { op: "addFont"; data: Uint8Array }
   | { op: "addArtPictures"; data: Uint8Array }
-  | { op: "fontsNeeded"; docx: Uint8Array; target?: TargetId | OpenOptions }
-  | { op: "fontsNeededFile"; file: Blob; target?: TargetId | OpenOptions }
-  | { op: "fontsNeededOpfs"; path: string; target?: TargetId | OpenOptions }
+  | { op: "fontsNeeded"; docx: Uint8Array; options?: OpenOptions }
+  | { op: "fontsNeededFile"; file: Blob; options?: OpenOptions }
+  | { op: "fontsNeededOpfs"; path: string; options?: OpenOptions }
   | { op: "targets" }
   | { op: "openDocx"; docx: Uint8Array; options?: OpenOptions }
   | { op: "openDocxFile"; file: Blob; options?: OpenOptions }
@@ -92,20 +92,11 @@ export interface WorkerDocumentInfo {
 export interface WorkerRendererClient {
   init(source?: WasmInitSource): Promise<void>;
   targets(): Promise<TargetId[]>;
-  fontsNeeded(
-    docx: Uint8Array,
-    targetOrOptions?: TargetId | OpenOptions,
-  ): Promise<FontNeed[]>;
+  fontsNeeded(docx: Uint8Array, options?: OpenOptions): Promise<FontNeed[]>;
   /** Lists fonts requested by a `File`/`Blob` using zero-copy `FileReaderSync` slicing. */
-  fontsNeededFile(
-    file: Blob,
-    targetOrOptions?: TargetId | OpenOptions,
-  ): Promise<FontNeed[]>;
+  fontsNeededFile(file: Blob, options?: OpenOptions): Promise<FontNeed[]>;
   /** Lists fonts requested by a DOCX file in Origin Private File System (OPFS). */
-  fontsNeededOpfs(
-    path: string,
-    targetOrOptions?: TargetId | OpenOptions,
-  ): Promise<FontNeed[]>;
+  fontsNeededOpfs(path: string, options?: OpenOptions): Promise<FontNeed[]>;
   addFont(data: Uint8Array): Promise<number>;
   addArtPictures(data: Uint8Array): Promise<number>;
   openDocx(docx: Uint8Array, options?: OpenOptions): Promise<WorkerDocumentInfo>;
@@ -210,23 +201,23 @@ export function createWorkerRenderer(worker: Worker): WorkerRendererClient {
     init: (source) =>
       call<void>(source === undefined ? { op: "init" } : { op: "init", source }),
     targets: () => call<TargetId[]>({ op: "targets" }),
-    fontsNeeded: (docx, target) =>
+    fontsNeeded: (docx, options) =>
       call<FontNeed[]>(
-        target === undefined
+        options === undefined
           ? { op: "fontsNeeded", docx }
-          : { op: "fontsNeeded", docx, target },
+          : { op: "fontsNeeded", docx, options },
       ),
-    fontsNeededFile: (file, target) =>
+    fontsNeededFile: (file, options) =>
       call<FontNeed[]>(
-        target === undefined
+        options === undefined
           ? { op: "fontsNeededFile", file }
-          : { op: "fontsNeededFile", file, target },
+          : { op: "fontsNeededFile", file, options },
       ),
-    fontsNeededOpfs: (path, target) =>
+    fontsNeededOpfs: (path, options) =>
       call<FontNeed[]>(
-        target === undefined
+        options === undefined
           ? { op: "fontsNeededOpfs", path }
-          : { op: "fontsNeededOpfs", path, target },
+          : { op: "fontsNeededOpfs", path, options },
       ),
     addFont: (data) => call<number>({ op: "addFont", data }),
     addArtPictures: (data) => call<number>({ op: "addArtPictures", data }),
@@ -318,9 +309,9 @@ export function createRecyclableWorkerRenderer(
       await inner.init(source);
     },
     targets: () => inner.targets(),
-    fontsNeeded: (docx, target) => inner.fontsNeeded(docx, target),
-    fontsNeededFile: (file, target) => inner.fontsNeededFile(file, target),
-    fontsNeededOpfs: (path, target) => inner.fontsNeededOpfs(path, target),
+    fontsNeeded: (docx, openOpts) => inner.fontsNeeded(docx, openOpts),
+    fontsNeededFile: (file, openOpts) => inner.fontsNeededFile(file, openOpts),
+    fontsNeededOpfs: (path, openOpts) => inner.fontsNeededOpfs(path, openOpts),
     addFont: (data) => inner.addFont(data),
     addArtPictures: (data) => inner.addArtPictures(data),
     openDocx: async (docx, openOpts) => {
@@ -409,6 +400,14 @@ if (
     };
   };
 
+  const rejectStaleTargetField = (req: WorkerRequest): void => {
+    if ("target" in req && (req as { target?: unknown }).target !== undefined) {
+      throw new Error(
+        `stale worker message for ${req.op}: pass options?: OpenOptions instead of target`,
+      );
+    }
+  };
+
   const requireRenderer = (): Renderer => {
     if (renderer === null) {
       renderer = new Renderer();
@@ -439,15 +438,18 @@ if (
           value = Renderer.targets();
           break;
         case "fontsNeeded":
-          value = Renderer.fontsNeeded(req.docx, req.target);
+          rejectStaleTargetField(req);
+          value = Renderer.fontsNeeded(req.docx, req.options);
           break;
         case "fontsNeededFile":
-          value = Renderer.fontsNeededSource(createBlobSource(req.file), req.target);
+          rejectStaleTargetField(req);
+          value = Renderer.fontsNeededSource(createBlobSource(req.file), req.options);
           break;
         case "fontsNeededOpfs": {
+          rejectStaleTargetField(req);
           const handle = await openOpfsSyncHandle(req.path);
           try {
-            value = Renderer.fontsNeededSource(createOpfsSource(handle), req.target);
+            value = Renderer.fontsNeededSource(createOpfsSource(handle), req.options);
           } finally {
             handle.close();
           }

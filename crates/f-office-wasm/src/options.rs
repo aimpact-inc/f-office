@@ -1,9 +1,9 @@
 //! Typed open options parsed once at the WebAssembly border from JavaScript JSON.
 
-use f_office::{Limits, Options};
+use f_office::{Configuration, DateTime, Limits, Options, Target};
 use serde::Deserialize;
 
-use crate::document::{Error, options_with_markup};
+use crate::document::Error;
 
 /// Resource limit preset accepted by JavaScript open options (`"default"` or `"mobile"`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -20,7 +20,8 @@ pub enum LimitProfile {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenOptions {
-    /// Target ID (from `Target::all`). Defaults to the crate's default target when omitted.
+    /// Target ID (from `Target::all`). Defaults to Word for Windows (`Target::default()`) when
+    /// omitted.
     #[serde(default)]
     pub target: Option<String>,
     /// Local clock timestamp (`YYYY-MM-DDTHH:MM:SSZ`) for `DATE` and `TIME` fields.
@@ -57,11 +58,18 @@ impl OpenOptions {
     ///
     /// Returns an error when `target`, `now`, or `markup_mode` is invalid.
     pub fn into_options(self) -> Result<Options, Error> {
-        let mut options = options_with_markup(
-            self.target.as_deref(),
-            self.now.as_deref(),
-            self.markup_mode.as_deref(),
-        )?;
+        let mut options = Options::default();
+        if let Some(id) = self.target {
+            let target = id.parse::<Target>().map_err(Error::Target)?;
+            options.configuration = Configuration::of(target);
+        }
+        if let Some(text) = self.now {
+            let time = DateTime::parse_utc(&text).ok_or(Error::Time(text))?;
+            options.now = Some(time);
+        }
+        if let Some(mode) = self.markup_mode {
+            options.markup_mode = crate::review::parse_markup_mode(&mode)?;
+        }
         if self.limits == Some(LimitProfile::Mobile) {
             options.limits = Limits::mobile();
         }

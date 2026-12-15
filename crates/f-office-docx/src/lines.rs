@@ -4778,9 +4778,10 @@ pub(crate) const fn whole_twips_gain(length: Length) -> i64 {
         return 0;
     }
     let parts = crate::params::ADVANCE_PARTS_PER_POINT;
-    let twips_per_point = Length::UNITS_PER_POINT / Length::UNITS_PER_TWIP;
-    let nearest =
-        f_office_units::div_round(length / Length::UNITS_PER_TWIP * parts, twips_per_point);
+    let nearest = f_office_units::div_round(
+        length / Length::UNITS_PER_TWIP * parts,
+        f_office_units::scale::TWIPS_PER_POINT,
+    );
     nearest * Length::UNITS_PER_POINT - length * parts
 }
 

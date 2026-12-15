@@ -2,11 +2,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { brotliCompressSync, deflateRawSync } from "node:zlib";
 
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const pkgDir = path.resolve(scriptsDir, "..");
+const distDir = path.join(pkgDir, "dist");
 const repoDir = path.resolve(pkgDir, "..", "..");
 
 const browserSource = readFileSync(path.join(pkgDir, "dist", "browser.js"), "utf8");
@@ -109,8 +110,77 @@ assert.ok(wasmMemoryBytes() > 0, "expected wasmMemoryBytes() > 0 after init()");
 const targets = Renderer.targets();
 assert.deepEqual(targets, ["word-win"], `expected only stable target word-win, got ${targets}`);
 
-const needs = Renderer.fontsNeeded(sampleDocx, "word-win");
+const needs = Renderer.fontsNeeded(sampleDocx, { target: "word-win" });
 assert.ok(needs.length >= 1, "expected at least one font need");
+
+// Verify the generated WASM glue + declarations expose ONLY the 4 canonical open/discovery
+// methods and none of the 5 deleted legacy/alias exports.
+const rawGlue = await import(pathToFileURL(path.join(distDir, "wasm", "f_office_wasm.js")).href);
+const rawDts = readFileSync(path.join(distDir, "wasm", "f_office_wasm.d.ts"), "utf8");
+for (const removed of [
+  "openDocxMobile",
+  "openDocxWithOptions",
+  "openDocxSourceWithOptions",
+  "fontsNeededWithOptions",
+  "fontsNeededSourceWithOptions",
+]) {
+  assert.equal(
+    typeof rawGlue.Renderer[removed],
+    "undefined",
+    `expected static Renderer.${removed} to be deleted`,
+  );
+  assert.equal(
+    typeof rawGlue.Renderer.prototype[removed],
+    "undefined",
+    `expected instance Renderer.prototype.${removed} to be deleted`,
+  );
+  assert.ok(!rawDts.includes(`${removed}(`), `expected ${removed} absent from f_office_wasm.d.ts`);
+}
+for (const staticName of ["fontsNeeded", "fontsNeededSource"]) {
+  assert.equal(
+    typeof rawGlue.Renderer[staticName],
+    "function",
+    `expected static Renderer.${staticName}`,
+  );
+}
+for (const instName of ["openDocx", "openDocxSource"]) {
+  assert.equal(
+    typeof rawGlue.Renderer.prototype[instName],
+    "function",
+    `expected instance Renderer.prototype.${instName}`,
+  );
+}
+// Bare target strings (non-JSON) must fail at the raw WASM boundary.
+assert.throws(() => rawGlue.Renderer.fontsNeeded(sampleDocx, "word-win"), /invalid open options/);
+// Unknown fields, invalid target, invalid clock, and invalid markupMode must throw.
+assert.throws(
+  () => Renderer.fontsNeeded(sampleDocx, { target: "word-99" }),
+  /cannot lay out for the target/,
+);
+assert.throws(
+  () => Renderer.fontsNeeded(sampleDocx, { now: "yesterday" }),
+  /cannot read the date and time/,
+);
+assert.throws(
+  () => Renderer.fontsNeeded(sampleDocx, { markupMode: "bogus" }),
+  /unknown markup mode/,
+);
+// All 4 markup modes, explicit clock, mobile limits, and source vs memory parity work.
+for (const markupMode of ["no-markup", "simple-markup", "all-markup", "original"]) {
+  const memNeeds = Renderer.fontsNeeded(sampleDocx, {
+    target: "word-win",
+    now: "2026-01-01T00:00:00Z",
+    limits: "mobile",
+    markupMode,
+  });
+  const srcNeeds = Renderer.fontsNeededSource(createMemorySource(sampleDocx), {
+    target: "word-win",
+    now: "2026-01-01T00:00:00Z",
+    limits: "mobile",
+    markupMode,
+  });
+  assert.deepEqual(srcNeeds, memNeeds, `source/memory fontsNeeded mismatch for ${markupMode}`);
+}
 
 const renderer = new Renderer();
 try {
@@ -259,9 +329,27 @@ try {
       return memSource.readAt(offset, length);
     },
   };
-  const sourceNeeds = Renderer.fontsNeededSource(countingSource, "word-win");
+  const sourceNeeds = Renderer.fontsNeededSource(countingSource, { target: "word-win" });
   assert.deepEqual(sourceNeeds, needs);
   assert.ok(readCalls > 0, "expected random-access readAt calls");
+  assert.throws(
+    () =>
+      Renderer.fontsNeededSource({
+        byteLength: -1,
+        readAt: () => new Uint8Array(),
+      }),
+    /byteLength|length|integer|finite|non-negative/i,
+  );
+  assert.throws(
+    () =>
+      Renderer.fontsNeededSource({
+        byteLength: 128,
+        readAt: () => {
+          throw new Error("simulated source read failure");
+        },
+      }),
+    /simulated source read failure|cannot open/,
+  );
 
   const docFromSource = renderer.openDocxSource(countingSource, {
     target: "word-win",

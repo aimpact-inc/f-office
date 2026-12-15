@@ -12,11 +12,11 @@ const PRINT_COPY_IDLE_MS = 800;
 
 type SessionCtor = {
   new (): Session;
-  fontsNeeded: (docx: Uint8Array, target: string | null) => string;
+  fontsNeeded: (docx: Uint8Array, optionsJson?: string | null) => string;
   fontsNeededSource?: (
     byteLength: number,
     readAt: ReadAt,
-    target: string | null,
+    optionsJson?: string | null,
   ) => string;
 };
 
@@ -114,11 +114,12 @@ const host = new Host(
       const core = (await import("@f-office/core")) as unknown as CoreModule;
       await core.init(wasmSource);
       return {
-        fontsNeeded: (docx, target) => core.Session.fontsNeeded(docx, target),
+        fontsNeeded: (docx, optionsJson) =>
+          core.Session.fontsNeeded(docx, optionsJson),
         ...(core.Session.fontsNeededSource
           ? {
-              fontsNeededSource: (len, readAt, target) =>
-                core.Session.fontsNeededSource!(len, readAt, target),
+              fontsNeededSource: (len, readAt, optionsJson) =>
+                core.Session.fontsNeededSource!(len, readAt, optionsJson),
             }
           : {}),
         memoryBytes: () => core.wasmMemoryBytes?.() ?? 0,
@@ -134,11 +135,12 @@ const host = new Host(
     );
     const memory = output?.memory;
     return {
-      fontsNeeded: (docx, target) => module.Session.fontsNeeded(docx, target),
+      fontsNeeded: (docx, optionsJson) =>
+        module.Session.fontsNeeded(docx, optionsJson),
       ...(module.Session.fontsNeededSource
         ? {
-            fontsNeededSource: (len, readAt, target) =>
-              module.Session.fontsNeededSource!(len, readAt, target),
+            fontsNeededSource: (len, readAt, optionsJson) =>
+              module.Session.fontsNeededSource!(len, readAt, optionsJson),
           }
         : {}),
       memoryBytes: () => memory?.buffer.byteLength ?? 0,

@@ -33,13 +33,18 @@ import {
 } from "./session-calls.js";
 import { blobReader, encodeDrawing, type ReadAt } from "./transfer.js";
 
+/** Serializes an optional target ID into the JSON `OpenOptions` contract shared with `@f-office/core`. */
+function sessionOptionsJson(target: string | null): string | null {
+  return target !== null ? JSON.stringify({ target }) : null;
+}
+
 /** The loaded WebAssembly module. */
 export type Engine = {
-  fontsNeeded: (docx: Uint8Array, target: string | null) => string;
+  fontsNeeded: (docx: Uint8Array, optionsJson?: string | null) => string;
   fontsNeededSource?: (
     byteLength: number,
     readAt: ReadAt,
-    target: string | null,
+    optionsJson?: string | null,
   ) => string;
   memoryBytes?: () => number;
   progressiveDraft?: boolean;
@@ -285,6 +290,7 @@ export class Host {
     target: string | null,
   ): Promise<string> {
     const engine = this.#engine!;
+    const optionsJson = sessionOptionsJson(target);
     if (engine.stagedOpen) {
       const candidate = engine.session();
       try {
@@ -292,21 +298,21 @@ export class Host {
           const reader = candidate.stageSource ? blobReader(docx) : null;
           if (reader && candidate.stageSource) {
             this.#docx = docx;
-            const raw = candidate.stageSource(docx.size, reader, target);
+            const raw = candidate.stageSource(docx.size, reader, optionsJson);
             this.#stagedSession = candidate;
             return raw;
           }
           if (candidate.stageDocx) {
             const bytes = new Uint8Array(await docx.arrayBuffer());
             this.#docx = bytes;
-            const raw = candidate.stageDocx(bytes, target);
+            const raw = candidate.stageDocx(bytes, optionsJson);
             this.#stagedSession = candidate;
             return raw;
           }
         } else if (candidate.stageDocx) {
           const bytes = new Uint8Array(docx);
           this.#docx = bytes;
-          const raw = candidate.stageDocx(bytes, target);
+          const raw = candidate.stageDocx(bytes, optionsJson);
           this.#stagedSession = candidate;
           return raw;
         }
@@ -320,15 +326,15 @@ export class Host {
       const reader = engine.fontsNeededSource ? blobReader(docx) : null;
       if (reader && engine.fontsNeededSource) {
         this.#docx = docx;
-        return engine.fontsNeededSource(docx.size, reader, target);
+        return engine.fontsNeededSource(docx.size, reader, optionsJson);
       }
       const bytes = new Uint8Array(await docx.arrayBuffer());
       this.#docx = bytes;
-      return engine.fontsNeeded(bytes, target);
+      return engine.fontsNeeded(bytes, optionsJson);
     }
     const bytes = new Uint8Array(docx);
     this.#docx = bytes;
-    return engine.fontsNeeded(bytes, target);
+    return engine.fontsNeeded(bytes, optionsJson);
   }
 
   #resetSession(): void {
@@ -440,14 +446,15 @@ export class Host {
     docx: Uint8Array | Blob,
     target: string | null,
   ): Promise<string> {
+    const optionsJson = sessionOptionsJson(target);
     if (docx instanceof Blob) {
       const reader = session.openSource ? blobReader(docx) : null;
       if (reader && session.openSource) {
-        return session.openSource(docx.size, reader, target);
+        return session.openSource(docx.size, reader, optionsJson);
       }
-      return session.open(new Uint8Array(await docx.arrayBuffer()), target);
+      return session.open(new Uint8Array(await docx.arrayBuffer()), optionsJson);
     }
-    return session.open(docx, target);
+    return session.open(docx, optionsJson);
   }
 
   #view(message: ViewMessage): Reply {

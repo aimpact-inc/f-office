@@ -886,25 +886,7 @@ fn warns_once_of_each_font_whose_ink_is_not_measured_and_places_its_glyphs_witho
 /// An EMF file whose bytes are all below 0x80, so that it fits in a test part: a header of a
 /// frame of 1 by 1 mm, the records, each a type and its 32-bit fields, and the end record.
 fn emf(records: &[(u32, &[i32])]) -> String {
-    let le = |values: &[i32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
-    let record = |kind: u32, fields: Vec<u8>| -> Vec<u8> {
-        let size = u32::try_from(8 + fields.len()).unwrap();
-        [
-            kind.to_le_bytes().to_vec(),
-            size.to_le_bytes().to_vec(),
-            fields,
-        ]
-        .concat()
-    };
-    let mut header = le(&[0, 0, 99, 99, 0, 0, 100, 100]);
-    header.extend_from_slice(&0x464D_4520_u32.to_le_bytes());
-    header.extend(le(&[0x10000, 0, 0, 0, 0, 0, 0, 100, 100, 10, 10]));
-    let mut file = record(1, header);
-    for (kind, fields) in records {
-        file.extend(record(*kind, le(fields)));
-    }
-    file.extend(record(14, le(&[0, 0, 0])));
-    String::from_utf8(file).unwrap()
+    String::from_utf8(crate::metafile::tests::build_emf(records)).unwrap()
 }
 
 #[test]

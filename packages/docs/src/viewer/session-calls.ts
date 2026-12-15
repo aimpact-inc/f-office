@@ -27,17 +27,17 @@ export type Drawing = {
 export type Session = {
   addFont: (data: Uint8Array) => number;
   addDictionaries: (blob: Uint8Array) => void;
-  open: (docx: Uint8Array, target: string | null) => string;
+  open: (docx: Uint8Array, optionsJson?: string | null) => string;
   openSource?: (
     byteLength: number,
     readAt: ReadAt,
-    target: string | null,
+    optionsJson?: string | null,
   ) => string;
-  stageDocx?: (docx: Uint8Array, target: string | null) => string;
+  stageDocx?: (docx: Uint8Array, optionsJson?: string | null) => string;
   stageSource?: (
     byteLength: number,
     readAt: ReadAt,
-    target: string | null,
+    optionsJson?: string | null,
   ) => string;
   stagedFontNeeds?: () => string;
   beginOpenStaged?: () => string;

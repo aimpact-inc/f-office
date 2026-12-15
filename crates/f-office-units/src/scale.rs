@@ -64,3 +64,40 @@ pub const LINE: i64 = 240;
 
 /// The half-points of a font size in one point.
 pub const HALF_POINTS_PER_POINT: i64 = 2;
+
+#[cfg(test)]
+mod tests {
+    use super::{POINTS_PER_INCH, TWIPS_PER_INCH, TWIPS_PER_POINT};
+    use crate::{Length, div_round};
+
+    #[test]
+    fn twips_per_point_matches_length_unit_scales() {
+        assert_eq!(Length::UNITS_PER_POINT % Length::UNITS_PER_TWIP, 0);
+        assert_eq!(
+            TWIPS_PER_POINT,
+            Length::UNITS_PER_POINT / Length::UNITS_PER_TWIP
+        );
+        assert_eq!(TWIPS_PER_POINT * POINTS_PER_INCH, TWIPS_PER_INCH);
+    }
+
+    #[test]
+    fn twips_per_point_rounding_boundaries() {
+        for (twips, expected) in [(0, 0), (9, 0), (10, 1), (-10, 0), (-11, -1)] {
+            assert_eq!(div_round(twips, TWIPS_PER_POINT), expected);
+        }
+        for (twips, expected) in [(19_i64, 0), (20, 1), (-1, -1), (-20, -1)] {
+            assert_eq!(twips.div_euclid(TWIPS_PER_POINT), expected);
+        }
+    }
+
+    #[test]
+    fn twips_per_point_extreme_dimensions() {
+        let max_twips = Length::FILE_LIMIT / Length::UNITS_PER_TWIP;
+        assert_eq!(
+            max_twips / TWIPS_PER_POINT,
+            Length::FILE_LIMIT / Length::UNITS_PER_POINT
+        );
+        assert!(Length::from_twips(max_twips).is_some());
+        assert!(Length::from_twips(-max_twips).is_some());
+    }
+}

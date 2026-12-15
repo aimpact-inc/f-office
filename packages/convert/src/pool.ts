@@ -405,7 +405,7 @@ export class ConversionWorkerPool {
       // Pass 1: zero-copy central-directory/font discovery via FileReaderSync inside worker.
       let needs: FontNeed[];
       try {
-        needs = await client.fontsNeededFile(file, this.#options.target);
+        needs = await client.fontsNeededFile(file, openOpts);
       } catch (err: unknown) {
         const classified = classifyRuntimeError(err, inputName);
         throw new Error(classified.detail ?? classified.message, {

@@ -33,9 +33,9 @@ pub use crate::bindings::{
     JsDocument, JsEditResult, JsFontNeed, JsOutlineEntry, JsRenderer, JsSearchMatch, JsTextRun,
     PageImage, apply_edits, redline,
 };
-pub use crate::content::{OutlineEntry, RunGlyph, TextRun};
+pub use crate::content::OutlineEntry;
 pub use crate::docs_bindings::{JsDrawing, JsSession};
-pub use crate::document::{Document, Error, Renderer, options, options_at, options_with_markup};
+pub use crate::document::{Document, Error, Renderer};
 pub use crate::options::{LimitProfile, OpenOptions, options_from_json};
 pub use crate::review::{EditedDocx, comments_json, parse_markup_mode, revisions_json};
 pub use crate::search::{PageRect, SearchMatch, SearchOptions, SearchRange};

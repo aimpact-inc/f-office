@@ -36,12 +36,18 @@ fn opened() -> Session {
 #[test]
 fn names_the_fonts_that_a_document_needs_as_json() {
     let target = f_office::Target::all().next().unwrap().to_string();
-    let needs = json(&Session::fonts_needed(&docx(), Some(&target)).unwrap());
+    let opts = format!(r#"{{"target":"{target}"}}"#);
+    let needs = json(&Session::fonts_needed(&docx(), Some(&opts)).unwrap());
     assert_eq!(needs[0]["family"], "Calibri");
     assert!(needs[0]["tried"].is_array());
     assert!(matches!(
-        Session::fonts_needed(&docx(), Some("no-such-target")),
+        Session::fonts_needed(&docx(), Some(r#"{"target":"no-such-target"}"#)),
         Err(Error::Engine(_))
+    ));
+    // Bare target strings (non-JSON) are rejected under the OpenOptions contract.
+    assert!(matches!(
+        Session::fonts_needed(&docx(), Some(&target)),
+        Err(Error::Engine(crate::Error::Options(_)))
     ));
 }
 

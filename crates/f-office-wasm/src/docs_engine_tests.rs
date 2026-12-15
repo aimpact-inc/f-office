@@ -5,7 +5,7 @@
 use f_office_docs::{Down, GAP, HitKind, PIXELS_PER_POINT, PointerEvent, PointerKind, Viewer};
 use f_office_docx::testing::{WordParts, docx};
 
-use crate::{Document, LinkTarget, Renderer, TextLine, TextStory, options};
+use crate::{Document, LinkTarget, Renderer, TextLine, TextStory, options_from_json};
 
 fn over(viewer: &mut Viewer, page: usize, (x, y): (f64, f64)) -> (f64, f64) {
     let frame = viewer.frame();
@@ -50,7 +50,9 @@ fn body(body: &str, section: &str) -> String {
 fn laid_out(docx: &[u8]) -> Document {
     let mut renderer = Renderer::default();
     renderer.add_font(CARLITO).unwrap();
-    renderer.open_docx(docx, &options(None).unwrap()).unwrap()
+    renderer
+        .open_docx(docx, &options_from_json(None).unwrap())
+        .unwrap()
 }
 
 /// A viewer of `document` with the text map of each page and the story text of each story on

@@ -86,6 +86,7 @@ fn a_picture_takes_the_conversion_of_inks_that_the_target_names() {
             &image_loader,
             (&main, relationships),
             inks,
+            None,
             &mut warnings,
         )("p1")
         .unwrap();

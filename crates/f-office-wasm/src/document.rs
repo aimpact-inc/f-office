@@ -7,12 +7,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use f_office::{
-    Address, ArtPictures, ArtPicturesError, CommentInfo, Configuration, ConfigurationError,
-    DateTime, HyphenationLanguage, HyphenationLoadError, HyphenationPatterns, Options,
-    RandomAccessRead, Revision, StoryParagraph, Target, TextLine, TextStory,
+    Address, ArtPictures, ArtPicturesError, CommentInfo, ConfigurationError, HyphenationLanguage,
+    HyphenationLoadError, HyphenationPatterns, Options, RandomAccessRead, Revision, StoryParagraph,
+    TextLine, TextStory,
 };
 use f_office_fonts::{FontDb, FontError};
-use f_office_paint::Page;
+use f_office_paint::{Page, TextRun};
 use f_office_raster::{Pixmap, RasterError, Rasterizer, Warned};
 
 /// Bounded decoded-image cache for one browser document (16 MiB), keeping mobile tab memory low
@@ -21,7 +21,7 @@ const WASM_IMAGE_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 use f_office::FontNeed;
 
-use crate::content::{self, OutlineEntry, TextRun};
+use crate::content::{self, OutlineEntry};
 use crate::search::{self, SearchMatch, SearchOptions};
 
 /// Why a call failed.
@@ -530,7 +530,7 @@ impl Document {
     /// Returns an error when the document has no page at `index`.
     pub fn text_runs(&self, index: u32) -> Result<Vec<TextRun>, Error> {
         let page = self.page(index)?;
-        Ok(content::text_runs(page, self.laid_out.fonts()))
+        Ok(f_office_paint::text_runs(page, self.laid_out.fonts()))
     }
 
     /// Returns the tracked revisions collected from the document, with laid-out page boxes where
@@ -624,57 +624,6 @@ impl Document {
                 count: self.page_count(),
             })
     }
-}
-
-/// The options of a document that JavaScript opens: the target whose ID `target` gives,
-/// or the base target without one, as [`Options::default`] has it, and
-/// the defaults of the other options. The ID is read here once, where it enters from
-/// JavaScript.
-///
-/// # Errors
-///
-/// Returns an error when no target has the ID.
-pub fn options(target: Option<&str>) -> Result<Options, Error> {
-    let mut options = Options::default();
-    if let Some(id) = target {
-        options.configuration = Configuration::of(id.parse::<Target>().map_err(Error::Target)?);
-    }
-    Ok(options)
-}
-
-/// The options of [`options`] for `target`, with the local date and time that `DATE` and `TIME`
-/// fields show: `now`, written as `YYYY-MM-DDTHH:MM:SSZ` with the digits of the local clock,
-/// such as the time when Word printed the page that a comparison reads. Without it, the fields
-/// show the results stored in the file.
-///
-/// # Errors
-///
-/// Returns an error when no target has the ID or `now` is not written in that form.
-pub fn options_at(target: Option<&str>, now: Option<&str>) -> Result<Options, Error> {
-    let mut options = options(target)?;
-    if let Some(text) = now {
-        let time = DateTime::parse_utc(text).ok_or_else(|| Error::Time(text.to_owned()))?;
-        options.now = Some(time);
-    }
-    Ok(options)
-}
-
-/// The options of [`options_at`] with an optional markup display mode (`no-markup`,
-/// `simple-markup`, `all-markup`, or `original`).
-///
-/// # Errors
-///
-/// Returns an error when `target`, `now`, or `markup_mode` is invalid.
-pub fn options_with_markup(
-    target: Option<&str>,
-    now: Option<&str>,
-    markup_mode: Option<&str>,
-) -> Result<Options, Error> {
-    let mut options = options_at(target, now)?;
-    if let Some(mode) = markup_mode {
-        options.markup_mode = crate::review::parse_markup_mode(mode)?;
-    }
-    Ok(options)
 }
 
 /// Converts a count for JavaScript, which reads it as an unsigned 32-bit number.

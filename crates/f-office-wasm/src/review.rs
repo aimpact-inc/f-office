@@ -212,7 +212,7 @@ pub fn redline(
 mod tests {
     use super::{apply_edits, comments_json, parse_markup_mode, redline, revisions_json};
     use crate::Renderer;
-    use crate::document::options_with_markup;
+    use crate::options::OpenOptions;
     use crate::testing::CARLITO;
 
     #[test]
@@ -252,7 +252,12 @@ mod tests {
         let commented = build_commented_redline();
         let mut renderer = Renderer::new();
         renderer.add_font(CARLITO).unwrap();
-        let opts = options_with_markup(None, None, Some("all-markup")).unwrap();
+        let opts = OpenOptions {
+            markup_mode: Some("all-markup".to_owned()),
+            ..OpenOptions::default()
+        }
+        .into_options()
+        .unwrap();
         let opened = renderer.open_docx(&commented, &opts).unwrap();
 
         assert_eq!(revisions_json(opened.revisions())[0]["author"], "Alice");
@@ -275,7 +280,7 @@ mod tests {
         let clean = renderer
             .open_docx(
                 &accepted.docx,
-                &options_with_markup(None, None, None).unwrap(),
+                &OpenOptions::default().into_options().unwrap(),
             )
             .unwrap();
         assert_eq!(clean.revisions(), &[]);

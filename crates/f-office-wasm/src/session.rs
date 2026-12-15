@@ -6,8 +6,8 @@ use std::io::Write;
 use std::sync::Arc;
 
 use crate::{
-    Document, FontNeed, LinkTarget, OutlineEntry, RandomAccessRead, Renderer, StoryLink, TextStory,
-    options,
+    Document, FontNeed, LinkTarget, OpenOptions, OutlineEntry, RandomAccessRead, Renderer,
+    StoryLink, TextStory, options_from_json,
 };
 use f_office_docs::{
     DictionaryError, Down, Frame, Handled, Highlight, HitKind, PagePoint, PointerEvent,
@@ -114,29 +114,29 @@ impl Session {
         Self::default()
     }
 
-    /// The fonts that `docx` asks for on `target`, as JSON: a list of objects with the asked
-    /// `family`, null for text that names none, and the families `tried` in order.
+    /// The fonts that `docx` asks for under JSON `options_json`, as JSON: a list of objects with
+    /// the asked `family`, null for text that names none, and the families `tried` in order.
     ///
     /// # Errors
     ///
-    /// Returns an error when no target has the ID or the file cannot be opened.
-    pub fn fonts_needed(docx: &[u8], target: Option<&str>) -> Result<String, Error> {
-        let needs = Renderer::fonts_needed(docx, &options(target)?)?;
+    /// Returns an error when `options_json` is invalid or the file cannot be opened.
+    pub fn fonts_needed(docx: &[u8], options_json: Option<&str>) -> Result<String, Error> {
+        let needs = Renderer::fonts_needed(docx, &options_from_json(options_json)?)?;
         let needs: Vec<Value> = needs.iter().map(font_need).collect();
         Ok(Value::Array(needs).to_string())
     }
 
-    /// The fonts that a random-access DOCX `source` asks for on `target`, as JSON, without
-    /// copying the whole archive into memory.
+    /// The fonts that a random-access DOCX `source` asks for under JSON `options_json`, as JSON,
+    /// without copying the whole archive into memory.
     ///
     /// # Errors
     ///
-    /// Returns an error when no target has the ID or the source cannot be opened.
+    /// Returns an error when `options_json` is invalid or the source cannot be opened.
     pub fn fonts_needed_source(
         source: Arc<dyn RandomAccessRead>,
-        target: Option<&str>,
+        options_json: Option<&str>,
     ) -> Result<String, Error> {
-        let needs = Renderer::fonts_needed_source(source, &options(target)?)?;
+        let needs = Renderer::fonts_needed_source(source, &options_from_json(options_json)?)?;
         let needs: Vec<Value> = needs.iter().map(font_need).collect();
         Ok(Value::Array(needs).to_string())
     }
@@ -181,9 +181,17 @@ impl Session {
         Ok(crate::review::comments_json(open.document.comments()).to_string())
     }
 
-    fn session_options(&self, target: Option<&str>) -> Result<f_office::Options, Error> {
-        let mut opts = self.renderer.with_patterns(&options(target)?);
-        opts.markup_mode = self.markup_mode;
+    fn session_options(
+        &self,
+        options_json: Option<&str>,
+        force_session_markup: bool,
+    ) -> Result<f_office::Options, Error> {
+        let parsed = OpenOptions::from_json(options_json)?;
+        let explicit_markup = parsed.markup_mode.is_some();
+        let mut opts = self.renderer.with_patterns(&parsed.into_options()?);
+        if force_session_markup || !explicit_markup {
+            opts.markup_mode = self.markup_mode;
+        }
         Ok(opts)
     }
 
@@ -237,10 +245,11 @@ impl Session {
     /// Lays the open document out again with the session's fonts and markup mode, and returns
     /// the pages that the viewer must draw again: every page of the old and the new layout.
     fn relayout_open(&mut self) -> Result<Vec<usize>, Error> {
-        let Some((input, target)) = self.open.as_ref().and_then(|open| open.input.clone()) else {
+        let Some((input, options_json)) = self.open.as_ref().and_then(|open| open.input.clone())
+        else {
             return Ok(Vec::new());
         };
-        let opts = self.session_options(target.as_deref())?;
+        let opts = self.session_options(options_json.as_deref(), true)?;
         let document = match input {
             OpenInput::Bytes(bytes) => self.renderer.open_docx(&bytes, &opts)?,
             OpenInput::Source(source) => self.renderer.open_docx_source(source, &opts)?,
@@ -279,70 +288,77 @@ impl Session {
         Ok(())
     }
 
-    /// Opens `docx` for `target` in place of the open document, and returns as JSON its
-    /// `pageCount`, its `outline`, a list of objects with `level`, `text` and `page`, and the
+    /// Opens `docx` under JSON `options_json` in place of the open document, and returns as JSON
+    /// its `pageCount`, its `outline`, a list of objects with `level`, `text` and `page`, and the
     /// `zoomSteps` of the viewer.
     ///
     /// # Errors
     ///
-    /// Returns an error when no target has the ID or the file cannot be opened.
-    pub fn open(&mut self, docx: &[u8], target: Option<&str>) -> Result<String, Error> {
-        let document = self
-            .renderer
-            .open_docx(docx, &self.session_options(target)?)?;
-        let input = (OpenInput::Bytes(Arc::from(docx)), target.map(str::to_owned));
+    /// Returns an error when `options_json` is invalid or the file cannot be opened.
+    pub fn open(&mut self, docx: &[u8], options_json: Option<&str>) -> Result<String, Error> {
+        let opts = self.session_options(options_json, false)?;
+        self.markup_mode = opts.markup_mode;
+        let document = self.renderer.open_docx(docx, &opts)?;
+        let input = (
+            OpenInput::Bytes(Arc::from(docx)),
+            options_json.map(str::to_owned),
+        );
         Ok(self.finish_open_with(document, None, None, Some(input)))
     }
 
-    /// Opens a random-access DOCX `source` for `target` without copying the full archive into
-    /// memory, returning the same JSON metadata as [`Session::open`].
+    /// Opens a random-access DOCX `source` under JSON `options_json` without copying the full
+    /// archive into memory, returning the same JSON metadata as [`Session::open`].
     ///
     /// # Errors
     ///
-    /// Returns an error when no target has the ID or the source cannot be opened.
+    /// Returns an error when `options_json` is invalid or the source cannot be opened.
     pub fn open_source(
         &mut self,
         source: Arc<dyn RandomAccessRead>,
-        target: Option<&str>,
+        options_json: Option<&str>,
     ) -> Result<String, Error> {
-        let document = self
-            .renderer
-            .open_docx_source(Arc::clone(&source), &self.session_options(target)?)?;
-        let input = (OpenInput::Source(source), target.map(str::to_owned));
+        let opts = self.session_options(options_json, false)?;
+        self.markup_mode = opts.markup_mode;
+        let document = self.renderer.open_docx_source(Arc::clone(&source), &opts)?;
+        let input = (OpenInput::Source(source), options_json.map(str::to_owned));
         Ok(self.finish_open_with(document, None, None, Some(input)))
     }
 
-    /// Opens and parses `docx` once, stages it on the session for [`Session::begin_open_staged`],
-    /// and returns its font needs as JSON without running a dummy full-document layout pass.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when no target has the ID or the file cannot be opened.
-    pub fn stage_docx(&mut self, docx: &[u8], target: Option<&str>) -> Result<String, Error> {
-        let prepared = f_office::PreparedDocument::open(docx, &self.session_options(target)?)
-            .map_err(crate::Error::Docx)?;
-        let input = (OpenInput::Bytes(Arc::from(docx)), target.map(str::to_owned));
-        Ok(self.store_staged(prepared, input))
-    }
-
-    /// Opens and parses a random-access DOCX `source` once, stages it on the session for
+    /// Opens and parses `docx` once under JSON `options_json`, stages it on the session for
     /// [`Session::begin_open_staged`], and returns its font needs as JSON without running a dummy
     /// full-document layout pass.
     ///
     /// # Errors
     ///
-    /// Returns an error when no target has the ID or the source cannot be opened.
+    /// Returns an error when `options_json` is invalid or the file cannot be opened.
+    pub fn stage_docx(&mut self, docx: &[u8], options_json: Option<&str>) -> Result<String, Error> {
+        let opts = self.session_options(options_json, false)?;
+        self.markup_mode = opts.markup_mode;
+        let prepared = f_office::PreparedDocument::open(docx, &opts).map_err(crate::Error::Docx)?;
+        let input = (
+            OpenInput::Bytes(Arc::from(docx)),
+            options_json.map(str::to_owned),
+        );
+        Ok(self.store_staged(prepared, input))
+    }
+
+    /// Opens and parses a random-access DOCX `source` once under JSON `options_json`, stages it on
+    /// the session for [`Session::begin_open_staged`], and returns its font needs as JSON without
+    /// running a dummy full-document layout pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `options_json` is invalid or the source cannot be opened.
     pub fn stage_source(
         &mut self,
         source: Arc<dyn RandomAccessRead>,
-        target: Option<&str>,
+        options_json: Option<&str>,
     ) -> Result<String, Error> {
-        let prepared = f_office::PreparedDocument::open_source(
-            Arc::clone(&source),
-            &self.session_options(target)?,
-        )
-        .map_err(crate::Error::Docx)?;
-        let input = (OpenInput::Source(source), target.map(str::to_owned));
+        let opts = self.session_options(options_json, false)?;
+        self.markup_mode = opts.markup_mode;
+        let prepared = f_office::PreparedDocument::open_source(Arc::clone(&source), &opts)
+            .map_err(crate::Error::Docx)?;
+        let input = (OpenInput::Source(source), options_json.map(str::to_owned));
         Ok(self.store_staged(prepared, input))
     }
 

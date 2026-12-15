@@ -189,11 +189,10 @@ impl Device {
     /// in those parts (`TwipLengthUnit::Nearest4096ths`). `None` where it adds the half-EMUs.
     #[must_use]
     pub fn twip_parts(self, twips: i64) -> Option<i64> {
-        let twips_per_point = Length::UNITS_PER_POINT / Length::UNITS_PER_TWIP;
         self.in_twip_parts(twips).map(|twips| {
             f_office_units::div_round(
                 twips * crate::params::HEIGHT_PARTS_PER_POINT,
-                twips_per_point,
+                f_office_units::scale::TWIPS_PER_POINT,
             )
         })
     }
@@ -214,14 +213,11 @@ impl Device {
                 .then(|| self.twip_parts(pitch * lines / LINE))
                 .flatten(),
             // quirk: GridPitchUnit::RoundedDown4096ths (src/quirks.rs)
-            GridPitchUnit::RoundedDown4096ths => {
-                let twips_per_point = Length::UNITS_PER_POINT / Length::UNITS_PER_TWIP;
-                self.in_twip_parts(pitch).map(|pitch| {
-                    let parts =
-                        (pitch * crate::params::HEIGHT_PARTS_PER_POINT).div_euclid(twips_per_point);
-                    (parts * lines).div_euclid(LINE)
-                })
-            }
+            GridPitchUnit::RoundedDown4096ths => self.in_twip_parts(pitch).map(|pitch| {
+                let parts = (pitch * crate::params::HEIGHT_PARTS_PER_POINT)
+                    .div_euclid(f_office_units::scale::TWIPS_PER_POINT);
+                (parts * lines).div_euclid(LINE)
+            }),
         }
     }
 

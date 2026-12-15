@@ -16,7 +16,9 @@ use crate::review::EditedDocx;
 use crate::source::{ChunkCallbackWriter, JsRandomAccessSource};
 use f_office::FontNeed;
 
-use crate::{Document, Error, OutlineEntry, Renderer, SearchMatch, SearchOptions, TextRun};
+use f_office_paint::TextRun;
+
+use crate::{Document, Error, OutlineEntry, Renderer, SearchMatch, SearchOptions};
 
 /// The JavaScript error of an error: its whole chain, since JavaScript sees only the message.
 fn js(error: &Error) -> JsError {
@@ -82,165 +84,19 @@ impl JsRenderer {
             .map_err(|error| js(&error))
     }
 
-    /// Lays out a DOCX file into pages with the fonts added so far, for the Word product whose
-    /// pages to reproduce: the target whose ID `target` gives, or the base target without one.
-    /// `now`, written as `YYYY-MM-DDTHH:MM:SSZ` with the digits of the local clock, is the date
-    /// and time that date fields show; without it they show the results stored in the file.
+    /// Lays out a DOCX file into pages with the fonts added so far, configured by an optional JSON
+    /// `OpenOptions` payload (`target`, `now`, `limits`, `markupMode`, `installedFonts`). Omitted
+    /// options or `{}` select Word for Windows with default limits.
     ///
     /// # Errors
     ///
-    /// Throws when no target has the ID, `now` is not written in that form, or the data is not
-    /// a DOCX file that can be read.
+    /// Throws when `options_json` is invalid or the data is not a DOCX file that can be read.
     #[wasm_bindgen(js_name = openDocx)]
     #[expect(
         clippy::needless_pass_by_value,
         reason = "wasm-bindgen gives an optional JavaScript string only as an owned String"
     )]
     pub fn open_docx(
-        &self,
-        docx: &[u8],
-        target: Option<String>,
-        now: Option<String>,
-        markup_mode: Option<String>,
-    ) -> Result<JsDocument, JsError> {
-        crate::document::options_with_markup(
-            target.as_deref(),
-            now.as_deref(),
-            markup_mode.as_deref(),
-        )
-        .and_then(|options| self.0.open_docx(docx, &options))
-        .map(JsDocument)
-        .map_err(|error| js(&error))
-    }
-
-    /// Lays out a DOCX file into pages using constrained mobile/browser resource limits
-    /// (`f_office::Limits::mobile()`) so oversized or hostile files fail cleanly instead of
-    /// exhausting tab memory.
-    ///
-    /// # Errors
-    ///
-    /// Throws when no target has the ID, `now` is malformed, or the DOCX file breaks mobile
-    /// limits or cannot be read.
-    #[wasm_bindgen(js_name = openDocxMobile)]
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "wasm-bindgen gives an optional JavaScript string only as an owned String"
-    )]
-    pub fn open_docx_mobile(
-        &self,
-        docx: &[u8],
-        target: Option<String>,
-        now: Option<String>,
-        markup_mode: Option<String>,
-    ) -> Result<JsDocument, JsError> {
-        crate::document::options_with_markup(
-            target.as_deref(),
-            now.as_deref(),
-            markup_mode.as_deref(),
-        )
-        .and_then(|mut options| {
-            options.limits = f_office::Limits::mobile();
-            self.0.open_docx(docx, &options)
-        })
-        .map(JsDocument)
-        .map_err(|error| js(&error))
-    }
-
-    /// Returns the fonts that the text of a DOCX file asks for, for the target whose ID
-    /// `target` gives or the base target, each with the families that the target tries for it.
-    /// It needs no fonts: fetch the first family of each that you can, add it, then open the
-    /// document.
-    ///
-    /// # Errors
-    ///
-    /// Throws when no target has the ID, or when the data is not a DOCX file that can be read.
-    #[wasm_bindgen(js_name = fontsNeeded)]
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "wasm-bindgen gives an optional JavaScript string only as an owned String"
-    )]
-    pub fn fonts_needed(docx: &[u8], target: Option<String>) -> Result<Vec<JsFontNeed>, JsError> {
-        crate::document::options(target.as_deref())
-            .and_then(|options| Renderer::fonts_needed(docx, &options))
-            .map(|needs| needs.into_iter().map(JsFontNeed).collect())
-            .map_err(|error| js(&error))
-    }
-
-    /// Lays out a DOCX file from a JavaScript random-access byte source (`readAt(offset, length)
-    /// -> Uint8Array`) without copying the archive into WebAssembly linear memory.
-    ///
-    /// # Errors
-    ///
-    /// Throws when `byteLength` is invalid, `target`/`now` is invalid, or the DOCX file cannot be
-    /// read.
-    #[wasm_bindgen(js_name = openDocxSource)]
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "wasm-bindgen passes JS closures and optional strings by value"
-    )]
-    pub fn open_docx_source(
-        &self,
-        byte_length: f64,
-        read_at: Function,
-        target: Option<String>,
-        now: Option<String>,
-        mobile: Option<bool>,
-        markup_mode: Option<String>,
-    ) -> Result<JsDocument, JsError> {
-        let len = js_byte_length(byte_length)?;
-        let source = Arc::new(JsRandomAccessSource::new(len, read_at));
-        crate::document::options_with_markup(
-            target.as_deref(),
-            now.as_deref(),
-            markup_mode.as_deref(),
-        )
-        .and_then(|mut options| {
-            if mobile == Some(true) {
-                options.limits = f_office::Limits::mobile();
-            }
-            self.0.open_docx_source(source, &options)
-        })
-        .map(JsDocument)
-        .map_err(|error| js(&error))
-    }
-
-    /// Returns the fonts that a DOCX file asks for, reading lazily from a JavaScript random-access
-    /// byte source (`readAt(offset, length) -> Uint8Array`) without copying the archive into WASM
-    /// linear memory.
-    ///
-    /// # Errors
-    ///
-    /// Throws when `byteLength` is invalid, `target` is unknown, or the DOCX file cannot be read.
-    #[wasm_bindgen(js_name = fontsNeededSource)]
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "wasm-bindgen passes JS closures and optional strings by value"
-    )]
-    pub fn fonts_needed_source(
-        byte_length: f64,
-        read_at: Function,
-        target: Option<String>,
-    ) -> Result<Vec<JsFontNeed>, JsError> {
-        let len = js_byte_length(byte_length)?;
-        let source = Arc::new(JsRandomAccessSource::new(len, read_at));
-        crate::document::options(target.as_deref())
-            .and_then(|options| Renderer::fonts_needed_source(source, &options))
-            .map(|needs| needs.into_iter().map(JsFontNeed).collect())
-            .map_err(|error| js(&error))
-    }
-
-    /// Lays out a DOCX file into pages using a single JSON `OpenOptions` payload (`target`,
-    /// `now`, `limits`, `markupMode`, `installedFonts`).
-    ///
-    /// # Errors
-    ///
-    /// Throws when `options_json` is invalid or the DOCX file cannot be read.
-    #[wasm_bindgen(js_name = openDocxWithOptions)]
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "wasm-bindgen gives an optional JavaScript string only as an owned String"
-    )]
-    pub fn open_docx_with_options(
         &self,
         docx: &[u8],
         options_json: Option<String>,
@@ -251,18 +107,20 @@ impl JsRenderer {
             .map_err(|error| js(&error))
     }
 
-    /// Lays out a DOCX file from a JavaScript random-access byte source using a single JSON
-    /// `OpenOptions` payload (`target`, `now`, `limits`, `markupMode`, `installedFonts`).
+    /// Lays out a DOCX file from a JavaScript random-access byte source (`readAt(offset, length)
+    /// -> Uint8Array`) without copying the archive into WebAssembly linear memory, configured by
+    /// an optional JSON `OpenOptions` payload (`target`, `now`, `limits`, `markupMode`,
+    /// `installedFonts`).
     ///
     /// # Errors
     ///
     /// Throws when `byteLength` or `options_json` is invalid, or the DOCX file cannot be read.
-    #[wasm_bindgen(js_name = openDocxSourceWithOptions)]
+    #[wasm_bindgen(js_name = openDocxSource)]
     #[expect(
         clippy::needless_pass_by_value,
         reason = "wasm-bindgen passes JS closures and optional strings by value"
     )]
-    pub fn open_docx_source_with_options(
+    pub fn open_docx_source(
         &self,
         byte_length: f64,
         read_at: Function,
@@ -276,18 +134,19 @@ impl JsRenderer {
             .map_err(|error| js(&error))
     }
 
-    /// Returns the fonts that a DOCX file asks for, configured by a single JSON `OpenOptions`
-    /// payload (`target`, `installedFonts`, etc.).
+    /// Returns the fonts that a DOCX file asks for, configured by an optional JSON `OpenOptions`
+    /// payload (`target`, `limits`, `markupMode`, `installedFonts`, etc.). It needs no fonts:
+    /// fetch the first family of each that you can, add it, then open the document.
     ///
     /// # Errors
     ///
-    /// Throws when `options_json` is invalid or the DOCX file cannot be read.
-    #[wasm_bindgen(js_name = fontsNeededWithOptions)]
+    /// Throws when `options_json` is invalid or the data is not a DOCX file that can be read.
+    #[wasm_bindgen(js_name = fontsNeeded)]
     #[expect(
         clippy::needless_pass_by_value,
         reason = "wasm-bindgen gives an optional JavaScript string only as an owned String"
     )]
-    pub fn fonts_needed_with_options(
+    pub fn fonts_needed(
         docx: &[u8],
         options_json: Option<String>,
     ) -> Result<Vec<JsFontNeed>, JsError> {
@@ -297,18 +156,19 @@ impl JsRenderer {
             .map_err(|error| js(&error))
     }
 
-    /// Returns the fonts that a DOCX file asks for from a JavaScript random-access byte source,
-    /// configured by a single JSON `OpenOptions` payload (`target`, `installedFonts`, etc.).
+    /// Returns the fonts that a DOCX file asks for, reading lazily from a JavaScript random-access
+    /// byte source (`readAt(offset, length) -> Uint8Array`) without copying the archive into WASM
+    /// linear memory, configured by an optional JSON `OpenOptions` payload.
     ///
     /// # Errors
     ///
     /// Throws when `byteLength` or `options_json` is invalid, or the DOCX file cannot be read.
-    #[wasm_bindgen(js_name = fontsNeededSourceWithOptions)]
+    #[wasm_bindgen(js_name = fontsNeededSource)]
     #[expect(
         clippy::needless_pass_by_value,
         reason = "wasm-bindgen passes JS closures and optional strings by value"
     )]
-    pub fn fonts_needed_source_with_options(
+    pub fn fonts_needed_source(
         byte_length: f64,
         read_at: Function,
         options_json: Option<String>,
@@ -903,9 +763,7 @@ mod tests {
     fn wraps_the_rust_api() {
         let mut renderer = JsRenderer::new();
         assert_eq!(renderer.add_font(CARLITO).unwrap(), 1);
-        let document = renderer
-            .open_docx(&docx(TWO_PAGES), None, None, None)
-            .unwrap();
+        let document = renderer.open_docx(&docx(TWO_PAGES), None).unwrap();
         assert_eq!(document.page_count(), 2);
         assert_eq!(document.page_width(1, 144).unwrap(), 400);
         assert_eq!(document.page_height(1, 144).unwrap(), 600);
@@ -921,9 +779,7 @@ mod tests {
     fn wraps_the_viewer_api() {
         let mut renderer = JsRenderer::new();
         renderer.add_font(CARLITO).unwrap();
-        let document = renderer
-            .open_docx(&docx(TWO_PAGES), None, None, None)
-            .unwrap();
+        let document = renderer.open_docx(&docx(TWO_PAGES), None).unwrap();
         assert_eq!(document.page_sizes().len(), 4);
         let runs = document.text_runs(1).unwrap();
         let texts: Vec<String> = runs.iter().map(JsTextRun::text).collect();
@@ -940,9 +796,7 @@ mod tests {
     fn exposes_targets_font_needs_and_pdf_export() {
         let mut renderer = JsRenderer::new();
         renderer.add_font(CARLITO).unwrap();
-        let document = renderer
-            .open_docx(&docx(TWO_PAGES), None, None, None)
-            .unwrap();
+        let document = renderer.open_docx(&docx(TWO_PAGES), None).unwrap();
         assert!(document.font_needs().is_empty());
         let pdf = document.write_pdf().unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
@@ -959,7 +813,7 @@ mod tests {
         let mut renderer = JsRenderer::new();
         renderer.add_font(CARLITO).unwrap();
         let mobile = renderer
-            .open_docx_mobile(&docx(TWO_PAGES), None, None, None)
+            .open_docx(&docx(TWO_PAGES), Some(r#"{"limits":"mobile"}"#.to_owned()))
             .unwrap();
         assert_eq!(mobile.page_count(), 2);
         let tile = mobile.render_region(0, 10, 10, 40, 40, 96).unwrap();
@@ -971,9 +825,7 @@ mod tests {
     fn searches_across_pages() {
         let mut renderer = JsRenderer::new();
         renderer.add_font(CARLITO).unwrap();
-        let document = renderer
-            .open_docx(&docx(TWO_PAGES), None, None, None)
-            .unwrap();
+        let document = renderer.open_docx(&docx(TWO_PAGES), None).unwrap();
 
         let hits = document.search("two", None, None, None);
         assert_eq!(hits.len(), 1);
@@ -991,9 +843,7 @@ mod tests {
     fn search_respects_options() {
         let mut renderer = JsRenderer::new();
         renderer.add_font(CARLITO).unwrap();
-        let document = renderer
-            .open_docx(&docx(TWO_PAGES), None, None, None)
-            .unwrap();
+        let document = renderer.open_docx(&docx(TWO_PAGES), None).unwrap();
 
         assert!(document.search("two", Some(true), None, None).is_empty());
         assert_eq!(document.search("Two", Some(true), None, None).len(), 1);
@@ -1003,16 +853,16 @@ mod tests {
         assert_eq!(document.search("o", None, None, None).len(), 2);
     }
 
-    /// A document opens for the target whose ID JavaScript gives, as the Rust API opens it with
-    /// the options of that target.
+    /// A document opens for the target whose ID JavaScript gives in `OpenOptions`, as the Rust API
+    /// opens it with the options of that target.
     #[test]
     fn opens_for_the_target_that_javascript_names() {
         let mut renderer = JsRenderer::new();
         renderer.add_font(CARLITO).unwrap();
         for target in Target::all() {
-            let id = target.to_string();
-            let named = renderer.open_docx(&docx(TWO_PAGES), Some(id.clone()), None, None);
-            let options = crate::document::options(Some(&id)).unwrap();
+            let json = format!(r#"{{"target":"{target}"}}"#);
+            let named = renderer.open_docx(&docx(TWO_PAGES), Some(json.clone()));
+            let options = crate::options::options_from_json(Some(&json)).unwrap();
             let own = renderer.0.open_docx(&docx(TWO_PAGES), &options).unwrap();
             let pages = named.map(|document| document.page_count()).ok();
             assert_eq!(pages, Some(own.page_count()), "{target}");

@@ -164,7 +164,8 @@ const carlitoBytes = new Uint8Array(
 const posted = [];
 const host = new hostMod.Host(
   async () => ({
-    fontsNeeded: (docx, target) => coreMod.Session.fontsNeeded(docx, target),
+    fontsNeeded: (docx, optionsJson) =>
+      coreMod.Session.fontsNeeded(docx, optionsJson),
     session: () => new coreMod.Session(),
   }),
   (msg) => posted.push(msg),

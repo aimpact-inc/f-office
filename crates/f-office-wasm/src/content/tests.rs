@@ -2,7 +2,9 @@
 
 use f_office::{FaceStyle, FontNeed, Options, font_needs};
 
-use super::{OutlineEntry, RunGlyph, TextRun};
+use f_office_paint::TextRun;
+
+use super::OutlineEntry;
 use crate::testing::{CARLITO, TWO_PAGES, docx};
 use crate::{Error, Renderer};
 
@@ -375,7 +377,12 @@ fn says_the_font_of_the_text_that_the_layout_writes_into_the_balloons() {
     // UI, with all markup only; a document with balloons needs their font in every mode, from
     // which a viewer or a call may switch to all markup.
     for mode in ["no-markup", "simple-markup", "all-markup", "original"] {
-        let options = crate::document::options_with_markup(None, None, Some(mode)).unwrap();
+        let options = crate::options::OpenOptions {
+            markup_mode: Some(mode.to_owned()),
+            ..crate::options::OpenOptions::default()
+        }
+        .into_options()
+        .unwrap();
         for (body, comments, balloons) in [
             (commented.clone(), Some(comments.as_str()), true),
             (formatted.clone(), None, true),
@@ -571,26 +578,6 @@ fn refuses_the_text_runs_of_a_page_that_does_not_exist() {
         document.text_runs(2),
         Err(Error::NoPage { index: 2, count: 2 })
     );
-}
-
-#[test]
-fn counts_the_end_of_each_glyphs_text_in_utf16_code_units() {
-    let glyph = |text| RunGlyph {
-        left: 0.0,
-        width: 0.0,
-        text,
-    };
-    let run = TextRun {
-        text: "a\u{1F600}b".to_owned(),
-        size: 12.0,
-        left: 0.0,
-        top: 0.0,
-        width: 0.0,
-        height: 0.0,
-        baseline: 0.0,
-        glyphs: vec![glyph(0..1), glyph(1..5), glyph(5..6)],
-    };
-    assert_eq!(run.utf16_ends(), [1, 3, 4]);
 }
 
 #[test]

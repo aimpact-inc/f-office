@@ -14,7 +14,7 @@ use crate::font_choice::FontChoice;
 use crate::layout::markup::{BalloonKinds, balloon_text_props};
 use crate::layout::{
     Budget, Context, EarlierPass, Layout, LayoutCursor, LayoutState, Pass, chart_text_looks,
-    label_space_props, list_label_props, mark_run_props, metafile_props, metafile_texts,
+    label_space_props, list_label_props, mark_run_props, metafile_props,
 };
 use crate::numbering::{Numbering, Suffix};
 use crate::pass_loop::{PassDecision, PassLoop};
@@ -35,7 +35,7 @@ use crate::{ArtPictures, Error, LaidOut, Options, ParsedDocx, Warned, profile, t
 pub struct PreparedDocx {
     package: Package,
     profile: profile::Profile,
-    parsed: ParsedDocx,
+    pub(crate) parsed: ParsedDocx,
 }
 
 impl std::fmt::Debug for PreparedDocx {
@@ -141,6 +141,7 @@ pub(crate) fn scan_parsed_font_needs(
         styles: &parsed.styles,
         shaper: &shaper,
         quirks: &parsed.quirks,
+        metafiles: &parsed.metafile_inspections,
     };
     let mut collected = CollectedNeeds::default();
     let mut numbering = (*parsed.numbering).clone();
@@ -265,6 +266,7 @@ struct Scan<'s, 'a> {
     styles: &'s Styles,
     shaper: &'s Shaper<'a>,
     quirks: &'s Quirks,
+    metafiles: &'s crate::metafile::InspectionCache,
 }
 
 fn scan_blocks(
@@ -422,12 +424,11 @@ fn scan_drawing(
 /// Collects the fonts of the lines of text of a metafile picture, in the faces that the layout
 /// draws them with.
 fn scan_picture(picture: &Picture, scan: &Scan<'_, '_>, out: &mut CollectedNeeds) {
-    let Some(played) = (picture.image.as_ref()).and_then(crate::warnings::play_metafile) else {
+    let Some(inspected) = (picture.image.as_ref()).and_then(|image| scan.metafiles.inspect(image))
+    else {
         return;
     };
-    let mut texts = Vec::new();
-    metafile_texts(&played.value, &mut texts);
-    for text in texts {
+    for text in &inspected.texts {
         let props = metafile_props(scan.shaper.fonts(), text);
         scan.shaper.collect_line_needs(&props, &mut out.text);
     }

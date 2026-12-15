@@ -6,10 +6,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
-use f_office_emf::Frame;
 use f_office_fonts::{FaceStyle, FamilyName, FontId, NotReadCause, OutlineError, ShapeFailure};
-use f_office_paint::{DisplayList, Image, ImageFormat, Item};
-use f_office_units::Length;
+use f_office_paint::{DisplayList, Image, Item};
 use f_office_warnings::Name;
 
 use crate::text::{FontNotes, FontResolution};
@@ -846,7 +844,7 @@ pub enum Reason {
     /// case, which the package format forbids, and the reader keeps the earlier one.
     Equivalent,
     /// A place or a size that the values of a drawing or of its wrap polygon give lies beyond
-    /// [`Length::FILE_LIMIT`], such as a point of a custom path with a tiny size and a far
+    /// [`f_office_units::Length::FILE_LIMIT`], such as a point of a custom path with a tiny size and a far
     /// point.
     OutOfRange,
     /// The reader takes the drawing, but a step of its layout gives no place for what it
@@ -1744,36 +1742,18 @@ pub(crate) fn skipped(drawing: Drawing, part: &str, reason: Reason) -> Warning {
 /// of one inch. Which records its player leaves out depends on the file only, so one play for
 /// each story part that shows it gives them, however many times and at whatever size the layout
 /// draws it.
-pub(crate) fn of_metafile(image: &Image, part: &str, warnings: &mut Warnings) {
-    if let Some(played) = play_metafile(image) {
+pub(crate) fn of_metafile(
+    image: &Image,
+    part: &str,
+    metafiles: Option<&crate::metafile::InspectionCache>,
+    warnings: &mut Warnings,
+) {
+    if let Some(inspected) = crate::metafile::inspect_with(metafiles, image) {
         let part = Name::new(part);
-        warnings.extend(played.warnings, |warning| Warning::Metafile {
+        warnings.extend(inspected.warnings.clone(), |warning| Warning::Metafile {
             part: part.clone(),
             warning,
         });
-    }
-}
-
-/// What an EMF or WMF picture draws into a frame of one inch, with the warnings of the records
-/// that its player leaves out; `None` for an image of another format or one that does not play.
-pub(crate) fn play_metafile(
-    image: &Image,
-) -> Option<f_office_emf::Warned<Vec<f_office_emf::Drawing>>> {
-    if !matches!(image.format, ImageFormat::Emf | ImageFormat::Wmf) {
-        return None;
-    }
-    let inch = Length::from_units(Length::UNITS_PER_INCH);
-    let frame = Frame {
-        x: Length::ZERO,
-        y: Length::ZERO,
-        width: inch,
-        height: inch,
-    };
-    let bytes = image.load_bytes()?;
-    if image.format == ImageFormat::Emf {
-        f_office_emf::play(&bytes, frame)
-    } else {
-        f_office_emf::play_wmf(&bytes, frame)
     }
 }
 

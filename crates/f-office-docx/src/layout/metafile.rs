@@ -658,17 +658,6 @@ pub(crate) fn metafile_props(fonts: &dyn crate::Fonts, text: &Text) -> RunProps 
     }
 }
 
-/// Adds to `out` the lines of text of `drawings`, those inside clips too, in painting order.
-pub(crate) fn metafile_texts<'d>(drawings: &'d [Drawing], out: &mut Vec<&'d Text>) {
-    for drawing in drawings {
-        match drawing {
-            Drawing::Text(text) => out.push(text),
-            Drawing::Clipped(clipped) => metafile_texts(&clipped.drawings, out),
-            Drawing::Item(_) => {}
-        }
-    }
-}
-
 /// The glyphs of a shaped line of the glyphs `ids`, one for each character, with the standard
 /// ligatures `ligatures` of the face, in order and without overlaps: each glyph with the range of
 /// the characters that it draws.

@@ -6,7 +6,8 @@ use f_office::{Configuration, ConfigurationError, DateTime, Options, Target, Tex
 use f_office_fonts::FontError;
 use f_office_raster::RasterError;
 
-use super::{Document, Error, Renderer, options, options_at};
+use super::{Document, Error, Renderer};
+use crate::options::{OpenOptions, options_from_json};
 use crate::testing::{CARLITO, TWO_PAGES, docx, ink};
 
 fn with_carlito() -> Renderer {
@@ -100,24 +101,28 @@ fn lays_out_for_the_target_of_the_options() {
     }
 }
 
-/// JavaScript names a target by its ID, which reads once into the options; without one the
-/// options are the defaults, with the base target.
+/// JavaScript names a target by its ID in `OpenOptions`, which reads once into the options;
+/// without one the options are the defaults, with Word for Windows.
 #[test]
 fn reads_the_target_that_javascript_names_by_its_id() {
-    assert_eq!(options(None), Ok(Options::default()));
+    assert_eq!(options_from_json(None), Ok(Options::default()));
     for target in Target::all() {
-        let read = options(Some(&target.to_string())).map(|options| options.configuration.target);
+        let json = format!(r#"{{"target":"{target}"}}"#);
+        let read = options_from_json(Some(&json)).map(|options| options.configuration.target);
         assert_eq!(read, Ok(Some(target)));
     }
     let unknown = ConfigurationError::UnknownTarget("word-1".to_owned());
-    assert_eq!(options(Some("word-1")), Err(Error::Target(unknown)));
+    assert_eq!(
+        options_from_json(Some(r#"{"target":"word-1"}"#)),
+        Err(Error::Target(unknown))
+    );
 }
 
-/// JavaScript gives the date and time that date fields show as text, which reads once into the
-/// options.
+/// JavaScript gives the date and time that date fields show as text in `OpenOptions`, which reads
+/// once into the options.
 #[test]
 fn reads_the_date_and_time_that_javascript_gives() {
-    let at = options_at(None, Some("2026-11-24T09:05:30Z")).map(|o| o.now);
+    let at = options_from_json(Some(r#"{"now":"2026-11-24T09:05:30Z"}"#)).map(|o| o.now);
     let now = DateTime {
         year: 2026,
         month: 11,
@@ -127,8 +132,11 @@ fn reads_the_date_and_time_that_javascript_gives() {
         second: 30,
     };
     assert_eq!(at, Ok(Some(now)));
-    assert_eq!(options_at(None, None), Ok(Options::default()));
-    let wrong = options_at(None, Some("24 November"));
+    assert_eq!(
+        OpenOptions::default().into_options(),
+        Ok(Options::default())
+    );
+    let wrong = options_from_json(Some(r#"{"now":"24 November"}"#));
     assert_eq!(wrong, Err(Error::Time("24 November".to_owned())));
     assert_eq!(
         Error::Time("x".to_owned()).to_string(),

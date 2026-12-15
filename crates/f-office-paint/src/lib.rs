@@ -49,6 +49,7 @@ mod sink;
 pub mod stroke;
 #[cfg(feature = "testing")]
 pub mod testing;
+mod text_runs;
 
 pub use color_effect::{ColorEffect, ImageColor};
 #[cfg(feature = "development")]
@@ -63,6 +64,7 @@ pub use decode::{converts_inks, decode, decode_file, decode_file_with_inks, with
 pub use page_sides::PageSides;
 pub use page_sizes::{GivenSize, PageSizes};
 pub use sink::{PageSink, Painted};
+pub use text_runs::{RunGlyph, TextRun, text_runs};
 
 /// The pages of one rendered document.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

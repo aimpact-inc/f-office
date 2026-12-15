@@ -288,6 +288,8 @@ pub(crate) struct Reading<'a> {
     /// The trees of the text parts that a pass before the readers parsed, which the readers of
     /// those parts take in place of parsing them again.
     pub(crate) trees: PartTrees,
+    /// Document-scoped cache of one-inch EMF/WMF inspections and deduplicated metafile media bytes.
+    pub(crate) metafiles: Option<&'a crate::metafile::InspectionCache>,
 }
 
 impl<'a> Reading<'a> {
@@ -310,6 +312,7 @@ impl<'a> Reading<'a> {
             paragraph_properties: LastShared::default(),
             authors: None,
             trees: PartTrees::default(),
+            metafiles: None,
         }
     }
 }

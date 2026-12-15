@@ -104,16 +104,11 @@ export {
   type OpfsSyncAccessHandle,
 } from "./source.js";
 
-function serializeOpenOptions(
-  targetOrOptions?: TargetId | OpenOptions,
-): string | undefined {
-  if (targetOrOptions === undefined) {
+function serializeOpenOptions(options?: OpenOptions): string | undefined {
+  if (options === undefined) {
     return undefined;
   }
-  if (typeof targetOrOptions === "string") {
-    return JSON.stringify({ target: targetOrOptions });
-  }
-  return JSON.stringify(targetOrOptions);
+  return JSON.stringify(options);
 }
 
 let initPromise: Promise<void> | null = null;
@@ -459,35 +454,29 @@ export class Renderer implements Disposable {
 
   /**
    * Lists fonts requested by a DOCX file before any font is added.
-   * Accepts a target ID string (default `"word-win"`) or an `OpenOptions` object
-   * (for example `{ target: "word-win", installedFonts: ["Carlito"] }`).
+   * Pass an optional `OpenOptions` object (for example `{ target: "word-win",
+   * installedFonts: ["Carlito"] }`); omitting it defaults to Word for Windows.
    */
-  static fontsNeeded(
-    docx: Uint8Array,
-    targetOrOptions?: TargetId | OpenOptions,
-  ): FontNeed[] {
+  static fontsNeeded(docx: Uint8Array, options?: OpenOptions): FontNeed[] {
     return unwrapFontNeeds(
-      RawRenderer.fontsNeededWithOptions(
-        docx,
-        serializeOpenOptions(targetOrOptions),
-      ),
+      RawRenderer.fontsNeeded(docx, serializeOpenOptions(options)),
     );
   }
 
   /**
    * Lists fonts requested by a DOCX file read lazily from a random-access `ByteSource` without
    * copying the archive into WebAssembly linear memory.
-   * Accepts a target ID string (default `"word-win"`) or an `OpenOptions` object.
+   * Pass an optional `OpenOptions` object; omitting it defaults to Word for Windows.
    */
   static fontsNeededSource(
     source: ByteSource,
-    targetOrOptions?: TargetId | OpenOptions,
+    options?: OpenOptions,
   ): FontNeed[] {
     return unwrapFontNeeds(
-      RawRenderer.fontsNeededSourceWithOptions(
+      RawRenderer.fontsNeededSource(
         source.byteLength,
         (offset: number, length: number) => source.readAt(offset, length),
-        serializeOpenOptions(targetOrOptions),
+        serializeOpenOptions(options),
       ),
     );
   }
@@ -508,10 +497,7 @@ export class Renderer implements Disposable {
 
   /** Lays out a DOCX file with the fonts currently added to this renderer. */
   openDocx(docx: Uint8Array, options?: OpenOptions): Document {
-    const raw = this.#raw.openDocxWithOptions(
-      docx,
-      serializeOpenOptions(options),
-    );
+    const raw = this.#raw.openDocx(docx, serializeOpenOptions(options));
     return new Document(raw);
   }
 
@@ -521,7 +507,7 @@ export class Renderer implements Disposable {
    * the full archive into WebAssembly linear memory.
    */
   openDocxSource(source: ByteSource, options?: OpenOptions): Document {
-    const raw = this.#raw.openDocxSourceWithOptions(
+    const raw = this.#raw.openDocxSource(
       source.byteLength,
       (offset: number, length: number) => source.readAt(offset, length),
       serializeOpenOptions(options),

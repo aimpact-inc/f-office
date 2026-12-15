@@ -105,6 +105,10 @@ class FakeCoreWorker {
           reply({ id: msg.id, ok: true, value: undefined });
           return;
         case "fontsNeededFile":
+          if ("target" in msg) {
+            reply({ id: msg.id, ok: false, error: "stale target field" });
+            return;
+          }
           reply({
             id: msg.id,
             ok: true,

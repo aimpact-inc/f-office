@@ -2173,7 +2173,7 @@ pub(in crate::layout) fn play_emf(
     bytes: &[u8],
     frame: f_office_emf::Frame,
 ) -> Option<f_office_emf::Warned<Vec<f_office_emf::Drawing>>> {
-    f_office_emf::play_with_span(bytes, frame, emf_span(quirks, from_vml))
+    crate::metafile::play_emf(bytes, frame, emf_span(quirks, from_vml))
 }
 
 /// Plays a WMF picture into `frame`, passing the target's `EmfFrameSpan` rule for any embedded
@@ -2203,16 +2203,16 @@ pub(in crate::layout) fn play_wmf(
         }),
     };
     let Some(share) = share else {
-        return f_office_emf::play_wmf_with_span(bytes, frame, span, whole);
+        return crate::metafile::play_wmf(bytes, frame, span, whole);
     };
-    let played = f_office_emf::play_wmf_with_span(bytes, frame, span, share)?;
+    let played = crate::metafile::play_wmf(bytes, frame, span, share)?;
     if !from_vml {
         return Some(played);
     }
     if let [f_office_emf::Drawing::Item(f_office_paint::Item::Image(_))] = played.value.as_slice() {
         // One bitmap over the whole window: the target draws it as an image over the whole frame,
         // which the file played over the whole frame shows.
-        let over_frame = f_office_emf::play_wmf_with_span(bytes, frame, span, whole)?;
+        let over_frame = crate::metafile::play_wmf(bytes, frame, span, whole)?;
         let near = |first: Length, second: Length| {
             first - second <= Length::from_units(1) && second - first <= Length::from_units(1)
         };
