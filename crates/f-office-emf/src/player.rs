@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use f_office_paint::stroke::StrokeCap;
 use f_office_paint::{Clip, FillRule, Image, ImageItem, Item, PathCommand, PathItem, Rgb, Turn};
 use f_office_units::Length;
 
@@ -12,14 +13,15 @@ use crate::character_set::Loss;
 use crate::codes;
 use crate::command::{
     ArcDirection, Bitmap, BkMode, BoxFill, Brush, Command, Decoded, Draw, Font, GraphicsMode,
-    MixMode, Object, Pen, PenStyle, Raster, Restore, Shape, TextAlignment, TextClip, TextLine,
-    TextUnits, WorldChange,
+    MixMode, Object, Pen, PenEnds, PenJoin, PenStyle, Raster, Restore, Shape, TextAlignment,
+    TextClip, TextLine, TextUnits, WorldChange,
 };
 use crate::geometry::{Part, Point, Rectangle, Size};
 use crate::map::{Affine, Header, Mapping, device_place, units, units_f64};
-use crate::stroke;
+use crate::stroke::{self, Join};
 use crate::{
-    Drawing, FontHeight, Frame, RecordType, Spacing, Text, Warned, Warning, Warnings, dib,
+    Drawing, FontHeight, Frame, Horizontal, RecordType, Spacing, Text, Vertical, Warned, Warning,
+    Warnings, dib,
 };
 
 mod clip;
@@ -99,11 +101,32 @@ struct Figure {
     closed: bool,
 }
 
+/// How the player strokes a pen's lines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Strokes {
+    /// The records of a plain metafile: a pen without a width draws 0.14 pt of the picture's
+    /// natural size, scaled with the picture, which is also the least width of a pen, and a pen
+    /// that states no end style draws round ends.
+    Plain,
+    /// The GDI records of an EMF+ file, which draw on its canvas: every stroke is drawn where a
+    /// pixel of the canvas is square and then stretched with the canvas onto its box, so that a
+    /// pen without a width draws one pixel of the canvas on each axis, which is also the least
+    /// width of a pen; a pen without a width draws its open lines over the device pixels that
+    /// GDI lights, and a pen that states no end style draws flat ends.
+    Section {
+        /// The width of a pixel of the canvas in display list units.
+        across: f64,
+        /// The height of a pixel of the canvas in display list units.
+        down: f64,
+    },
+}
+
 /// A player of a metafile's records: the device context and its saved states, the object
 /// table, the open path, and what the records drew, with the warnings.
 pub(crate) struct Player {
     header: Header,
     frame: Frame,
+    strokes: Strokes,
     dc: Dc,
     saved: Vec<Dc>,
     /// The saves past [`MAX_SAVED_STATES`], above those of `saved`, which kept no state.
@@ -126,9 +149,20 @@ pub(crate) struct Player {
 impl Player {
     /// A player of a file with `header` into `frame`, which starts with `mapping`.
     pub(crate) fn new(header: Header, frame: Frame, mapping: Mapping) -> Self {
+        Self::with_strokes(header, frame, mapping, Strokes::Plain)
+    }
+
+    /// A player as [`Player::new`] that strokes as `strokes` says.
+    pub(crate) fn with_strokes(
+        header: Header,
+        frame: Frame,
+        mapping: Mapping,
+        strokes: Strokes,
+    ) -> Self {
         Self {
             header,
             frame,
+            strokes,
             dc: Dc {
                 mapping,
                 ..Dc::default()
@@ -251,6 +285,14 @@ impl Player {
         }
     }
 
+    /// What the records drew since the last call, with the open raster and clip runs ended, for a
+    /// player that draws its own drawings between this player's records.
+    pub(crate) fn take_drawings(&mut self) -> Vec<Drawing> {
+        self.end_raster();
+        self.end_run();
+        std::mem::take(&mut self.out)
+    }
+
     /// What the file draws, with the warnings, and a warning that records are cut when the
     /// records did not reach the end record.
     pub(crate) fn finish(mut self, ended: bool) -> Warned<Vec<Drawing>> {
@@ -267,12 +309,17 @@ impl Player {
         self.dc.mapping.page_transform(&self.header, self.frame)
     }
 
-    /// The cosmetic and minimum stroke width in display list units: 0.14 pt (`3,556` half-EMUs) in
-    /// the metafile's natural size, scaled by the ratio of the display frame to the natural size
-    /// (falling back to 0.14 pt unscaled when the header carries no natural size).
+    /// The width of a pen without a width, and the least width of a pen, in display list units
+    /// where a stroke is drawn: the width of a pixel of the canvas under [`Strokes::Section`],
+    /// else 0.14 pt (`3,556` half-EMUs) in the metafile's natural size, scaled by the ratio of
+    /// the display frame to the natural size (falling back to 0.14 pt unscaled when the header
+    /// carries no natural size).
     fn hairline(&self) -> f64 {
         /// 0.14 pt in display list units (`0.14 * 25,400`).
         const NATURAL_HAIRLINE_UNITS: f64 = 3_556.0;
+        if let Strokes::Section { across, .. } = self.strokes {
+            return across;
+        }
         let scale = match self.header.natural_size {
             Some((nat_w, nat_h)) if nat_w > 0.0 && nat_h > 0.0 => f64::midpoint(
                 units_f64(self.frame.width) / nat_w,
@@ -358,15 +405,82 @@ impl Player {
 
     /// Lines from the current position through `points`, into the open path or with the pen.
     fn line_to(&mut self, points: &[Point]) -> Option<()> {
-        let transform = self.transform();
-        let through = std::iter::once(self.dc.position)
+        let logical: Vec<Point> = std::iter::once(self.dc.position)
             .chain(points.iter().copied())
-            .map(|p| transform.apply(p))
             .collect();
         if let Some(&last) = points.last() {
             self.dc.position = last;
         }
+        if self.draws_pixel_lines() {
+            let line = self.pixel_line(&logical, points.len() == 1);
+            return self.stroke_pixel_lines(vec![line], points.len() == 1);
+        }
+        let transform = self.transform();
+        let through = logical.into_iter().map(|p| transform.apply(p)).collect();
         self.draw_open(through)
+    }
+
+    /// Whether an open line draws over the device pixels that GDI lights: under
+    /// [`Strokes::Section`], with a pen without a width, outside a path.
+    fn draws_pixel_lines(&self) -> bool {
+        matches!(self.strokes, Strokes::Section { .. })
+            && self.dc.pen.width.is_none()
+            && self.path.is_none()
+    }
+
+    /// An open line through `logical` points as Word draws it when
+    /// [`Player::draws_pixel_lines`]: through the centers of the device pixels of its points, in
+    /// display list units. A line of one `segment`, which GDI draws without the pixel of its last
+    /// point, ends at the center of the pixel before that one along the line, and has no points
+    /// when its two points share a pixel.
+    fn pixel_line(&self, logical: &[Point], segment: bool) -> Vec<Point> {
+        let device = self.dc.mapping.device_transform(&self.header);
+        let mut centers: Vec<Point> = logical
+            .iter()
+            .map(|&p| {
+                let Point { x, y } = device.apply(p);
+                Point {
+                    x: x.round() + 0.5,
+                    y: y.round() + 0.5,
+                }
+            })
+            .collect();
+        if segment && let [from, to] = centers.as_mut_slice() {
+            let (dx, dy) = (to.x - from.x, to.y - from.y);
+            let steps = dx.abs().max(dy.abs());
+            if steps == 0.0 {
+                return Vec::new();
+            }
+            let share = (steps - 1.0) / steps;
+            *to = Point {
+                x: from.x + dx * share,
+                y: from.y + dy * share,
+            };
+        }
+        let place = device_place(&self.header, self.frame);
+        centers.into_iter().map(|p| place.apply(p)).collect()
+    }
+
+    /// Strokes the open lines of [`Player::pixel_line`] with the pen, with square ends for a line
+    /// of one `segment` and flat ends and round joins for a longer line, as Word draws them.
+    fn stroke_pixel_lines(&mut self, lines: Vec<Vec<Point>>, segment: bool) -> Option<()> {
+        let figures: Vec<Figure> = lines
+            .into_iter()
+            .filter(|points| points.len() > 1)
+            .map(|points| Figure {
+                points,
+                closed: false,
+            })
+            .collect();
+        let ends = if segment {
+            StrokeCap::Square
+        } else {
+            StrokeCap::Flat
+        };
+        for item in self.stroke(&figures, (ends, Join::Round))? {
+            self.push(Drawing::Item(Item::Path(item)));
+        }
+        Some(())
     }
 
     /// An open line in display list units: a part of the open path, or a stroke.
@@ -402,6 +516,13 @@ impl Player {
     /// Figures in logical units, each closed for a polygon: a part of the open path, or filled
     /// with the brush in one fill when closed and stroked with the pen in one stroke.
     fn figures(&mut self, logical: &[Vec<Point>], closed: bool) -> Option<()> {
+        if !closed && self.draws_pixel_lines() {
+            let lines = logical
+                .iter()
+                .map(|points| self.pixel_line(points, false))
+                .collect();
+            return self.stroke_pixel_lines(lines, false);
+        }
         let transform = self.transform();
         let figures = logical
             .iter()
@@ -446,7 +567,7 @@ impl Player {
             Vec::new()
         };
         let stroked = if stroke {
-            self.stroke(figures)?
+            self.stroke(figures, (self.ends(), self.join()))?
         } else {
             Vec::new()
         };
@@ -472,31 +593,76 @@ impl Player {
         Some(path_item(commands, color, self.dc.fill_rule))
     }
 
-    /// The stroke of figures with the pen: one item, or none when the pen has no color or the
-    /// figures no outline, and under the mix mode that draws nothing; `None` for a place or a pen
-    /// width beyond the range of a length.
-    fn stroke(&self, figures: &[Figure]) -> Option<Vec<PathItem>> {
+    /// The ends of the pen's open lines: its stated end style, else round under
+    /// [`Strokes::Plain`], as GDI draws them, and flat under [`Strokes::Section`], as Word draws
+    /// the records of an EMF+ file.
+    fn ends(&self) -> StrokeCap {
+        match (self.dc.pen.ends, self.strokes) {
+            (PenEnds::Stated(ends), _) => ends,
+            (PenEnds::Unstated, Strokes::Plain) => StrokeCap::Round,
+            (PenEnds::Unstated, Strokes::Section { .. }) => StrokeCap::Flat,
+        }
+    }
+
+    /// The join of the pen's corners: its stated join, else a miter under [`Strokes::Plain`], as
+    /// Word draws the lines of a plain EMF or WMF file, and round under [`Strokes::Section`], as
+    /// Word draws the records of an EMF+ file.
+    fn join(&self) -> Join {
+        match (self.dc.pen.join, self.strokes) {
+            (PenJoin::Stated(join), _) => join,
+            (PenJoin::Unstated, Strokes::Plain) => Join::Miter,
+            (PenJoin::Unstated, Strokes::Section { .. }) => Join::Round,
+        }
+    }
+
+    /// How much taller than wide a pixel of the canvas is under [`Strokes::Section`], where a
+    /// stroke is drawn with the heights divided by it and stretched back after; 1 otherwise.
+    fn stretch(&self) -> f64 {
+        match self.strokes {
+            Strokes::Section { across, down } if across > 0.0 && down > 0.0 => down / across,
+            _ => 1.0,
+        }
+    }
+
+    /// The stroke of figures with the pen, its open ends and its corners joined as `shape` says:
+    /// one item, or none when the pen has no color or the figures no outline, and under the mix
+    /// mode that draws nothing; `None` for a place or a pen width beyond the range of a length.
+    /// Under [`Strokes::Section`], the figures are stroked where a pixel of the canvas is square,
+    /// and the outline is stretched back onto the canvas's box.
+    fn stroke(&self, figures: &[Figure], shape: (StrokeCap, Join)) -> Option<Vec<PathItem>> {
         let Some(color) = self.dc.pen.color.filter(|_| self.dc.mix == MixMode::Draws) else {
             return Some(Vec::new());
         };
+        let stretch = self.stretch();
         let hairline = self.hairline();
         let transform = self.transform();
-        let scale = f64::midpoint(transform.scale_x(), transform.scale_y());
+        let scale = f64::midpoint(transform.scale_x(), transform.scale_y() / stretch);
         let width = self.dc.pen.width.map_or(hairline, |width| width * scale);
         let w = width.max(hairline);
         let half = w / 2.0;
         let pattern = dash_pattern(&self.dc.pen.style, w, scale);
         let mut commands = Vec::new();
         for figure in figures {
-            let mut points = figure.points.clone();
+            let mut points: Vec<Point> = figure
+                .points
+                .iter()
+                .map(|p| Point {
+                    x: p.x,
+                    y: p.y / stretch,
+                })
+                .collect();
             if figure.closed {
-                points.extend(figure.points.first().copied());
+                points.extend(points.first().copied());
             }
             if let Some(pat) = pattern.as_deref() {
-                commands.extend(stroke::dashed_line(&points, half, pat, self.dc.pen.cap)?);
+                commands.extend(stroke::dashed_line(&points, half, pat, shape.0)?);
             } else {
-                let shape = (self.dc.pen.cap, self.dc.pen.join);
                 commands.extend(stroke::line(&points, half, shape, figure.closed)?);
+            }
+        }
+        if matches!(self.strokes, Strokes::Section { .. }) {
+            for point in commands.iter_mut().flat_map(PathCommand::points_mut) {
+                point.y = Length::from_units(units(units_f64(point.y) * stretch)?);
             }
         }
         Some(path_item(commands, color, FillRule::NonZero))
@@ -728,16 +894,31 @@ impl Player {
         let transform = self.transform();
         let Point { x, y } = transform.apply(reference);
         let ((em, scale), turn) = self.line_scales(baseline_direction(font.escapement), mode)?;
-        let height = units(f64::from(font.height.unsigned_abs()) * em)?;
-        let (x, y) = (units(x)?, units(y)?);
-        let spacing = match advances {
-            Some(list) => Spacing::Given(
-                list.iter()
-                    .map(|a| units(a * scale))
-                    .collect::<Option<_>>()?,
-            ),
-            None => Spacing::Own,
+        let exact = ExactLine {
+            height: f64::from(font.height.unsigned_abs()) * em,
+            at: (x, y),
+            advances: advances.map(|list| list.iter().map(|a| a * scale).collect()),
+            turn,
         };
+        let line = match self.canvas_grid(&exact, font.height) {
+            Some(grid) => {
+                // Where the logical origin lands, and which way down the page the em runs from it.
+                let zero = transform.apply(Point { x: 0.0, y: 0.0 });
+                let em_end = transform.apply(Point {
+                    x: 0.0,
+                    y: f64::from(font.height.unsigned_abs()),
+                });
+                let em_way = if em_end.y < zero.y { -1.0 } else { 1.0 };
+                grid.line(exact, self.dc.text_align.align, (zero.x, zero.y), em_way)?
+            }
+            None => exact.in_units()?,
+        };
+        let LaidLine {
+            height,
+            at: (x, y),
+            spacing,
+            turn,
+        } = line;
         let [_, m12, m21, ..] = transform.0;
         self.as_asked(
             record,
@@ -765,6 +946,25 @@ impl Player {
             align: self.dc.text_align.align,
             spacing,
             turn,
+        })
+    }
+
+    /// The grid of the canvas on which Word records a line of text of a `GetDC` section into the
+    /// picture: a thirtieth of a pixel of the canvas across and down, from the canvas's top left
+    /// corner. `None` outside a section, for a font of a cell height, and for a line that is
+    /// not level, which stays where the records put it.
+    fn canvas_grid(&self, line: &ExactLine, height: i32) -> Option<CanvasGrid> {
+        /// The steps of the grid in a pixel of the canvas.
+        const STEPS_IN_A_PIXEL: f64 = 30.0;
+        let Strokes::Section { across, down } = self.strokes else {
+            return None;
+        };
+        let level = line
+            .turn
+            .is_none_or(|turn| turn.yx == 0 && turn.xy == 0 && turn.xx > 0 && turn.yy > 0);
+        (height < 0 && level).then(|| CanvasGrid {
+            origin: (units_f64(self.frame.x), units_f64(self.frame.y)),
+            step: (across / STEPS_IN_A_PIXEL, down / STEPS_IN_A_PIXEL),
         })
     }
 
@@ -809,6 +1009,119 @@ impl Player {
             }
         })
     }
+}
+
+/// A line of text as the records lay it out on the page, before it lands on whole display list
+/// units: its em, its reference point, its advances at the scale of the line before its turn,
+/// and its turn.
+struct ExactLine {
+    height: f64,
+    at: (f64, f64),
+    advances: Option<Vec<f64>>,
+    turn: Option<Turn>,
+}
+
+impl ExactLine {
+    /// The line at the nearest display list units; `None` for a place beyond the page.
+    fn in_units(self) -> Option<LaidLine> {
+        let spacing = match self.advances {
+            Some(list) => Spacing::Given(list.into_iter().map(units).collect::<Option<_>>()?),
+            None => Spacing::Own,
+        };
+        Some(LaidLine {
+            height: units(self.height)?,
+            at: (units(self.at.0)?, units(self.at.1)?),
+            spacing,
+            turn: self.turn,
+        })
+    }
+}
+
+/// A line of text in display list units: the fields of [`Text`] that its layout gives.
+struct LaidLine {
+    height: i64,
+    at: (i64, i64),
+    spacing: Spacing,
+    turn: Option<Turn>,
+}
+
+/// The grid of a canvas pixel's thirtieths, in display list units on the page, from the top
+/// left corner of the canvas.
+struct CanvasGrid {
+    origin: (f64, f64),
+    step: (f64, f64),
+}
+
+impl CanvasGrid {
+    /// A level line as Word records it on the grid, whose logical origin lands at `zero` on the
+    /// page and whose em runs from there down the page when `em_way` is 1 and up when it is -1:
+    /// its em and each advance in whole steps, as the distance between the grid points of the
+    /// origin and of the em's or the advance's end, each point on the grid on its own, each
+    /// advance then in thousandths of the em, rounded to the nearest, and the start of a line
+    /// placed by its left end and the baseline of a line placed by its baseline on the grid; its
+    /// glyphs keep the shape of a step, which the canvas's pixels give, in place of the stretch
+    /// of the section's records. `None` for a place beyond the page.
+    fn line(
+        &self,
+        line: ExactLine,
+        align: crate::TextAlign,
+        zero: (f64, f64),
+        em_way: f64,
+    ) -> Option<LaidLine> {
+        let (step_x, step_y) = self.step;
+        let across = |x: f64| whole_steps((x - self.origin.0) / step_x);
+        let down = |y: f64| whole_steps((y - self.origin.1) / step_y);
+        let em_steps = (down(zero.1 + em_way * line.height) - down(zero.1))
+            .abs()
+            .max(1.0);
+        let along = line
+            .turn
+            .map_or(1.0, |turn| f64::from(turn.xx) / f64::from(Turn::SCALE));
+        let spacing = line.advances.map_or(Spacing::Own, |list| {
+            Spacing::Thousandths(
+                list.iter()
+                    .map(|advance| {
+                        let steps = across(zero.0 + advance * along) - across(zero.0);
+                        // A whole number of thousandths of the em.
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "a rounded advance in thousandths of an em of a page"
+                        )]
+                        let thousandths = (1000.0 * steps / em_steps).round() as i64;
+                        thousandths
+                    })
+                    .collect(),
+            )
+        });
+        let (x, y) = line.at;
+        let x = match align.horizontal {
+            Horizontal::Left => self.origin.0 + across(x) * step_x,
+            Horizontal::Center | Horizontal::Right => x,
+        };
+        let y = match align.vertical {
+            Vertical::Baseline => self.origin.1 + down(y) * step_y,
+            Vertical::Top | Vertical::Bottom | Vertical::WinTop => y,
+        };
+        let xx = i32::try_from(units(step_x / step_y * f64::from(Turn::SCALE))?).ok()?;
+        let turn = (xx != Turn::SCALE).then_some(Turn {
+            xx,
+            yx: 0,
+            xy: 0,
+            yy: Turn::SCALE,
+        });
+        Some(LaidLine {
+            height: units(em_steps * step_y)?,
+            at: (units(x)?, units(y)?),
+            spacing,
+            turn,
+        })
+    }
+}
+
+/// The whole step of the canvas grid that a point `steps` from the grid's origin lands on: the
+/// nearest, a half up.
+fn whole_steps(steps: f64) -> f64 {
+    (steps + 0.5).floor()
 }
 
 /// The direction of a unit step along a baseline that lies `escapement` tenths of a degree

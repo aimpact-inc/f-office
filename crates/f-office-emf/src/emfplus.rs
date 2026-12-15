@@ -1,14 +1,17 @@
 //! MS-EMFPLUS metafile playback inside `EMR_COMMENT("EMF+")` streams.
 //!
-//! When an EMF file carries an `EmfPlusHeader` and at least one EMF+ vector drawing record, and
-//! every EMF+ object and record in the stream is supported here, [`try_play`] plays the EMF+
-//! stream onto the inclusive `+1` reference-device-pixel canvas that Word for Windows uses for
-//! EMF+. An image that holds an EMF file plays its EMF+ stream in the same way, as a picture of
-//! its own, whose page keeps the pixel as its unit. If any unsupported EMF+ record or object
-//! appears (including `EmfPlusGetDC`, `DrawImage`, a WMF image, an EMF image without EMF+
-//! records, text other than a string at a point in a plain format, or non-solid brushes), or if
-//! the file contains no EMF+ drawing records (such as state-only dual files), [`try_play`]
-//! returns `None` so `emf::play_with_span` falls back cleanly to GDI.
+//! When an EMF file carries an `EmfPlusHeader` and at least one EMF+ vector drawing record or
+//! `EmfPlusGetDC` record, and every EMF+ object and record in the stream is supported here,
+//! [`try_play`] plays the EMF+ stream onto the inclusive `+1` reference-device-pixel canvas that
+//! Word for Windows uses for EMF+. An image that holds an EMF file plays its EMF+ stream in the
+//! same way, as a picture of its own, whose page keeps the pixel as its unit. The GDI records that
+//! follow an `EmfPlusGetDC` record, up to the next EMF+ record, play in the order of the file,
+//! inside the EMF+ clip in force; every other GDI record of the file is the dual copy of the EMF+
+//! records and plays nothing. If any unsupported EMF+ record or object appears (`DrawImage`, a WMF
+//! image, an EMF image without EMF+ records, text other than a string at a point in a plain
+//! format, or non-solid brushes), or if the file contains no EMF+ drawing
+//! record and no `EmfPlusGetDC` record (such as state-only dual files), [`try_play`] returns
+//! `None` so `emf::play_with_span` falls back cleanly to GDI.
 
 mod draw;
 mod image;
@@ -20,13 +23,14 @@ mod string;
 use std::collections::HashMap;
 
 use f_office_paint::{FillRule, GroupClip, PathCommand};
+use f_office_units::Length;
 
 use crate::codes;
 use crate::geometry::Point;
-use crate::map::{Affine, Header, device_place, units};
-use crate::player::MAX_SAVED_STATES;
+use crate::map::{Affine, Header, Mapping, device_place, units, units_f64};
+use crate::player::{MAX_SAVED_STATES, Player, Strokes};
 use crate::read::records;
-use crate::{Clipped, Drawing, Frame, Warned, Warnings};
+use crate::{Clipped, Drawing, Frame, Warned};
 
 use draw::{
     EpFigure, UNIT_PIXEL, closed_commands, ellipse_figure, fill_figures, hairline_units,
@@ -208,27 +212,71 @@ pub(crate) fn try_play(file: &[u8], frame: Frame) -> Option<Warned<Vec<Drawing>>
 /// inclusive +1 reference-device-pixel canvas.
 fn canvas_header(file: &[u8]) -> Option<Header> {
     let first = records(file).next()?;
-    let mut header = crate::emf::header(&first)?;
+    Some(canvas_of(crate::emf::header(&first)?))
+}
+
+/// The header `header` of an EMF file with the frame of its EMF+ canvas, one pixel larger on
+/// each axis.
+fn canvas_of(mut header: Header) -> Header {
     header.frame.right += 1.0;
     header.frame.bottom += 1.0;
-    Some(header)
+    header
 }
 
 /// Plays an EMF file's EMF+ stream with its canvas in `frame`, inside `depth` files that draw it
-/// as an image, sharing `budget` across all nested plays.
+/// as an image, sharing `budget` across all nested plays. The GDI records of the `GetDC` sections
+/// map onto the canvas's span rounded to whole pixels.
 fn play_canvas(
     file: &[u8],
     frame: Frame,
     depth: usize,
     budget: &mut EpBudget,
 ) -> Option<Warned<Vec<Drawing>>> {
-    let mut ep = EpPlayer::new(canvas_header(file)?, frame, depth, budget);
+    let first = records(file).next()?;
+    let gdi_header = crate::emf::header(&first)?;
+    let mut ep = EpPlayer::new(canvas_of(gdi_header), gdi_header, frame, depth, budget);
+    let mut ended = false;
     for record in records(file).skip(1) {
         if !ep.step_outer(&record)? {
+            ended = true;
             break;
         }
     }
-    ep.finish()
+    ep.finish(ended)
+}
+
+/// The player of the GDI records of the `GetDC` sections of a file of `header` in `frame`. The
+/// EMF+ canvas spans the frame's span `s` plus one pixel on each axis and fills `frame`; the
+/// records of a section map the frame's span onto `s + 1` rounded to whole pixels of that
+/// canvas, from its top left corner, and strokes as [`Strokes::Section`] says.
+fn section_player(header: Header, frame: Frame) -> Player {
+    let span = (
+        header.frame.right - header.frame.left,
+        header.frame.bottom - header.frame.top,
+    );
+    // The share of `frame` that a section fills on one axis, and the size of a canvas pixel.
+    let share = |span: f64| {
+        if span > 0.0 {
+            ((span + 1.0).round() / (span + 1.0), 1.0 / (span + 1.0))
+        } else {
+            (1.0, 0.0)
+        }
+    };
+    let ((across, pixel_x), (down, pixel_y)) = (share(span.0), share(span.1));
+    let scaled = |length: Length, by: f64| units(units_f64(length) * by).map(Length::from_units);
+    let section = match (scaled(frame.width, across), scaled(frame.height, down)) {
+        (Some(width), Some(height)) => Frame {
+            width,
+            height,
+            ..frame
+        },
+        _ => frame,
+    };
+    let strokes = Strokes::Section {
+        across: units_f64(frame.width) * pixel_x,
+        down: units_f64(frame.height) * pixel_y,
+    };
+    Player::with_strokes(header, section, Mapping::default(), strokes)
 }
 
 /// Saved EMF+ graphics state for `EmfPlusSave` / `EmfPlusRestore`.
@@ -253,7 +301,7 @@ impl Default for EpState {
     }
 }
 
-/// Stateful pure-vector EMF+ player.
+/// Stateful EMF+ player, with the GDI player of the records that follow `EmfPlusGetDC`.
 struct EpPlayer<'a> {
     header: Header,
     frame: Frame,
@@ -266,6 +314,11 @@ struct EpPlayer<'a> {
     saved: Vec<(u32, EpState)>,
     objects: HashMap<u8, EpObject>,
     continuation: ContinuationBuf,
+    /// The player of the GDI records of the `GetDC` sections, whose state lasts from one section
+    /// to the next.
+    gdi: Player,
+    /// Whether the GDI records that come now follow an `EmfPlusGetDC` record and play.
+    in_get_dc: bool,
     has_ep_header: bool,
     has_ep_draw: bool,
     out: Vec<Drawing>,
@@ -274,7 +327,13 @@ struct EpPlayer<'a> {
 }
 
 impl<'a> EpPlayer<'a> {
-    fn new(header: Header, frame: Frame, depth: usize, budget: &'a mut EpBudget) -> Self {
+    fn new(
+        header: Header,
+        gdi_header: Header,
+        frame: Frame,
+        depth: usize,
+        budget: &'a mut EpBudget,
+    ) -> Self {
         let dpi = (header.pixels_per_mm.0 * 25.4, header.pixels_per_mm.1 * 25.4);
         Self {
             header,
@@ -286,6 +345,8 @@ impl<'a> EpPlayer<'a> {
             saved: Vec::new(),
             objects: HashMap::new(),
             continuation: ContinuationBuf::default(),
+            gdi: section_player(gdi_header, frame),
+            in_get_dc: false,
             has_ep_header: false,
             has_ep_draw: false,
             out: Vec::new(),
@@ -295,28 +356,45 @@ impl<'a> EpPlayer<'a> {
     }
 
     /// Processes one outer EMF record; returns `Some(false)` on `EMR_EOF`, `Some(true)` to
-    /// continue, or `None` to fail closed to GDI.
+    /// continue, or `None` to fail closed to GDI. A GDI record plays only inside a `GetDC`
+    /// section.
     fn step_outer(&mut self, record: &crate::read::Record<'_>) -> Option<bool> {
         self.budget.take_records(1)?;
         let kind = record.kind();
         if kind == codes::EMR_COMMENT && record.bytes.get(12..16) == Some(b"EMF+") {
+            self.end_get_dc()?;
             let ep_records = parse_comment_records(record.bytes.get(16..)?, self.budget.records)?;
             for ep_rec in ep_records {
                 self.budget.take_records(1)?;
                 self.play_record(ep_rec)?;
             }
         } else if kind == codes::EMR_EOF {
+            self.end_get_dc()?;
             return Some(false);
+        } else if self.in_get_dc {
+            let decoded = crate::emf::decode(record, self.gdi.warnings());
+            self.gdi.play(record.record_type, decoded);
         }
         Some(true)
     }
 
-    fn finish(mut self) -> Option<Warned<Vec<Drawing>>> {
+    /// Ends the open `GetDC` section: what its GDI records drew goes out, inside the EMF+ clip.
+    fn end_get_dc(&mut self) -> Option<()> {
+        if std::mem::take(&mut self.in_get_dc) {
+            let drawings = self.gdi.take_drawings();
+            self.push_clipped(drawings)?;
+        }
+        Some(())
+    }
+
+    fn finish(mut self, ended: bool) -> Option<Warned<Vec<Drawing>>> {
         if !self.has_ep_header || !self.has_ep_draw || self.continuation.is_pending() {
             return None;
         }
+        self.end_get_dc()?;
         self.end_run();
-        Some(Warned::new(self.out, Warnings::new()))
+        let gdi = self.gdi.finish(ended);
+        Some(Warned::new(self.out, gdi.warnings))
     }
 
     /// Transform from reference-device pixels to page display-list units.
@@ -347,6 +425,11 @@ impl<'a> EpPlayer<'a> {
             | REC_SET_COMPOSITING_MODE
             | REC_SET_COMPOSITING_QUALITY
             | REC_SET_RENDERING_ORIGIN => Some(()),
+            REC_GET_DC => {
+                self.in_get_dc = true;
+                self.has_ep_draw = true;
+                Some(())
+            }
             REC_OBJECT => self.rec_object(rec.flags, rec.data),
             REC_SAVE | REC_RESTORE => self.play_state(rec),
             REC_SET_WORLD_TRANSFORM

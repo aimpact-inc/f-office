@@ -145,6 +145,11 @@ pub enum Spacing {
         /// The em at which the glyphs' kerned advances are taken.
         step_em: i64,
     },
+    /// Each character's target advance in thousandths of the em, for a line that the picture
+    /// holds as a PDF text array: each glyph advances by its width in thousandths of the em,
+    /// rounded to the nearest, less the array's whole adjustment after it, which is its
+    /// unrounded width less the target plus one half, cut toward zero.
+    Thousandths(Vec<i64>),
 }
 
 /// The size of a metafile font: the height of its em, or of its character cell, which is the

@@ -150,6 +150,11 @@ pub(super) struct EpPen {
     pub(super) cap: StrokeCap,
     pub(super) join: Join,
     pub(super) dash: EpDashStyle,
+    /// The start and end caps of a dashed pen's line, which shape the start of its first dash and
+    /// the end of a last dash that reaches the line's end; flat when the pen states none.
+    pub(super) line_caps: (StrokeCap, StrokeCap),
+    /// The ends of every other dash of a dashed pen.
+    pub(super) dash_cap: StrokeCap,
 }
 
 /// A parsed EMF+ path (`EmfPlusPath`, MS-EMFPLUS 2.2.1.6).
@@ -301,7 +306,7 @@ fn parse_pen(cursor: &mut Cursor<'_>) -> Option<EpPen> {
     if width < 0.0 {
         return None;
     }
-    let ((cap, join), dash) = parse_pen_optional(cursor, flags)?;
+    let ((cap, join, line_caps), (dash, dash_cap)) = parse_pen_optional(cursor, flags)?;
     let EpBrush::Solid(color) = parse_brush(cursor)?;
     Some(EpPen {
         color,
@@ -310,15 +315,21 @@ fn parse_pen(cursor: &mut Cursor<'_>) -> Option<EpPen> {
         cap,
         join,
         dash,
+        line_caps,
+        dash_cap,
     })
 }
 
 /// Reads optional `EmfPlusPenData` fields in MS-EMFPLUS 2.2.1.7 bit order (`0x0001..=0x1000`).
 /// Fails closed on pen transforms, compound lines, and custom start/end caps.
-fn parse_pen_optional(
-    cursor: &mut Cursor<'_>,
-    flags: u32,
-) -> Option<((StrokeCap, Join), EpDashStyle)> {
+/// The cap of a pen's solid lines, its join, and its start and end caps apart, of
+/// `parse_pen_caps_and_join`.
+type PenCaps = (StrokeCap, Join, (StrokeCap, StrokeCap));
+
+/// The dashes of a pen and the cap of their ends, of `parse_pen_dash`.
+type PenDashes = (EpDashStyle, StrokeCap);
+
+fn parse_pen_optional(cursor: &mut Cursor<'_>, flags: u32) -> Option<(PenCaps, PenDashes)> {
     const UNSUPPORTED_PEN_FLAGS: u32 =
         PEN_TRANSFORM | PEN_COMPOUND_LINE | PEN_CUSTOM_START_CAP | PEN_CUSTOM_END_CAP;
     if flags & UNSUPPORTED_PEN_FLAGS != 0 {
@@ -330,9 +341,11 @@ fn parse_pen_optional(
     Some((shape, dash))
 }
 
-/// The cap and the join of a pen (`LineCapType` and `LineJoinType`, MS-EMFPLUS 2.1.1.18 and
-/// 2.1.1.19); `None` for a join of no known type. A pen that states no join draws miter joins.
-fn parse_pen_caps_and_join(cursor: &mut Cursor<'_>, flags: u32) -> Option<(StrokeCap, Join)> {
+/// The cap of a pen's solid lines (its start cap, else its end cap, else flat), its join
+/// (`LineJoinType`, MS-EMFPLUS 2.1.1.19), and its start and end caps apart (`LineCapType`,
+/// MS-EMFPLUS 2.1.1.18); `None` for a join of no known type. A pen that states no join draws
+/// miter joins.
+fn parse_pen_caps_and_join(cursor: &mut Cursor<'_>, flags: u32) -> Option<PenCaps> {
     let start_cap = read_flag_u32(cursor, flags, PEN_START_CAP)?;
     let end_cap = read_flag_u32(cursor, flags, PEN_END_CAP)?;
     let join = match read_flag_u32(cursor, flags, PEN_JOIN)? {
@@ -351,16 +364,28 @@ fn parse_pen_caps_and_join(cursor: &mut Cursor<'_>, flags: u32) -> Option<(Strok
     } else {
         0
     };
-    Some((line_cap(cap), join))
+    Some((
+        line_cap(cap),
+        join,
+        (line_cap(start_cap), line_cap(end_cap)),
+    ))
 }
 
-fn parse_pen_dash(cursor: &mut Cursor<'_>, flags: u32) -> Option<EpDashStyle> {
+/// The dashes of a pen and their ends: its dash array when it gives one, whatever line style it
+/// states, else its stated line style, else solid; round ends for a dash cap of 2
+/// (`DashCapRound`), else flat.
+fn parse_pen_dash(cursor: &mut Cursor<'_>, flags: u32) -> Option<PenDashes> {
     let line_style = if flags & PEN_LINE_STYLE != 0 {
         cursor.u32()?
+    } else if flags & PEN_DASHED_LINE != 0 {
+        LINE_STYLE_CUSTOM
     } else {
         LINE_STYLE_SOLID
     };
-    let _dashed_cap = read_flag_u32(cursor, flags, PEN_DASHED_LINE_CAP)?;
+    let dash_cap = match read_flag_u32(cursor, flags, PEN_DASHED_LINE_CAP)? {
+        2 => StrokeCap::Round,
+        _ => StrokeCap::Flat,
+    };
     if flags & PEN_DASHED_LINE_OFFSET != 0 {
         let _offset = cursor.f32()?;
     }
@@ -369,7 +394,7 @@ fn parse_pen_dash(cursor: &mut Cursor<'_>, flags: u32) -> Option<EpDashStyle> {
     } else {
         None
     };
-    Some(map_dash_style(line_style, custom_dashes))
+    Some((map_dash_style(line_style, custom_dashes), dash_cap))
 }
 
 fn read_flag_u32(cursor: &mut Cursor<'_>, flags: u32, bit: u32) -> Option<u32> {
@@ -402,6 +427,9 @@ const fn line_cap(cap: u32) -> StrokeCap {
 }
 
 fn map_dash_style(style: u32, custom: Option<Vec<f64>>) -> EpDashStyle {
+    if let Some(entries) = custom.as_ref().filter(|entries| !entries.is_empty()) {
+        return EpDashStyle::Custom(entries.clone());
+    }
     match style {
         LINE_STYLE_DASH => EpDashStyle::Dash,
         LINE_STYLE_DOT => EpDashStyle::Dot,

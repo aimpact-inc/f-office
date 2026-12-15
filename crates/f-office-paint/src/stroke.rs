@@ -225,6 +225,17 @@ pub fn dashes(
     walk_dashes(points, half, pattern, (cap, &[]), limit)
 }
 
+/// The centerlines of the dashes of a line through `points`: `pattern` gives the lengths along
+/// the line that are on and off in turn, from a dash at the first point, and the pattern starts
+/// again after its last length. Each dash is its start, the points inside it and its end, so that
+/// a dash of length 0 is one point twice. `None` when the pattern has no length, a length below 0
+/// or more than `limit` dashes.
+#[must_use]
+pub fn dash_lines(points: &[Point], pattern: &[Length], limit: usize) -> Option<Vec<Vec<Point>>> {
+    let lines = dash_walk(points, Length::ZERO, pattern, limit)?;
+    Some(lines.into_iter().map(|(dash, _)| dash).collect())
+}
+
 /// The dashes of [`dashes`], each with its ends shaped by `cap`, and of the bands between the
 /// pairs of `edges` when there are any ([`compound_round_dashes`]).
 fn walk_dashes(
@@ -234,19 +245,37 @@ fn walk_dashes(
     (cap, edges): (StrokeCap, &[Length]),
     limit: usize,
 ) -> Option<Vec<PathCommand>> {
+    let mut commands = Vec::new();
+    for (dash, last_dir) in dash_walk(points, half, pattern, limit)? {
+        match cap {
+            StrokeCap::Round if edges.is_empty() => commands.extend(round_line(&dash, half)),
+            StrokeCap::Round => commands.extend(compound_round_line(&dash, half, edges)),
+            StrokeCap::Flat => emit_flat_dash(&dash, half, &mut commands),
+            StrokeCap::Square => emit_square_dash(&dash, half, last_dir, &mut commands),
+        }
+    }
+    Some(commands)
+}
+
+/// The dashes of [`dashes`] and [`dash_lines`], each with the half-width step along the last piece
+/// with a length before its end.
+fn dash_walk(
+    points: &[Point],
+    half: Length,
+    pattern: &[Length],
+    limit: usize,
+) -> Option<Vec<WalkedDash>> {
     let period: i64 = pattern.iter().map(|length| length.units()).sum();
     if period <= 0 || pattern.iter().any(|length| length.units() < 0) {
         return None;
     }
     let mut walk = DashWalk {
-        commands: Vec::new(),
+        lines: Vec::new(),
         dash: points.first().copied().into_iter().collect(),
         on: true,
         index: 0,
         left: *pattern.first()?,
         dashes: 0,
-        cap,
-        edges,
         last_dir: None,
     };
     for pair in points.windows(2) {
@@ -255,15 +284,19 @@ fn walk_dashes(
         }
     }
     if walk.on {
-        walk.flush(half);
+        walk.flush();
     }
-    Some(walk.commands)
+    Some(walk.lines)
 }
 
-/// The state of [`dashes`] along its line.
-struct DashWalk<'a> {
-    /// The outlines of the dashes so far.
-    commands: Vec<PathCommand>,
+/// A dash of [`dash_walk`]: its centerline, and the half-width step along the last piece with a
+/// length before its end, which turns a square dash of length 0.
+type WalkedDash = (Vec<Point>, Option<(Length, Length)>);
+
+/// The state of [`dash_walk`] along its line.
+struct DashWalk {
+    /// The dashes so far, each with the step of [`DashWalk::last_dir`] at its end.
+    lines: Vec<WalkedDash>,
     /// The points of the dash that is on, from its start.
     dash: Vec<Point>,
     /// Whether a dash is on, else a gap.
@@ -274,31 +307,15 @@ struct DashWalk<'a> {
     left: Length,
     /// The count of the dashes so far.
     dashes: usize,
-    /// End-cap shape for each dash.
-    cap: StrokeCap,
-    /// The signed distances of the edges of a compound line's bands, or none for one line.
-    edges: &'a [Length],
     /// Half-width tangent step of the most recent non-degenerate segment (used for 0-length
     /// square-capped dots).
     last_dir: Option<(Length, Length)>,
 }
 
-impl DashWalk<'_> {
-    /// Appends the filled outline of the current dash (`self.dash`) using `self.cap`.
-    fn flush(&mut self, half: Length) {
-        match self.cap {
-            StrokeCap::Round if self.edges.is_empty() => {
-                self.commands.extend(round_line(&self.dash, half));
-            }
-            StrokeCap::Round => {
-                self.commands
-                    .extend(compound_round_line(&self.dash, half, self.edges));
-            }
-            StrokeCap::Flat => emit_flat_dash(&self.dash, half, &mut self.commands),
-            StrokeCap::Square => {
-                emit_square_dash(&self.dash, half, self.last_dir, &mut self.commands);
-            }
-        }
+impl DashWalk {
+    /// Ends the current dash (`self.dash`) and keeps it.
+    fn flush(&mut self) {
+        self.lines.push((self.dash.clone(), self.last_dir));
     }
 
     /// Goes along the straight piece from `a` to `b`, ending each length of the pattern that
@@ -333,7 +350,7 @@ impl DashWalk<'_> {
             };
             if self.on {
                 self.dash.push(at);
-                self.flush(half);
+                self.flush();
                 self.dashes += 1;
                 if self.dashes > limit {
                     return None;

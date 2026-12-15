@@ -1,11 +1,14 @@
 //! Geometry construction, opaque fills, and pen strokes for the EMF+ player.
 
 use f_office_paint::stroke as paint_stroke;
+use f_office_paint::stroke::StrokeCap;
 use f_office_paint::{FillRule, Item, PathCommand, PathItem};
+use f_office_units::Length;
 use f_office_units::scale::DRAWING_WHOLE;
 
 use crate::geometry::Point;
-use crate::map::{Affine, units_f64};
+use crate::map::{Affine, units, units_f64};
+use crate::stroke::DashEnds;
 use crate::{Drawing, Frame, stroke};
 
 use super::objects::{EpDashStyle, EpPath, EpPen};
@@ -229,6 +232,11 @@ pub(super) fn unit_to_device(unit: u32, dpi: (f64, f64)) -> Option<(f64, f64)> {
 }
 
 /// Strokes `figures` with `pen` into display-list drawings.
+///
+/// When the pen's mapping to the page scales across and down without shear or rotation, the stroke
+/// and its dashes are built where the pen's units are square (`y / stretch`) and the outline is
+/// stretched back onto the page (`y * stretch`), so dashes walk in the pen's own units and do not
+/// drift across anisotropic frames.
 pub(super) fn stroke_figures(
     figures: &[EpFigure],
     pen: &EpPen,
@@ -240,59 +248,121 @@ pub(super) fn stroke_figures(
     if pen.color.is_clear() {
         return Some(Vec::new());
     }
-    let stroke_width = pen_width_units(pen, world_to_page, device_to_page, dpi, hairline)?;
+    let (stroke_width, stretch) =
+        pen_width_and_stretch(pen, world_to_page, device_to_page, dpi, hairline)?;
     let half = stroke_width / 2.0;
-    let pattern = dash_pattern(&pen.dash, stroke_width);
+    let pattern = dash_pattern(&pen.dash, stroke_width, pen.dash_cap);
     let mut commands = Vec::new();
     for figure in figures {
-        let mut pts = figure.points.clone();
-        if figure.closed {
-            pts.extend(figure.points.first().copied());
-        }
-        if let Some(pat) = pattern.as_deref() {
-            commands.extend(stroke::dashed_line(&pts, half, pat, pen.cap)?);
-        } else {
-            commands.extend(stroke::line(
-                &pts,
-                half,
-                (pen.cap, pen.join),
-                figure.closed,
-            )?);
-        }
+        commands.extend(stroke_figure(
+            figure,
+            pen,
+            (half, stretch),
+            pattern.as_deref(),
+        )?);
     }
+    stretch_y(&mut commands, stretch)?;
     fill_commands(commands, pen.color, FillRule::NonZero)
 }
 
-fn pen_width_units(
+fn stroke_figure(
+    figure: &EpFigure,
+    pen: &EpPen,
+    (half, stretch): (f64, f64),
+    pattern: Option<&[f64]>,
+) -> Option<Vec<PathCommand>> {
+    let mut pts: Vec<Point> = figure
+        .points
+        .iter()
+        .map(|p| Point {
+            x: p.x,
+            y: p.y / stretch,
+        })
+        .collect();
+    if figure.closed {
+        pts.extend(pts.first().copied());
+    }
+    let Some(pat) = pattern else {
+        return stroke::line(&pts, half, (pen.cap, pen.join), figure.closed);
+    };
+    // A closed figure has no ends: every end of its dashes is a dash's.
+    let (start, end) = if figure.closed {
+        (pen.dash_cap, pen.dash_cap)
+    } else {
+        pen.line_caps
+    };
+    let ends = DashEnds {
+        start,
+        dash: pen.dash_cap,
+        end,
+    };
+    stroke::dashed_line_with_ends(&pts, half, pat, ends)
+}
+
+fn stretch_y(commands: &mut [PathCommand], stretch: f64) -> Option<()> {
+    if (stretch - 1.0).abs() > f64::EPSILON {
+        for point in commands.iter_mut().flat_map(PathCommand::points_mut) {
+            point.y = Length::from_units(units(units_f64(point.y) * stretch)?);
+        }
+    }
+    Some(())
+}
+
+/// The stroke width in the isotropic space where `y` is divided by `stretch`, and that `stretch`
+/// (`scale_y / scale_x` when the pen's mapping is axis-aligned, else `1.0`).
+fn pen_width_and_stretch(
     pen: &EpPen,
     world_to_page: Affine,
     device_to_page: Affine,
     dpi: (f64, f64),
     hairline: f64,
-) -> Option<f64> {
-    if pen.width == 0.0 {
-        return Some(hairline);
-    }
-    let width = if pen.unit == UNIT_WORLD {
-        let scale = f64::midpoint(world_to_page.scale_x(), world_to_page.scale_y());
-        pen.width * scale
+) -> Option<(f64, f64)> {
+    let (transform, (ux, uy)) = if pen.unit == UNIT_WORLD {
+        (world_to_page, (1.0, 1.0))
     } else {
-        let (ux, uy) = unit_to_device(pen.unit, dpi)?;
-        let dev_scale = f64::midpoint(ux * device_to_page.scale_x(), uy * device_to_page.scale_y());
-        pen.width * dev_scale
+        (device_to_page, unit_to_device(pen.unit, dpi)?)
     };
-    Some(width.max(hairline))
+    let sx = ux * transform.scale_x();
+    let sy = uy * transform.scale_y();
+    let axis_aligned = transform.0[1] == 0.0 && transform.0[2] == 0.0 && sx > 0.0 && sy > 0.0;
+    if pen.width == 0.0 {
+        return Some((hairline, 1.0));
+    }
+    if axis_aligned {
+        let stretch = sy / sx;
+        Some(((pen.width * sx).max(hairline), stretch))
+    } else {
+        let scale = f64::midpoint(sx, sy);
+        Some(((pen.width * scale).max(hairline), 1.0))
+    }
 }
 
-fn dash_pattern(style: &EpDashStyle, width: f64) -> Option<Vec<f64>> {
-    match style {
-        EpDashStyle::Solid => None,
-        EpDashStyle::Dash => Some(vec![3.0 * width, width]),
-        EpDashStyle::Dot => Some(vec![width, width]),
-        EpDashStyle::DashDot => Some(vec![3.0 * width, width, width, width]),
-        EpDashStyle::DashDotDot => Some(vec![3.0 * width, width, width, width, width, width]),
-        EpDashStyle::Custom(entries) => Some(entries.iter().map(|&v| v * width).collect()),
-    }
+/// The centerline pattern of a pen's dashes at stroke width `width`, on and off lengths in turn:
+/// each dash's ink, its ends included, spans its entry times the width, so round ends `cap`
+/// shorten each dash's centerline by one width and lengthen each gap by one width.
+fn dash_pattern(style: &EpDashStyle, width: f64, cap: StrokeCap) -> Option<Vec<f64>> {
+    let entries: &[f64] = match style {
+        EpDashStyle::Solid => return None,
+        EpDashStyle::Dash => &[3.0, 1.0],
+        EpDashStyle::Dot => &[1.0, 1.0],
+        EpDashStyle::DashDot => &[3.0, 1.0, 1.0, 1.0],
+        EpDashStyle::DashDotDot => &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        EpDashStyle::Custom(entries) => entries,
+    };
+    let ends = if cap == StrokeCap::Round { width } else { 0.0 };
+    Some(
+        entries
+            .iter()
+            .enumerate()
+            .map(|(index, &entry)| {
+                if index % 2 == 0 {
+                    (entry * width - ends).max(0.0)
+                } else {
+                    entry * width + ends
+                }
+            })
+            .collect(),
+    )
 }
 
 /// Computes the hairline width in display list units for `frame` and `natural_size`.

@@ -13,9 +13,9 @@ use crate::character_set::CharacterSet;
 use crate::codes;
 use crate::command::{
     ArcDirection, ArcKind, BoxFill, ClipChange, Combine, Command, Decoded, Draw, Font,
-    GradientMesh, GradientVertex, GraphicsMode, Object, ObjectChange, Pen, Raster, Restore, Scale,
-    Shape, TextClip, TextLine, TextUnits, WorldChange, bk_mode, brush, fill_mode, honour, kept,
-    map_mode, mix_mode, pen, pen_cap, pen_join, pen_style, plain_brush, sourceless,
+    GradientMesh, GradientVertex, GraphicsMode, Object, ObjectChange, Pen, PenEnds, Raster,
+    Restore, Scale, Shape, TextClip, TextLine, TextUnits, WorldChange, bk_mode, brush, fill_mode,
+    honour, kept, map_mode, mix_mode, pen, pen_cap, pen_join, pen_style, plain_brush, sourceless,
     supported_pen_style, text_align, text_background, window_extent,
 };
 use crate::geometry::{Part, Point, Rectangle, Size};
@@ -588,7 +588,7 @@ fn create_ext_pen(record: &Record<'_>, warnings: &mut Warnings) -> Option<Comman
         color: drawn.then(|| color(record.u32(40).unwrap_or(0))),
         width: (geometric && width > 0).then(|| f64::from(width)),
         style: pen_style(style, user_entries),
-        cap: pen_cap(style),
+        ends: PenEnds::Stated(pen_cap(style)),
         join: pen_join(style),
     };
     honour(

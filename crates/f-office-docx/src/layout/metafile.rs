@@ -18,6 +18,7 @@ use f_office_paint::{
     Clip, FillRule, Glyph as PaintGlyph, GlyphRun, Group, GroupClip, GroupPlaces, ImageFormat,
     Item, Opacity, PathCommand, PathItem, Point, Rect, Rgb, Turn,
 };
+use f_office_units::scale::THOUSANDTHS;
 use f_office_units::{Edges, Length};
 
 use super::{Layout, decisions};
@@ -476,7 +477,7 @@ impl Layout<'_> {
             Vertical::WinTop => text.y + scaled(i64::from(metrics.script_top)),
         };
         let (start, total, placed) =
-            self.place_metafile_glyphs(text, face, found.font, baseline, (em, per_em));
+            self.place_metafile_glyphs(text, (face, found.font), baseline, (em, per_em));
         let Some(placed) = placed else {
             return Vec::new();
         };
@@ -518,16 +519,17 @@ impl Layout<'_> {
         out
     }
 
-    /// Places the glyphs of a metafile text line, returning `(start_x, total_width, glyphs)`.
-    /// The glyph of each character steps by its own advance at the line's em `em` or by the
-    /// advance that the record gives; a shaped line's glyphs take the face's standard ligatures
-    /// and step by their advances and kerning pairs at the line's step em, the pairs coming from
-    /// the `kern` feature of the face's `GPOS` table alone.
+    /// Places the glyphs of a metafile text line of the em `em` in display list units, in a
+    /// font of `per_em` units to the em, returning `(start_x, total_width, glyphs)`. The glyph
+    /// of each character steps by its own advance at the line's em or by the advance that the
+    /// record gives; a shaped line's glyphs take the face's standard ligatures and step by their
+    /// advances and kerning pairs at the line's step em, the pairs coming from the `kern`
+    /// feature of the face's `GPOS` table alone; and a line in thousandths of the em steps as
+    /// [`thousandths_offsets`] says.
     fn place_metafile_glyphs(
         &mut self,
         text: &Text,
-        face: FaceIndex,
-        font: f_office_fonts::FontId,
+        (face, font): (FaceIndex, f_office_fonts::FontId),
         baseline: i64,
         (em, per_em): (i64, i64),
     ) -> (i64, i64, Option<Vec<PaintGlyph>>) {
@@ -565,6 +567,18 @@ impl Layout<'_> {
                     (id, index..index + 1, advance)
                 })
                 .collect(),
+            Spacing::Thousandths(targets) => {
+                let widths: Vec<i64> = ids
+                    .iter()
+                    .map(|&id| self.shaper.font_advance(font, id).map_or(0, i64::from))
+                    .collect();
+                let offsets = thousandths_offsets(targets, &widths, (em, per_em));
+                ids.iter()
+                    .zip(offsets.iter().zip(offsets.iter().skip(1)))
+                    .enumerate()
+                    .map(|(index, (&id, (from, to)))| (id, index..index + 1, to - from))
+                    .collect()
+            }
             _ => ids
                 .iter()
                 .enumerate()
@@ -680,6 +694,32 @@ fn shaped_clusters(
         }
     }
     out
+}
+
+/// The offset of each glyph of a metafile line in thousandths of the em from the line's start,
+/// and after them the line's width, in display list units, for glyphs of the widths `widths` in
+/// font units toward the target advances `targets` in thousandths of the em, at the em `em` in a
+/// font of `per_em` units to the em. The glyphs lie as a PDF text array places them: each glyph
+/// advances by its width in thousandths of the em, rounded to the nearest, less the array's
+/// adjustment, its unrounded width less the target plus one half, cut toward zero, so that a
+/// glyph narrower than its target by more than half a thousandth advances one thousandth short
+/// of it. A glyph without a target advances by its rounded width.
+fn thousandths_offsets(targets: &[i64], widths: &[i64], (em, per_em): (i64, i64)) -> Vec<i64> {
+    let per_em = per_em.max(1);
+    let mut offsets = Vec::with_capacity(widths.len() + 1);
+    offsets.push(0);
+    let mut thousandths = 0;
+    for (index, &width) in widths.iter().enumerate() {
+        let rounded = f_office_units::div_round(width * THOUSANDTHS, per_em);
+        let written = targets.get(index).map_or(rounded, |&target| {
+            let adjustment =
+                (2 * THOUSANDTHS * width - 2 * target * per_em + per_em) / (2 * per_em);
+            rounded - adjustment
+        });
+        thousandths += written;
+        offsets.push(f_office_units::div_round(thousandths * em, THOUSANDTHS));
+    }
+    offsets
 }
 
 /// A filled axis-aligned or turned box in `color` with level corners `(left, top)` and

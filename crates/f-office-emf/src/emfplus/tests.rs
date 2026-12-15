@@ -11,6 +11,8 @@ const BLUE_ARGB: u32 = 0xFF1E_5AD2;
 const HALF_BLUE_ARGB: u32 = 0x801E_5AD2;
 const CLEAR_ARGB: u32 = 0x001E_5AD2;
 const RED_GDI: u32 = 0x0028_28D2;
+const BLUE_GDI: u32 = 0x00D2_5A1E;
+const YELLOW_ARGB: u32 = 0xFFE6_C81E;
 
 fn test_frame() -> Frame {
     Frame {
@@ -80,6 +82,42 @@ impl EmfBuf {
             r.extend_from_slice(&v.to_le_bytes());
         }
         self.record(codes::EMR_RECTANGLE, &r);
+    }
+
+    /// Sets `rclFrame`, in hundredths of a millimeter (26.5 to a device pixel).
+    fn frame(&mut self, frame: [i32; 4]) {
+        for (i, v) in frame.into_iter().enumerate() {
+            self.0[24 + i * 4..28 + i * 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+
+    /// Selects a pen of `EMR_CREATEPEN`, solid, `width` logical units wide, as object `handle`.
+    fn create_pen(&mut self, handle: u32, width: i32, colorref: u32) {
+        let mut pen = Vec::with_capacity(20);
+        pen.extend_from_slice(&handle.to_le_bytes());
+        pen.extend_from_slice(&0u32.to_le_bytes());
+        pen.extend_from_slice(&width.to_le_bytes());
+        pen.extend_from_slice(&0i32.to_le_bytes());
+        pen.extend_from_slice(&colorref.to_le_bytes());
+        self.record(codes::EMR_CREATEPEN, &pen);
+        self.record(codes::EMR_SELECTOBJECT, &handle.to_le_bytes());
+    }
+
+    /// A line from `from` to `to` with the pen in use.
+    fn line(&mut self, from: [i32; 2], to: [i32; 2]) {
+        let point = |p: [i32; 2]| p.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        self.record(codes::EMR_MOVETOEX, &point(from));
+        self.record(codes::EMR_LINETO, &point(to));
+    }
+
+    /// An open line through `points` with the pen in use.
+    fn polyline(&mut self, points: &[[i32; 2]]) {
+        let count = i32::try_from(points.len()).expect("count fits");
+        let fields = [0, 0, 100, 80, count]
+            .into_iter()
+            .chain(points.iter().flatten().copied());
+        let body = fields.flat_map(i32::to_le_bytes).collect::<Vec<u8>>();
+        self.record(codes::EMR_POLYLINE, &body);
     }
 
     fn finish(mut self) -> Vec<u8> {
@@ -453,7 +491,7 @@ fn continued_path_object_reassembles_across_chunks() {
 }
 
 #[test]
-fn fails_closed_to_gdi_for_get_dc_draw_image_and_unsupported_records() {
+fn fails_closed_to_gdi_for_draw_image_and_unsupported_records() {
     let state_only = wrap_dual(&EpBuf::default());
     assert!(super::try_play(&state_only, test_frame()).is_none());
     let gdi = emf::play(&state_only, test_frame())
@@ -472,11 +510,6 @@ fn fails_closed_to_gdi_for_get_dc_draw_image_and_unsupported_records() {
     with_text.fill_rect_inline(GREEN_ARGB, [10.0, 10.0, 20.0, 20.0]);
     with_text.rec(0x401C, 0, &[0; 24]);
     assert!(super::try_play(&wrap_dual(&with_text), test_frame()).is_none());
-
-    let mut with_get_dc = EpBuf::default();
-    with_get_dc.fill_rect_inline(GREEN_ARGB, [10.0, 10.0, 20.0, 20.0]);
-    with_get_dc.rec(0x4004, 0, &[]);
-    assert!(super::try_play(&wrap_dual(&with_get_dc), test_frame()).is_none());
 
     let mut with_image = EpBuf::default();
     with_image.fill_rect_inline(GREEN_ARGB, [10.0, 10.0, 20.0, 20.0]);
@@ -1161,11 +1194,11 @@ fn a_nested_page_keeps_the_pixel_and_takes_the_scale_of_its_record() {
 #[test]
 fn a_nested_file_that_the_player_does_not_play_whole_fails_closed() {
     let source = [0.0, 0.0, 101.0, 81.0];
-    // A nested file with a GetDC record.
-    let mut get_dc = EpBuf::default();
-    get_dc.fill_rect_inline(GREEN_ARGB, [10.0, 10.0, 20.0, 20.0]);
-    get_dc.rec(0x4004, 0, &[]);
-    assert!(nested_drawings(&nested_file(&get_dc), source).is_none());
+    // A nested file with a record that the player does not play, an arc (`DrawArc`).
+    let mut arc = EpBuf::default();
+    arc.fill_rect_inline(GREEN_ARGB, [10.0, 10.0, 20.0, 20.0]);
+    arc.rec(0x4012, 0, &[]);
+    assert!(nested_drawings(&nested_file(&arc), source).is_none());
     // A nested EMF file of GDI records only.
     let mut gdi = EmfBuf::new();
     gdi.gdi_solid_rect(RED_GDI, 1, [0, 0, 20, 15]);
@@ -1205,4 +1238,536 @@ fn nested_metafile_amplification_fails_closed_at_shared_budget() {
     assert!(amplify(3).is_some());
     // Exponential fan-out (40^3 = 64,000 inner plays) exceeds the shared budget and fails closed.
     assert!(amplify(40).is_none());
+}
+
+/// The colors of the paths of `drawings` in painting order, inside their clips, each with
+/// whether a clip holds it.
+fn colors_in_order(drawings: &[Drawing], clipped: bool, out: &mut Vec<(Rgb, bool)>) {
+    for drawing in drawings {
+        match drawing {
+            Drawing::Item(Item::Path(path)) => out.push((path.color, clipped)),
+            Drawing::Clipped(inner) => colors_in_order(&inner.drawings, true, out),
+            _ => {}
+        }
+    }
+}
+
+/// The largest x of the points of the paths of `drawings`, inside their clips, in display list
+/// units.
+fn right_edge(drawings: &[Drawing]) -> Option<i64> {
+    let mut right = None;
+    for drawing in drawings {
+        let edge = match drawing {
+            Drawing::Item(Item::Path(path)) => path
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    PathCommand::MoveTo(point) | PathCommand::LineTo(point) => {
+                        Some(point.x.units())
+                    }
+                    _ => None,
+                })
+                .max(),
+            Drawing::Clipped(inner) => right_edge(&inner.drawings),
+            _ => None,
+        };
+        right = right.max(edge);
+    }
+    right
+}
+
+fn rgb(colorref: u32) -> Rgb {
+    let [r, g, b, _] = colorref.to_le_bytes();
+    Rgb { r, g, b }
+}
+
+/// An EMF+ record list that ends with `EmfPlusGetDC`.
+fn get_dc() -> EpBuf {
+    let mut ep = EpBuf::default();
+    ep.rec(0x4004, 0, &[]);
+    ep
+}
+
+#[test]
+fn get_dc_section_plays_its_gdi_records_in_order_inside_the_emfplus_clip() {
+    let mut file = EmfBuf::new();
+    let mut first = EpBuf::default();
+    first.header();
+    first.fill_rect_inline(GREEN_ARGB, [10.0, 10.0, 60.0, 40.0]);
+    file.emf_plus(&first.0);
+    // The dual copy of the EMF+ records plays nothing.
+    file.gdi_solid_rect(RED_GDI, 1, [0, 0, 100, 80]);
+    let mut clip = EpBuf::default();
+    let mut rect = Vec::new();
+    for v in [0.0f32, 0.0, 50.0, 50.0] {
+        rect.extend_from_slice(&v.to_le_bytes());
+    }
+    clip.rec(0x4032, 0, &rect);
+    clip.rec(0x4004, 0, &[]);
+    file.emf_plus(&clip.0);
+    file.gdi_solid_rect(BLUE_GDI, 2, [5, 5, 30, 25]);
+    let mut last = EpBuf::default();
+    last.rec(0x4031, 0, &[]);
+    last.fill_rect_inline(YELLOW_ARGB, [70.0, 50.0, 20.0, 20.0]);
+    last.eof();
+    file.emf_plus(&last.0);
+
+    let drawings = emf::play(&file.finish(), test_frame())
+        .expect("emf+ plays")
+        .value;
+    let mut colors = Vec::new();
+    colors_in_order(&drawings, false, &mut colors);
+    let green = Rgb {
+        r: 30,
+        g: 170,
+        b: 60,
+    };
+    let yellow = Rgb {
+        r: 230,
+        g: 200,
+        b: 30,
+    };
+    assert_eq!(
+        colors,
+        vec![(green, false), (rgb(BLUE_GDI), true), (yellow, false)]
+    );
+}
+
+/// The right edge in display list units of a fill from x 0 to 50 pixels, when the frame spans
+/// `span` device pixels across and `test_frame` holds the EMF+ canvas of `span + 1` of them, and
+/// the fill's pixels are `scale` pixels of the canvas.
+fn expected_right(span: f64, scale: f64) -> i64 {
+    let width = crate::map::units_f64(test_frame().width);
+    crate::map::units(50.0 * scale * width / (span + 1.0)).expect("a place on the page")
+}
+
+#[test]
+fn get_dc_section_maps_the_frame_span_onto_the_canvas_span_rounded_to_whole_pixels() {
+    // Frames of 100 device pixels across, whose canvas of 101 pixels the sections fill, and of
+    // 99.321 pixels, whose canvas of 100.321 pixels they fill to 100 pixels from the left.
+    for (frame, span, count) in [(2650, 100.0, 101.0), (2632, 2632.0 / 26.5, 100.0)] {
+        let mut file = EmfBuf::new();
+        file.frame([0, 0, frame, 2120]);
+        let mut first = EpBuf::default();
+        first.header();
+        first.fill_rect_inline(GREEN_ARGB, [0.0, 0.0, 50.0, 40.0]);
+        first.rec(0x4004, 0, &[]);
+        file.emf_plus(&first.0);
+        file.gdi_solid_rect(BLUE_GDI, 1, [0, 0, 50, 40]);
+        let mut last = EpBuf::default();
+        last.eof();
+        file.emf_plus(&last.0);
+        let played = emf::play(&file.finish(), test_frame())
+            .expect("emf+ plays")
+            .value;
+
+        // The player rounds a place to the nearest display list unit.
+        let emf_plus = right_edge(played.get(..1).expect("emf+ fill")).expect("emf+ edge");
+        let section = right_edge(played.get(1..).expect("gdi fill")).expect("gdi edge");
+        assert!((emf_plus - expected_right(span, 1.0)).abs() <= 1, "{frame}");
+        assert!(
+            (section - expected_right(span, count / span)).abs() <= 1,
+            "{frame}"
+        );
+    }
+}
+
+/// The box (left, top, right, bottom) in display list units of what a section draws when its
+/// only records are `records`, in a file of the frame `frame` (hundredths of a millimeter, 26.5
+/// to a device pixel), whose canvas of one pixel more on each axis fills `test_frame`.
+fn section_box(frame: [i32; 4], records: impl FnOnce(&mut EmfBuf)) -> (i64, i64, i64, i64) {
+    let mut file = EmfBuf::new();
+    file.frame(frame);
+    let mut first = EpBuf::default();
+    first.header();
+    first.rec(0x4004, 0, &[]);
+    file.emf_plus(&first.0);
+    records(&mut file);
+    let mut last = EpBuf::default();
+    last.eof();
+    file.emf_plus(&last.0);
+    let played = emf::play(&file.finish(), test_frame())
+        .expect("emf+ plays")
+        .value;
+    let mut points = Vec::new();
+    collect_points(&played, &mut points);
+    let xs = points.iter().map(|&(x, _)| x);
+    let ys = points.iter().map(|&(_, y)| y);
+    (
+        xs.clone().min().expect("a point"),
+        ys.clone().min().expect("a point"),
+        xs.max().expect("a point"),
+        ys.max().expect("a point"),
+    )
+}
+
+/// A frame of 100 by 80 device pixels, whose canvas of 101 by 81 pixels has nearly square
+/// pixels on `test_frame`, and one of 100 by 40, whose canvas pixels are twice as tall as wide.
+const SQUARE: [i32; 4] = [0, 0, 2650, 2120];
+const TALL: [i32; 4] = [0, 0, 2650, 1060];
+
+/// A device pixel of the section's mapping across and down, and a pixel of the canvas across
+/// and down, in display list units, for a frame of 100 device pixels across and `rows` down.
+fn section_pixels(rows: f64) -> ([f64; 2], [f64; 2]) {
+    let frame = test_frame();
+    let (width, height) = (
+        crate::map::units_f64(frame.width),
+        crate::map::units_f64(frame.height),
+    );
+    (
+        [width / 100.0, height / rows],
+        [width / 101.0, height / (rows + 1.0)],
+    )
+}
+
+/// Whether each edge of `edges` lies within `near` display list units of `want`.
+fn edges_near(edges: (i64, i64, i64, i64), want: [f64; 4], near: f64) {
+    let (left, top, right, bottom) = edges;
+    for (edge, want) in [left, top, right, bottom].into_iter().zip(want) {
+        let edge = crate::map::units_f64(Length::from_units(edge));
+        assert!((edge - want).abs() <= near, "{edge} {want}");
+    }
+}
+
+#[test]
+fn get_dc_section_draws_a_line_of_a_pen_without_a_width_over_the_pixels_that_gdi_lights() {
+    let ([across, down], [canvas_x, canvas_y]) = section_pixels(80.0);
+    // A line covers the pixels from its first point up to the one before its last, one canvas
+    // pixel wide through their centers, with square ends.
+    for (from, to, first, last) in [
+        ([10, 30], [90, 30], 10.0, 89.0),
+        ([90, 30], [40, 30], 41.0, 90.0),
+    ] {
+        edges_near(
+            section_box(SQUARE, |file| file.line(from, to)),
+            [
+                (first + 0.5) * across - canvas_x / 2.0,
+                30.5 * down - canvas_y / 2.0,
+                (last + 0.5) * across + canvas_x / 2.0,
+                30.5 * down + canvas_y / 2.0,
+            ],
+            2.0,
+        );
+    }
+}
+
+#[test]
+fn get_dc_section_stretches_its_strokes_with_the_canvas() {
+    // Each line is one canvas pixel wide on its own axis: a level line as tall as a pixel and an
+    // upright line as wide as one, also where the pixels are twice as tall as wide.
+    let ([across, down], [canvas_x, canvas_y]) = section_pixels(40.0);
+    edges_near(
+        section_box(TALL, |file| file.line([10, 20], [90, 20])),
+        [
+            10.5 * across - canvas_x / 2.0,
+            20.5 * down - canvas_y / 2.0,
+            89.5 * across + canvas_x / 2.0,
+            20.5 * down + canvas_y / 2.0,
+        ],
+        2.0,
+    );
+    edges_near(
+        section_box(TALL, |file| file.line([30, 5], [30, 35])),
+        [
+            30.5 * across - canvas_x / 2.0,
+            5.5 * down - canvas_y / 2.0,
+            30.5 * across + canvas_x / 2.0,
+            34.5 * down + canvas_y / 2.0,
+        ],
+        2.0,
+    );
+}
+
+#[test]
+fn get_dc_section_draws_flat_ends_for_a_pen_that_states_none() {
+    // The ends stop at the line's points; the pen's width is the mean of the section's scales,
+    // within 0.01 pt (254 display list units).
+    let ([across, down], _) = section_pixels(80.0);
+    edges_near(
+        section_box(SQUARE, |file| {
+            file.create_pen(1, 4, BLUE_GDI);
+            file.line([10, 30], [90, 30]);
+        }),
+        [10.0 * across, 28.0 * down, 90.0 * across, 32.0 * down],
+        254.0,
+    );
+}
+
+#[test]
+fn get_dc_section_joins_the_corners_of_a_pen_that_states_none_round() {
+    // A corner of 90 degrees at (50, 30) points up the page: a round join reaches a half width
+    // above it, where a miter would reach the half width over sin 45 degrees. The flat ends at
+    // (20, 60) and (80, 60) reach the half width times sin 45 degrees out and down.
+    let ([across, down], _) = section_pixels(80.0);
+    let reach = 4.0 * std::f64::consts::FRAC_1_SQRT_2;
+    edges_near(
+        section_box(SQUARE, |file| {
+            file.create_pen(1, 8, BLUE_GDI);
+            file.polyline(&[[20, 60], [50, 30], [80, 60]]);
+        }),
+        [
+            (20.0 - reach) * across,
+            26.0 * down,
+            (80.0 + reach) * across,
+            (60.0 + reach) * down,
+        ],
+        254.0,
+    );
+}
+
+/// The places of every point of the paths of `drawings`, in display list units.
+fn collect_points(drawings: &[Drawing], points: &mut Vec<(i64, i64)>) {
+    for drawing in drawings {
+        match drawing {
+            Drawing::Item(Item::Path(path)) => points.extend(
+                path.commands
+                    .iter()
+                    .flat_map(PathCommand::points)
+                    .map(|point| (point.x.units(), point.y.units())),
+            ),
+            Drawing::Clipped(inner) => collect_points(&inner.drawings, points),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn gdi_state_lasts_from_one_get_dc_section_to_the_next_and_the_dual_copy_keeps_none() {
+    let mut file = EmfBuf::new();
+    let mut first = get_dc();
+    first.0.splice(0..0, {
+        let mut header = EpBuf::default();
+        header.header();
+        header.0
+    });
+    file.emf_plus(&first.0);
+    // The first section selects a blue brush and no pen.
+    file.gdi_solid_rect(BLUE_GDI, 1, [0, 0, 10, 10]);
+    let mut between = EpBuf::default();
+    between.fill_rect_inline(GREEN_ARGB, [60.0, 60.0, 10.0, 10.0]);
+    file.emf_plus(&between.0);
+    // The dual copy selects a red brush, which the second section does not see.
+    file.gdi_solid_rect(RED_GDI, 2, [0, 0, 100, 80]);
+    file.emf_plus(&get_dc().0);
+    let mut rect = Vec::new();
+    for v in [20i32, 20, 40, 40] {
+        rect.extend_from_slice(&v.to_le_bytes());
+    }
+    file.record(codes::EMR_RECTANGLE, &rect);
+    let mut last = EpBuf::default();
+    last.eof();
+    file.emf_plus(&last.0);
+
+    let drawings = super::try_play(&file.finish(), test_frame())
+        .expect("a file of GetDC sections plays as emf+")
+        .value;
+    let mut colors = Vec::new();
+    colors_in_order(&drawings, false, &mut colors);
+    let green = Rgb {
+        r: 30,
+        g: 170,
+        b: 60,
+    };
+    let blue = rgb(BLUE_GDI);
+    assert_eq!(colors, vec![(blue, false), (green, false), (blue, false)]);
+}
+
+/// The dashes of the first path of a file that strokes a level line of `length` world units
+/// with a pen of 4 units whose pen data flags `flags` announce the fields `optional`: the left
+/// and right edges of each dash, in display list units, from left to right.
+fn dashed_figures(flags: u32, optional: &[u8], length: f32) -> Vec<(f64, f64)> {
+    dashed_figures_in(flags, optional, length, test_frame())
+}
+
+fn dashed_figures_in(flags: u32, optional: &[u8], length: f32, frame: Frame) -> Vec<(f64, f64)> {
+    let mut ep = EpBuf::default();
+    let mut pen = Vec::new();
+    for w in [EP_VERSION, 0, flags, 0] {
+        pen.extend_from_slice(&w.to_le_bytes());
+    }
+    pen.extend_from_slice(&4.0f32.to_le_bytes());
+    pen.extend_from_slice(optional);
+    for w in [EP_VERSION, 0, BLUE_ARGB] {
+        pen.extend_from_slice(&w.to_le_bytes());
+    }
+    ep.rec(0x4008, (2 << 8) | 1, &pen);
+    let mut path = Vec::new();
+    for w in [EP_VERSION, 2u32, 0u32] {
+        path.extend_from_slice(&w.to_le_bytes());
+    }
+    for v in [10.0f32, 40.0, 10.0 + length, 40.0] {
+        path.extend_from_slice(&v.to_le_bytes());
+    }
+    path.extend_from_slice(&[0, 1, 0, 0]);
+    ep.rec(0x4008, 3 << 8, &path);
+    ep.rec(0x4015, 0, &1u32.to_le_bytes());
+    let played = emf::play(&wrap_dual(&ep), frame).expect("path plays").value;
+    let Some(Drawing::Item(Item::Path(item))) = played.first() else {
+        panic!("a path");
+    };
+    joined(figure_extents(&item.commands))
+}
+
+/// The left and right edges of each figure of `commands`, in display list units.
+fn figure_extents(commands: &[PathCommand]) -> Vec<(f64, f64)> {
+    let mut figures: Vec<(f64, f64)> = Vec::new();
+    for command in commands {
+        if matches!(command, PathCommand::MoveTo(_)) {
+            figures.push((f64::MAX, f64::MIN));
+        }
+        if let Some(figure) = figures.last_mut() {
+            *figure = command.points().fold(*figure, |(left, right), point| {
+                let x = crate::map::units_f64(point.x);
+                (left.min(x), right.max(x))
+            });
+        }
+    }
+    figures
+}
+
+/// `figures` from left to right, those that overlap joined, such as the band and the discs of a
+/// round dash.
+fn joined(mut figures: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    figures.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut dashes: Vec<(f64, f64)> = Vec::new();
+    for (left, right) in figures {
+        match dashes.last_mut() {
+            Some(last) if left <= last.1 => last.1 = last.1.max(right),
+            _ => dashes.push((left, right)),
+        }
+    }
+    dashes
+}
+
+/// The optional pen data of a dash array of 3 and 1 widths after the fields `before`.
+fn three_and_one(before: &[u32]) -> Vec<u8> {
+    let mut optional: Vec<u8> = before.iter().flat_map(|v| v.to_le_bytes()).collect();
+    optional.extend_from_slice(&2u32.to_le_bytes());
+    for v in [3.0f32, 1.0] {
+        optional.extend_from_slice(&v.to_le_bytes());
+    }
+    optional
+}
+
+#[test]
+fn pen_with_a_dash_array_draws_dashes_whose_round_ends_lie_within_them() {
+    // Without a dash array the line is one figure.
+    assert_eq!(dashed_figures(0, &[], 78.0).len(), 1);
+    // A dash array of 3 and 1 widths dashes the line of 19.5 widths into 5 dashes, each 3 widths
+    // long, with flat ends, also when the pen states the line style solid.
+    let flat = dashed_figures(0x0100, &three_and_one(&[]), 78.0);
+    assert_eq!(flat.len(), 5);
+    assert_eq!(dashed_figures(0x0120, &three_and_one(&[0]), 78.0), flat);
+    // A round dash cap keeps each dash at 3 widths of ink, its round ends included, but for the
+    // start of the first dash, which takes the line's flat start cap: half a width less.
+    let round = dashed_figures(0x0140, &three_and_one(&[2]), 78.0);
+    let ink = |(left, right): &(f64, f64)| right - left;
+    let inks = |dashes: &[(f64, f64)]| dashes.iter().skip(1).map(ink).collect::<Vec<_>>();
+    assert_eq!(round.len(), 5);
+    assert!(
+        inks(&flat)
+            .iter()
+            .zip(inks(&round))
+            .all(|(a, b)| (a - b).abs() < 2.0)
+    );
+    assert!((ink(&flat[0]) - ink(&round[0]) - ink(&flat[0]) / 6.0).abs() < 2.0);
+    assert!((round[0].0 - flat[0].0).abs() < 2.0);
+}
+
+#[test]
+fn pen_line_caps_shape_the_two_ends_of_a_dashed_line() {
+    // Round start and end caps with a flat dash cap round the first dash's start alone.
+    let flat = dashed_figures(0x0100, &three_and_one(&[]), 78.0);
+    let width = (flat[0].1 - flat[0].0) / 3.0;
+    let line_caps = dashed_figures(0x0106, &three_and_one(&[2, 2]), 78.0);
+    assert!((flat[0].0 - line_caps[0].0 - width / 2.0).abs() < 2.0);
+    assert_eq!(line_caps[1..], flat[1..]);
+}
+
+#[test]
+fn pen_dashes_walk_in_pen_space_across_anisotropic_frames() {
+    // 80 px with pen width 4 px and dash array [3, 1] is exactly 5 periods (80 px). Under an
+    // anisotropic frame (scale_x != scale_y), stroking in pen space avoids starting a 6th dash.
+    let frame = Frame {
+        width: Length::from_units(150 * Length::UNITS_PER_POINT),
+        height: Length::from_units(100 * Length::UNITS_PER_POINT),
+        ..test_frame()
+    };
+    let dashes = dashed_figures_in(0x0146, &three_and_one(&[2, 2, 2]), 80.0, frame);
+    assert_eq!(dashes.len(), 5);
+}
+
+/// The line of the only text record of a section of a file of the frame [`SQUARE`]: the em of
+/// Arial `em` device pixels high, `dx` device pixels apart, from the device point `at`, placed
+/// by its baseline.
+fn section_text(em: i32, dx: i32, at: [i32; 2], viewport_origin: [i32; 2]) -> crate::Text {
+    let mut file = EmfBuf::new();
+    file.frame(SQUARE);
+    let mut first = EpBuf::default();
+    first.header();
+    first.rec(0x4004, 0, &[]);
+    file.emf_plus(&first.0);
+    file.record(82, &crate::tests::font("Arial", -em, 400));
+    file.record(37, &crate::tests::le(&[2]));
+    file.record(22, &crate::tests::le(&[0x18]));
+    file.record(12, &crate::tests::le(&viewport_origin));
+    // Bounds, graphics mode and scales, then the reference point, the count, the offset of the
+    // string, the options, the rectangle and the offset of the advances.
+    let mut fields = crate::tests::le(&[0, 0, 0, 0, 1, 0, 0]);
+    fields.extend(crate::tests::le(&[at[0], at[1], 2, 76, 0, 0, 0, 0, 0, 80]));
+    fields.extend("AB".encode_utf16().flat_map(u16::to_le_bytes));
+    fields.extend(crate::tests::le(&[dx, dx]));
+    file.record(84, &fields);
+    let mut last = EpBuf::default();
+    last.eof();
+    file.emf_plus(&last.0);
+    let played = emf::play(&file.finish(), test_frame())
+        .expect("emf+ plays")
+        .value;
+    played
+        .into_iter()
+        .find_map(|drawing| match drawing {
+            Drawing::Text(text) => Some(text),
+            _ => None,
+        })
+        .expect("a line of text")
+}
+
+#[test]
+fn get_dc_section_records_a_level_line_on_thirtieths_of_a_canvas_pixel() {
+    // The canvas of 101 by 81 pixels stretches the section 1.01 across and 1.0125 down: the em
+    // of 24 pixels is 729 thirtieths of a canvas pixel, an advance of 13 pixels 393.9, which
+    // records as 394, 540 thousandths of the em, and the baseline point (7, 30) lies at 212.1
+    // and 911.25 thirtieths from the canvas's corner.
+    let text = section_text(24, 13, [7, 30], [0, 0]);
+    let ([_, _], [pixel_x, pixel_y]) = section_pixels(80.0);
+    let (step_x, step_y) = (pixel_x / 30.0, pixel_y / 30.0);
+    let near = |value: f64| crate::map::units(value).expect("a place on the page");
+    assert_eq!(text.height, crate::FontHeight::Em(near(729.0 * step_y)));
+    assert_eq!(text.spacing, crate::Spacing::Thousandths(vec![540, 540]));
+    assert_eq!(
+        (text.x, text.y),
+        (near(212.0 * step_x), near(911.0 * step_y))
+    );
+    // The glyphs keep the shape of the canvas's pixels.
+    let xx = near(pixel_x / pixel_y * 1_000_000.0);
+    assert_eq!(text.turn.map(|turn| i64::from(turn.xx)), Some(xx));
+}
+
+#[test]
+fn get_dc_section_takes_an_advance_between_the_grid_points_of_the_logical_origin_and_its_end() {
+    // A viewport origin a pixel left of the canvas puts the logical origin at -30.3 thirtieths,
+    // which lands on -30, and the end of an advance of 12 pixels at 333.3, which lands on 333:
+    // the advance records as 363 thirtieths, not the 364 of its own length, and 498 thousandths
+    // of the em of 729. The line starts at the same place as without the move.
+    let text = section_text(24, 12, [8, 30], [-1, 0]);
+    let ([_, _], [pixel_x, pixel_y]) = section_pixels(80.0);
+    let (step_x, step_y) = (pixel_x / 30.0, pixel_y / 30.0);
+    let near = |value: f64| crate::map::units(value).expect("a place on the page");
+    assert_eq!(text.height, crate::FontHeight::Em(near(729.0 * step_y)));
+    assert_eq!(text.spacing, crate::Spacing::Thousandths(vec![498, 498]));
+    assert_eq!(
+        (text.x, text.y),
+        (near(212.0 * step_x), near(911.0 * step_y))
+    );
 }

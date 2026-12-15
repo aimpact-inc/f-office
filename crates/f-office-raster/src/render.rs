@@ -712,19 +712,13 @@ impl<'a> Painter<'a> {
             return;
         }
         let path = match self.rect_clip() {
-            Some(rect) => {
-                let bounds = path.bounding_box();
-                if holds(rect, bounds, self.pixels(paint::CLIP_ROOM)) {
-                    path
-                } else {
-                    rect_clip::cut_to_rect(
-                        &path,
-                        rect,
-                        self.canvas.context.render_settings().level,
-                        fill_rule(item.fill_rule),
-                    )
-                }
-            }
+            Some(rect) => clip_path(
+                path,
+                rect,
+                self.pixels(paint::CLIP_ROOM),
+                self.canvas.context.render_settings().level,
+                fill_rule(item.fill_rule),
+            ),
             None => path,
         };
         self.canvas.context.set_fill_rule(fill_rule(item.fill_rule));
@@ -746,19 +740,13 @@ impl<'a> Painter<'a> {
             return;
         }
         let path = match self.rect_clip() {
-            Some(rect) => {
-                let bounds = path.bounding_box();
-                if holds(rect, bounds, self.pixels(paint::CLIP_ROOM)) {
-                    path
-                } else {
-                    rect_clip::cut_to_rect(
-                        &path,
-                        rect,
-                        self.canvas.context.render_settings().level,
-                        fill_rule(item.fill_rule),
-                    )
-                }
-            }
+            Some(rect) => clip_path(
+                path,
+                rect,
+                self.pixels(paint::CLIP_ROOM),
+                self.canvas.context.render_settings().level,
+                fill_rule(item.fill_rule),
+            ),
             None => path,
         };
         // A region needs the colors of its drawing's pixels only; each pixel's color is that of
@@ -822,19 +810,13 @@ impl<'a> Painter<'a> {
             return;
         }
         let path = match self.rect_clip() {
-            Some(rect) => {
-                let bounds = path.bounding_box();
-                if holds(rect, bounds, self.pixels(paint::CLIP_ROOM)) {
-                    path
-                } else {
-                    rect_clip::cut_to_rect(
-                        &path,
-                        rect,
-                        self.canvas.context.render_settings().level,
-                        fill_rule(item.fill_rule),
-                    )
-                }
-            }
+            Some(rect) => clip_path(
+                path,
+                rect,
+                self.pixels(paint::CLIP_ROOM),
+                self.canvas.context.render_settings().level,
+                fill_rule(item.fill_rule),
+            ),
             None => path,
         };
         if path.bounding_box().is_zero_area() {
@@ -867,8 +849,10 @@ impl<'a> Painter<'a> {
         let area = self.rect_clip().map_or(area, |clip| {
             if holds(clip, area, room) {
                 area
+            } else if clip.intersect(area).is_zero_area() {
+                kurbo::Rect::ZERO
             } else {
-                area.intersect(clip)
+                area.intersect(cutting_rect(clip, area, room))
             }
         });
         if area.is_zero_area() || self.culls(area) {
@@ -1120,7 +1104,12 @@ fn fill_glyph(
         return true;
     }
     if shows && !rect.intersect(bounds).is_zero_area() {
-        let cut = rect_clip::cut_to_rect(&path, rect, level, Fill::NonZero);
+        let cut = rect_clip::cut_to_rect(
+            &path,
+            cutting_rect(rect, bounds, room),
+            level,
+            Fill::NonZero,
+        );
         canvas.fill_path(&cut, Affine::IDENTITY);
     }
     false
@@ -1401,6 +1390,49 @@ fn color(rgb: Rgb) -> AlphaColor<Srgb> {
 /// within `room` pixels: an item that reaches less far past the overlap is drawn whole.
 fn holds(rect: kurbo::Rect, bounds: kurbo::Rect, room: f64) -> bool {
     rect.inflate(room, room).contains_rect(bounds)
+}
+
+/// The sides of `rect` that actually cut `bounds` beyond `room` pixels, with each non-cutting
+/// side pushed to a whole pixel outside `bounds` so that a side which holds the item cannot
+/// enter [`rect_clip::cut_to_rect`]'s edge bands and alter pixels along an uncut edge.
+///
+/// Requires `rect` and `bounds` to overlap (non-zero intersection) so the resulting rectangle is
+/// never inverted.
+fn cutting_rect(rect: kurbo::Rect, bounds: kurbo::Rect, room: f64) -> kurbo::Rect {
+    kurbo::Rect::new(
+        if bounds.x0 < rect.x0 - room {
+            rect.x0
+        } else {
+            (bounds.x0 - 1.0).floor()
+        },
+        if bounds.y0 < rect.y0 - room {
+            rect.y0
+        } else {
+            (bounds.y0 - 1.0).floor()
+        },
+        if bounds.x1 > rect.x1 + room {
+            rect.x1
+        } else {
+            (bounds.x1 + 1.0).ceil()
+        },
+        if bounds.y1 > rect.y1 + room {
+            rect.y1
+        } else {
+            (bounds.y1 + 1.0).ceil()
+        },
+    )
+}
+
+/// Clips `path` to the sides of `rect` that actually cut its bounding box beyond `room` pixels.
+fn clip_path(path: BezPath, rect: kurbo::Rect, room: f64, level: Level, fill: Fill) -> BezPath {
+    let bounds = path.bounding_box();
+    if holds(rect, bounds, room) {
+        return path;
+    }
+    if rect.intersect(bounds).is_zero_area() {
+        return BezPath::new();
+    }
+    rect_clip::cut_to_rect(&path, cutting_rect(rect, bounds, room), level, fill)
 }
 
 /// How [`Painter::glyph_paths`] gives a glyph's outline: in font units with the transform

@@ -512,20 +512,39 @@ pub(crate) struct Pen {
     /// The width in logical units, or `None` for one device pixel.
     pub(crate) width: Option<f64>,
     pub(crate) style: PenStyle,
-    pub(crate) cap: StrokeCap,
-    pub(crate) join: Join,
+    pub(crate) ends: PenEnds,
+    pub(crate) join: PenJoin,
+}
+
+/// The ends of a pen's open lines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PenEnds {
+    /// The end style that the pen states, as a pen of `EMR_EXTCREATEPEN` does.
+    Stated(StrokeCap),
+    /// No end style, as a pen of `EMR_CREATEPEN`, a stock pen or a pen of a WMF file: the player
+    /// chooses the ends.
+    Unstated,
+}
+
+/// How a pen's lines join at their corners.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PenJoin {
+    /// The join that the pen states, as a geometric pen of `EMR_EXTCREATEPEN` does.
+    Stated(Join),
+    /// No join, as a pen of `EMR_CREATEPEN`, a stock pen, a cosmetic pen or a pen of a WMF file:
+    /// the player chooses the join.
+    Unstated,
 }
 
 impl Pen {
-    /// A solid pen of `color` and `width` with round caps and miter joins, as a pen that states no
-    /// join draws.
+    /// A solid pen of `color` and `width` that states neither an end style nor a join.
     pub(crate) const fn solid(color: Option<Rgb>, width: Option<f64>) -> Self {
         Self {
             color,
             width,
             style: PenStyle::Solid,
-            cap: StrokeCap::Round,
-            join: Join::Miter,
+            ends: PenEnds::Unstated,
+            join: PenJoin::Unstated,
         }
     }
 }
@@ -639,18 +658,17 @@ pub(crate) const fn pen_cap(style: u32) -> StrokeCap {
     }
 }
 
-/// Decodes the join style of a geometric extended pen from its `PS_JOIN_*` bits (round when they
-/// hold none). A pen that states no join, a cosmetic one or one of `CreatePen`, draws miter
-/// joins.
-pub(crate) const fn pen_join(style: u32) -> Join {
+/// Decodes the join that an extended pen states: a geometric pen's `PS_JOIN_*` bits (round when
+/// they hold none); a cosmetic pen states none.
+pub(crate) const fn pen_join(style: u32) -> PenJoin {
     if style & codes::PS_GEOMETRIC == 0 {
-        return Join::Miter;
+        return PenJoin::Unstated;
     }
-    match style & codes::PS_JOIN_MASK {
+    PenJoin::Stated(match style & codes::PS_JOIN_MASK {
         codes::PS_JOIN_BEVEL => Join::Bevel,
         codes::PS_JOIN_MITER => Join::Miter,
         _ => Join::Round,
-    }
+    })
 }
 
 /// Whether a brush style fills as the player fills: solid (`BS_SOLID`) or not at all
@@ -659,8 +677,8 @@ pub(crate) fn plain_brush(style: u32) -> bool {
     matches!(style, codes::BS_SOLID | codes::BS_NULL)
 }
 
-/// A pen of a style, a width in logical units and a color value: a width of 0 is one device
-/// pixel, and a pen of the null style draws nothing. An unsupported style and a record too short
+/// A pen of a style, a width in logical units and a color value, which states no end style: a
+/// width of 0 is one device pixel, and a pen of the null style draws nothing. An unsupported style and a record too short
 /// for its color (`None`), which draws black, warn.
 pub(crate) fn pen(
     warnings: &mut Warnings,
@@ -679,8 +697,8 @@ pub(crate) fn pen(
         color: drawn.then(|| read::color(value.unwrap_or(0))),
         width: (width > 0.0).then_some(width),
         style: pen_style(style, None),
-        cap: pen_cap(style),
-        join: Join::Miter,
+        ends: PenEnds::Unstated,
+        join: PenJoin::Unstated,
     }
 }
 

@@ -574,6 +574,66 @@ fn keeps_each_pixel_away_from_a_rectangle_clips_edge_as_the_whole_path_draws_it(
 }
 
 #[test]
+fn non_cutting_rectangle_clip_sides_do_not_alter_overlapping_subpaths() {
+    // Two overlapping NonZero quads whose left, right, and bottom edges land on fractional pixels
+    // (x = 10.2..20.4, y = 10.0..20.6). An outer clip cuts only the top edge (y = 11.5); adding
+    // an inner clip that holds the whole path (x = 10.1..20.7, y = 9.8..20.8) must not change any
+    // pixel along the uncut sides, even though its edges share pixels with the overlapping quads.
+    let fonts = FontDb::new();
+    let tenths = |n: i64| Length::from_units(n * Length::UNITS_PER_POINT / 10);
+    let quad = |x0, y0, x1, y1| {
+        let p = |x, y| Point {
+            x: tenths(x),
+            y: tenths(y),
+        };
+        [
+            PathCommand::MoveTo(p(x0, y0)),
+            PathCommand::LineTo(p(x1, y0)),
+            PathCommand::LineTo(p(x1, y1)),
+            PathCommand::LineTo(p(x0, y1)),
+            PathCommand::Close,
+        ]
+    };
+    let mut commands = Vec::new();
+    commands.extend(quad(102, 100, 204, 206));
+    commands.extend(quad(102, 120, 204, 206));
+    let item = Item::Path(PathItem {
+        commands,
+        color: Rgb::BLACK,
+        fill_rule: FillRule::NonZero,
+    });
+    let outer_clip =
+        f_office_paint::GroupClip::rect(tenths(0), tenths(115), tenths(400), tenths(200));
+    let inner_clip =
+        f_office_paint::GroupClip::rect(tenths(101), tenths(98), tenths(106), tenths(110));
+    let wrap = |clip, items| {
+        Item::Group(f_office_paint::Group {
+            items,
+            clip: Some(clip),
+            places: f_office_paint::GroupPlaces::Own,
+            opacity: f_office_paint::Opacity::FULL,
+        })
+    };
+    let without_inner = render_page(
+        &page(40, 40, vec![wrap(outer_clip.clone(), vec![item.clone()])]),
+        &fonts,
+        72,
+    )
+    .unwrap();
+    let with_inner = render_page(
+        &page(
+            40,
+            40,
+            vec![wrap(outer_clip, vec![wrap(inner_clip, vec![item])])],
+        ),
+        &fonts,
+        72,
+    )
+    .unwrap();
+    assert_eq!(with_inner.data(), without_inner.data());
+}
+
+#[test]
 fn scales_with_the_resolution() {
     let fonts = FontDb::new();
     let pixmap = render_page(&page(10, 10, vec![rect(2, 3, 4, 5, TEAL)]), &fonts, 144).unwrap();

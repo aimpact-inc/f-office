@@ -242,12 +242,13 @@ pub fn write_pdf_with_navigation_to<W: Write>(
     Ok(Warned::new((), state.warnings))
 }
 
-/// The commands of a clip, where a clip of one rectangle gets a fourth line back to its first
-/// corner before its close so readers do not elide near-identity rectangular clips.
+/// The commands of a clip or filled path, where a four-corner figure gets a closing line back to
+/// its first corner before `Close` so readers do not simplify near-rectangular quads to their
+/// bounding boxes or elide near-identity rectangular clips.
 pub(crate) fn clip_commands(commands: &[paint::PathCommand]) -> Vec<paint::PathCommand> {
     use paint::PathCommand::{Close, LineTo, MoveTo};
     match *commands {
-        [MoveTo(first), LineTo(a), LineTo(b), LineTo(c), Close] => {
+        [MoveTo(first), LineTo(a), LineTo(b), LineTo(c), Close] if c != first => {
             vec![
                 MoveTo(first),
                 LineTo(a),
@@ -257,7 +258,7 @@ pub(crate) fn clip_commands(commands: &[paint::PathCommand]) -> Vec<paint::PathC
                 Close,
             ]
         }
-        [MoveTo(first), LineTo(a), LineTo(b), LineTo(c), LineTo(last)] if last == first => {
+        [MoveTo(first), LineTo(a), LineTo(b), LineTo(c), LineTo(last)] => {
             vec![
                 MoveTo(first),
                 LineTo(a),
@@ -532,11 +533,31 @@ pub(crate) fn stop_offset(place: u32) -> f32 {
     to_f32(f64::from(place.min(GradientStop::END)) / f64::from(GradientStop::END))
 }
 
-pub(crate) fn path_anchor(height: Length, commands: &[paint::PathCommand]) -> Anchor {
-    path_bounds(commands).map_or(
-        Anchor::at(height, Length::ZERO, Length::ZERO),
-        |(low, high)| Anchor::middle(height, (low.x, low.y), (high.x, high.y)),
-    )
+pub(crate) fn clip_anchor(
+    width: Length,
+    height: Length,
+    commands: &[paint::PathCommand],
+) -> Anchor {
+    let Some((low, high)) = path_bounds(commands) else {
+        return Anchor::at(height, Length::ZERO, Length::ZERO);
+    };
+    let (low_x, high_x) = if (high.x - low.x).units() < 2 * Anchor::REACH {
+        (low.x, high.x)
+    } else {
+        (
+            low.x.clamp(Length::ZERO, width),
+            high.x.clamp(Length::ZERO, width),
+        )
+    };
+    let (low_y, high_y) = if (high.y - low.y).units() < 2 * Anchor::REACH {
+        (low.y, high.y)
+    } else {
+        (
+            low.y.clamp(Length::ZERO, height),
+            high.y.clamp(Length::ZERO, height),
+        )
+    };
+    Anchor::middle(height, (low_x, low_y), (high_x, high_y))
 }
 
 pub(crate) fn path_bounds(commands: &[paint::PathCommand]) -> Option<(paint::Point, paint::Point)> {

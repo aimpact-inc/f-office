@@ -140,6 +140,7 @@ pub(crate) fn write_page<W: Write>(
         return Err(Error::PageSize);
     }
     let mut ctx = PageCtx {
+        width: page.width(),
         height: page.height(),
         content: Content::new(),
         resources: PageResources::default(),
@@ -213,6 +214,7 @@ fn write_resource_group<'a>(map: &ResourceMap, open: impl FnOnce() -> pdf_writer
 
 /// Mutable state for writing a single page's Form `XObject` content stream.
 struct PageCtx {
+    width: Length,
     height: Length,
     content: Content,
     resources: PageResources,
@@ -251,6 +253,7 @@ fn draw_layer<W: Write>(
     state: &mut DocState<'_, '_, W>,
 ) -> Result<(), Error> {
     let mut layer = PageCtx {
+        width: ctx.width,
         height: ctx.height,
         content: Content::new(),
         resources: PageResources::default(),
@@ -284,9 +287,9 @@ fn draw_clipped<W: Write>(
     painted: &mut std::vec::IntoIter<Painted<'_>>,
     state: &mut DocState<'_, '_, W>,
 ) -> Result<(), Error> {
-    let anchor = crate::path_anchor(ctx.height, &clip.commands);
-    let commands = clip_commands(&clip.commands);
-    let filled = paint::fill_commands(&commands);
+    let anchor = crate::clip_anchor(ctx.width, ctx.height, &clip.commands);
+    let cleaned = paint::fill_commands(&clip.commands);
+    let filled = clip_commands(&cleaned);
     if filled.is_empty() {
         return Err(Error::Clip);
     }
@@ -352,7 +355,8 @@ fn fill_path(ctx: &mut PageCtx, item: &PathItem) {
         return;
     }
     let anchor = path_fill_anchor(ctx, &item.commands);
-    let filled = paint::fill_commands(&item.commands);
+    let cleaned = paint::fill_commands(&item.commands);
+    let filled = clip_commands(&cleaned);
     if filled.is_empty() {
         return;
     }
@@ -402,7 +406,8 @@ fn fill_gradient<W: Write>(
     with_axis.push(paint::PathCommand::MoveTo(item.start));
     with_axis.push(paint::PathCommand::LineTo(item.end));
     let anchor = path_fill_anchor(ctx, &with_axis);
-    let filled = paint::fill_commands(&item.commands);
+    let cleaned = paint::fill_commands(&item.commands);
+    let filled = clip_commands(&cleaned);
     if filled.is_empty() {
         return Ok(());
     }
@@ -466,7 +471,8 @@ fn fill_tiling<W: Write>(
     if !paint::path_shows(&item.commands) || item.width.units() <= 0 || item.height.units() <= 0 {
         return Ok(());
     }
-    let filled = paint::fill_commands(&item.commands);
+    let cleaned = paint::fill_commands(&item.commands);
+    let filled = clip_commands(&cleaned);
     if filled.is_empty() {
         return Ok(());
     }
@@ -1286,15 +1292,20 @@ fn emit_path_commands(
 ) {
     use paint::PathCommand::{Close, CubicTo, LineTo, MoveTo, QuadTo};
     let mut current = (0.0_f32, 0.0_f32);
+    let mut start = (0.0_f32, 0.0_f32);
     for command in commands {
         match *command {
             MoveTo(p) => {
                 let (x, y) = at(p);
                 content.move_to(x, y);
                 current = (x, y);
+                start = (x, y);
             }
             LineTo(p) => {
                 let (x, y) = at(p);
+                if (x, y) == current {
+                    continue;
+                }
                 content.line_to(x, y);
                 current = (x, y);
             }
@@ -1317,6 +1328,7 @@ fn emit_path_commands(
             }
             Close => {
                 content.close_path();
+                current = start;
             }
         }
     }

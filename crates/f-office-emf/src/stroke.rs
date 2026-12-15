@@ -239,6 +239,124 @@ pub(crate) fn dashed_line(
     Some(stroke::line_pieces(&pts, half_len))
 }
 
+/// The ends of the dashes of a dashed line: the start of its first dash, the end of a last dash
+/// that reaches the line's end, and every other end of a dash.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DashEnds {
+    /// The start of the first dash.
+    pub(crate) start: StrokeCap,
+    /// Every end of a dash inside the line.
+    pub(crate) dash: StrokeCap,
+    /// The end of a last dash that reaches the line's end.
+    pub(crate) end: StrokeCap,
+}
+
+/// The outlines of a dashed line through `points`, `half` thick on each side, by the on and off
+/// lengths of `pattern` in display list units along its centerline, from a dash at its first
+/// point, with each end of a dash shaped as `ends` says: round ends add a disc and square ends
+/// lengthen the dash by `half`, outside the dash's centerline. A last dash of length 0 at the
+/// line's end is left out, a length within the rounding of the pattern's lengths to whole units
+/// counting as 0: half a unit for each length walked. Falls back to the line's flat pieces when the pattern exceeds
+/// [`MAX_DASHES`] or has no positive period; `None` for a place or a length beyond the range of a
+/// length.
+pub(crate) fn dashed_line_with_ends(
+    points: &[Point],
+    half: f64,
+    pattern: &[f64],
+    ends: DashEnds,
+) -> Option<Vec<PathCommand>> {
+    let pts: Vec<paint::Point> = points.iter().copied().map(point).collect::<Option<_>>()?;
+    let half_len = Length::from_units(units(half)?);
+    let lengths: Option<Vec<Length>> = pattern
+        .iter()
+        .map(|&v| units(v.max(0.0)).map(Length::from_units))
+        .collect();
+    let Some(lines) = lengths.and_then(|lengths| stroke::dash_lines(&pts, &lengths, MAX_DASHES))
+    else {
+        return Some(stroke::line_pieces(&pts, half_len));
+    };
+    let line_end = pts.last().copied();
+    let mut out = Vec::new();
+    for (index, dash) in lines.iter().enumerate() {
+        let Some(&last) = dash.last() else {
+            continue;
+        };
+        let reaches_end = index + 1 == lines.len() && Some(last) == line_end;
+        // Each dash and gap before this dash rounds its length by at most half a unit.
+        let rounding = f64::from(u32::try_from(index).unwrap_or(u32::MAX));
+        if reaches_end && index > 0 && centerline_length(dash) <= rounding {
+            continue;
+        }
+        let start = if index == 0 { ends.start } else { ends.dash };
+        let end = if reaches_end { ends.end } else { ends.dash };
+        out.extend(capped_dash(dash, half_len, start, end));
+    }
+    Some(out)
+}
+
+/// The length of the line through `points`, in display list units.
+fn centerline_length(points: &[paint::Point]) -> f64 {
+    points
+        .windows(2)
+        .map(|pair| match pair {
+            [a, b] => units_f64(b.x - a.x).hypot(units_f64(b.y - a.y)),
+            _ => 0.0,
+        })
+        .sum()
+}
+
+/// The outline of one dash through `dash`, `half` thick on each side, with round joins, the end
+/// `start` at its first point and `end` at its last.
+fn capped_dash(
+    dash: &[paint::Point],
+    half: Length,
+    start: StrokeCap,
+    end: StrokeCap,
+) -> Vec<PathCommand> {
+    let mut centerline = dash.to_vec();
+    if start == StrokeCap::Square
+        && let Some(first) = centerline.first_mut()
+        && let Some(step) = dash
+            .iter()
+            .find(|&&p| p != *first)
+            .map(|&p| step(p, *first, half))
+    {
+        first.x += step.0;
+        first.y += step.1;
+    }
+    if end == StrokeCap::Square
+        && let Some(last) = centerline.last_mut()
+        && let Some(step) = dash
+            .iter()
+            .rev()
+            .find(|&&p| p != *last)
+            .map(|&p| step(p, *last, half))
+    {
+        last.x += step.0;
+        last.y += step.1;
+    }
+    let mut out = stroke::flat_line(&centerline, half);
+    for (cap, place) in [(start, dash.first()), (end, dash.last())] {
+        if cap == StrokeCap::Round
+            && let Some(&place) = place
+        {
+            out.extend(stroke::disc(place, half));
+        }
+    }
+    out
+}
+
+/// The step of length `half` from `from` toward `to` and on past it, in whole units.
+fn step(from: paint::Point, to: paint::Point, half: Length) -> (Length, Length) {
+    let (dx, dy) = (units_f64(to.x - from.x), units_f64(to.y - from.y));
+    let length = dx.hypot(dy);
+    if length <= 0.0 {
+        return (Length::ZERO, Length::ZERO);
+    }
+    let share = |d: f64| Length::from_units(units(d * units_f64(half) / length).unwrap_or(0));
+    (share(dx), share(dy))
+}
+
 /// The points of a cubic Bézier curve after its start, with its controls on the page, in the
 /// straight pieces of `f_office_paint::stroke`; `None` for a control beyond the range of a
 /// length.

@@ -189,6 +189,8 @@ struct Filled {
     even_odd: bool,
     /// The product of the opacities of the transparency groups around the fill.
     opacity: f32,
+    /// Transformed path endpoints read by `hayro-interpret`.
+    points: Vec<(f64, f64)>,
 }
 
 /// An area that the PDF fills with an axial or a radial shading.
@@ -379,7 +381,17 @@ impl<'a> Device<'a> for Reader {
     }
 
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
-        let area = (props.transform * path.clone()).bounding_box();
+        let transformed = props.transform * path.clone();
+        let area = transformed.bounding_box();
+        let points = transformed
+            .elements()
+            .iter()
+            .filter_map(|el| match *el {
+                hayro::hayro_interpret::kurbo::PathEl::MoveTo(p)
+                | hayro::hayro_interpret::kurbo::PathEl::LineTo(p) => Some((p.x, p.y)),
+                _ => None,
+            })
+            .collect();
         self.shaded.extend(Shaded::of(&props.paint));
         self.tiled.extend(Tiled::of(&props.paint));
         self.filled.push(Filled {
@@ -387,6 +399,7 @@ impl<'a> Device<'a> for Reader {
             color: color_of(&props.paint),
             even_odd: matches!(mode, DrawMode::Fill(FillRule::EvenOdd)),
             opacity: self.opacities.iter().product(),
+            points,
         });
     }
 
@@ -1962,25 +1975,43 @@ fn keeps_a_clip_that_cuts_almost_nothing_from_the_clip_around_it() {
     // The inner clip ends 51 half-EMUs, 0.002 pt, left of the outer one, which a reader that
     // leaves out a rectangle clip within 1/256 pt of the clip in force would not apply.
     let narrower = pt(10) - Length::from_units(51);
-    let inner = Item::Group(Group {
-        items: vec![image_item(&png, (10, 20, 40, 30), None)],
-        clip: Some(GroupClip::rect(pt(20), pt(25), narrower, pt(5))),
-        places: f_office_paint::GroupPlaces::Own,
-        opacity: paint::Opacity::FULL,
-    });
-    let outer = Item::Group(Group {
-        items: vec![inner],
-        clip: Some(GroupClip::rect(pt(20), pt(25), pt(10), pt(5))),
-        places: f_office_paint::GroupPlaces::Own,
-        opacity: paint::Opacity::FULL,
-    });
-    let list = DisplayList::new(vec![image_page(vec![outer])]);
-    let drawn = &read(&write_pdf(&list, &fonts).unwrap())[0].drawn;
-    let right = drawn[0].clip.unwrap()[2];
-    assert!(
-        (right - (30.0 - 51.0 / per_point())).abs() < 1e-4,
-        "{right}"
+    let plain = GroupClip::rect(pt(20), pt(25), narrower, pt(5));
+    let mut repeated_corner = plain.clone();
+    let repeated = repeated_corner.commands[1];
+    repeated_corner.commands.insert(2, repeated);
+    // Repeated corners must drop via `fill_commands` before `clip_commands` adds the closing line.
+    let cleaned = paint::fill_commands(&repeated_corner.commands);
+    let emitted = crate::clip_commands(&cleaned);
+    assert_eq!(emitted.len(), 6);
+    assert_eq!(
+        emitted[4],
+        PathCommand::LineTo(paint::Point {
+            x: pt(20),
+            y: pt(25),
+        })
     );
+    assert_eq!(emitted[5], PathCommand::Close);
+    for inner_clip in [plain, repeated_corner] {
+        let inner = Item::Group(Group {
+            items: vec![image_item(&png, (10, 20, 40, 30), None)],
+            clip: Some(inner_clip),
+            places: f_office_paint::GroupPlaces::Own,
+            opacity: paint::Opacity::FULL,
+        });
+        let outer = Item::Group(Group {
+            items: vec![inner],
+            clip: Some(GroupClip::rect(pt(20), pt(25), pt(10), pt(5))),
+            places: f_office_paint::GroupPlaces::Own,
+            opacity: paint::Opacity::FULL,
+        });
+        let list = DisplayList::new(vec![image_page(vec![outer])]);
+        let drawn = &read(&write_pdf(&list, &fonts).unwrap())[0].drawn;
+        let right = drawn[0].clip.unwrap()[2];
+        assert!(
+            (right - (30.0 - 51.0 / per_point())).abs() < 1e-4,
+            "{right}"
+        );
+    }
 }
 
 #[test]
@@ -2790,4 +2821,60 @@ fn feeds_each_place_target_and_title_of_the_navigation() {
     ] {
         assert_ne!(base, fed(&other));
     }
+}
+
+#[test]
+fn preserves_slanted_four_corner_path_vertices_past_reader_rect_snap() {
+    let fonts = FontDb::new();
+    // Tilt by 76 half-EMUs (~0.003 pt < 1/256 pt = 0.00390625 pt): hayro-interpret's
+    // `path_as_rect` snaps a 5-element path to its axis-aligned bounding box unless the writer
+    // emits the closing LineTo before Close.
+    let tilt = Length::from_units(76);
+    let corner = |x, y| paint::Point { x, y };
+    let quad = PathItem {
+        commands: vec![
+            PathCommand::MoveTo(corner(pt(20), pt(20))),
+            PathCommand::LineTo(corner(pt(140), pt(20) + tilt)),
+            PathCommand::LineTo(corner(pt(140), pt(24) + tilt)),
+            PathCommand::LineTo(corner(pt(20), pt(24))),
+            PathCommand::Close,
+        ],
+        color: RED,
+        fill_rule: paint::FillRule::NonZero,
+    };
+    let page = Page::new(
+        pt(180),
+        pt(50),
+        Orientation::Portrait,
+        vec![Item::Path(quad)],
+    );
+    let pdf = write_pdf(&DisplayList::new(vec![page]), &fonts).unwrap();
+    let pts = &read(&pdf)[0].filled[0].points;
+    assert_eq!(pts.len(), 5, "expected 5 explicit vertices, got {pts:?}");
+    assert!((pts[0].1 - 20.0).abs() < 1e-4, "{pts:?}");
+    assert!(
+        (pts[1].1 - (20.0 + tilt.points_f64())).abs() < 1e-4,
+        "slanted corner was snapped to rect: {pts:?}"
+    );
+}
+
+#[test]
+fn keeps_in_page_vertices_of_off_page_group_clips_at_their_half_emus() {
+    let fonts = FontDb::new();
+    let png = encoded(gray(4, 3), image::ImageFormat::Png).unwrap();
+    // A rectangular GroupClip extending 50,000 pt off-page: anchoring at the page-clamped span
+    // keeps the in-page left/top edges at their exact half-EMUs without splitting the clip.
+    let left = pt(100) + Length::from_units(13);
+    let top = pt(25) + Length::from_units(7);
+    let group = Item::Group(Group {
+        items: vec![image_item(&png, (90, 20, 40, 30), None)],
+        clip: Some(GroupClip::rect(left, top, pt(50_000), pt(30_000))),
+        places: f_office_paint::GroupPlaces::Own,
+        opacity: paint::Opacity::FULL,
+    });
+    let page = Page::new(pt(300), pt(500), Orientation::Portrait, vec![group]);
+    let drawn = &read(&write_pdf(&DisplayList::new(vec![page]), &fonts).unwrap())[0].drawn;
+    let clip = drawn[0].clip.unwrap();
+    assert!(reads_as(clip[0], left.units()), "{clip:?} vs {left:?}");
+    assert!(reads_as(clip[1], top.units()), "{clip:?} vs {top:?}");
 }
