@@ -2223,9 +2223,16 @@ impl TextObjects {
         // The writer ends an object after a fixed number of glyphs, spaces among them.
         let full = self.glyphs >= params::TEXT_OBJECT_GLYPHS;
         // A glyph whose font side differs from the side of the last glyph before it that has
-        // one starts an object. An open space keeps the side before it; a space with an explicit
-        // side (ASCII when ASCII and High ANSI slots differ) updates the side so transitions out
-        // of High ANSI start a space-only object; any other open character leaves none.
+        // one starts an object. An open space after East Asian text starts an ASCII-side
+        // space-only object (the PDF writer leaves the East Asian CID font for WinAnsi spaces);
+        // any other open space keeps the side before it; a space with an explicit side (ASCII
+        // when ASCII and High ANSI slots differ) updates the side so transitions out of High
+        // ANSI start a space-only object; any other open character leaves none.
+        let side = if space && side == FontSide::Open && self.side == FontSide::EastAsian {
+            FontSide::Other
+        } else {
+            side
+        };
         let other_side = side != FontSide::Open && self.side != FontSide::Open && side != self.side;
         if !space || side != FontSide::Open {
             self.side = side;
@@ -4381,8 +4388,39 @@ mod tests {
         assert_eq!(
             starts,
             [
-                true, false, false, true, false, true, true, true, true, true, true
+                true, false, false, true, false, true, true, true, true, true, true,
             ]
+        );
+    }
+
+    /// An open ASCII space after East Asian text starts an `Other`-side space-only object
+    /// (leaving the East Asian CID font for `WinAnsi` spaces), so the following East Asian or
+    /// Latin glyph starts a fresh object too; an open space after `Other` still stays in the
+    /// `Other` object before an East Asian glyph.
+    #[test]
+    fn splits_ascii_spaces_out_of_east_asian_text_objects() {
+        use super::FontSide::{EastAsian, Open, Other};
+        let mut objects = super::TextObjects::default();
+        // "一  二 a 三 "
+        let glyphs = [
+            ('\u{4E00}', EastAsian),
+            (' ', Open),
+            (' ', Open),
+            ('\u{4E8C}', EastAsian),
+            (' ', Open),
+            ('a', Other),
+            (' ', Open),
+            ('\u{4E09}', EastAsian),
+            (' ', Open),
+        ];
+        let starts: Vec<bool> = glyphs
+            .iter()
+            .enumerate()
+            .map(|(k, &(ch, side))| objects.starts(ch, side, k == 0))
+            .collect();
+        assert_eq!(
+            starts,
+            [true, true, false, true, true, true, false, true, true]
         );
     }
 

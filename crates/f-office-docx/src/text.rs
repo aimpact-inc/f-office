@@ -2062,9 +2062,11 @@ impl<'a> Shaper<'a> {
     /// uses the East Asian balance unit) or the face's scaled `OS/2` `xAvgCharWidth`, scaled by
     /// `w:w` (`face.scale`), plus its run's character spacing (twice the spacing when
     /// `w:balanceSingleByteDoubleByteWidth` is set). The space keeps its own width for the PDF
-    /// writer, as a kerned glyph does. The line fit counts the balanced width as the space's
-    /// own advance and the spacing of each cell as [`look::spread`] counts it
-    /// ([`Glyph::fit_rounding`]). When `use_average_width` is true, marks the space
+    /// writer, as a kerned glyph does. Under `DeviceAdvance::ExtrasOnTheirOwn`, an unspaced run
+    /// records the balance widening in `glyph.auto_space` so the device steps the space's native
+    /// device width and the balance extra separately in whole dots. The line fit counts the
+    /// balanced width as the space's own advance and the spacing of each cell as [`look::spread`]
+    /// counts it ([`Glyph::fit_rounding`]). When `use_average_width` is true, marks the space
     /// [`SpaceKind::Balanced`] if balancing widened it (`target > unspaced`) or `mark_unwidened`
     /// is true.
     pub(crate) fn balance_space_width(
@@ -2094,6 +2096,12 @@ impl<'a> Shaper<'a> {
         };
         let widened = target > unspaced;
         let (final_advance, spacing_rounding) = if glyph.run_spacing == Length::ZERO {
+            glyph.auto_space += face
+                .scale
+                .is_none_or(|p| p == f_office_units::scale::PERCENT)
+                .then(|| self.settings.spacing_on_its_own(target - glyph.advance))
+                .flatten()
+                .unwrap_or(Length::ZERO);
             (target, 0)
         } else {
             let cells =

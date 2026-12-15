@@ -3374,6 +3374,109 @@ fn full_width_spacing_doubles_east_asian_side_em_glyphs_and_balanced_spaces() {
     assert_eq!(neg_sp[0].spacing, Length::ZERO);
 }
 
+struct QuarterAndHalfSpace;
+
+impl crate::Fonts for QuarterAndHalfSpace {
+    fn face(&self, family: &FamilyName, _bold: bool, _italic: bool) -> Option<crate::ChosenFace> {
+        let half = family.as_str() == "HalfSpace";
+        Some(crate::ChosenFace {
+            font: f_office_fonts::FontId::from_index(u32::from(half)),
+            metrics: crate::FaceMetrics {
+                units_per_em: 2048,
+                east_asian: true,
+                average_width: 1024,
+                ..crate::FaceMetrics::default()
+            },
+            synthetic_bold: false,
+            synthetic_italic: false,
+            stands_in: false,
+        })
+    }
+    fn glyph(&self, _font: f_office_fonts::FontId, ch: char) -> Option<u32> {
+        Some(u32::from(ch))
+    }
+    fn advance(&self, font: f_office_fonts::FontId, glyph: u32) -> Option<u16> {
+        if glyph == u32::from(' ') {
+            Some(if font.index() == 1 { 1024 } else { 512 })
+        } else {
+            Some(2048)
+        }
+    }
+    fn kerning(&self, _: f_office_fonts::FontId, _: u32, _: u32, _: crate::KerningTable) -> i32 {
+        0
+    }
+}
+
+#[test]
+fn balanced_space_records_widening_extra_for_own_device_step() {
+    let (theme, table) = (
+        crate::styles::Theme::default(),
+        crate::styles::FontTable::default(),
+    );
+    let run = |font: &str, spacing: Option<Length>, scale: Option<i64>| RunProps {
+        font_ascii: Some(crate::props::FontRef::Name(font.into())),
+        font_hansi: Some(crate::props::FontRef::Name(font.into())),
+        font_east_asia: Some(Box::new(crate::props::FontRef::Name(font.into()))),
+        size: Some(32), // 16 pt (per_em = 133 dots at 600 DPI)
+        spacing,
+        scale,
+        ..RunProps::default()
+    };
+
+    let pt = |n: i64| Length::from_points(n).unwrap();
+    let balance = |shaper: &mut super::Shaper<'_>,
+                   font: &str,
+                   spacing: Option<Length>,
+                   scale: Option<i64>,
+                   times: usize| {
+        let mut glyphs = Vec::new();
+        shaper.measure(&run(font, spacing, scale), " ", &mut glyphs);
+        for _ in 0..times {
+            shaper.balance_space_width(&mut glyphs[0], true, true);
+        }
+        (glyphs[0].advance, glyphs[0].auto_space, glyphs[0].spacing)
+    };
+
+    // Under ExtrasOnTheirOwn, a 0.25-em space widened to 0.50 em records the +4 pt widening
+    // delta in glyph.auto_space (idempotent on a second call), while a native 0.50-em space,
+    // horizontally scaled runs (w:w != 100), and runs with non-zero w:spacing record zero.
+    let mut extras = super::ShaperSettings::base_with(|p| {
+        p.with_variant(crate::quirks::DeviceAdvance::ExtrasOnTheirOwn)
+    });
+    extras.full_width_spacing = crate::styles::FullWidthSpacing::Twice;
+    let mut shaper = super::Shaper::new(&QuarterAndHalfSpace, &theme, &table, &extras);
+    assert_eq!(
+        [
+            balance(&mut shaper, "QuarterSpace", None, None, 1),
+            balance(&mut shaper, "QuarterSpace", None, None, 2),
+            balance(&mut shaper, "HalfSpace", None, None, 1),
+            balance(&mut shaper, "QuarterSpace", Some(pt(1)), None, 1),
+            balance(&mut shaper, "QuarterSpace", None, Some(80), 1),
+        ],
+        [
+            (pt(8), pt(4), Length::ZERO),
+            (pt(8), pt(4), Length::ZERO),
+            (pt(8), Length::ZERO, Length::ZERO),
+            (pt(10), Length::ZERO, Length::ZERO),
+            (
+                (pt(8) * 80).div_toward_zero(100),
+                Length::ZERO,
+                Length::ZERO
+            ),
+        ],
+    );
+
+    // Under ExactAdvances, glyph.auto_space remains zero.
+    let exact = super::ShaperSettings::base_with(|p| {
+        p.with_variant(crate::quirks::DeviceAdvance::ExactAdvances)
+    });
+    let mut exact_shaper = super::Shaper::new(&QuarterAndHalfSpace, &theme, &table, &exact);
+    assert_eq!(
+        balance(&mut exact_shaper, "QuarterSpace", None, None, 1),
+        (pt(8), Length::ZERO, Length::ZERO),
+    );
+}
+
 #[test]
 fn the_line_fit_in_whole_parts_counts_the_spacing_of_each_cell_at_its_nearest_part() {
     let point = Length::UNITS_PER_POINT;
