@@ -2321,10 +2321,13 @@ impl Layout<'_> {
 
     /// Whether `glyph` occupies a full character-grid cell (`w:docGrid/@w:charSpace`) rather than
     /// a half cell: false if East Asian punctuation kerning already shortened its advance to half
-    /// an em, true for [`CharacterClass::FullWidthCell`], and true for non-Latin-1 glyphs routed
-    /// to the East Asian font side whose unspaced advance equals exactly one em (`face.size`).
+    /// an em; true for every unshortened glyph when `w:balanceSingleByteDoubleByteWidth` is off
+    /// (`FullWidthSpacing::Once`), and when it is on (`FullWidthSpacing::Twice`) true for
+    /// [`CharacterClass::FullWidthCell`] and full-em glyphs on the East Asian font side.
     fn is_full_grid_cell(&self, glyph: &crate::text::Glyph) -> bool {
-        !glyph.punctuation_half.is_shortened() && self.shaper.is_full_width_cell(glyph)
+        !glyph.punctuation_half.is_shortened()
+            && (self.settings.full_width_spacing != crate::styles::FullWidthSpacing::Twice
+                || self.shaper.is_full_width_cell(glyph))
     }
 
     /// Which automatic hyphenation points the words of a paragraph with the properties `props`
@@ -4998,13 +5001,14 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // Run 0 (default) and run 2 (w:val="1") take half the character pitch even with
+        // Run 0 (default) and run 2 (w:val="1") take the full character pitch when
+        // `w:balanceSingleByteDoubleByteWidth` is off (`FullWidthSpacing::Once`), even with
         // w:pPr/w:snapToGrid=0; run 1 (w:rPr/w:snapToGrid=0) keeps its unpitched advance.
         let [a0, a1, a2] = advances.as_slice() else {
             panic!("expected 3 glyphs, got {}", advances.len());
         };
         assert_eq!(a0, a2);
-        assert_eq!(*a0 - *a1, pitch.div_toward_zero(2));
+        assert_eq!(*a0 - *a1, pitch);
     }
 
     fn measure_ea_run_splits(text: &str, east_asia: bool) -> Vec<(bool, u32)> {
@@ -5194,6 +5198,7 @@ mod tests {
         let settings = Settings {
             punctuation_kerning: crate::styles::PunctuationKerning::On,
             east_asian_script: Some(crate::props::EastAsianScript::Japanese),
+            full_width_spacing: crate::styles::FullWidthSpacing::Twice,
             ..Settings::default()
         };
         let (theme, table) = (Theme::default(), FontTable::default());

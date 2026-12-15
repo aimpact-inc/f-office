@@ -584,9 +584,17 @@ impl Layout<'_> {
             } else {
                 (self.steps_extra(glyph) + auto_delta, Length::ZERO)
             };
-        crate::grid::GlyphExtra::of(stretch - auto_delta, spacing)
-            .with_doubled_cell(doubled_cell)
-            .with_grid_pitch(glyph.grid_pitch)
+        let extra = crate::grid::GlyphExtra::of(stretch - auto_delta, spacing)
+            .with_doubled_cell(doubled_cell);
+        let doubled_pitch = glyph.grid_pitch != Length::ZERO
+            && self.settings.full_width_spacing == crate::styles::FullWidthSpacing::Twice
+            && !glyph.punctuation_half.is_shortened()
+            && self.shaper.is_full_width_cell(glyph);
+        if doubled_pitch {
+            extra.with_doubled_grid_pitch(glyph.grid_pitch)
+        } else {
+            extra.with_grid_pitch(glyph.grid_pitch)
+        }
     }
 
     /// The width of `glyphs` on the device when each lies one step after the glyph before and

@@ -1488,6 +1488,8 @@ fn extra_dots(device: &Device, extra: GlyphExtra, share_excess: Exact) -> Length
     };
     let pitch = if extra.grid_pitch == Length::ZERO {
         Length::ZERO
+    } else if extra.grid_pitch_doubled {
+        device.dots(device.count(extra.grid_pitch.div_toward_zero(2), Rounding::TowardZero)) * 2
     } else {
         device.dots(device.count(extra.grid_pitch, Rounding::TowardZero))
     };
@@ -1534,8 +1536,11 @@ pub struct GlyphExtra {
     /// whole dots once per cell (`2 * spacing_dots(doubled_cell)`).
     doubled_cell: Length,
     /// A section character-grid pitch (`w:docGrid/@w:charSpace`) stepped on its own, truncated
-    /// toward zero to whole dots.
+    /// toward zero to whole dots (once per half-cell when `grid_pitch_doubled` is set).
     grid_pitch: Length,
+    /// Whether `grid_pitch` spans two half-cells (`FullWidthSpacing::Twice` on a full-width
+    /// character-grid cell), stepping as `2 * trunc(grid_pitch / 2)`.
+    grid_pitch_doubled: bool,
 }
 
 impl GlyphExtra {
@@ -1545,6 +1550,7 @@ impl GlyphExtra {
         spacing: Length::ZERO,
         doubled_cell: Length::ZERO,
         grid_pitch: Length::ZERO,
+        grid_pitch_doubled: false,
     };
 
     /// A run's character spacing alone, which steps on its own.
@@ -1575,6 +1581,7 @@ impl GlyphExtra {
             spacing,
             doubled_cell: Length::ZERO,
             grid_pitch: Length::ZERO,
+            grid_pitch_doubled: false,
         }
     }
 
@@ -1590,6 +1597,16 @@ impl GlyphExtra {
     #[must_use]
     pub const fn with_grid_pitch(mut self, grid_pitch: Length) -> Self {
         self.grid_pitch = grid_pitch;
+        self.grid_pitch_doubled = false;
+        self
+    }
+
+    /// Attaches a full-width section character-grid pitch under `FullWidthSpacing::Twice`,
+    /// stepped in whole dots once per half-cell (`2 * trunc(grid_pitch / 2)`).
+    #[must_use]
+    pub const fn with_doubled_grid_pitch(mut self, grid_pitch: Length) -> Self {
+        self.grid_pitch = grid_pitch;
+        self.grid_pitch_doubled = true;
         self
     }
 
@@ -2848,6 +2865,20 @@ pub(in crate::grid) mod tests {
         assert_eq!(steps, [47, 47, 47, 47, 47, 47, 47, 47, 48, 47]);
     }
 
+    fn place_ten_dot_with_extra(extra: GlyphExtra) -> (Length, Length) {
+        let device =
+            Device::per_inch_with(600, |p| p.with_variant(DeviceAdvance::ExtrasOnTheirOwn));
+        let dot = device.dots(1);
+        let numbers = (Length::ZERO, Length::from_units(4_572), dot * 1_024);
+        let width = dot * 10;
+        let mut edge = EdgeSteps::default();
+        edge.with_extra(extra);
+        edge.place(&device, numbers, Length::ZERO, width + extra.length());
+        edge.after_extra(extra);
+        let placed = edge.place(&device, numbers, width + extra.length(), width);
+        (placed, dot)
+    }
+
     #[test]
     fn steps_character_grid_pitch_truncated_toward_zero_on_its_own() {
         // Under 600 DPI (1 dot = 3,048 half-EMUs), a glyph of 10 dots with a section character-grid
@@ -2856,27 +2887,37 @@ pub(in crate::grid) mod tests {
         // -0.9 dots steps as 0 dots (10 total). Combined with a +2.5-dot character spacing under
         // `DeviceAdvance::ExtrasOnTheirOwn`, +2.5 rounds away from zero to +3 while -1.9 grid pitch
         // truncates toward zero to -1 (+2 total, 12 dots).
-        let device =
-            Device::per_inch_with(600, |p| p.with_variant(DeviceAdvance::ExtrasOnTheirOwn));
-        let dot = device.dots(1);
-        let numbers = (Length::ZERO, Length::from_units(4_572), dot * 1_024);
-        let width = dot * 10;
-        let place = |extra: GlyphExtra| {
-            let mut edge = EdgeSteps::default();
-            edge.with_extra(extra);
-            edge.place(&device, numbers, Length::ZERO, width + extra.length());
-            edge.after_extra(extra);
-            edge.place(&device, numbers, width + extra.length(), width)
-        };
         let pitch = |units: i64| GlyphExtra::NONE.with_grid_pitch(Length::from_units(units));
         // +2.9 dots (8,839 half-EMUs) -> +2 dots; -2.9 dots -> -2 dots; -0.9 dots -> 0 dots.
-        assert_eq!(place(pitch(8_839)), dot * 12);
-        assert_eq!(place(pitch(-8_839)), dot * 8);
-        assert_eq!(place(pitch(-2_743)), dot * 10);
+        for (units, expected_dots) in [(8_839, 12), (-8_839, 8), (-2_743, 10)] {
+            let (placed, dot) = place_ten_dot_with_extra(pitch(units));
+            assert_eq!(placed, dot * expected_dots);
+        }
         // Combined +2.5-dot spacing (+3) and -1.9-dot grid pitch (-1) -> +2 dots.
         let combined = GlyphExtra::spacing(Length::from_units(7_620))
             .with_grid_pitch(Length::from_units(-5_791));
-        assert_eq!(place(combined), dot * 12);
+        let (placed, dot) = place_ten_dot_with_extra(combined);
+        assert_eq!(placed, dot * 12);
+    }
+
+    #[test]
+    fn steps_doubled_character_grid_pitch_once_per_half_cell() {
+        // Under `FullWidthSpacing::Twice`, a full-width cell steps its character-grid pitch once
+        // per half-cell (`2 * trunc(grid_pitch / 2)`): -3.408 dots (-10,387 units) steps as
+        // `2 * trunc(-1.704) = -2` dots (vs -3 single), and +1.082 dots (+3,299 units) steps as
+        // `2 * trunc(+0.541) = 0` dots (vs +1 single).
+        let single = |units: i64| GlyphExtra::NONE.with_grid_pitch(Length::from_units(units));
+        let doubled =
+            |units: i64| GlyphExtra::NONE.with_doubled_grid_pitch(Length::from_units(units));
+        for (extra, expected_dots) in [
+            (single(-10_387), 7),
+            (doubled(-10_387), 8),
+            (single(3_299), 11),
+            (doubled(3_299), 10),
+        ] {
+            let (placed, dot) = place_ten_dot_with_extra(extra);
+            assert_eq!(placed, dot * expected_dots);
+        }
     }
 
     #[test]
