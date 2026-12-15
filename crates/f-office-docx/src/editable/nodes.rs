@@ -1452,6 +1452,29 @@ impl TableNode {
     }
 }
 
+/// A change of the rows, the columns or the whole of an editable [`TableNode`], made at the cells
+/// that a selection covers ([`super::EditableDoc::edit_table`]). A selection covers the rows and
+/// the columns from the cell of its start to the cell of its end; a caret covers its own cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TableEdit {
+    /// Inserts as many rows as the selection covers above its first row.
+    InsertRowAbove,
+    /// Inserts as many rows as the selection covers below its last row.
+    InsertRowBelow,
+    /// Inserts as many columns as the selection covers left of its first column.
+    InsertColumnLeft,
+    /// Inserts as many columns as the selection covers right of its last column.
+    InsertColumnRight,
+    /// Deletes the rows that the selection covers, and the table when they are all its rows.
+    DeleteRow,
+    /// Deletes the columns that the selection covers, and the table when they are all its
+    /// columns.
+    DeleteColumn,
+    /// Deletes the table.
+    DeleteTable,
+}
+
 /// Preserved opaque block element (table, locked SDT, equation paragraph, etc.).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpaqueBlockNode {

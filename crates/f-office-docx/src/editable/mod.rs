@@ -17,6 +17,7 @@ mod ops;
 mod parse;
 mod query;
 mod serialize;
+mod table_ops;
 #[cfg(test)]
 mod tests;
 mod undo;
@@ -35,8 +36,8 @@ pub use nodes::{
     DocRange, EditRefusal, FindMatch, FindQuery, HighlightColor, HyperlinkNode, InlineNode,
     LineSpacing, ListKind, NodeId, NumberingChoice, OpaqueBlockNode, OpaqueInlineNode, OpaqueKind,
     PageOrientation, PageSetup, PaginationFlag, ParagraphNode, ParagraphProps, PropertyChange,
-    RunNode, RunProps, SelectionFormat, StoryId, TabKind, TabStop, TableCellNode, TableNode,
-    TableRowNode, TrackedRunNode, TriState, VerticalAlign, WordCount,
+    RunNode, RunProps, SelectionFormat, StoryId, TabKind, TabStop, TableCellNode, TableEdit,
+    TableNode, TableRowNode, TrackedRunNode, TriState, VerticalAlign, WordCount,
 };
 pub use undo::{DocUndoDraft, DocUndoPatch};
 

@@ -2505,3 +2505,162 @@ fn insert_image_command_replaces_selection_undoes_and_refuses_invalid() {
         ),
     );
 }
+
+/// The rows and the columns of the editable table at top-level block 0 of the session's body.
+fn first_table_shape(session: &EditorSession) -> Option<(usize, usize)> {
+    match session.doc().story(StoryId::Body)?.blocks.first()? {
+        f_office::editable::BlockNode::Table(table) => {
+            Some((table.rows.len(), table.col_widths_twips.len()))
+        }
+        _ => None,
+    }
+}
+
+/// The first paragraph of cell (`row`, `col`) of the editable table at top-level block 0.
+fn first_table_cell(session: &EditorSession, row: usize, col: usize) -> DocPosition {
+    let Some(f_office::editable::BlockNode::Table(table)) = session
+        .doc()
+        .story(StoryId::Body)
+        .and_then(|story| story.blocks.first())
+    else {
+        panic!("the body starts with an editable table");
+    };
+    DocPosition::new(
+        StoryId::Body,
+        table.rows[row].cells[col].paragraphs[0].id,
+        0,
+    )
+}
+
+#[test]
+fn tab_moves_between_cells_and_adds_a_row_after_the_last_cell() {
+    let mut session = EditorSession::blank().unwrap();
+    session.insert_table(2, 2).unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("A1".to_owned()))
+        .unwrap();
+    let a1 = first_table_cell(&session, 0, 0);
+    let a1_end = DocPosition::new(StoryId::Body, a1.node_id, 2);
+
+    // Tab and Shift+Tab move the selection and change nothing.
+    let revision = session.revision();
+    let to_b1 = session.dispatch(EditorCommand::InsertTab).unwrap();
+    let selection_in_b1 = session.selection();
+    let back = session.dispatch(EditorCommand::OutdentTab).unwrap();
+    let selection_back_in_a1 = session.selection();
+    let first_cell = session.dispatch(EditorCommand::OutdentTab).unwrap();
+    let moves_kept_history = session.revision() == revision;
+
+    // Tab from the last cell adds a row and moves into its first cell, in one undo step.
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::collapsed(
+            first_table_cell(&session, 1, 1),
+        )))
+        .unwrap();
+    let before_row = session.to_docx_bytes().unwrap();
+    let last_cell = session.selection();
+    let added = session.dispatch(EditorCommand::InsertTab).unwrap();
+    let added_revision = session.revision();
+    let after_add = (first_table_shape(&session), session.selection());
+    let new_row_cell = first_table_cell(&session, 2, 0);
+    session.dispatch(EditorCommand::Undo).unwrap();
+    let undone = (
+        first_table_shape(&session),
+        session.selection(),
+        session.to_docx_bytes().unwrap() == before_row,
+    );
+    session.dispatch(EditorCommand::Redo).unwrap();
+    let redone = first_table_shape(&session);
+
+    // Outside a table, Tab still types a tab character.
+    let body_end = session.doc().end_position(StoryId::Body).unwrap();
+    session
+        .dispatch(EditorCommand::SetSelection(DocRange::collapsed(body_end)))
+        .unwrap();
+    session
+        .dispatch(EditorCommand::InsertText("x".to_owned()))
+        .unwrap();
+    session.dispatch(EditorCommand::InsertTab).unwrap();
+    let last_text = session
+        .doc()
+        .paragraph(StoryId::Body, body_end.node_id)
+        .unwrap()
+        .plain_text();
+
+    assert_eq!(
+        (
+            (to_b1, selection_in_b1),
+            (back, selection_back_in_a1),
+            first_cell,
+            moves_kept_history,
+            added,
+            after_add,
+            undone,
+            redone,
+            last_text,
+        ),
+        (
+            (
+                CommandOutcome::SelectionChanged,
+                DocRange::collapsed(first_table_cell(&session, 0, 1)),
+            ),
+            (CommandOutcome::SelectionChanged, DocRange::new(a1, a1_end)),
+            CommandOutcome::NoOp,
+            true,
+            CommandOutcome::DocumentChanged {
+                revision: added_revision,
+            },
+            (Some((3, 2)), DocRange::collapsed(new_row_cell)),
+            (Some((2, 2)), last_cell, true),
+            Some((3, 2)),
+            "x\t".to_owned(),
+        ),
+    );
+}
+
+#[test]
+fn table_commands_change_the_table_in_one_undo_step_and_refuse_outside_tables() {
+    let mut session = EditorSession::blank().unwrap();
+    let outside = session.dispatch(EditorCommand::EditTable(TableEdit::InsertRowAbove));
+    session.insert_table(2, 2).unwrap();
+    let base = session.to_docx_bytes().unwrap();
+    let cases = [
+        (TableEdit::InsertRowAbove, Some((3, 2))),
+        (TableEdit::InsertRowBelow, Some((3, 2))),
+        (TableEdit::InsertColumnLeft, Some((2, 3))),
+        (TableEdit::InsertColumnRight, Some((2, 3))),
+        (TableEdit::DeleteRow, Some((1, 2))),
+        (TableEdit::DeleteColumn, Some((2, 1))),
+        (TableEdit::DeleteTable, None),
+    ];
+    for (edit, shape) in cases {
+        let changed = session.dispatch(EditorCommand::EditTable(edit));
+        let after = (
+            first_table_shape(&session),
+            session.selection().is_collapsed(),
+        );
+        let laid_out = f_office::Document::open(
+            &session.to_docx_bytes().unwrap(),
+            &f_office::FontDatabase::new(),
+            &f_office::Options::default(),
+        )
+        .is_ok();
+        session.dispatch(EditorCommand::Undo).unwrap();
+        assert_eq!(
+            (
+                changed.is_ok(),
+                after,
+                laid_out,
+                session.to_docx_bytes().unwrap() == base,
+            ),
+            (true, (shape, true), true, true),
+            "{edit:?}"
+        );
+    }
+    assert_eq!(
+        outside,
+        Err(EditRefusal::InvalidArgument(
+            "Place the cursor in a table first.".to_owned()
+        ))
+    );
+}

@@ -2041,3 +2041,373 @@ fn set_columns_updates_sect_pr_in_schema_order_and_passes_package_check() {
         (true, true, true, 2, 720, true, true, 1),
     );
 }
+
+/// The editable table at top-level block `idx` of the body.
+fn body_table(doc: &EditableDoc, idx: usize) -> &TableNode {
+    match &doc.story(StoryId::Body).unwrap().blocks[idx] {
+        BlockNode::Table(table) => table,
+        other => panic!("block {idx} is not an editable table: {other:?}"),
+    }
+}
+
+/// The first paragraph of cell (`row`, `col`) of `table`.
+fn cell_para(table: &TableNode, row: usize, col: usize) -> NodeId {
+    table.rows[row].cells[col].paragraphs[0].id
+}
+
+/// The rows, the grid widths, and whether every row holds one cell of its grid column's width
+/// for each grid column.
+fn table_shape(table: &TableNode) -> (usize, Vec<i32>, bool) {
+    let grid = table.rows.iter().all(|row| {
+        row.cells
+            .iter()
+            .map(|cell| cell.width_twips)
+            .eq(table.col_widths_twips.iter().copied())
+    });
+    (table.rows.len(), table.col_widths_twips.clone(), grid)
+}
+
+/// The counts of `w:gridCol`, `w:tr` and `w:tc` elements and the `w:tblW` width of the saved
+/// main document of `docx`.
+fn saved_table_counts(docx: &[u8]) -> (usize, usize, usize, Option<String>) {
+    let xml = read_part_utf8(docx, "word/document.xml");
+    let width = xml
+        .split_once("<w:tblW w:w=\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(width, _)| width.to_owned());
+    (
+        xml.matches("<w:gridCol ").count(),
+        xml.matches("<w:tr>").count(),
+        xml.matches("<w:tc>").count(),
+        width,
+    )
+}
+
+/// A blank document whose body is 9,361 twips wide and starts with an editable `rows` x `cols`
+/// table, and the start of the table's first cell.
+fn doc_with_table(rows: usize, cols: usize) -> (EditableDoc, DocPosition) {
+    let mut doc = EditableDoc::blank().unwrap();
+    let mut setup = doc.page_setup().clone();
+    setup.width_twips = 12_241;
+    setup.margin_left_twips = 1_440;
+    setup.margin_right_twips = 1_440;
+    doc.set_page_setup(setup).unwrap();
+    let start = doc.start_position(StoryId::Body).unwrap();
+    let cell00 = doc.insert_table(start, rows, cols).unwrap();
+    (doc, cell00)
+}
+
+/// Applies `edit` at `range` as one undo step, checks that the saved package has no findings,
+/// that Undo gives back the document and its bytes and that Redo gives back the edit, and
+/// returns the caret.
+fn table_edit_round_trip(doc: &mut EditableDoc, range: DocRange, edit: TableEdit) -> DocPosition {
+    let before = doc.clone();
+    let before_bytes = doc.to_docx_bytes().unwrap();
+    let draft = doc.begin_story_undo(range, false, false);
+    let caret = doc.edit_table(range, edit).unwrap();
+    let undo = doc.finish_undo(draft);
+    let after = doc.clone();
+    let after_bytes = doc.to_docx_bytes().unwrap();
+    assert_clean_package(&after_bytes);
+    let redo = doc.apply_undo_patch(undo);
+    assert!(
+        *doc == before && doc.to_docx_bytes().unwrap() == before_bytes,
+        "Undo of {edit:?} gives back the document"
+    );
+    let _ = doc.apply_undo_patch(redo);
+    assert!(
+        *doc == after && doc.to_docx_bytes().unwrap() == after_bytes,
+        "Redo of {edit:?} gives back the edit"
+    );
+    caret
+}
+
+/// A 2 x 4 table from `doc_with_table` with bold text in cell (0, 1), and the starts of cells
+/// (0, 0) and (0, 1).
+fn table_with_bold_cell() -> (EditableDoc, DocPosition, DocPosition) {
+    let (mut base, cell00) = doc_with_table(2, 4);
+    let cell01 = DocPosition::new(StoryId::Body, cell_para(body_table(&base, 0), 0, 1), 0);
+    let typed = base.insert_text(cell01, "B1", None).unwrap();
+    base.apply_run_format(DocRange::new(cell01, typed), |p| p.bold = Some(true))
+        .unwrap();
+    assert_eq!(
+        table_shape(body_table(&base, 0)),
+        (2, vec![2_341, 2_340, 2_340, 2_340], true)
+    );
+    (base, cell00, cell01)
+}
+
+#[test]
+fn table_edits_keep_the_grid_valid_and_undo_in_one_step() {
+    let (base, cell00, cell01) = table_with_bold_cell();
+
+    // The caret in cell (0, 0) copies the first column's 2,341 twips; in cell (0, 1) the
+    // second's 2,340.
+    // The caret's cell after the edit, and its text: a new cell is empty, and after a delete
+    // the caret is in the cell that took the first deleted cell's place.
+    let cases = [
+        (
+            cell00,
+            TableEdit::InsertRowAbove,
+            (3, vec![2_341, 2_340, 2_340, 2_340]),
+            (0, 0),
+            "",
+        ),
+        (
+            cell01,
+            TableEdit::InsertRowBelow,
+            (3, vec![2_341, 2_340, 2_340, 2_340]),
+            (1, 1),
+            "",
+        ),
+        (
+            cell00,
+            TableEdit::InsertColumnLeft,
+            (2, vec![2_341, 2_341, 2_340, 2_340, 2_340]),
+            (0, 0),
+            "",
+        ),
+        (
+            cell01,
+            TableEdit::InsertColumnRight,
+            (2, vec![2_341, 2_340, 2_340, 2_340, 2_340]),
+            (0, 2),
+            "",
+        ),
+        (
+            cell01,
+            TableEdit::DeleteRow,
+            (1, vec![2_341, 2_340, 2_340, 2_340]),
+            (0, 1),
+            "",
+        ),
+        (
+            cell00,
+            TableEdit::DeleteColumn,
+            (2, vec![2_340, 2_340, 2_340]),
+            (0, 0),
+            "B1",
+        ),
+    ];
+    for (at, edit, (rows, widths), (caret_row, caret_col), text) in cases {
+        let mut doc = base.clone();
+        let caret = table_edit_round_trip(&mut doc, DocRange::collapsed(at), edit);
+        let table = body_table(&doc, 0);
+        let out = doc.to_docx_bytes().unwrap();
+        let cols = widths.len();
+        let total: i32 = widths.iter().sum();
+        assert_eq!(
+            (
+                table_shape(table),
+                caret,
+                saved_table_counts(&out),
+                doc.paragraph(StoryId::Body, caret.node_id)
+                    .unwrap()
+                    .plain_text(),
+            ),
+            (
+                (rows, widths, true),
+                DocPosition::new(StoryId::Body, cell_para(table, caret_row, caret_col), 0),
+                (cols, rows, rows * cols, Some(total.to_string())),
+                text.to_owned(),
+            ),
+            "{edit:?}"
+        );
+    }
+}
+
+#[test]
+fn new_rows_copy_paragraph_properties_and_deleted_columns_take_their_text() {
+    let (base, cell00, cell01) = table_with_bold_cell();
+
+    // A new row's cells take the properties of the paragraphs of the row they copy, with empty
+    // text: the mark of the bold cell stays as it was, and no tracked change is copied.
+    let mut doc = base.clone();
+    let caret = doc
+        .edit_table(DocRange::collapsed(cell01), TableEdit::InsertRowBelow)
+        .unwrap();
+    let source = &body_table(&doc, 0).rows[0].cells[1].paragraphs[0];
+    let copy = doc.paragraph(StoryId::Body, caret.node_id).unwrap();
+    assert_eq!(
+        (
+            copy.props.clone(),
+            copy.children.len(),
+            copy.props.ppr_change.is_none()
+        ),
+        (source.props.clone(), 0, true)
+    );
+
+    // The deleted column held the typed text; the table's layout has one paragraph per cell
+    // and the body's last paragraph.
+    let mut doc = base.clone();
+    let _ = doc
+        .edit_table(DocRange::collapsed(cell01), TableEdit::DeleteColumn)
+        .unwrap();
+    let out = doc.to_docx_bytes().unwrap();
+    assert!(!read_part_utf8(&out, "word/document.xml").contains("B1"));
+    let _ = doc
+        .edit_table(DocRange::collapsed(cell00), TableEdit::InsertRowBelow)
+        .unwrap();
+    let start = DocPosition::new(StoryId::Body, cell_para(body_table(&doc, 0), 0, 0), 0);
+    let _ = doc.insert_text(start, "A1", None).unwrap();
+    // 3 rows of 3 cells and the body's last paragraph.
+    assert_table_layout_cells(&doc.to_docx_bytes().unwrap(), 10, "A1", "");
+}
+
+#[test]
+fn deleting_every_row_or_column_or_the_table_leaves_the_paragraph_after_it() {
+    for edit in [
+        TableEdit::DeleteRow,
+        TableEdit::DeleteColumn,
+        TableEdit::DeleteTable,
+    ] {
+        let (mut doc, cell00) = doc_with_table(1, 1);
+        let after_id = doc.story(StoryId::Body).unwrap().blocks[1].id();
+        let caret = table_edit_round_trip(&mut doc, DocRange::collapsed(cell00), edit);
+        let out = doc.to_docx_bytes().unwrap();
+        assert_eq!(
+            (
+                caret,
+                doc.body_block_count(),
+                saved_table_counts(&out),
+                doc.is_in_table_cell(caret),
+            ),
+            (
+                DocPosition::new(StoryId::Body, after_id, 0),
+                1,
+                (0, 0, 0, None),
+                false,
+            ),
+            "{edit:?}"
+        );
+    }
+
+    // A selection over two rows and two columns of a 3 x 3 table changes both of them.
+    let (base, cell00) = doc_with_table(3, 3);
+    let cell11 = DocPosition::new(StoryId::Body, cell_para(body_table(&base, 0), 1, 1), 0);
+    let both = DocRange::new(cell11, cell00);
+    let mut rows = base.clone();
+    let _ = table_edit_round_trip(&mut rows, both, TableEdit::InsertRowBelow);
+    let mut columns = base.clone();
+    let _ = table_edit_round_trip(&mut columns, both, TableEdit::DeleteColumn);
+    assert_eq!(
+        (
+            table_shape(body_table(&rows, 0)).0,
+            table_shape(body_table(&columns, 0)).1,
+        ),
+        (5, vec![3_120]),
+    );
+}
+
+#[test]
+fn next_and_previous_cell_contents_follow_reading_order() {
+    let (mut doc, cell00) = doc_with_table(2, 2);
+    let table = body_table(&doc, 0);
+    let [c01, c10, c11] = [(0, 1), (1, 0), (1, 1)].map(|(r, c)| cell_para(table, r, c));
+    let at = |id| DocPosition::new(StoryId::Body, id, 0);
+    let typed = doc.insert_text(at(c01), "ab", None).unwrap();
+    let second = doc.split_paragraph(typed).unwrap();
+    let end = doc.insert_text(second, "c", None).unwrap();
+    let body_end = doc.end_position(StoryId::Body).unwrap();
+    assert_eq!(
+        (
+            doc.next_cell_contents(cell00),
+            doc.next_cell_contents(end),
+            doc.next_cell_contents(at(c11)),
+            doc.previous_cell_contents(at(c10)),
+            doc.previous_cell_contents(cell00),
+            doc.next_cell_contents(body_end),
+            doc.is_in_table_cell(end),
+            doc.is_in_table_cell(body_end),
+        ),
+        (
+            Some(DocRange::new(at(c01), end)),
+            Some(DocRange::collapsed(at(c10))),
+            None,
+            Some(DocRange::new(at(c01), end)),
+            None,
+            None,
+            true,
+            false,
+        ),
+    );
+}
+
+#[test]
+fn table_edits_refuse_outside_editable_tables_and_keep_merged_cells_untouched() {
+    let merged = concat!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr>"#,
+        r#"<w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>"#,
+        r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/><w:gridSpan w:val="2"/></w:tcPr><w:p/></w:tc></w:tr>"#,
+        r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/><w:vMerge w:val="restart"/></w:tcPr><w:p/></w:tc>"#,
+        r#"<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p/></w:tc></w:tr>"#,
+        r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/><w:vMerge/></w:tcPr><w:p/></w:tc>"#,
+        r#"<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"#,
+        "<w:p><w:r><w:t>After</w:t></w:r></w:p>",
+    );
+    let bytes = make_docx_with_body(merged);
+    let mut doc = EditableDoc::from_docx_bytes(&bytes).unwrap();
+    let blocks = &doc.story(StoryId::Body).unwrap().blocks;
+    let opaque = DocPosition::new(StoryId::Body, blocks[0].id(), 0);
+    let after = DocPosition::new(StoryId::Body, blocks[1].id(), 0);
+    let all_edits = [
+        TableEdit::InsertRowAbove,
+        TableEdit::InsertRowBelow,
+        TableEdit::InsertColumnLeft,
+        TableEdit::InsertColumnRight,
+        TableEdit::DeleteRow,
+        TableEdit::DeleteColumn,
+        TableEdit::DeleteTable,
+    ];
+    for edit in all_edits {
+        assert_eq!(
+            (
+                doc.edit_table(DocRange::collapsed(opaque), edit),
+                doc.edit_table(DocRange::collapsed(after), edit),
+            ),
+            (
+                Err(EditRefusal::OpaqueNode(OpaqueKind::Table)),
+                Err(EditRefusal::InvalidArgument(
+                    "Place the cursor in a table first.".to_owned()
+                )),
+            ),
+            "{edit:?}"
+        );
+    }
+    assert_eq!(
+        (doc.is_dirty(), doc.to_docx_bytes().unwrap() == bytes),
+        (false, true)
+    );
+
+    // Two tables, two stories, and tracked changes.
+    let (mut doc, cell00) = doc_with_table(1, 1);
+    let end = doc.end_position(StoryId::Body).unwrap();
+    let second = doc.insert_table(end, 1, 1).unwrap();
+    let header = DocPosition::new(StoryId::Header(0), cell00.node_id, 0);
+    let before = doc.clone();
+    let refusals = (
+        doc.edit_table(DocRange::new(cell00, second), TableEdit::DeleteRow),
+        doc.edit_table(DocRange::new(cell00, header), TableEdit::DeleteRow),
+    );
+    doc.set_track_changes(Some(TrackingAuthor {
+        author: "Editor".to_owned(),
+        date: "2026-12-15T00:00:00Z".to_owned(),
+    }));
+    let tracked = doc.edit_table(DocRange::collapsed(cell00), TableEdit::InsertRowAbove);
+    doc.set_track_changes(None);
+    assert_eq!(
+        (refusals, tracked, doc == before),
+        (
+            (
+                Err(EditRefusal::InvalidArgument(
+                    "Select cells of one table only.".to_owned()
+                )),
+                Err(EditRefusal::CrossStorySelection),
+            ),
+            Err(EditRefusal::InvalidArgument(
+                "Rows, columns and tables cannot be changed while changes are tracked.".to_owned()
+            )),
+            true,
+        ),
+    );
+}

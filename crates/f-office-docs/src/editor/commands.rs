@@ -2,7 +2,7 @@
 
 use f_office::editable::{
     Alignment, BuiltInStyle, BulletChoice, ClipboardPayload, DocRange, FindQuery, HighlightColor,
-    LineSpacing, NumberingChoice, PageSetup, PaginationFlag, TabKind, TrackingAuthor,
+    LineSpacing, NumberingChoice, PageSetup, PaginationFlag, TabKind, TableEdit, TrackingAuthor,
 };
 
 /// Standard line spacing presets exposed in the editor UI.
@@ -321,10 +321,19 @@ pub enum EditorCommand {
         /// Optional source filename for alt/display metadata.
         filename: Option<String>,
     },
-    /// Handle `Tab` (list demote, first-line indent at paragraph start, or literal tab).
+    /// Insert or delete rows or columns of the editable table at the selection, or delete the
+    /// table.
+    EditTable(TableEdit),
+    /// Handle `Tab`: in a table cell, select the next cell's contents, or add a row after the
+    /// table's last cell and move into its first cell; elsewhere list demote, first-line indent
+    /// at paragraph start, or literal tab.
     InsertTab,
-    /// Handle `Shift+Tab` (list promote or outdent).
+    /// Handle `Shift+Tab`: in a table cell, select the previous cell's contents; elsewhere list
+    /// promote or outdent.
     OutdentTab,
+    /// Insert a tab character (`Ctrl+Tab`), which also types a tab in a table cell, where `Tab`
+    /// moves to the next cell.
+    InsertTabCharacter,
     /// Select the entire active story (`Ctrl+A`).
     SelectAll,
     /// Update the active caret or selection range.

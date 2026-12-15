@@ -9,8 +9,8 @@ use std::collections::{HashMap, VecDeque};
 use f_office::editable::{
     BreakKind, BulletChoice, ClipboardPayload, DocPosition, DocRange, DocUndoDraft, DocUndoPatch,
     EditRefusal, EditableDoc, EditableError, FindMatch, FindQuery, ListKind, NumberingChoice,
-    PaginationFlag, ParagraphProps, RunProps, SelectionFormat, StoryId, TabStop, TriState,
-    VerticalAlign, WordCount,
+    PaginationFlag, ParagraphProps, RunProps, SelectionFormat, StoryId, TabStop, TableEdit,
+    TriState, VerticalAlign, WordCount,
 };
 use f_office::{ParagraphHead, TextStory};
 
@@ -616,8 +616,10 @@ impl EditorSession {
             | EditorCommand::InsertHorizontalLine
             | EditorCommand::InsertTable { .. }
             | EditorCommand::InsertImage { .. }
+            | EditorCommand::EditTable(_)
             | EditorCommand::InsertTab
             | EditorCommand::OutdentTab
+            | EditorCommand::InsertTabCharacter
             | EditorCommand::SelectAll
             | EditorCommand::SetSelection(_)
             | EditorCommand::ImePreedit { .. }
@@ -700,8 +702,10 @@ impl EditorSession {
             EditorCommand::InsertImage { bytes, filename } => {
                 self.handle_insert_image(&bytes, filename.as_deref())
             }
+            EditorCommand::EditTable(edit) => self.handle_edit_table(edit),
             EditorCommand::InsertTab => self.handle_tab(false),
             EditorCommand::OutdentTab => self.handle_tab(true),
+            EditorCommand::InsertTabCharacter => self.handle_insert_break(BreakKind::Tab),
             EditorCommand::SelectAll => self.handle_select_all(),
             EditorCommand::SetSelection(range) => {
                 self.doc.selection_format(range)?;
@@ -1581,8 +1585,73 @@ impl EditorSession {
         })
     }
 
+    fn handle_edit_table(&mut self, edit: TableEdit) -> Result<CommandOutcome, EditRefusal> {
+        let snap = self.begin_story_undo(self.selection, false, false);
+        let caret = match self.doc.edit_table(self.selection, edit) {
+            Ok(pos) => pos,
+            Err(err) => {
+                self.rollback_draft(snap);
+                return Err(err);
+            }
+        };
+        self.pending_format = None;
+        self.ime = None;
+        self.commit_mutation(snap, DocRange::collapsed(caret), None);
+        Ok(CommandOutcome::DocumentChanged {
+            revision: self.revision,
+        })
+    }
+
+    /// Moves the selection to the contents of the next cell (`Tab`) or the previous one
+    /// (`Shift+Tab`) of the table that holds the selection's focus, as Word does. `Tab` in the
+    /// table's last cell adds a row below it, a copy of the last row, and moves into the new
+    /// row's first cell in the same undo step; `Shift+Tab` in the first cell does nothing.
+    fn handle_tab_in_table(&mut self, shift: bool) -> Result<CommandOutcome, EditRefusal> {
+        let focus = self.selection.focus;
+        let adjacent = if shift {
+            self.doc.previous_cell_contents(focus)
+        } else {
+            self.doc.next_cell_contents(focus)
+        };
+        if let Some(contents) = adjacent {
+            self.selection = contents;
+            self.pending_format = None;
+            self.break_undo_coalescing();
+            return Ok(CommandOutcome::SelectionChanged);
+        }
+        if shift {
+            return Ok(CommandOutcome::NoOp);
+        }
+        let at_focus = DocRange::collapsed(focus);
+        let snap = self.begin_story_undo(at_focus, false, false);
+        let new_row = match self
+            .doc
+            .edit_table(at_focus, TableEdit::InsertRowBelow)
+            .map(|_| self.doc.next_cell_contents(focus))
+        {
+            Ok(Some(contents)) => contents,
+            Ok(None) => {
+                self.rollback_draft(snap);
+                return Err(EditRefusal::InvalidPosition);
+            }
+            Err(err) => {
+                self.rollback_draft(snap);
+                return Err(err);
+            }
+        };
+        self.pending_format = None;
+        self.ime = None;
+        self.commit_mutation(snap, new_row, None);
+        Ok(CommandOutcome::DocumentChanged {
+            revision: self.revision,
+        })
+    }
+
     fn handle_tab(&mut self, shift: bool) -> Result<CommandOutcome, EditRefusal> {
         let pos = self.selection.focus;
+        if self.doc.is_in_table_cell(pos) {
+            return self.handle_tab_in_table(shift);
+        }
         let at_start_list = self.selection.is_collapsed()
             && pos.offset == 0
             && self

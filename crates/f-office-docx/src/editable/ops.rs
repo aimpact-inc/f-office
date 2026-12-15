@@ -1513,7 +1513,7 @@ impl EditableDoc {
 }
 
 /// Computes the properties of a newly split paragraph.
-fn next_paragraph_props(props: &ParagraphProps, at_end: bool) -> ParagraphProps {
+pub(super) fn next_paragraph_props(props: &ParagraphProps, at_end: bool) -> ParagraphProps {
     let mut next = props.clone();
     next.ppr_change = None;
     if at_end
