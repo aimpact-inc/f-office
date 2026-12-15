@@ -2161,8 +2161,12 @@ impl Layout<'_> {
     /// first of the two. Both are on unless the paragraph turns them off, and only a document
     /// whose run defaults name a font made for East Asian text in their East Asian slot gets
     /// them, whatever the language. Dynamic `PAGE` and `NUMPAGES` fields in headers and footers
-    /// (`page_fields`, indexed relative to `offset`) do not receive automatic spacing on either
-    /// side.
+    /// (`page_fields`, indexed relative to `offset`) and auto-numbered footnote/endnote marks
+    /// (`GapIsland::NoteMark`) never receive automatic spacing on either side; inline equations
+    /// (`GapIsland::Equation`) do not receive automatic spacing across their boundary with outer
+    /// text while keeping automatic spacing between adjacent glyphs inside the equation; and
+    /// zero-width custom-mark footnote anchors (`Piece::Note(_, 0)`) are transparent so the
+    /// following custom-mark text keeps automatic spacing.
     fn auto_space(
         &self,
         pieces: &mut [Piece],
@@ -2184,55 +2188,82 @@ impl Layout<'_> {
             at.checked_sub(offset)
                 .is_some_and(|rel| page_fields.iter().any(|range| range.contains(&rel)))
         };
-        for index in 1..pieces.len() {
-            if in_page_field(index - 1) || in_page_field(index) {
+        let mut prev_glyph: Option<usize> = None;
+        for index in 0..pieces.len() {
+            let Some(piece) = pieces.get(index) else {
+                break;
+            };
+            if matches!(piece, Piece::Note(_, 0)) {
                 continue;
             }
-            let (Some(Piece::Glyph(a)), Some(Piece::Glyph(b))) =
-                (pieces.get(index - 1), pieces.get(index))
+            let Piece::Glyph(b) = piece else {
+                prev_glyph = None;
+                continue;
+            };
+            if in_page_field(index) || b.gap_island == crate::text::GapIsland::NoteMark {
+                prev_glyph = None;
+                continue;
+            }
+            let prev = prev_glyph.replace(index);
+            let Some((prev_idx, Piece::Glyph(a))) =
+                prev.and_then(|i| pieces.get(i).map(|p| (i, p)))
             else {
                 continue;
             };
-            let spaced = match (
-                spacing_class(a.symbol_source.unwrap_or(a.ch), a.side),
-                spacing_class(b.symbol_source.unwrap_or(b.ch), b.side),
-            ) {
-                (Spacing::EastAsian, Spacing::Digit) | (Spacing::Digit, Spacing::EastAsian) => {
-                    digits
-                }
-                (Spacing::EastAsian, Spacing::Latin) | (Spacing::Latin, Spacing::EastAsian) => {
-                    latin
-                }
-                _ => false,
-            };
-            let balanced =
-                self.settings.full_width_spacing == crate::styles::FullWidthSpacing::Twice;
-            let char_pitch = self
-                .section
-                .char_pitch
-                .filter(|_| !a.place.run.is_some_and(|run| off_grid.contains(&run)))
-                .unwrap_or(Length::ZERO);
-            let spacing_pitch = if balanced {
-                a.run_spacing * 2
-            } else {
-                a.run_spacing
-            };
-            let space = self.shaper.faces().get(a.face).map_or_default(|f| {
-                let scaled_size = self.shaper.scale_length_for_face(f, f.size);
-                decisions::east_asian_auto_space(
-                    &self.context.quirks,
-                    scaled_size,
-                    char_pitch + spacing_pitch,
-                    &f.metrics,
-                    balanced && f.balance_width == crate::text::BalanceWidth::HalfEm,
-                )
-            });
-            if let (true, Some(Piece::Glyph(a))) = (spaced, pieces.get_mut(index - 1)) {
-                a.advance += space.advance;
-                a.auto_space += space.extra;
-                a.trailing_auto_space += space.advance;
+            if let Some((advance, extra)) = self.auto_space_between(a, b, digits, latin, off_grid)
+                && let Some(Piece::Glyph(a)) = pieces.get_mut(prev_idx)
+            {
+                a.advance += advance;
+                a.auto_space += extra;
+                a.trailing_auto_space += advance;
             }
         }
+    }
+
+    fn auto_space_between(
+        &self,
+        a: &crate::text::Glyph,
+        b: &crate::text::Glyph,
+        digits: bool,
+        latin: bool,
+        off_grid: &[u32],
+    ) -> Option<(Length, Length)> {
+        if a.gap_island != b.gap_island {
+            return None;
+        }
+        let spaced = match (
+            spacing_class(a.symbol_source.unwrap_or(a.ch), a.side),
+            spacing_class(b.symbol_source.unwrap_or(b.ch), b.side),
+        ) {
+            (Spacing::EastAsian, Spacing::Digit) | (Spacing::Digit, Spacing::EastAsian) => digits,
+            (Spacing::EastAsian, Spacing::Latin) | (Spacing::Latin, Spacing::EastAsian) => latin,
+            _ => false,
+        };
+        if !spaced {
+            return None;
+        }
+        let balanced = self.settings.full_width_spacing == crate::styles::FullWidthSpacing::Twice;
+        let char_pitch = self
+            .section
+            .char_pitch
+            .filter(|_| !a.place.run.is_some_and(|run| off_grid.contains(&run)))
+            .unwrap_or(Length::ZERO);
+        let spacing_pitch = if balanced {
+            a.run_spacing * 2
+        } else {
+            a.run_spacing
+        };
+        let space = self.shaper.faces().get(a.face).map_or_default(|f| {
+            let scaled_size = self.shaper.scale_length_for_face(f, f.size);
+            decisions::east_asian_auto_space(
+                &self.context.quirks,
+                scaled_size,
+                char_pitch + spacing_pitch,
+                &f.metrics,
+                balanced && f.balance_width == crate::text::BalanceWidth::HalfEm,
+            )
+        });
+        Some((space.advance, space.extra))
     }
 
     /// Marks each no-break space of a paragraph's runs (`pieces`) as one that a justified line
@@ -5470,26 +5501,23 @@ mod tests {
         }
     }
 
-    fn measure_note_mark_case(
-        paragraph: &crate::body::Paragraph,
+    fn run_ea_test_layout<R>(
         ea_attr: &str,
+        half_points: u32,
         balance: bool,
-    ) -> Vec<(
-        char,
-        crate::text::SpaceKind,
-        crate::text::GapIsland,
-        f_office_units::Length,
-    )> {
+        run: impl FnOnce(&mut Layout<'_>, &Styles) -> R,
+    ) -> R {
         let styles_xml = format!(
             concat!(
                 r#"<w:styles xmlns:w="{W}">"#,
                 r#"<w:docDefaults><w:rPrDefault><w:rPr>"#,
                 r#"<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" {ea_attr}/>"#,
-                r#"<w:sz w:val="22"/>"#,
+                r#"<w:sz w:val="{half_points}"/>"#,
                 r#"</w:rPr></w:rPrDefault></w:docDefaults></w:styles>"#,
             ),
             W = W,
-            ea_attr = ea_attr
+            ea_attr = ea_attr,
+            half_points = half_points,
         );
         let sp = Document::parse(styles_xml.as_bytes(), &Limits::default()).unwrap();
         let styles = Styles::read(&mut PartReader::new(&sp), sp.root().unwrap());
@@ -5509,19 +5537,34 @@ mod tests {
             &sections,
             Shaper::new(&NarrowSpaceFonts, &theme, &table, &shaper),
         );
-        layout
-            .measure(
-                paragraph,
-                styles.default_run(),
-                None,
-                &mut super::RunFeatures::default(),
-            )
-            .into_iter()
-            .filter_map(|p| match p {
-                Piece::Glyph(g) => Some((g.ch, g.space, g.gap_island, g.advance)),
-                _ => None,
-            })
-            .collect()
+        run(&mut layout, &styles)
+    }
+
+    fn measure_note_mark_case(
+        paragraph: &crate::body::Paragraph,
+        ea_attr: &str,
+        balance: bool,
+    ) -> Vec<(
+        char,
+        crate::text::SpaceKind,
+        crate::text::GapIsland,
+        f_office_units::Length,
+    )> {
+        run_ea_test_layout(ea_attr, 22, balance, |layout, styles| {
+            layout
+                .measure(
+                    paragraph,
+                    styles.default_run(),
+                    None,
+                    &mut super::RunFeatures::default(),
+                )
+                .into_iter()
+                .filter_map(|p| match p {
+                    Piece::Glyph(g) => Some((g.ch, g.space, g.gap_island, g.advance)),
+                    _ => None,
+                })
+                .collect()
+        })
     }
 
     #[test]
@@ -5590,6 +5633,84 @@ mod tests {
                 SpaceKind::Free,
                 SpaceKind::Free,
             )
+        );
+    }
+
+    fn measure_ea_auto_space(inner: &str) -> Vec<(char, f_office_units::Length)> {
+        use super::RuleRoom;
+
+        run_ea_test_layout(r#"w:eastAsia="Fake Mincho""#, 24, false, |layout, _| {
+            let para_xml = format!(
+                r#"<w:hdr xmlns:w="{W}" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:p>{inner}</w:p></w:hdr>"#,
+            );
+            let parsed = Document::parse(para_xml.as_bytes(), &Limits::default()).unwrap();
+            let blocks =
+                crate::body::read_blocks(&mut PartReader::new(&parsed), parsed.root().unwrap());
+            let Block::Paragraph(paragraph) = &blocks[0] else {
+                panic!("expected paragraph");
+            };
+            let resolved = layout.resolve(paragraph);
+            let (pieces, _, _, _) =
+                layout.paragraph_pieces(paragraph, &resolved, false, RuleRoom::default());
+            pieces
+                .into_iter()
+                .filter_map(|p| match p {
+                    Piece::Glyph(g) => Some((g.ch, g.auto_space)),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    #[test]
+    fn east_asian_auto_space_skips_note_marks_and_equations_but_keeps_custom_and_script_runs() {
+        use f_office_units::Length;
+
+        let spaced = |inner: &str| -> Vec<(char, bool)> {
+            measure_ea_auto_space(inner)
+                .into_iter()
+                .map(|(ch, space)| (ch, space > Length::ZERO))
+                .collect()
+        };
+
+        // Plain superscript keeps autoSpaceDN on both sides.
+        assert_eq!(
+            spaced(
+                r#"<w:r><w:t>氣</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>1</w:t></w:r><w:r><w:t>標</w:t></w:r>"#
+            ),
+            vec![('氣', true), ('1', true), ('標', false)]
+        );
+        // Auto-numbered footnoteReference and footnoteRef suppress autoSpaceDN on both sides.
+        assert_eq!(
+            spaced(
+                r#"<w:r><w:t>氣</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="1"/></w:r><w:r><w:t>標</w:t></w:r>"#
+            ),
+            vec![('氣', false), ('1', false), ('標', false)]
+        );
+        assert_eq!(
+            spaced(r"<w:r><w:t>註</w:t></w:r><w:r><w:footnoteRef/></w:r><w:r><w:t>氣</w:t></w:r>"),
+            vec![('註', false), ('1', false), ('氣', false)]
+        );
+        // Custom-mark footnoteReference (Piece::Note(_, 0)) is transparent so custom text keeps autoSpaceDN.
+        assert_eq!(
+            spaced(
+                r#"<w:r><w:t>氣</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:t>9</w:t></w:r><w:r><w:t>標</w:t></w:r>"#
+            ),
+            vec![('氣', true), ('9', true), ('標', false)]
+        );
+        // Inline m:oMath suppresses autoSpaceDN/DE across its outer boundaries while keeping it inside.
+        assert_eq!(
+            spaced(
+                r"<w:r><w:t>氣</w:t></w:r><m:oMath><m:r><m:rPr><m:nor/></m:rPr><m:t>1第2a</m:t></m:r></m:oMath><w:r><w:t>標</w:t></w:r>"
+            ),
+            vec![
+                ('氣', false),
+                ('1', true),
+                ('第', true),
+                ('2', false),
+                ('a', false),
+                ('標', false),
+            ]
         );
     }
 
