@@ -3,7 +3,7 @@
 use f_office_units::Length;
 
 use super::Origin;
-use crate::grid::{ColumnEdges, Rounding};
+use crate::grid::ColumnEdges;
 use crate::layout::{Layout, Within, decisions};
 use crate::lines::{Line, Piece};
 use crate::params;
@@ -98,7 +98,7 @@ impl Layout<'_> {
     ) -> super::draw::DrawnSteps {
         let mut origin = self.aligned_start(line, origin, moved, (width, display));
         if has_kashida {
-            origin.rtl_end_excess = 0;
+            origin.rtl_far_edge = None;
         }
         let origin = self.narrowed_origin(line, &origin, width);
         self.emit_visual(line, &origin).0
@@ -184,6 +184,23 @@ impl Layout<'_> {
             .right_to_left_center((start, edge), line.width())
     }
 
+    /// Column-right anchor `(column_right, x_shift)` for `After::Tab` right-to-left stretches on a
+    /// right-edge-anchored right-to-left line drawn at `x` whose unshifted exact start is
+    /// `self.column.left + origin.start + offset`.
+    fn rtl_tab_anchor(
+        &self,
+        origin: &Origin,
+        anchored: bool,
+        (x, offset): (Length, Length),
+        column: Option<ColumnEdges>,
+    ) -> Option<(Length, Length)> {
+        if !anchored || column.is_none() {
+            return None;
+        }
+        let exact_line_x = self.column.left + origin.start + offset;
+        Some((self.column.left + self.column.width, x - exact_line_x))
+    }
+
     /// `origin` for a right-aligned last line of a right-to-left paragraph, snapping its right
     /// edge's inset from the column's right edge under `RightToLeftLineEdge::FromColumnRight`.
     fn right_to_left_last_start(&self, line: &Line, origin: &Origin, width: Length) -> Origin {
@@ -259,15 +276,7 @@ impl Layout<'_> {
         let steps_alone = whole_dots || ends_at_edge;
         // A line with an inline drawing keeps its exact start: the drawing's own text is laid
         // out when the line is drawn, which the line cannot do twice.
-        let boxed = line.placed.iter().any(|placed| {
-            matches!(
-                placed.piece,
-                Piece::Object {
-                    drawing: Some(_),
-                    ..
-                }
-            )
-        });
+        let boxed = line_has_inline_drawing(line);
         if right_to_left && centered && origin.mark && !boxed {
             // quirk: RightToLeftCenteredLine (src/quirks.rs)
             let x = self.right_to_left_center(line, (*origin, offset), width);
@@ -313,12 +322,15 @@ impl Layout<'_> {
         };
         // The line's written end comes from the steps of its glyphs, so the line is drawn once
         // from the dot of its start, and what that drew is dropped.
+        let right_anchored = right_to_left && (alignment == Alignment::End || ends_at_edge);
+        let dry_tab_anchor = self.rtl_tab_anchor(origin, right_anchored, (start, offset), column);
         let drawn = self.items.len();
         let (_, end) = self.emit_visual(
             line,
             &Origin {
                 x: start,
                 segment_rest,
+                rtl_tab_anchor: dry_tab_anchor,
                 ..stepped
             },
         );
@@ -339,21 +351,29 @@ impl Layout<'_> {
         } else {
             origin.right_to_left
         };
-        let rtl_end_excess = if ends_at_edge && shift.is_some() {
-            let far_edge =
-                self.device
-                    .right_to_left_far_edge((start, width), column, self.column.left);
-            let past = self.device.count(far_edge - x, Rounding::HalfUp);
-            past - past.signum()
-        } else {
-            0
-        };
+        let rtl_far_edge = (ends_at_edge && shift.is_some()).then(|| {
+            self.device
+                .right_to_left_far_edge((start, width), column, self.column.left)
+        });
         Origin {
             x,
             right_to_left,
             segment_rest: shift.map_or(Length::ZERO, |_| segment_rest),
-            rtl_end_excess,
+            rtl_far_edge,
+            rtl_tab_anchor: self.rtl_tab_anchor(origin, right_anchored, (x, offset), column),
             ..*origin
         }
     }
+}
+
+fn line_has_inline_drawing(line: &Line) -> bool {
+    line.placed.iter().any(|p| {
+        matches!(
+            p.piece,
+            Piece::Object {
+                drawing: Some(_),
+                ..
+            }
+        )
+    })
 }

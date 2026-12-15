@@ -189,11 +189,15 @@ struct Origin {
     segment_rest: Length,
     /// How the right-edge steps check glyph edges across this line.
     line_steps: LineSteps,
-    /// Whole-dot excess beyond the one-dot tolerance between a justified right-to-left line's
-    /// far edge ([`crate::grid::Device::right_to_left_far_edge`]) and its shifted start `x`,
-    /// absorbed one dot per slot into the trailing reading-order slots of the line's leftmost
-    /// bidi stretch under `RightToLeftJustifiedLine::EndsAtEdge`.
-    rtl_end_excess: i64,
+    /// Far (visual left) edge dot of a justified right-to-left line
+    /// ([`crate::grid::Device::right_to_left_far_edge`]) under
+    /// `RightToLeftJustifiedLine::EndsAtEdge`, used by the line's leftmost bidi stretch to absorb
+    /// excess dots beyond the one-dot tolerance from its actual unadjusted left edge.
+    rtl_far_edge: Option<Length>,
+    /// Anchor `(column_right, x_shift)` for snapping `After::Tab` right-to-left stretch right
+    /// edges from the column's exact right edge ([`crate::grid::Device::right_to_left_tab_stop`]),
+    /// invariant to `aligned_start` shifts on right-edge-anchored right-to-left lines.
+    rtl_tab_anchor: Option<(Length, Length)>,
 }
 
 /// The top of a line of `height` at `y` in the horizontal column span `(column_left, column_right)`
@@ -1305,7 +1309,8 @@ impl Layout<'_> {
             centered: alignment == Alignment::Center,
             segment_rest: Length::ZERO,
             line_steps: LineSteps::for_paragraph(props, last, self.settings.mode_rules),
-            rtl_end_excess: 0,
+            rtl_far_edge: None,
+            rtl_tab_anchor: None,
         };
         let (free_space, free_rounding_thousandths) =
             self.free_space_and_rounding(line, &shift, origin.space_extra);

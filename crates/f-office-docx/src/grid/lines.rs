@@ -153,6 +153,24 @@ impl Device {
         )
     }
 
+    /// The dot of a tab stop at the visual right edge of a right-to-left stretch whose exact
+    /// shifted place is `read`, given `anchor = Some((column_right, x_shift))` where `column_right`
+    /// is the column's exact right edge and `x_shift` is how far the line's drawn start `origin.x`
+    /// moved from its unshifted exact start (`column_left + origin.start + offset`). Under
+    /// `RightToLeftLineEdge::FromColumnRight`, snaps `column_right` and the tab stop's exact
+    /// distance from it (`column_right - (read - x_shift)`) independently as line starts; falls
+    /// back to `self.snap(read)` otherwise.
+    #[must_use]
+    pub fn right_to_left_tab_stop(self, read: Length, anchor: Option<(Length, Length)>) -> Length {
+        if let Some((column_right, x_shift)) = anchor
+            && let Some((right, tab_inset)) =
+                self.right_to_left_snapped(column_right, column_right - (read - x_shift))
+        {
+            return right - tab_inset;
+        }
+        self.snap(read)
+    }
+
     /// How far a last right-to-left line's exact start shifts when its `inset` from the column's
     /// right edge snaps on its own under `RightToLeftLineEdge::FromColumnRight`, zero under
     /// `AsAligned`.
@@ -266,6 +284,40 @@ mod tests {
         assert_eq!(
             plain.right_to_left_far_edge((start_a4, w_a4), Some(col_a4), ml),
             start_a4
+        );
+    }
+
+    #[test]
+    fn right_to_left_tab_stop_snaps_from_column_right_and_ignores_x_shift() {
+        let mut device = Device::per_inch(600).unwrap();
+        device.quirks.right_to_left_line_edge = RightToLeftLineEdge::FromColumnRight;
+        device.quirks.line_start_halves = LineStartHalves::FixedPoint;
+        let dot = device.dots(1);
+
+        // A4 column right = 10,466 twips (4,360.833d -> 4,361d); tab stop 721 twips from right
+        // (300.417d -> 300d): independent snaps give 4,361 - 300 = 4,061d, whereas single snap of
+        // 10,466 - 721 = 9,745 twips (4,060.417d) gives 4,060d.
+        let col_right = Length::from_twips(10_466).unwrap();
+        let exact_tab = col_right - Length::from_twips(721).unwrap();
+        assert_eq!(device.snap(exact_tab), dot * 4060);
+        // Any `aligned_start` x_shift (+1d, -1d, +0.5d) cancels out before snapping from col_right.
+        for x_shift in [Length::ZERO, dot, -dot, Length::from_units(dot.units() / 2)] {
+            assert_eq!(
+                device.right_to_left_tab_stop(exact_tab + x_shift, Some((col_right, x_shift))),
+                dot * 4061
+            );
+        }
+        // Without an anchor or under AsAligned, falls back to `device.snap(read)`.
+        assert_eq!(device.right_to_left_tab_stop(exact_tab, None), dot * 4060);
+        let mut plain = device;
+        plain.quirks.right_to_left_line_edge = RightToLeftLineEdge::AsAligned;
+        assert_eq!(
+            plain.right_to_left_tab_stop(exact_tab + dot, Some((col_right, dot))),
+            dot * 4061
+        );
+        assert_eq!(
+            plain.right_to_left_tab_stop(exact_tab, Some((col_right, Length::ZERO))),
+            dot * 4060
         );
     }
 }

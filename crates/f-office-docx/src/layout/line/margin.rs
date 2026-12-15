@@ -118,7 +118,8 @@ impl Layout<'_> {
             } else {
                 super::LineSteps::Checked
             },
-            rtl_end_excess: 0,
+            rtl_far_edge: None,
+            rtl_tab_anchor: None,
         };
         // The numbers of empty paragraphs on the page that a page break began do not keep a
         // section from starting on it.

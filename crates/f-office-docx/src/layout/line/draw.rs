@@ -3748,9 +3748,13 @@ struct EdgeGlyphs {
     glyph_x_scale: Option<(i64, i64)>,
     /// Whole-dot `WordPerfect` narrowing subtracted from stepped places after `EdgeSteps`.
     narrowing: Option<super::shift::Narrowing>,
-    /// Whole-dot excess beyond the one-dot tolerance at the far edge of a justified
-    /// right-to-left line, taken once by the line's leftmost bidi stretch.
-    rtl_end_excess: i64,
+    /// Far (visual left) edge dot of a justified right-to-left line, taken once by the line's
+    /// leftmost bidi stretch to absorb excess dots beyond the one-dot tolerance from its actual
+    /// unadjusted left edge.
+    rtl_far_edge: Option<Length>,
+    /// Column-right anchor `(column_right, x_shift)` for snapping `After::Tab` right-to-left
+    /// stretch right edges ([`Device::right_to_left_tab_stop`]).
+    rtl_tab_anchor: Option<(Length, Length)>,
     /// Word-start snapping state for script-justified lines.
     word_steps: WordSteps,
     /// The `w:fitText` span of the glyph before ([`Layout::step_fit_text_start`]).
@@ -4020,7 +4024,8 @@ impl EdgeGlyphs {
             .aligns_on_dots()
             .then_some(origin.narrowing)
             .flatten();
-        edge_steps.rtl_end_excess = origin.rtl_end_excess;
+        edge_steps.rtl_far_edge = origin.rtl_far_edge;
+        edge_steps.rtl_tab_anchor = origin.rtl_tab_anchor;
         edge_steps.word_steps = WordSteps::of(origin.line_steps, origin.right_to_left.is_none());
         edge_steps.trailing_space_on_dot =
             device.ends_right_to_left_before_trailing_space_on_dot(origin.centered);
@@ -4441,9 +4446,11 @@ impl EdgeGlyphs {
                 let mut ahead = self.edge;
                 after.place(&mut ahead, device, numbers, (read, advance))
             }
-            // The paragraph mark and a tab stop at the stretch's visual right edge go to the
-            // nearest dot of their exact place.
-            (After::Mark | After::Tab, _) => device.snap(read),
+            // The paragraph mark goes to the nearest dot of its exact place.
+            (After::Mark, _) => device.snap(read),
+            // A tab stop at the stretch's visual right edge snaps from the column's exact right
+            // edge on right-edge-anchored RTL lines, invariant to `aligned_start` shifts.
+            (After::Tab, _) => device.right_to_left_tab_stop(read, self.rtl_tab_anchor),
             // A stretched space that ends the reading spans its share too, as the step to a
             // glyph after it would count it; otherwise the stretch's visual right edge ends where
             // the line's own steps end (`EdgeSteps::end`), matching `aligned_start`.
@@ -4648,7 +4655,15 @@ impl EdgeGlyphs {
         if matches!(stretch.next, After::Mark) {
             self.rtl_mark_end = Some(end);
         }
-        let excess_dots = std::mem::take(&mut self.rtl_end_excess);
+        let excess_dots =
+            self.rtl_far_edge
+                .take()
+                .zip(stepped.first())
+                .map_or(0, |(far_edge, first)| {
+                    let stretch_left = end - (tail_end - first.at);
+                    let past = device.count(far_edge - stretch_left, crate::grid::Rounding::HalfUp);
+                    past - past.signum()
+                });
         let left = place_stepped_stretch(
             device,
             &stepped,
@@ -5850,7 +5865,8 @@ mod tests {
             centered: false,
             segment_rest: Length::ZERO,
             line_steps: super::super::LineSteps::Checked,
-            rtl_end_excess: 0,
+            rtl_far_edge: None,
+            rtl_tab_anchor: None,
         }
     }
 
@@ -6791,5 +6807,68 @@ mod tests {
             super::script_justified_space_dots(&device, -9, &spaces, false),
             vec![-3, -2, -2]
         );
+    }
+
+    #[test]
+    fn place_stretch_anchors_after_tab_from_column_right_and_absorbs_far_edge_excess() {
+        use super::{After, DeviceStep, EdgeGlyphs, RightToLeftPlaces, Stretch};
+        use crate::quirks::{LineStartHalves, RightToLeftLineEdge};
+
+        let device = Device::per_inch_with(600, |p| {
+            p.with_variant(RightToLeftLineEdge::FromColumnRight)
+                .with_variant(LineStartHalves::FixedPoint)
+        })
+        .with_advances(crate::grid::Advances::RightEdge {
+            bias: Length::ZERO,
+            limit: Length::from_units(4_000),
+            segment: Length::from_units(10_000_000),
+            point_steps: None,
+            start: f_office_paint::WriterOffset::NONE,
+        });
+        let step = DeviceStep {
+            size: Length::from_points(12).unwrap(),
+            measured: None,
+            without_bias: false,
+            rounding: None,
+            spacing: Length::ZERO,
+            counted_extra: None,
+            short_ease: Length::ZERO,
+        };
+        let dot = device.dots(1);
+        let adv = dot * 10;
+        let col_right = dot * 400;
+        // Exact unshifted tab stop at 340d (60d left of col_right); aligned_start shifted x by +2d
+        // (e.g., from a label after the tab), so `first.x` sits at 302d and `read` at 342d.
+        let x_shift = dot * 2;
+        let first_x = dot * 300 + x_shift;
+        let glyphs = (0..4)
+            .map(|i| {
+                test_stretch_glyph(
+                    i,
+                    3 - i,
+                    1,
+                    first_x + adv * i64::try_from(i).unwrap(),
+                    adv,
+                    step,
+                )
+            })
+            .collect();
+        let stretch = Stretch {
+            glyphs,
+            next: After::Tab,
+        };
+        let mut edge = EdgeGlyphs::new(&device);
+        edge.rtl_tab_anchor = Some((col_right, x_shift));
+        // Far edge lies at 298d while unadjusted stretch_left lands at 340d - 40d = 300d
+        // (past = -2d -> excess = -1d, moving visual [0] left by 1d to 299d).
+        edge.rtl_far_edge = Some(dot * 298);
+        let mut out = RightToLeftPlaces::of(4);
+        edge.place_stretch(&device, &stretch, &mut out);
+        // Visual [3] anchors at 340d - 10d = 330d (unaffected by +2d x_shift); visual [0] absorbs
+        // excess = -1d and moves from 300d to 299d.
+        assert_eq!(out.place(3), Some(dot * 330));
+        assert_eq!(out.place(2), Some(dot * 320));
+        assert_eq!(out.place(1), Some(dot * 310));
+        assert_eq!(out.place(0), Some(dot * 299));
     }
 }
