@@ -560,8 +560,8 @@ impl Layout<'_> {
         } else {
             CenteredEnd::Shares
         };
-        let justified = !props.internal.display_equation()
-            && props.alignment.is_some_and(Alignment::justified);
+        let justified =
+            !props.internal.display_equation() && props.alignment.is_some_and(Alignment::justified);
         let space_cap = self.overfull_space_cap(line, every_line || spaces_every_line, justified);
         if !line.hung && !justified {
             if every_line {

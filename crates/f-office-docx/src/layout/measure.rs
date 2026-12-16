@@ -2369,6 +2369,45 @@ impl Layout<'_> {
         self.frame_with(resolved, false)
     }
 
+    /// Physical `(left, right)` display-equation margins (`m:lMargin`/`m:rMargin`), swapped into
+    /// logical frame indents under `<w:bidi/>` so `Frame::on_page` restores physical left/right.
+    fn display_math_margins(&self, props: &ParaProps) -> (Length, Length) {
+        if !props.internal.display_equation() || !self.settings.math_display.disp_def {
+            return (Length::ZERO, Length::ZERO);
+        }
+        let (left, right) = (
+            self.settings.math_display.left_margin,
+            self.settings.math_display.right_margin,
+        );
+        if props.flags().bidi {
+            (right, left)
+        } else {
+            (left, right)
+        }
+    }
+
+    /// Space and kashida-joint shrinking for a paragraph's lines (display-equation paragraphs
+    /// never justify).
+    fn frame_shrink(&self, props: &ParaProps) -> Shrink {
+        let base = shrink(
+            (!props.internal.display_equation())
+                .then_some(props.alignment)
+                .flatten(),
+            self.settings.mode_rules,
+            decisions::justification(&self.context.quirks, self.settings),
+        );
+        if decisions::kashida_joints(&self.context.quirks, self.settings, props.kashidas)
+            == Some(decisions::KashidaJoints::SeensThenFinals)
+        {
+            Shrink {
+                joints: KASHIDA_JOINT_GAPS,
+                ..base
+            }
+        } else {
+            base
+        }
+    }
+
     /// As [`Self::frame`], omitting the first-line/hanging indent and list-label shift when
     /// `dropped_lead` is true (an ignored leading page or column break in a table cell in mode
     /// 15+).
@@ -2385,24 +2424,10 @@ impl Layout<'_> {
             && reads_indent_compat;
         let no_hanging_stop =
             self.settings.no_tab_hang_ind == crate::styles::CompatFlag::On && reads_indent_compat;
-        let (math_left, math_right) =
-            if props.internal.display_equation() && self.settings.math_display.disp_def {
-                let (left_m, right_m) = (
-                    self.settings.math_display.left_margin,
-                    self.settings.math_display.right_margin,
-                );
-                if props.flags().bidi {
-                    (right_m, left_m)
-                } else {
-                    (left_m, right_m)
-                }
-            } else {
-                (Length::ZERO, Length::ZERO)
-            };
+        let (math_left, math_right) = self.display_math_margins(props);
         let left = props.indent_left.unwrap_or(Length::ZERO) + math_left;
-        let right = props.indent_right.unwrap_or(Length::ZERO)
-            + self.grid_right_indent(props)
-            + math_right;
+        let right =
+            props.indent_right.unwrap_or(Length::ZERO) + self.grid_right_indent(props) + math_right;
         // A label that ends or is centered at the start of the first line starts before it.
         let first = if dropped_lead {
             Length::ZERO
@@ -2437,25 +2462,7 @@ impl Layout<'_> {
             // A justified line whose joints after a seen take kashidas takes one more word by
             // shrinking its spaces as another justified line does, but the stretch per gap that
             // it would need without the word spreads over its letter joints too.
-            shrink: {
-                let shrink = shrink(
-                    (!props.internal.display_equation())
-                        .then_some(props.alignment)
-                        .flatten(),
-                    self.settings.mode_rules,
-                    decisions::justification(&self.context.quirks, self.settings),
-                );
-                if decisions::kashida_joints(&self.context.quirks, self.settings, props.kashidas)
-                    == Some(decisions::KashidaJoints::SeensThenFinals)
-                {
-                    Shrink {
-                        joints: KASHIDA_JOINT_GAPS,
-                        ..shrink
-                    }
-                } else {
-                    shrink
-                }
-            },
+            shrink: self.frame_shrink(props),
             thai_keeps_spaces: !props.internal.display_equation()
                 && props.alignment == Some(Alignment::ThaiDistribute),
             end_space_fit: decisions::end_space_fit(&self.context.quirks, props.flags().bidi),
@@ -2581,8 +2588,8 @@ impl Layout<'_> {
         if !self.compresses_punctuation() {
             return None;
         }
-        let justified = !props.internal.display_equation()
-            && props.alignment.is_some_and(Alignment::justified);
+        let justified =
+            !props.internal.display_equation() && props.alignment.is_some_and(Alignment::justified);
         let script = self.east_asian_punctuation_script();
         let trailing_trim = if self
             .settings

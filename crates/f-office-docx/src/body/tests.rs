@@ -1973,7 +1973,12 @@ fn makes_a_paragraph_of_equations_alone_a_centered_display() {
             .filter_map(|run| run.props.math_script)
             .map(crate::props::MathScript::is_display)
             .collect::<Vec<_>>();
-        (paragraph.props.alignment, display)
+        let effective = paragraph
+            .props
+            .display_align
+            .map(crate::props::DisplayLineAlign::alignment)
+            .or(paragraph.props.alignment);
+        (effective, display)
     };
     let (alignment, display) = read("", "");
     assert_eq!(alignment, Some(crate::props::Alignment::Center));
@@ -2022,7 +2027,12 @@ fn listed_math(content: &str) -> (Option<crate::props::Alignment>, Vec<bool>) {
         .filter_map(|run| run.props.math_script)
         .map(crate::props::MathScript::is_display)
         .collect();
-    (paragraph.props.alignment, display)
+    let effective = paragraph
+        .props
+        .display_align
+        .map(crate::props::DisplayLineAlign::alignment)
+        .or(paragraph.props.alignment);
+    (effective, display)
 }
 
 /// The text of the runs of the first paragraph of the body `xml`, whose paragraphs may hold

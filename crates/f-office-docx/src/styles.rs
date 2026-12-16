@@ -2284,6 +2284,9 @@ impl Settings {
             .unwrap_or(false);
         let (east_asian_script, bidi_theme_script, latin_theme_script) =
             read_theme_langs(doc, root);
+        let no_punct_kern =
+            on_off::child_off_only_for_0_or_false(doc, root, "noPunctuationKerning");
+        let (small_frac, math_display) = math_settings(doc, root);
         Self {
             default_tab_stop,
             mode_rules,
@@ -2305,18 +2308,12 @@ impl Settings {
             bidi_theme_script,
             latin_theme_script,
             open_type_figures,
-            punctuation_kerning: if use_fe_layout
-                && !on_off::child_off_only_for_0_or_false(doc, root, "noPunctuationKerning")
-            {
+            punctuation_kerning: if use_fe_layout && !no_punct_kern {
                 PunctuationKerning::On
             } else {
                 PunctuationKerning::Off
             },
-            no_punctuation_kerning: CompatFlag::of(on_off::child_off_only_for_0_or_false(
-                doc,
-                root,
-                "noPunctuationKerning",
-            )),
+            no_punctuation_kerning: CompatFlag::of(no_punct_kern),
             punctuation: Punctuation::of(use_fe_layout && compressed),
             character_spacing: Punctuation::of(compressed),
             gap_spread: GapSpread::of(use_fe_layout),
@@ -2340,8 +2337,8 @@ impl Settings {
             html_auto_spacing: HtmlAutoSpacing::of(compat_on("doNotUseHTMLParagraphAutoSpacing")),
             hyphenation: auto_hyphenation(reader, root),
             page_color: None,
-            small_frac: small_fractions(doc, root),
-            math_display: math_display_settings(doc, root),
+            small_frac,
+            math_display,
             space_for_ul: CompatFlag::of(compat_on("spaceForUL")),
             split_page_break_mark: CompatFlag::of(compat_on("splitPgBreakAndParaMark")),
             alt_kinsoku: AltKinsoku::of(compat_on("useAltKinsokuLineBreakRules")),
@@ -2383,21 +2380,26 @@ fn read_compat_flag(
         .and_then(on_off::read)
 }
 
-fn small_fractions(doc: &Document, root: NodeId) -> crate::props::SmallFractions {
-    if doc
-        .child(root, M, "mathPr")
-        .and_then(|pr| doc.child(pr, M, "smallFrac"))
+fn math_settings(
+    doc: &Document,
+    root: NodeId,
+) -> (
+    crate::props::SmallFractions,
+    crate::props::MathDisplaySettings,
+) {
+    let Some(pr) = doc.child(root, M, "mathPr") else {
+        return (
+            crate::props::SmallFractions::Off,
+            crate::props::MathDisplaySettings::default(),
+        );
+    };
+    let small_frac = if doc
+        .child(pr, M, "smallFrac")
         .is_some_and(|node| on_off::element(doc, node, M))
     {
         crate::props::SmallFractions::On
     } else {
         crate::props::SmallFractions::Off
-    }
-}
-
-fn math_display_settings(doc: &Document, root: NodeId) -> crate::props::MathDisplaySettings {
-    let Some(pr) = doc.child(root, M, "mathPr") else {
-        return crate::props::MathDisplaySettings::default();
     };
     let disp_def = doc
         .child(pr, M, "dispDef")
@@ -2405,12 +2407,15 @@ fn math_display_settings(doc: &Document, root: NodeId) -> crate::props::MathDisp
     let def_jc = doc
         .child(pr, M, "defJc")
         .and_then(|node| doc.attribute(node, Some(M), "val"))
-        .map_or(crate::props::DisplayLineAlign::CenterGroup, |val| match val {
-            "left" => crate::props::DisplayLineAlign::Left,
-            "right" => crate::props::DisplayLineAlign::Right,
-            "center" => crate::props::DisplayLineAlign::Center,
-            _ => crate::props::DisplayLineAlign::CenterGroup,
-        });
+        .map_or(
+            crate::props::DisplayLineAlign::CenterGroup,
+            |val| match val {
+                "left" => crate::props::DisplayLineAlign::Left,
+                "right" => crate::props::DisplayLineAlign::Right,
+                "center" => crate::props::DisplayLineAlign::Center,
+                _ => crate::props::DisplayLineAlign::CenterGroup,
+            },
+        );
     let margin = |name: &str| {
         doc.child(pr, M, name)
             .and_then(|node| doc.attribute(node, Some(M), "val"))
@@ -2418,12 +2423,15 @@ fn math_display_settings(doc: &Document, root: NodeId) -> crate::props::MathDisp
             .unwrap_or(Length::ZERO)
             .max(Length::ZERO)
     };
-    crate::props::MathDisplaySettings {
-        disp_def,
-        def_jc,
-        left_margin: margin("lMargin"),
-        right_margin: margin("rMargin"),
-    }
+    (
+        small_frac,
+        crate::props::MathDisplaySettings {
+            disp_def,
+            def_jc,
+            left_margin: margin("lMargin"),
+            right_margin: margin("rMargin"),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -3583,6 +3591,40 @@ mod tests {
         assert_eq!(
             read("<m:mathPr><m:smallFrac/></m:mathPr>"),
             SmallFractions::On
+        );
+    }
+
+    #[test]
+    fn reads_math_display_defaults() {
+        use crate::props::{DisplayLineAlign, MathDisplaySettings};
+        let read = |inner: &str| {
+            let doc = parse(&format!(
+                r#"<w:settings xmlns:w="{W}" xmlns:m="{M}">{inner}</w:settings>"#
+            ));
+            Settings::read(&mut PartReader::new(&doc), doc.root().unwrap()).math_display
+        };
+        assert_eq!(read(""), MathDisplaySettings::default());
+        assert_eq!(
+            read(
+                r#"<m:mathPr><m:dispDef m:val="0"/><m:lMargin m:val="720"/><m:rMargin m:val="360"/><m:defJc m:val="right"/></m:mathPr>"#
+            ),
+            MathDisplaySettings {
+                disp_def: false,
+                def_jc: DisplayLineAlign::Right,
+                left_margin: Length::from_twips(720).unwrap(),
+                right_margin: Length::from_twips(360).unwrap(),
+            }
+        );
+        assert!(!read(r#"<m:mathPr><m:dispDef m:val="false"/></m:mathPr>"#).disp_def);
+        assert!(!read(r#"<m:mathPr><m:dispDef m:val="off"/></m:mathPr>"#).disp_def);
+        assert!(read("<m:mathPr><m:dispDef/></m:mathPr>").disp_def);
+        assert_eq!(
+            read(r#"<m:mathPr><m:defJc m:val="left"/></m:mathPr>"#).def_jc,
+            DisplayLineAlign::Left
+        );
+        assert_eq!(
+            read(r#"<m:mathPr><m:defJc m:val="center"/></m:mathPr>"#).def_jc,
+            DisplayLineAlign::Center
         );
     }
 

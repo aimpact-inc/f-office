@@ -5961,6 +5961,122 @@ fn mixed_paragraph_bare_omath_after_br_centers_while_cr_stays_left() {
     );
 }
 
+fn first_glyph_xs_with_settings(body: &str, settings_inner: &str) -> Vec<i64> {
+    use crate::testing::WordParts;
+    let bytes = crate::testing::docx(body)
+        .plain_styles()
+        .word_part(
+            "rSettings",
+            "settings",
+            "settings.xml",
+            "settings",
+            settings_inner,
+        )
+        .zip()
+        .unwrap();
+    let package = f_office_opc::Package::open(&bytes, &f_office_opc::Limits::default()).unwrap();
+    let list = crate::layout(
+        &package,
+        (&super::testing::Fake, &crate::ArtPictures::new()),
+        &crate::Options::default(),
+    )
+    .unwrap()
+    .value;
+    list.pages()[0]
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            f_office_paint::Item::Glyphs(run) => run.glyphs.first().map(|g| g.x.units()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn disp_def_off_applies_nested_alignment_and_ignores_math_margins() {
+    let m = r#"xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math""#;
+    let eq = |jc: Option<&str>| {
+        let pr = jc.map_or_else(String::new, |v| {
+            format!(r#"<m:oMathParaPr><m:jc m:val="{v}"/></m:oMathParaPr>"#)
+        });
+        format!("<m:oMathPara {m}>{pr}<m:oMath><m:r><m:t>x+y=z</m:t></m:r></m:oMath></m:oMathPara>")
+    };
+    let body = format!(
+        concat!(
+            "<w:p><w:r><w:t>L</w:t></w:r></w:p>",
+            "<w:p>{def_left}</w:p>",
+            r#"<w:p><w:pPr><w:jc w:val="center"/></w:pPr>{def_left}</w:p>"#,
+            r#"<w:p><w:pPr><w:jc w:val="right"/></w:pPr>{def_left}</w:p>"#,
+            r#"<w:p><w:pPr><w:jc w:val="center"/></w:pPr>{m_center}</w:p>"#,
+            r#"<w:p><w:pPr><w:jc w:val="right"/></w:pPr>{m_left}</w:p>"#,
+            r#"<w:p><w:pPr><w:jc w:val="left"/></w:pPr>{m_right}</w:p>"#,
+        ),
+        def_left = eq(None),
+        m_center = eq(Some("center")),
+        m_left = eq(Some("left")),
+        m_right = eq(Some("right")),
+    );
+    let settings = format!(
+        r#"<m:mathPr {m}><m:dispDef m:val="0"/><m:lMargin m:val="720"/><m:rMargin m:val="360"/><m:defJc m:val="centerGroup"/></m:mathPr>"#
+    );
+    let xs = first_glyph_xs_with_settings(&body, &settings);
+    let [
+        x_ref,
+        x_left,
+        x_center,
+        x_right,
+        x_three_quarter,
+        x_ml_wr,
+        x_mr_wl,
+    ] = xs.as_slice()
+    else {
+        panic!("expected 7 lines, got {xs:?}");
+    };
+    let tol = Length::UNITS_PER_POINT / 2;
+    assert!(
+        (x_left - x_ref).abs() <= tol,
+        "dispDef=0 default should sit at left margin (ignoring lMargin): {xs:?}"
+    );
+    assert!(
+        ((x_center - x_left) * 2 - (x_right - x_left)).abs() <= tol,
+        "dispDef=0 w:jc=center should center: {xs:?}"
+    );
+    assert!(
+        ((x_three_quarter - x_left) * 4 - (x_right - x_left) * 3).abs() <= tol,
+        "dispDef=0 m:jc=center + w:jc=center should sit at 3/4 free space: {xs:?}"
+    );
+    assert!(
+        (x_ml_wr - x_right).abs() <= tol && (x_mr_wl - x_right).abs() <= tol,
+        "dispDef=0 m:jc=left+w:jc=right and m:jc=right+w:jc=left should both sit at right: {xs:?}"
+    );
+}
+
+#[test]
+fn disp_def_on_applies_def_jc_and_physical_math_margins_even_in_bidi() {
+    let m = r#"xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math""#;
+    let body = format!(
+        concat!(
+            "<w:p><w:r><w:t>L</w:t></w:r></w:p>",
+            "<w:p><m:oMathPara {m}><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></m:oMathPara></w:p>",
+            "<w:p><w:pPr><w:bidi/></w:pPr><m:oMathPara {m}><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></m:oMathPara></w:p>",
+        ),
+        m = m
+    );
+    let settings = format!(
+        r#"<m:mathPr {m}><m:dispDef m:val="1"/><m:lMargin m:val="720"/><m:rMargin m:val="0"/><m:defJc m:val="left"/></m:mathPr>"#
+    );
+    let xs = first_glyph_xs_with_settings(&body, &settings);
+    let [x_ref, x_ltr, x_bidi] = xs.as_slice() else {
+        panic!("expected 3 lines, got {xs:?}");
+    };
+    let shift = Length::from_twips(720).unwrap().units();
+    let tol = Length::UNITS_PER_POINT / 2;
+    assert!(
+        ((x_ltr - x_ref) - shift).abs() <= tol && ((x_bidi - x_ref) - shift).abs() <= tol,
+        "dispDef=1 defJc=left lMargin=720 should shift both LTR and bidi to physical left + 36pt: {xs:?}"
+    );
+}
+
 fn measure_run_border_step(mid_runs: &str) -> (Length, Length) {
     let ppr =
         r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>"#;
