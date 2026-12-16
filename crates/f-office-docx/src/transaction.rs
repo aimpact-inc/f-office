@@ -798,8 +798,9 @@ pub struct SourceDocument {
     /// The name that the tracked changes of its edits record, while the document tracks its
     /// changes (**Revision author**).
     author: Option<String>,
-    /// Whether a version tracks its changes, as a transaction last read the switch or set it,
-    /// so that the next transaction from that version need not read the settings part again.
+    /// Whether a version tracks its changes, as the source read the switch with its parts or a
+    /// transaction last read it or set it, so that the next transaction from that version need
+    /// not read the settings part again.
     tracking: Option<(VersionId, bool)>,
 }
 
@@ -829,13 +830,17 @@ impl SourceDocument {
     }
 
     /// The source with the parts `parts` beside its main part, before any transaction: the
-    /// numbers that its edits give are above those of the XML parts among them too.
+    /// numbers that its edits give are above those of the XML parts among them too, and whether
+    /// its version tracks its changes is read from their settings part here, so that the first
+    /// transaction need not read it.
     #[must_use]
     pub(crate) fn with_parts(self, parts: SourceParts) -> Self {
         let numbers = parts.xml_parts().fold(self.numbers, NextNumbers::with_part);
+        let tracking = Some((self.version, lower::settings::parts_track_revisions(&parts)));
         Self {
             parts,
             numbers,
+            tracking,
             ..self
         }
     }
