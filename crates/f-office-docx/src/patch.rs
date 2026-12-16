@@ -20,7 +20,6 @@ mod comments_ops;
 mod expected;
 mod fields;
 pub(crate) mod image;
-mod kinds;
 mod names;
 mod node;
 mod parts;
@@ -50,6 +49,7 @@ use f_office_units::Length;
 use f_office_xml::{Document, Error as XmlError, Limits as XmlLimits, NodeId};
 
 use crate::body::{ParagraphIds, first_column_width};
+use crate::kinds;
 use crate::ns::{self, A, PIC, R, W, WP};
 use crate::reader::PartReader;
 use crate::table::cell_nodes;

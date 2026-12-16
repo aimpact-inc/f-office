@@ -11,12 +11,9 @@ use super::super::markup::{check_unlocked, w_child};
 use super::super::{BlockChange, Edit, EditRange, Refusal};
 use super::Work;
 use super::order::{LIST_REFERENCE, PARAGRAPH, w_prefix};
+use crate::kinds;
 use crate::ns::W;
 use crate::params::LIST_LEVELS;
-
-/// The content type of a numbering part (ECMA-376 Part 1, 11.3.11).
-const NUMBERING_TYPE: &str =
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml";
 
 /// A list of the numbering part and a level of it (**List place**): the list's ID (`w:numId`)
 /// and the level, from 0 to 8.
@@ -275,7 +272,8 @@ impl Work<'_> {
             format!("{folder}/numbering.xml")
         };
         let name = if self.parts.holds(&name) {
-            self.parts.free_name(&folder, "numbering", "xml")
+            self.parts
+                .free_name(&folder, kinds::NUMBERING.relationship, "xml")
         } else {
             name
         };
@@ -283,8 +281,10 @@ impl Work<'_> {
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<w:numbering xmlns:w=\"{W}\"></w:numbering>"
         );
         self.parts.add_xml(&name, &xml)?;
-        self.parts.ensure_override(&name, NUMBERING_TYPE)?;
-        self.parts.add_relationship("numbering", &name, false)?;
+        self.parts
+            .ensure_override(&name, kinds::NUMBERING.content_type)?;
+        self.parts
+            .add_relationship(kinds::NUMBERING.relationship, &name, false)?;
         Ok(name)
     }
 

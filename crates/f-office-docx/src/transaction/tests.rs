@@ -12,6 +12,7 @@ mod navigation;
 mod package;
 mod query;
 mod rich;
+mod staged;
 mod tables;
 
 use std::collections::HashMap;

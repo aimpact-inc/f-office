@@ -182,9 +182,7 @@ impl ParsedDocx {
             );
         }
         for name in names {
-            if let Ok(Some(bytes)) = package.read_part(&name) {
-                parts.read(&name, std::sync::Arc::from(bytes));
-            }
+            parts.read_from(package, &name);
         }
         parts
     }

@@ -19,9 +19,10 @@ use f_office_xml::{Document, Limits as XmlLimits, NodeId, empty_element, qualifi
 
 use super::build::{insert_last, start_tag_end, wrap_empty};
 use super::comments_ops::{self, CommentExSpec};
-use super::kinds::Kind;
 use super::{Comment, ImageFile, NewRelationship, PatchError, PatchFault, Splice, WholePartFault};
+use crate::kinds::Kind;
 use crate::ns::{self, MC, W, W14, W15, WP};
+use crate::part_names::{first_free, source_of_relationships};
 
 /// The content type of a relationships part (ECMA-376 Part 2, 9.3).
 const RELATIONSHIPS_TYPE: &str = "application/vnd.openxmlformats-package.relationships+xml";
@@ -903,12 +904,8 @@ impl<'a> Additions<'a> {
         if matches!(stem, "comments" | "commentsExtended" | "settings") && !taken(&plain) {
             return plain;
         }
-        let names =
-            self.package.part_names().count() + self.pictures.len() + self.reserved.len() + 1;
-        (1..=names)
-            .map(|number| format!("{folder}{stem}{number}{extension}"))
-            .find(|name| !taken(name))
-            .unwrap_or(plain)
+        let names = self.package.part_names().count() + self.pictures.len() + self.reserved.len();
+        first_free((&format!("{folder}{stem}"), extension), names, taken).unwrap_or(plain)
     }
 
     /// The part `name`, parsed.
@@ -1380,17 +1377,6 @@ fn part_fault(name: &str, error: &f_office_xml::Error) -> PatchFault {
 fn is_xml_name(name: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("xml"))
-}
-
-/// The source part of the relationships part `name`, empty for the package's: the part whose
-/// name is the folder before `_rels/` and the file name without `.rels`.
-fn source_of_relationships(name: &str) -> Option<String> {
-    let file = name.strip_suffix(".rels")?;
-    let (folder, file) = file.rsplit_once("_rels/")?;
-    if folder.is_empty() && file.is_empty() {
-        return Some(String::new());
-    }
-    Some(format!("{folder}{file}"))
 }
 
 /// Every element of `doc`.

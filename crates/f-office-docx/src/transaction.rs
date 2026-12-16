@@ -17,6 +17,7 @@ mod markup;
 mod navigation;
 mod parts;
 mod positions;
+mod staged;
 pub(crate) mod styles;
 #[cfg(test)]
 mod tests;
@@ -840,23 +841,11 @@ impl SourceDocument {
         let mut changes: Vec<f_office_opc::PartChange<'_>> = main_bytes
             .iter()
             .map(|data| f_office_opc::PartChange::Replace {
-                name: parts.main_name(),
+                name: parts.main(),
                 data,
             })
             .collect();
-        changes.extend(written.iter().map(|part| {
-            if part.added {
-                f_office_opc::PartChange::Add {
-                    name: &part.name,
-                    data: &part.bytes,
-                }
-            } else {
-                f_office_opc::PartChange::Replace {
-                    name: &part.name,
-                    data: &part.bytes,
-                }
-            }
-        }));
+        changes.extend(written.iter().map(staged::StagedPartChange::part_change));
         f_office_opc::write_package(original, &changes, limits)
     }
 

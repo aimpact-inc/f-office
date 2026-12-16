@@ -13,11 +13,8 @@ use crate::blank::{
     subtitle_style_content, table_grid_style_content, table_normal_style_content,
     title_style_content,
 };
+use crate::kinds;
 use crate::ns::{REL_NUMBERING, REL_STYLES, W};
-
-/// The content type of a styles part (ECMA-376 Part 1, 11.3.12).
-const STYLES_TYPE: &str =
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml";
 
 /// A style that Word defines for every document, which an edit adds to the styles part when the
 /// document lacks it: a paragraph style, the character style of hyperlinks or the table style of
@@ -335,7 +332,8 @@ impl Work<'_> {
             format!("{folder}/styles.xml")
         };
         let name = if self.parts.holds(&name) {
-            self.parts.free_name(&folder, "styles", "xml")
+            self.parts
+                .free_name(&folder, kinds::STYLES.relationship, "xml")
         } else {
             name
         };
@@ -344,8 +342,10 @@ impl Work<'_> {
             self.parts.namespace(W)
         );
         self.parts.add_xml(&name, &xml)?;
-        self.parts.ensure_override(&name, STYLES_TYPE)?;
-        self.parts.add_relationship("styles", &name, false)?;
+        self.parts
+            .ensure_override(&name, kinds::STYLES.content_type)?;
+        self.parts
+            .add_relationship(kinds::STYLES.relationship, &name, false)?;
         Ok(name)
     }
 }
