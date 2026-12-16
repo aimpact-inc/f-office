@@ -6,6 +6,7 @@
 use std::ops::RangeInclusive;
 
 use f_office_fonts::FontDb;
+use f_office_paint::Page;
 
 use super::{DirtyBlocks, EditableLayoutEngine, IncrementalEditUpdate, tail};
 use crate::body::{Block, Paragraph};
@@ -355,7 +356,7 @@ impl EditableLayoutEngine {
         for line in &mut lines {
             line.page += page;
         }
-        let page_items = self.pages.get(page).map(|held| held.items());
+        let page_items = self.pages.get(page).map(Page::items);
         let items_held = page_items
             .and_then(|held| held.get(places))
             .is_some_and(|held| held == items.as_slice());
@@ -451,7 +452,7 @@ impl EditableLayoutEngine {
         self.body_line_count = self.body_line_count.saturating_add_signed(lines_delta);
         self.ended_line_count = self.ended_line_count.saturating_add_signed(lines_delta);
         self.fonts = effective;
-        let placed = if grouped && new_items == 1 {
+        let cell_items = if grouped && new_items == 1 {
             CellItems::Group(places.start)
         } else {
             CellItems::Flat(places.start..places.start + new_items)
@@ -460,7 +461,7 @@ impl EditableLayoutEngine {
         let cell = (slot.row(), slot.cell());
         self.checkpoints.update(page, |ckpt| {
             ckpt.shift_cells_after((places.end, items_delta), (slot.lines.end, lines_delta));
-            ckpt.put_cell(block_idx, cell, (placed, lines_placed));
+            ckpt.put_cell(block_idx, cell, (cell_items, lines_placed));
         });
         if items_delta != 0 {
             self.shift_items_after_fast_splice(block_idx, page, items_delta);

@@ -606,7 +606,7 @@ mod tests {
     use f_office_paint::{Group, GroupPlaces, Image, ImageItem, Item, Rect, Rgb};
     use f_office_units::{Edges, Length};
 
-    use super::{CellClips, group_clip, intersect_rect};
+    use super::{CellClips, ItemPlaces, group_clip, intersect_rect};
 
     fn fill(y: i64) -> Item {
         Item::Rect(Rect {
@@ -655,18 +655,24 @@ mod tests {
             .join(" ")
     }
 
-    #[test]
-    fn groups_each_cell_with_its_nested_cells_inside_and_leaves_its_drawings_out() {
+    /// The items of an outer cell 1..9 with a nested cell 3..5 and a floating drawing at 6, and
+    /// a second cell 9..10, after one fill before them, grouped under the cells' clips, with
+    /// their item places and the clips after their groups.
+    fn nested_cells_with_a_drawing() -> (Vec<Item>, ItemPlaces, CellClips) {
         let items: Vec<Item> = (0..10).map(fill).collect();
         let mut clips = CellClips::new();
-        // An outer cell 1..9 with a nested cell 3..5 and a floating drawing at 6, and a second
-        // cell 9..10.
         clips.push(3..5, Some(rect(3)), rect(3));
         clips.drawing(6..7, false);
         clips.push(1..9, Some(rect(1)), rect(1));
         clips.push(9..10, Some(rect(9)), rect(9));
         let starts: Vec<usize> = (0..=items.len()).collect();
         let (items, places) = clips.apply(items, &starts);
+        (items, places, clips)
+    }
+
+    #[test]
+    fn groups_each_cell_with_its_nested_cells_inside_and_leaves_its_drawings_out() {
+        let (items, places, clips) = nested_cells_with_a_drawing();
         assert_eq!(shape(&items), "0 [1 2 [3 4] 5] 6 [7 8] [9]");
         assert_eq!(clips, CellClips::new());
         // Only the item before the cells keeps a place of its own, and the places before the
@@ -676,8 +682,13 @@ mod tests {
         assert_eq!(places.finished(1..2), None);
         assert_eq!(places.finished(9..10), None);
         assert_eq!(places.finished(10..10), Some(5..5));
-        // The last cell's group holds its item alone; the outer cell's items lie in two groups
-        // around its drawing, and the nested cell's group lies in the outer cell's.
+    }
+
+    /// The last cell's group holds its item alone; the outer cell's items lie in two groups
+    /// around its drawing, and the nested cell's group lies in the outer cell's.
+    #[test]
+    fn a_cell_has_the_place_of_its_group_when_the_group_holds_each_of_its_items_alone() {
+        let (_, places, _) = nested_cells_with_a_drawing();
         assert_eq!(places.cell_group(&(9..10)), Some(4));
         assert_eq!(places.cell_group(&(1..9)), None);
         assert_eq!(places.cell_group(&(3..5)), None);

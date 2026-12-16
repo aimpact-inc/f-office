@@ -817,7 +817,7 @@ impl Layout<'_> {
             carry.map(|(_, base)| base),
             merges,
         );
-        let laid = row_contents.laid;
+        let laid = std::mem::take(&mut row_contents.laid);
         self.align_closed_regions(
             shape,
             merges,
@@ -828,27 +828,16 @@ impl Layout<'_> {
         // stand where they stay: they take their cell's frame.
         self.frame_cells(&slots, &row_contents.records, (top, top + height, outside));
         self.frame_regions(&regions.closed, index, (top + height, outside));
-        // With cell spacing, the row also holds its cells' bottom lines and the spacing below
-        // them; the table's own lines beside the row's top may come before the cells' lines.
-        let bottoms = Shape::bottoms(&slots);
-        let opening = shape.grid.opening_line(index, edges.above);
-        let outline = (top, top + height + bottoms);
-        let closing = (opening, OutlineEnd::of_row(shape, index));
-        let (head, rest) = OutlinePart::around_cells(&self.context.quirks);
-        if let Some(head) = head {
-            self.table_outline(shape, (index, &slots), outline, closing, head);
-        }
-        let lines_from = self.items.len();
-        // The bottom lines below the row round a half dot by the rests at its end.
-        self.table_twips.row_end = end.filter(|_| slots.iter().all(|slot| slot.gaps.is_none()));
-        self.row_borders(shape, index, &slots, (row_top, top + height));
-        // The lines of the cells meet at junctions, unless cell spacing gives each cell a box
-        // of its own.
-        let above = std::mem::take(&mut merges.lines);
-        merges.lines = self.cut_at_junctions(lines_from, &above, &slots, &shape.grid.table.part);
-        // Word paints each filled cell's top margin again after the row's borders.
-        self.top_bands(&slots, (row_top, inner), lines_from);
-        self.table_outline(shape, (index, &slots), outline, closing, rest);
+        let place = RowPlace {
+            index,
+            edges,
+            top: row_top,
+            inner,
+            bottom: top + height,
+            outside_rule: outside,
+            rests: row_rests,
+        };
+        let bottoms = self.row_lines(shape, (&place, &slots), merges, end);
         // Each cell cuts what it draws at its clip, on a target that does.
         self.clip_row(
             (shape, index),
@@ -857,53 +846,70 @@ impl Layout<'_> {
             &regions.closed,
         );
         if self.cell_slots_on() {
-            let place = RowPlace {
-                index,
-                edges,
-                top: row_top,
-                inner,
-                bottom: top + height,
-                outside_rule: outside,
-                rests: row_rests,
-            };
-            let counters = std::mem::take(&mut row_contents.counters);
-            let gives = (
-                row_contents.records.as_slice(),
-                row_contents.align.as_slice(),
-                row_contents.rests.as_slice(),
-                row_contents.line_fills.as_slice(),
-            );
-            self.note_row_cell_slots(shape, &place, (&slots, &moves), gives, (laid, counters));
+            self.note_row_cell_slots(shape, &place, (&slots, &moves), &mut row_contents, laid);
         }
         self.end_row_twips(outer, end.filter(|_| bottoms == Length::ZERO));
         height + bottoms
     }
 
-    /// Notes the slot of each cell of the row at `place`, whose cells `slots` moved by
-    /// `moves` for their vertical alignment, with the line records, alignment bottoms, rests
-    /// and line fills of their content (`gives`), its entries and row bottoms (`laid`) and the
-    /// list counters that it changed ([`Self::note_cell_slot`]).
+    /// Draws the lines of the row at `place`, whose cells are `slots`, with the rests `end` at
+    /// its end: the table's outline beside the row, the row's borders, cut where the lines of
+    /// the cells meet the lines of the row above, which `merges` holds, and the top bands of
+    /// its filled cells. Returns the height of the cells' bottom lines and of the spacing below
+    /// them, which cell spacing adds to the row.
+    fn row_lines(
+        &mut self,
+        shape: &Shape,
+        (place, slots): (&RowPlace, &[Slot]),
+        merges: &mut Merges,
+        end: Option<RowRests>,
+    ) -> Length {
+        let (index, top, bottom) = (place.index, place.top.at, place.bottom);
+        // With cell spacing, the row also holds its cells' bottom lines and the spacing below
+        // them; the table's own lines beside the row's top may come before the cells' lines.
+        let bottoms = Shape::bottoms(slots);
+        let opening = shape.grid.opening_line(index, place.edges.above);
+        let outline = (top, bottom + bottoms);
+        let closing = (opening, OutlineEnd::of_row(shape, index));
+        let (head, rest) = OutlinePart::around_cells(&self.context.quirks);
+        if let Some(head) = head {
+            self.table_outline(shape, (index, slots), outline, closing, head);
+        }
+        let lines_from = self.items.len();
+        // The bottom lines below the row round a half dot by the rests at its end.
+        self.table_twips.row_end = end.filter(|_| slots.iter().all(|slot| slot.gaps.is_none()));
+        self.row_borders(shape, index, slots, (place.top, bottom));
+        // The lines of the cells meet at junctions, unless cell spacing gives each cell a box
+        // of its own.
+        let above = std::mem::take(&mut merges.lines);
+        merges.lines = self.cut_at_junctions(lines_from, &above, slots, &shape.grid.table.part);
+        // Word paints each filled cell's top margin again after the row's borders.
+        self.top_bands(slots, (place.top, place.inner), lines_from);
+        self.table_outline(shape, (index, slots), outline, closing, rest);
+        bottoms
+    }
+
+    /// Notes the slot of each cell of the row at `place`, whose cells `slots` moved by `moves`
+    /// for their vertical alignment, from the content that the row laid out in them
+    /// (`contents`, whose list counters it takes) and its entries and bottoms (`laid`)
+    /// ([`Self::note_cell_slot`]).
     fn note_row_cell_slots(
         &mut self,
         shape: &Shape,
         place: &RowPlace,
         (slots, moves): (&[Slot], &[(Length, Option<MovedTop>)]),
-        (records, aligns, rests, fills): (
-            &[(Range<usize>, bool)],
-            &[Length],
-            &[CellRests],
-            &[Vec<Item>],
-        ),
-        (laid, counters): (
-            Vec<(Range<usize>, Length)>,
-            Vec<Option<Box<(ListCounters, ListCounters)>>>,
-        ),
+        contents: &mut RowContents,
+        laid: Vec<(Range<usize>, Length)>,
     ) {
+        let counters = std::mem::take(&mut contents.counters);
         let cells = slots.iter().zip(laid).zip(counters).enumerate();
         for (i, ((slot, (items, bottom)), numbering)) in cells {
-            let (Some((lines, notes)), Some(&align), Some(rests), Some(fills)) =
-                (records.get(i), aligns.get(i), rests.get(i), fills.get(i))
-            else {
+            let (Some((lines, notes)), Some(&align), Some(rests), Some(fills)) = (
+                contents.records.get(i),
+                contents.align.get(i),
+                contents.rests.get(i),
+                contents.line_fills.get(i),
+            ) else {
                 continue;
             };
             let cell = RowCell {

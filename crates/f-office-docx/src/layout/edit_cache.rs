@@ -862,6 +862,27 @@ impl<'a> Recorder<'a> {
 /// The recorder sees each paragraph, table and row start of the body: it keeps a slot for each
 /// paragraph and a checkpoint for each page, and stops the walk where the pages converge with
 /// the cached pages or where a reflow pauses.
+impl Recorder<'_> {
+    /// Gives the checkpoints of the pages of a reflow the number of the items of their headers
+    /// and footers before their body's items, `header_prefixes`, and the cell slots `cells` that
+    /// the layout noted on their pages.
+    fn finish_reflow_checkpoints(
+        &mut self,
+        cells: Vec<(usize, CellSlot)>,
+        header_prefixes: &[usize],
+    ) {
+        for (page, ckpt) in self.checkpoints.iter_mut().enumerate() {
+            ckpt.header_prefix_len = header_prefixes.get(page).copied().unwrap_or(0);
+        }
+        put_cell_slots(
+            &mut self.checkpoints,
+            (&self.tables, self.line_offset),
+            cells,
+            header_prefixes,
+        );
+    }
+}
+
 impl BodyObserver for Recorder<'_> {
     fn sees_each_block(&self) -> bool {
         true
@@ -1585,6 +1606,8 @@ impl Layout<'_> {
         for line in lines.iter_mut().chain(&mut header_footer_lines) {
             line.page += start_page;
         }
+        let cells = std::mem::take(&mut self.output.cell_slots);
+        rec.finish_reflow_checkpoints(cells, &header_prefixes);
         let touched = match rec.slots {
             SlotStore::Reflow(s) => s,
             SlotStore::Full(_) => Vec::new(),
@@ -1594,16 +1617,6 @@ impl Layout<'_> {
             start_page,
             (&header_prefixes, &body_places),
             &stamped_pages,
-        );
-        for (local_p, ckpt_out) in rec.checkpoints.iter_mut().enumerate() {
-            ckpt_out.header_prefix_len = header_prefixes.get(local_p).copied().unwrap_or(0);
-        }
-        let cells = std::mem::take(&mut self.output.cell_slots);
-        put_cell_slots(
-            &mut rec.checkpoints,
-            (&rec.tables, rec.line_offset),
-            cells,
-            &header_prefixes,
         );
         let needs_pass = CheckpointDisabled::NONE
             .with(CheckpointDisabled::WRAPS, !self.output.found.is_empty())
