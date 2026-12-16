@@ -29,7 +29,9 @@ pub use paragraph::{
     Alignment, HtmlAutoSpacing, Kashidas, LineSpacing, ListLevel, ListRef, MarkChange, ParaProps,
     TabKind, TabStop, TextAlignment,
 };
-pub(crate) use paragraph::{CapturedIndentRun, DisplayLineAlign, FirstLineChars};
+pub(crate) use paragraph::{
+    CapturedIndentRun, DisplayLineAlign, FirstLineChars, MathDisplaySettings,
+};
 pub(crate) use place::{ANCHOR, X_ALIGN, XAlign, Y_ALIGN, YAlign};
 pub use place::{Align, Anchor};
 #[cfg(test)]

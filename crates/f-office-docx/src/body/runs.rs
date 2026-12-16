@@ -521,16 +521,15 @@ pub(crate) fn read_paragraph(reader: &mut PartReader, node: NodeId) -> ElementBl
         props.first_cp_indent = leading_field_indent(&runs);
     }
     apply_simple_changed_flag(doc, node, (&mut props, &mut runs));
-    // Word centers a display of equations, whatever the paragraph's alignment, unless the
-    // display's justification puts it at the left or the right indent. A display stands
-    // between the left and right indents, without the first-line or hanging indent.
+    // A display of equations carries its OMML justification (`m:oMathParaPr/m:jc` or
+    // `m:mathPr/m:defJc`) separately from `props.alignment` so `m:dispDef="0"` can still read
+    // the paragraph's own (direct or style-inherited) `w:jc`. A display always drops any
+    // first-line or hanging indent.
     if display && !labeled {
-        let (alignment, center_group) = crate::math::display_alignment(reader, node);
-        props.alignment = Some(alignment);
+        props.display_align = Some(DisplayLineAlign::from_justification(
+            crate::math::display_alignment(reader, node),
+        ));
         props.internal.set_display_equation();
-        if center_group {
-            props.internal.set_center_group();
-        }
         props.indent_first = Some(Length::ZERO);
         props.char_indents.clear_first_line();
     }

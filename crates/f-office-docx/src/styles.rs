@@ -1744,6 +1744,9 @@ pub struct Settings {
     pub page_color: Option<[u8; 3]>,
     /// Whether display fractions step down in size like inline fractions (`m:mathPr/m:smallFrac`).
     pub(crate) small_frac: crate::props::SmallFractions,
+    /// Document-level display-equation defaults (`m:mathPr/m:dispDef`, `m:defJc`, `m:lMargin`,
+    /// `m:rMargin`).
+    pub(crate) math_display: crate::props::MathDisplaySettings,
     /// Whether `w:compat/w:spaceForUL` is set, which shifts the alignment box of exact lines
     /// under `w:textAlignment`.
     pub(crate) space_for_ul: CompatFlag,
@@ -2167,6 +2170,7 @@ impl Default for Settings {
             hyphenation: None,
             page_color: None,
             small_frac: crate::props::SmallFractions::Off,
+            math_display: crate::props::MathDisplaySettings::default(),
             space_for_ul: CompatFlag::Off,
             split_page_break_mark: CompatFlag::Off,
             alt_kinsoku: AltKinsoku::Standard,
@@ -2337,6 +2341,7 @@ impl Settings {
             hyphenation: auto_hyphenation(reader, root),
             page_color: None,
             small_frac: small_fractions(doc, root),
+            math_display: math_display_settings(doc, root),
             space_for_ul: CompatFlag::of(compat_on("spaceForUL")),
             split_page_break_mark: CompatFlag::of(compat_on("splitPgBreakAndParaMark")),
             alt_kinsoku: AltKinsoku::of(compat_on("useAltKinsokuLineBreakRules")),
@@ -2387,6 +2392,37 @@ fn small_fractions(doc: &Document, root: NodeId) -> crate::props::SmallFractions
         crate::props::SmallFractions::On
     } else {
         crate::props::SmallFractions::Off
+    }
+}
+
+fn math_display_settings(doc: &Document, root: NodeId) -> crate::props::MathDisplaySettings {
+    let Some(pr) = doc.child(root, M, "mathPr") else {
+        return crate::props::MathDisplaySettings::default();
+    };
+    let disp_def = doc
+        .child(pr, M, "dispDef")
+        .is_none_or(|node| on_off::element(doc, node, M));
+    let def_jc = doc
+        .child(pr, M, "defJc")
+        .and_then(|node| doc.attribute(node, Some(M), "val"))
+        .map_or(crate::props::DisplayLineAlign::CenterGroup, |val| match val {
+            "left" => crate::props::DisplayLineAlign::Left,
+            "right" => crate::props::DisplayLineAlign::Right,
+            "center" => crate::props::DisplayLineAlign::Center,
+            _ => crate::props::DisplayLineAlign::CenterGroup,
+        });
+    let margin = |name: &str| {
+        doc.child(pr, M, name)
+            .and_then(|node| doc.attribute(node, Some(M), "val"))
+            .and_then(crate::lengths::twips)
+            .unwrap_or(Length::ZERO)
+            .max(Length::ZERO)
+    };
+    crate::props::MathDisplaySettings {
+        disp_def,
+        def_jc,
+        left_margin: margin("lMargin"),
+        right_margin: margin("rMargin"),
     }
 }
 

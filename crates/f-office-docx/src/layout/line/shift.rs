@@ -260,13 +260,14 @@ impl Layout<'_> {
                 },
             );
         }
-        if let Some(group) = center_group_shift(line, props, place) {
-            return group;
-        }
         let free = place.width - line.fit_width();
-        if let Some(display) = line.display_align {
-            let alignment = display.alignment(props.flags().bidi);
-            return (alignment, shift(alignment, free, true));
+        if let Some(display) = line.display_align.or(props.display_align) {
+            return display_math_shift(
+                line,
+                props,
+                place,
+                (display, self.settings.math_display.disp_def, free),
+            );
         }
         if props.is_distributed()
             && free > Length::ZERO
@@ -297,19 +298,64 @@ impl Layout<'_> {
     }
 }
 
-/// Alignment and shift override for a `centerGroup` display-math line: a hard-break line is
-/// left-aligned, and a line narrower than its group's widest line is left-aligned to the
-/// centered block edge rather than centered independently.
-fn center_group_shift(
+/// Alignment and shift for a display-math line (`m:oMathPara` or bare/break-isolated `m:oMath`).
+///
+/// - When `m:dispDef` is on (default), OMML `display` places the line directly (physical
+///   left/right even in `<w:bidi/>` paragraphs; `centerGroup` left-aligns narrower lines to the
+///   centered block edge).
+/// - When `m:dispDef` is off (`0`), `centerGroup` stops centering as a block; OMML `display`
+///   applies an inner math offset (`0` for `left`/`centerGroup`, `free/2` for `center`, `free`
+///   for `right`), and the paragraph's own `w:jc` (ignoring `<w:bidi/>`) then aligns the
+///   remaining free space `free - inner`.
+fn display_math_shift(
     line: &Line,
     props: &ParaProps,
     place: LinePlace,
-) -> Option<(Alignment, Shift)> {
-    let center_group = line.display_align == Some(crate::props::DisplayLineAlign::CenterGroup)
-        || (line.display_align.is_none() && props.internal.center_group());
-    if !center_group {
-        return None;
+    (display, disp_def, free): (crate::props::DisplayLineAlign, bool, Length),
+) -> (Alignment, Shift) {
+    use crate::props::DisplayLineAlign;
+    if disp_def {
+        if display == DisplayLineAlign::CenterGroup
+            && let Some(group) = center_group_shift(line, place)
+        {
+            return group;
+        }
+        let alignment = display.alignment();
+        return (alignment, shift(alignment, free, true));
     }
+    let free = free.max(Length::ZERO);
+    let inner = match display {
+        DisplayLineAlign::Left | DisplayLineAlign::CenterGroup => Length::ZERO,
+        DisplayLineAlign::Center => free.div_toward_zero(2),
+        DisplayLineAlign::Right => free,
+    };
+    let remaining = free - inner;
+    let outer = match props.alignment.unwrap_or(Alignment::Start) {
+        Alignment::Center => remaining.div_toward_zero(2),
+        Alignment::End => remaining,
+        Alignment::Start | Alignment::Both | Alignment::ThaiDistribute => Length::ZERO,
+    };
+    let offset = inner + outer;
+    let alignment = if offset == Length::ZERO || (inner > Length::ZERO && outer > Length::ZERO) {
+        Alignment::Start
+    } else if offset == free {
+        Alignment::End
+    } else {
+        Alignment::Center
+    };
+    (
+        alignment,
+        Shift {
+            offset,
+            spread: Length::ZERO,
+        },
+    )
+}
+
+/// Alignment and shift override for a `centerGroup` display-math line: a hard-break line is
+/// left-aligned, and a line narrower than its group's widest line is left-aligned to the
+/// centered block edge rather than centered independently.
+fn center_group_shift(line: &Line, place: LinePlace) -> Option<(Alignment, Shift)> {
     if matches!(line.end, LineEnd::PageBreak | LineEnd::ColumnBreak) {
         return Some((
             Alignment::Start,

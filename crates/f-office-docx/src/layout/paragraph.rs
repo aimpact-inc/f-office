@@ -2247,7 +2247,8 @@ impl Layout<'_> {
         let before_rule = lines
             .get(index + 1)
             .is_some_and(|next| self.holds_horizontal_rule(next));
-        let place = line_place(
+        let disp_def = self.settings.math_display.disp_def;
+        let mut place = line_place(
             frame,
             (piece, normal),
             ((index, lines.len(), paragraph.id), first),
@@ -2255,9 +2256,15 @@ impl Layout<'_> {
                 bidi,
                 stays_on_page,
                 before_rule,
-                center_group_width(lines, index, line_props),
+                center_group_width(lines, index, line_props, disp_def),
             ),
         );
+        if disp_def && !line_props.internal.display_equation() && line.display_align.is_some() {
+            let left_margin = self.settings.math_display.left_margin;
+            let right_margin = self.settings.math_display.right_margin;
+            place.start += left_margin;
+            place.width = (place.width - left_margin - right_margin).max(Length::ZERO);
+        }
         let held = place.last && self.holds_page_break(line);
         if index == 0 {
             if !anchors {
@@ -4537,18 +4544,24 @@ fn line_place(
     }
 }
 
-fn is_center_group_line(line: &Line, props: &ParaProps) -> bool {
-    line.display_align == Some(crate::props::DisplayLineAlign::CenterGroup)
-        || (line.display_align.is_none() && props.internal.center_group())
+fn is_center_group_line(line: &Line, props: &ParaProps, disp_def: bool) -> bool {
+    disp_def
+        && line.display_align.or(props.display_align)
+            == Some(crate::props::DisplayLineAlign::CenterGroup)
 }
 
 /// Widest line width in the contiguous `centerGroup` display-math line group containing `index`,
 /// bounded by non-`centerGroup` lines or page/column breaks, or `None` when the line is not
-/// `centerGroup`-justified.
-fn center_group_width(lines: &[Line], index: usize, props: &ParaProps) -> Option<Length> {
+/// `centerGroup`-justified (or `m:dispDef` is off).
+fn center_group_width(
+    lines: &[Line],
+    index: usize,
+    props: &ParaProps,
+    disp_def: bool,
+) -> Option<Length> {
     let line = lines.get(index)?;
     let in_group = |l: &Line| {
-        is_center_group_line(l, props)
+        is_center_group_line(l, props, disp_def)
             && !matches!(l.end, LineEnd::PageBreak | LineEnd::ColumnBreak)
     };
     if !in_group(line) {

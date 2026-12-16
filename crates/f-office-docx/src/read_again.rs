@@ -76,6 +76,7 @@ impl ParsedDocx {
         reading.colors = self.theme.shapes.colors;
         reading.styles = Some(&self.styles);
         reading.small_frac = self.settings.small_frac;
+        reading.math_display = self.settings.math_display;
         reading.authors = Some(&self.authors);
         reading.metafiles = Some(&self.metafile_inspections);
         reading
@@ -388,6 +389,7 @@ impl ParsedDocx {
             ),
             &self.paragraph_ids,
         )
+        .with_math_display(self.settings.math_display)
         .with_authors(&self.authors);
         build_sections(parts, &mut stories, &self.settings, &mut warnings)
     }

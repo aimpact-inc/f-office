@@ -97,31 +97,29 @@ pub(crate) fn read(
     emit_equation(&parsed, &mut chain, None, runs);
 }
 
-/// The justification of a single `m:oMathPara` (or default `centerGroup` for a bare `m:oMath`
-/// or when `m:jc` is omitted).
+/// The justification of a single `m:oMathPara` (or `m:mathPr/m:defJc`, defaulting to
+/// `centerGroup`, for a bare `m:oMath` or when `m:jc` is omitted).
 pub(crate) fn math_para_justification(reader: &mut PartReader, node: NodeId) -> (Alignment, bool) {
+    let default = reader.math_display().def_jc.to_justification();
     let doc = reader.doc;
     if !doc.is(node, M, "oMathPara") {
-        return (Alignment::Center, true);
+        return default;
     }
     doc.child(node, M, "oMathParaPr")
         .and_then(|props| doc.child(props, M, "jc"))
         .and_then(|jc| reader.enumeration_in(jc, (Some(M), "val"), DISPLAY_JUSTIFICATION))
-        .unwrap_or((Alignment::Center, true))
+        .unwrap_or(default)
 }
 
-/// The alignment of a paragraph that holds a display of equations, whatever the paragraph's
-/// own alignment: the justification of its `m:oMathPara` (`m:oMathParaPr/m:jc`) puts the
-/// display at the left indent for `left` and at the right indent for `right`, and `center`,
-/// `centerGroup` or no justification center it. The second element is `true` for `centerGroup`
-/// (including the default when `m:jc` is omitted).
+/// The alignment of a paragraph that holds a display of equations: the justification of its
+/// `m:oMathPara` (`m:oMathParaPr/m:jc`), falling back to `m:mathPr/m:defJc` (`centerGroup` by
+/// default). The second element is `true` for `centerGroup`.
 pub(crate) fn display_alignment(reader: &mut PartReader, paragraph: NodeId) -> (Alignment, bool) {
+    let default = reader.math_display().def_jc.to_justification();
     reader
         .doc
         .child(paragraph, M, "oMathPara")
-        .map_or((Alignment::Center, true), |display| {
-            math_para_justification(reader, display)
-        })
+        .map_or(default, |display| math_para_justification(reader, display))
 }
 
 /// `ST_Jc` of OMML, the justification of a display (`m:oMathParaPr/m:jc`): left and right at

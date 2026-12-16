@@ -75,13 +75,53 @@ impl DisplayLineAlign {
         }
     }
 
-    /// The line alignment for this display override in a paragraph whose bidi flag is `bidi`.
+    /// Converts this display alignment back to `(alignment, is_center_group)`.
     #[must_use]
-    pub(crate) const fn alignment(self, bidi: bool) -> Alignment {
-        match (self, bidi) {
-            (Self::Left, false) | (Self::Right, true) => Alignment::Start,
-            (Self::Right, false) | (Self::Left, true) => Alignment::End,
-            (Self::Center | Self::CenterGroup, _) => Alignment::Center,
+    pub(crate) const fn to_justification(self) -> (Alignment, bool) {
+        match self {
+            Self::Left => (Alignment::Start, false),
+            Self::Right => (Alignment::End, false),
+            Self::Center => (Alignment::Center, false),
+            Self::CenterGroup => (Alignment::Center, true),
+        }
+    }
+
+    /// Physical line alignment for this display justification (OMML `left`/`right` are physical
+    /// left/right even in `<w:bidi/>` paragraphs).
+    #[must_use]
+    pub(crate) const fn alignment(self) -> Alignment {
+        match self {
+            Self::Left => Alignment::Start,
+            Self::Right => Alignment::End,
+            Self::Center | Self::CenterGroup => Alignment::Center,
+        }
+    }
+}
+
+/// Document-level display-equation defaults from `w:settings/m:mathPr`
+/// (`m:dispDef`, `m:defJc`, `m:lMargin`, `m:rMargin`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MathDisplaySettings {
+    /// Whether default display-equation placement is enabled (`m:dispDef`, default `true`).
+    pub(crate) disp_def: bool,
+    /// Default justification for display equations without `m:oMathParaPr/m:jc`
+    /// (`m:defJc`, default [`DisplayLineAlign::CenterGroup`]).
+    pub(crate) def_jc: DisplayLineAlign,
+    /// Extra left margin added to display equations when `disp_def` is `true`
+    /// (`m:lMargin`, default `0`).
+    pub(crate) left_margin: Length,
+    /// Extra right margin added to display equations when `disp_def` is `true`
+    /// (`m:rMargin`, default `0`).
+    pub(crate) right_margin: Length,
+}
+
+impl Default for MathDisplaySettings {
+    fn default() -> Self {
+        Self {
+            disp_def: true,
+            def_jc: DisplayLineAlign::CenterGroup,
+            left_margin: Length::ZERO,
+            right_margin: Length::ZERO,
         }
     }
 }
@@ -380,12 +420,9 @@ impl InternalFlags {
     /// number because it is the only block of its section or follows a table in a mode that keeps
     /// that line.
     const SECTION_END_LINE_NUMBER: u8 = Self::ENDS_SECTION << 1;
-    /// Display math paragraph uses OMML `centerGroup` justification: centers its widest line as a
-    /// block and left-aligns all lines of the group to that left edge.
-    const CENTER_GROUP: u8 = Self::SECTION_END_LINE_NUMBER << 1;
     /// Paragraph holds only display equations (without a list label); on natural page overflow,
     /// Word keeps its own space before above the previous paragraph's space after at the page top.
-    const DISPLAY_EQUATION: u8 = Self::CENTER_GROUP << 1;
+    const DISPLAY_EQUATION: u8 = Self::SECTION_END_LINE_NUMBER << 1;
     /// Paragraph ends a section before a continuous same-page section in compatibility modes
     /// below 15, where a trailing page break on its last line does not start a new page.
     const CONTINUOUS_PAGE_BREAK_END: u8 = Self::DISPLAY_EQUATION << 1;
@@ -408,10 +445,6 @@ impl InternalFlags {
 
     pub(crate) const fn section_end_line_number(self) -> bool {
         self.0 & Self::SECTION_END_LINE_NUMBER != 0
-    }
-
-    pub(crate) const fn center_group(self) -> bool {
-        self.0 & Self::CENTER_GROUP != 0
     }
 
     pub(crate) const fn display_equation(self) -> bool {
@@ -440,10 +473,6 @@ impl InternalFlags {
 
     pub(crate) const fn set_section_end_line_number(&mut self) {
         self.0 |= Self::SECTION_END_LINE_NUMBER;
-    }
-
-    pub(crate) const fn set_center_group(&mut self) {
-        self.0 |= Self::CENTER_GROUP;
     }
 
     pub(crate) const fn set_display_equation(&mut self) {
@@ -551,6 +580,9 @@ pub struct ParaProps {
     pub continuous_end: Option<bool>,
     /// Internal parser-set flags (`continuous_break_end` and `field_code_mark`).
     pub(crate) internal: InternalFlags,
+    /// OMML display justification (`m:oMathParaPr/m:jc`, else `m:mathPr/m:defJc`) for a
+    /// paragraph that holds only display equations without a list label.
+    pub(crate) display_align: Option<DisplayLineAlign>,
     /// Let Word choose the space above, as for HTML.
     pub before_auto: Option<bool>,
     /// Let Word choose the space below, as for HTML.
@@ -772,6 +804,7 @@ impl ParaProps {
             section_end: _,
             continuous_end: _,
             internal: _,
+            display_align: _,
             before_auto: _,
             after_auto: _,
             html_auto_spacing: _,
@@ -883,6 +916,7 @@ impl ParaProps {
         overlay(&mut self.section_end, other.section_end.as_ref());
         overlay(&mut self.continuous_end, other.continuous_end.as_ref());
         self.internal.overlay(other.internal);
+        overlay(&mut self.display_align, other.display_align.as_ref());
         overlay(&mut self.before_auto, other.before_auto.as_ref());
         overlay(&mut self.after_auto, other.after_auto.as_ref());
         overlay(

@@ -961,6 +961,7 @@ impl ParsedDocx {
         )?;
         reading.styles = Some(&loaded.styles);
         reading.small_frac = loaded.settings.small_frac;
+        reading.math_display = loaded.settings.math_display;
         warn_of_missing_patterns(
             (&loaded.settings, related(ns::REL_SETTINGS)),
             reader.hyphenated_languages(profile.proofing_languages()),
@@ -1059,6 +1060,7 @@ fn build_story_sections(
         ),
         paragraph_ids,
     )
+    .with_math_display(loaded.settings.math_display)
     .with_authors(authors)
     .with_trees(std::mem::take(&mut reading.trees))
     .with_metafiles(metafiles);
@@ -1417,6 +1419,7 @@ fn read_main_streamed(
             colors: reading.colors,
             styles: Some(&styles),
             small_frac: settings.small_frac,
+            math_display: settings.math_display,
             paragraph_properties: std::mem::take(&mut reading.paragraph_properties),
             authors: reading.authors,
             trees: std::mem::take(&mut reading.trees),
@@ -1487,6 +1490,7 @@ fn read_main_dom(
             colors: reading.colors,
             styles: Some(&styles),
             small_frac: settings.small_frac,
+            math_display: settings.math_display,
             paragraph_properties: std::mem::take(&mut reading.paragraph_properties),
             authors: reading.authors,
             trees: std::mem::take(&mut reading.trees),
@@ -2187,6 +2191,7 @@ struct StoryParts<'p> {
     styles: &'p Styles,
     theme: &'p Theme,
     small_frac: crate::props::SmallFractions,
+    math_display: crate::props::MathDisplaySettings,
     /// The document's source of paragraph IDs.
     ids: &'p ParagraphIds,
     /// The stories read so far, by the name of their part.
@@ -2223,6 +2228,7 @@ impl<'p> StoryParts<'p> {
             styles,
             theme,
             small_frac,
+            math_display: crate::props::MathDisplaySettings::default(),
             ids,
             read: HashMap::new(),
             header_footer_filled: buffers::header_footer_first_fill(),
@@ -2230,6 +2236,12 @@ impl<'p> StoryParts<'p> {
             trees: parts::PartTrees::default(),
             metafiles: None,
         }
+    }
+
+    /// The story reader with the document's display-equation defaults (`m:mathPr`).
+    const fn with_math_display(mut self, math_display: crate::props::MathDisplaySettings) -> Self {
+        self.math_display = math_display;
+        self
     }
 
     /// The story reader with the markup colors of the document's authors.
@@ -2328,6 +2340,7 @@ impl<'p> StoryParts<'p> {
             colors: self.theme.shapes.colors,
             styles: Some(self.styles),
             small_frac: self.small_frac,
+            math_display: self.math_display,
             paragraph_properties: LastShared::default(),
             authors: self.authors,
             trees: std::mem::take(&mut self.trees),

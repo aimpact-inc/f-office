@@ -280,6 +280,8 @@ pub(crate) struct Reading<'a> {
     pub(crate) styles: Option<&'a Styles>,
     /// Whether display fractions step down in size (`m:mathPr/m:smallFrac`).
     pub(crate) small_frac: crate::props::SmallFractions,
+    /// Document-level display-equation defaults (`m:mathPr`).
+    pub(crate) math_display: crate::props::MathDisplaySettings,
     /// The direct properties of the last paragraph read, which an equal next set shares.
     pub(crate) paragraph_properties: LastShared<ParaProps>,
     /// The markup colors of the document's authors, which the readers of its parts give the
@@ -309,6 +311,7 @@ impl<'a> Reading<'a> {
             colors: f_office_drawingml::color::SchemeColors::default(),
             styles: None,
             small_frac: crate::props::SmallFractions::Off,
+            math_display: crate::props::MathDisplaySettings::default(),
             paragraph_properties: LastShared::default(),
             authors: None,
             trees: PartTrees::default(),
@@ -363,6 +366,7 @@ pub(crate) fn read_with<T>(
         .with_note_ids(reading.notes.as_ref())
         .with_scheme(reading.colors)
         .with_small_frac(reading.small_frac)
+        .with_math_display(reading.math_display)
         .with_styles(reading.styles)
         .with_paragraph_properties(std::mem::take(&mut reading.paragraph_properties))
         .with_authors(reading.authors);

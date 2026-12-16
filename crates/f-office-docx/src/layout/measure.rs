@@ -2385,8 +2385,24 @@ impl Layout<'_> {
             && reads_indent_compat;
         let no_hanging_stop =
             self.settings.no_tab_hang_ind == crate::styles::CompatFlag::On && reads_indent_compat;
-        let left = props.indent_left.unwrap_or(Length::ZERO);
-        let right = props.indent_right.unwrap_or(Length::ZERO) + self.grid_right_indent(props);
+        let (math_left, math_right) =
+            if props.internal.display_equation() && self.settings.math_display.disp_def {
+                let (left_m, right_m) = (
+                    self.settings.math_display.left_margin,
+                    self.settings.math_display.right_margin,
+                );
+                if props.flags().bidi {
+                    (right_m, left_m)
+                } else {
+                    (left_m, right_m)
+                }
+            } else {
+                (Length::ZERO, Length::ZERO)
+            };
+        let left = props.indent_left.unwrap_or(Length::ZERO) + math_left;
+        let right = props.indent_right.unwrap_or(Length::ZERO)
+            + self.grid_right_indent(props)
+            + math_right;
         // A label that ends or is centered at the start of the first line starts before it.
         let first = if dropped_lead {
             Length::ZERO
@@ -2395,9 +2411,10 @@ impl Layout<'_> {
         };
         // The first line of a run-on paragraph can take the indents of its lead.
         let opening = resolved.first_line_props().unwrap_or(props);
-        let opening_left = opening.indent_left.unwrap_or(Length::ZERO);
-        let opening_right =
-            opening.indent_right.unwrap_or(Length::ZERO) + self.grid_right_indent(opening);
+        let opening_left = opening.indent_left.unwrap_or(Length::ZERO) + math_left;
+        let opening_right = opening.indent_right.unwrap_or(Length::ZERO)
+            + self.grid_right_indent(opening)
+            + math_right;
         let opening_first = if dropped_lead {
             Length::ZERO
         } else {
@@ -2422,7 +2439,9 @@ impl Layout<'_> {
             // it would need without the word spreads over its letter joints too.
             shrink: {
                 let shrink = shrink(
-                    props.alignment,
+                    (!props.internal.display_equation())
+                        .then_some(props.alignment)
+                        .flatten(),
                     self.settings.mode_rules,
                     decisions::justification(&self.context.quirks, self.settings),
                 );
@@ -2437,7 +2456,8 @@ impl Layout<'_> {
                     shrink
                 }
             },
-            thai_keeps_spaces: props.alignment == Some(Alignment::ThaiDistribute),
+            thai_keeps_spaces: !props.internal.display_equation()
+                && props.alignment == Some(Alignment::ThaiDistribute),
             end_space_fit: decisions::end_space_fit(&self.context.quirks, props.flags().bidi),
             kinsoku,
             joined_spaces: decisions::joined_spaces(
@@ -2561,7 +2581,8 @@ impl Layout<'_> {
         if !self.compresses_punctuation() {
             return None;
         }
-        let justified = props.alignment.is_some_and(Alignment::justified);
+        let justified = !props.internal.display_equation()
+            && props.alignment.is_some_and(Alignment::justified);
         let script = self.east_asian_punctuation_script();
         let trailing_trim = if self
             .settings

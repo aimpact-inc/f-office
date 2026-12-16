@@ -180,6 +180,8 @@ pub(crate) struct PartReader<'d> {
     styles: Option<&'d Styles>,
     /// Whether display fractions step down in size (`m:mathPr/m:smallFrac`).
     small_frac: crate::props::SmallFractions,
+    /// Document-level display-equation defaults (`m:mathPr`).
+    math_display: crate::props::MathDisplaySettings,
     /// Inherited `xml:space="preserve"` state for text runs inside the current ancestor chain.
     preserve_space: bool,
     /// The direct properties of the last paragraph read, which the next paragraph shares when
@@ -260,6 +262,7 @@ impl<'d> PartReader<'d> {
             shape_types: OnceCell::new(),
             styles: None,
             small_frac: crate::props::SmallFractions::Off,
+            math_display: crate::props::MathDisplaySettings::default(),
             preserve_space,
             paragraph_properties: LastShared::default(),
             authors: None,
@@ -382,6 +385,20 @@ impl<'d> PartReader<'d> {
     /// Whether display fractions step down in size (`m:mathPr/m:smallFrac`).
     pub(crate) const fn small_frac(&self) -> crate::props::SmallFractions {
         self.small_frac
+    }
+
+    /// Sets the document-level display-equation defaults (`m:mathPr`).
+    pub(crate) const fn with_math_display(
+        mut self,
+        math_display: crate::props::MathDisplaySettings,
+    ) -> Self {
+        self.math_display = math_display;
+        self
+    }
+
+    /// The document-level display-equation defaults (`m:mathPr`).
+    pub(crate) const fn math_display(&self) -> crate::props::MathDisplaySettings {
+        self.math_display
     }
 
     /// The VML shape type (`v:shapetype`) of the part whose `id` is `id`, wherever in the part

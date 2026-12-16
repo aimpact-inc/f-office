@@ -94,10 +94,11 @@ enum LineSteps {
 
 impl LineSteps {
     fn for_paragraph(props: &ParaProps, last: bool, mode_rules: crate::mode::ModeRules) -> Self {
-        let script_justified = props
-            .kashidas
-            .is_some_and(|k| k != crate::props::Kashidas::None)
-            || props.alignment == Some(Alignment::ThaiDistribute);
+        let script_justified = !props.internal.display_equation()
+            && (props
+                .kashidas
+                .is_some_and(|k| k != crate::props::Kashidas::None)
+                || props.alignment == Some(Alignment::ThaiDistribute));
         if !script_justified {
             Self::Checked
         } else if last {
@@ -559,7 +560,8 @@ impl Layout<'_> {
         } else {
             CenteredEnd::Shares
         };
-        let justified = props.alignment.is_some_and(Alignment::justified);
+        let justified = !props.internal.display_equation()
+            && props.alignment.is_some_and(Alignment::justified);
         let space_cap = self.overfull_space_cap(line, every_line || spaces_every_line, justified);
         if !line.hung && !justified {
             if every_line {
@@ -901,7 +903,8 @@ impl Layout<'_> {
         ea: EastAsianSteps,
     ) -> (Shift, shift::SpaceShares, Option<shift::Narrowing>) {
         let shift = ea.apply_space_spread(shift);
-        let word_perfect = props.alignment == Some(crate::props::Alignment::Both)
+        let word_perfect = !props.internal.display_equation()
+            && props.alignment == Some(crate::props::Alignment::Both)
             && decisions::justification(&self.context.quirks, self.settings)
                 == crate::styles::Justification::WordPerfect;
         let (shift, narrowing) = match word_perfect
@@ -1358,7 +1361,8 @@ impl Layout<'_> {
             before,
             kept: line.kept.map(Box::new),
             wrapped: line.wrapped.map(Box::new),
-            justified: props.alignment.is_some_and(Alignment::justified),
+            justified: !props.internal.display_equation()
+                && props.alignment.is_some_and(Alignment::justified),
             alignment,
             steps: drawn.steps,
             drawn: drawn.glyphs,
