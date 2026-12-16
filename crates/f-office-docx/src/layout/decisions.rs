@@ -157,9 +157,11 @@ pub(in crate::layout) fn cell_text_room(quirks: &Quirks, cell: &CellParts) -> Ce
     let (left, right, gap) = match cell.gaps {
         Some(gaps) => {
             // quirk: SpacedCellText::InsideLines (src/quirks.rs)
-            let (left_room, total_lines) = quirks
-                .spaced_cell_text
-                .side_rooms((left_line, right_line), gaps.spacing);
+            let (left_room, total_lines) = quirks.spaced_cell_text.side_rooms(
+                (left_line, right_line),
+                left_margin,
+                gaps.spacing,
+            );
             (
                 cell.left + gaps.left + left_room,
                 cell.right - gaps.right - (total_lines - left_room),

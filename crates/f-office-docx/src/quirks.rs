@@ -5607,16 +5607,20 @@ quirk!(SpacedCellText: LineMiddles, InsideLines);
 
 impl SpacedCellText {
     /// The left offset from a box's outer left edge and the total side-line width taken out of its
-    /// text width, for side lines `(left, right)` in a table whose cell spacing is `spacing`.
+    /// text width, for side lines `(left, right)` and left cell margin `left_margin` in a table
+    /// whose cell spacing is `spacing`.
     ///
     /// Under `InsideLines`, the cell's text width always excludes the whole width of both side
     /// lines (`left + right`), while the text starts inside the whole left line for positive
-    /// spacing and at the middle of the left line when spacing is zero. Under `LineMiddles`, both
-    /// start and width leave half of each line.
+    /// spacing and at `left.max(half_left + left_margin)` when spacing is zero (starting at the
+    /// middle of the left line plus `left_margin` once `left_margin >= half_left`, and never inside
+    /// the left line when `left_margin < half_left`). Under `LineMiddles`, both start and width
+    /// leave half of each line.
     #[must_use]
     pub fn side_rooms(
         self,
         (left, right): (f_office_units::Length, f_office_units::Length),
+        left_margin: f_office_units::Length,
         spacing: f_office_units::Length,
     ) -> (f_office_units::Length, f_office_units::Length) {
         let half_left = left.div_toward_zero(2);
@@ -5625,7 +5629,7 @@ impl SpacedCellText {
                 let left_room = if spacing > f_office_units::Length::ZERO {
                     left
                 } else {
-                    half_left
+                    left.max(half_left + left_margin) - left_margin
                 };
                 (left_room, left + right)
             }

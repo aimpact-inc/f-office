@@ -3258,16 +3258,19 @@ fn keeps_only_the_text_of_a_table_of_zero_cell_spacing_between_the_line_middles(
     assert_eq!((rules.1 - rules.0) - (earlier.1 - earlier.0), 100 * 3048);
 }
 
-#[test]
-fn excludes_whole_side_borders_from_text_width_when_cell_spacing_is_zero() {
-    // With w:tblCellSpacing w:w="0" and 6 pt (120 twips) left and right borders, `InsideLines`
-    // starts left-aligned text at half the left border (matching `LineMiddles`), while excluding
-    // both whole borders (240 twips vs 120 twips) from the cell's text width: so centered text
-    // shifts left by 60 twips (3 pt) and right-aligned text shifts left by 120 twips (6 pt).
-    let props = concat!(
-        r#"<w:tblCellSpacing w:w="0" w:type="dxa"/>"#,
-        r#"<w:tblBorders><w:left w:val="single" w:sz="48"/><w:right w:val="single" w:sz="48"/></w:tblBorders>"#,
-        r#"<w:tblCellMar><w:left w:w="60" w:type="dxa"/><w:right w:w="60" w:type="dxa"/></w:tblCellMar>"#,
+fn zero_spacing_cell_places(
+    mar_left: u32,
+    mar_right: u32,
+    variant: crate::quirks::SpacedCellText,
+) -> (i64, i64, i64) {
+    let props = format!(
+        concat!(
+            r#"<w:tblCellSpacing w:w="0" w:type="dxa"/>"#,
+            r#"<w:tblBorders><w:left w:val="single" w:sz="48"/><w:right w:val="single" w:sz="48"/></w:tblBorders>"#,
+            r#"<w:tblCellMar><w:left w:w="{mar_left}" w:type="dxa"/><w:right w:w="{mar_right}" w:type="dxa"/></w:tblCellMar>"#,
+        ),
+        mar_left = mar_left,
+        mar_right = mar_right,
     );
     let cell = |jc: &str, ch: char| {
         format!(r#"<w:p><w:pPr><w:jc w:val="{jc}"/></w:pPr><w:r><w:t>{ch}</w:t></w:r></w:p>"#)
@@ -3276,7 +3279,7 @@ fn excludes_whole_side_borders_from_text_width_when_cell_spacing_is_zero() {
     let center_cell = cell("center", 'b');
     let right_cell = cell("right", 'c');
     let body = table(
-        props,
+        &props,
         &[2000],
         &[
             ("", &[left_cell.as_str()]),
@@ -3284,24 +3287,59 @@ fn excludes_whole_side_borders_from_text_width_when_cell_spacing_is_zero() {
             ("", &[right_cell.as_str()]),
         ],
     );
-    let places = |variant: crate::quirks::SpacedCellText| {
-        let target = on_base_with(|p| p.with_variant(variant));
-        let list = pass_with(
-            &body,
-            (NORMAL, Some(15)),
-            None,
-            Numbering::default(),
-            target,
-        )
-        .list;
-        (find(&list, 'a').1, find(&list, 'b').1, find(&list, 'c').1)
-    };
-    let inside = places(crate::quirks::SpacedCellText::InsideLines);
-    let middles = places(crate::quirks::SpacedCellText::LineMiddles);
+    let target = crate::layout::testing::target_at(600, |p| p.with_variant(variant));
+    let list = pass_with(
+        &body,
+        (NORMAL, Some(15)),
+        None,
+        Numbering::default(),
+        target,
+    )
+    .list;
+    (find(&list, 'a').1, find(&list, 'b').1, find(&list, 'c').1)
+}
+
+#[test]
+fn excludes_whole_side_borders_from_text_width_when_cell_spacing_is_zero() {
+    // With w:tblCellSpacing w:w="0", 6 pt (120 twips) left and right borders, and 60-twip margins
+    // (`mar_left == half_left`), `InsideLines` starts left-aligned text at half the left border
+    // (matching `LineMiddles`), while excluding both whole borders (240 twips vs 120 twips) from
+    // the cell's text width: so centered text shifts left by 60 twips (3 pt) and right-aligned
+    // text shifts left by 120 twips (6 pt).
+    let inside = zero_spacing_cell_places(60, 60, crate::quirks::SpacedCellText::InsideLines);
+    let middles = zero_spacing_cell_places(60, 60, crate::quirks::SpacedCellText::LineMiddles);
     assert_eq!(middles.0 - inside.0, 0);
     // 60 twips = 76_200 half-EMUs (3 pt); 120 twips = 152_400 half-EMUs (6 pt).
     assert_eq!(middles.1 - inside.1, 60 * 1270);
     assert_eq!(middles.2 - inside.2, 120 * 1270);
+}
+
+#[test]
+fn starts_zero_spacing_cell_text_inside_whole_left_border_when_margin_is_below_half_border() {
+    // With w:tblCellSpacing w:w="0" and 6 pt (120 twips, half = 60 twips) borders under
+    // `InsideLines`, a left margin smaller than half the left border (e.g. 0 or 24 twips) still
+    // starts text at the inner edge of the whole left border (`left_line`), shifting left-,
+    // center-, and right-aligned text equally right by `half_left - mar_left` while keeping width
+    // unchanged. A zero right margin when `mar_left == half_left` adds no shift.
+    for (mar_left, mar_right, (left_twips, center_twips, right_twips)) in [
+        (0, 0, (60, 0, -60)),
+        (24, 24, (36, -24, -84)),
+        (60, 0, (0, -60, -120)),
+    ] {
+        let inside = zero_spacing_cell_places(
+            mar_left,
+            mar_right,
+            crate::quirks::SpacedCellText::InsideLines,
+        );
+        let middles = zero_spacing_cell_places(
+            mar_left,
+            mar_right,
+            crate::quirks::SpacedCellText::LineMiddles,
+        );
+        assert_eq!(inside.0 - middles.0, left_twips * 1270);
+        assert_eq!(inside.1 - middles.1, center_twips * 1270);
+        assert_eq!(inside.2 - middles.2, right_twips * 1270);
+    }
 }
 
 /// The page and the baseline in dots of `x` and of `y` in a cell whose paragraph holds `x`, a
