@@ -2160,7 +2160,6 @@ impl<'a> Layout<'a> {
             behind.push(items);
             lines.extend(page_lines);
         }
-        let has_headers_or_footers = behind.iter().any(|items| !items.is_empty());
         let pages = std::mem::take(&mut self.output.pages);
         let page_color = self.settings.page_color;
         let (pages, prefixes) = pages
@@ -2171,7 +2170,6 @@ impl<'a> Layout<'a> {
         StampedPages {
             pages,
             prefixes,
-            has_headers_or_footers,
             lines,
         }
     }
@@ -2314,8 +2312,6 @@ pub(super) struct StampedPages {
     /// How many items each page has before its body: its page color, and the items of its
     /// header and footer.
     pub(super) prefixes: Vec<usize>,
-    /// Whether a header or a footer drew on a page.
-    pub(super) has_headers_or_footers: bool,
     /// The lines of the headers and footers, in the order of their pages.
     pub(super) lines: Vec<PlacedLine>,
 }

@@ -40,7 +40,7 @@ mod tail;
 
 pub use projection::EditFailure;
 use projection::Projection;
-use tail::{PassOutcome, PendingMultiPage, TailReflow};
+use tail::{PageStamp, PassOutcome, PendingMultiPage, TailReflow};
 
 /// The blocks that an edit changed, for the reflow after it.
 #[derive(Clone, Copy, Debug)]
@@ -195,9 +195,24 @@ impl IncrementalEditUpdate {
 /// Document-wide feature flags cached on [`EditableLayoutEngine`].
 #[derive(Clone, Copy, Debug, Default)]
 struct DocFeatureFlags {
-    page_count_fields: bool,
+    page_fields: PageFields,
     bookmark_refs: bool,
     text_boxes: bool,
+}
+
+/// Where the document's fields show a page number or the page count, which the layout of later
+/// pages can change.
+#[derive(Clone, Copy, Debug, Default)]
+struct PageFields {
+    /// Whether a field shows a page that a tail reflow can leave out of date until the deferred
+    /// fields are flushed: the page of a bookmark (`PAGEREF`) anywhere, or the page count
+    /// (`NUMPAGES`) in the body or a note. A page count in a header or a footer waits for no
+    /// flush: the page stamps lay its page again when the count changes.
+    deferred: bool,
+    /// Whether a header or a footer may show the page count: a `NUMPAGES` field in one, or a
+    /// text box in one, whose fields the search of the contents does not reach. Only then does
+    /// a change of the page count make the page stamps stale.
+    count_in_headers_or_footers: bool,
 }
 
 /// Single-threaded, lock-free incremental layout session for live document editing.
@@ -235,6 +250,9 @@ pub struct EditableLayoutEngine {
     viewport_horizon: Option<usize>,
     /// The paragraphs whose layout waits after paused reflows.
     tail: TailReflow,
+    /// The **page stamp** of each page: the page index and page count with which the layout drew
+    /// its headers and footers.
+    stamps: Vec<PageStamp>,
     /// The package as the engine opened it, which the parts that the source's edits change
     /// take their places in.
     opened: Package,
@@ -262,6 +280,14 @@ impl EditableLayoutEngine {
     /// Opens `package`, parses it once, runs initial layout, and caches per-paragraph slots and
     /// per-page checkpoints for fast incremental edits.
     ///
+    /// With `last_visible_page`, the last page that the caller will show first, the engine takes
+    /// it as its viewport horizon ([`Self::set_viewport_horizon`]), and a document that one
+    /// layout pass lays out with page checkpoints opens in steps (**progressive open**): the
+    /// layout lays out the pages through the page after the horizon and pauses at the next page
+    /// that starts cleanly, and the paragraphs after it wait, on no page, for the tail reflow
+    /// ([`Self::step_tail_reflow`]), whose steps add their pages. Every other document, and every
+    /// document without `last_visible_page`, is laid out whole at once.
+    ///
     /// # Errors
     ///
     /// Returns [`Error`] if the configuration, package, or XML fails to read.
@@ -269,6 +295,7 @@ impl EditableLayoutEngine {
         package: Package,
         options: Options,
         (fonts, art): (&FontDb, &ArtPictures),
+        last_visible_page: Option<usize>,
     ) -> Result<Self, Error> {
         let profile = options.profile().map_err(Error::Configuration)?;
         let mut parsed = ParsedDocx::parse(&package, &options, &profile)?;
@@ -299,12 +326,16 @@ impl EditableLayoutEngine {
             rel_target_lens,
             buffer_fills,
             html_divs_cache: None,
-            viewport_horizon: None,
+            viewport_horizon: last_visible_page,
             tail: TailReflow::default(),
+            stamps: Vec::new(),
             projection,
             source_left: false,
         };
-        engine.run_full_layout(ReflowReason::Document, (fonts, art));
+        match last_visible_page {
+            Some(last) if engine.opens_in_steps() => engine.open_in_steps(last, (fonts, art)),
+            _ => engine.run_full_layout(ReflowReason::Document, (fonts, art)),
+        };
         Ok(engine)
     }
 
@@ -317,9 +348,66 @@ impl EditableLayoutEngine {
         bytes: &[u8],
         options: Options,
         (fonts, art): (&FontDb, &ArtPictures),
+        last_visible_page: Option<usize>,
     ) -> Result<Self, Error> {
         let package = Package::open(bytes, &Limits::default()).map_err(Error::Package)?;
-        Self::open(package, options, (fonts, art))
+        Self::open(package, options, (fonts, art), last_visible_page)
+    }
+
+    /// Whether one layout pass lays the document out with a checkpoint on each page, so that it
+    /// may open in steps: its body holds blocks, and neither the body nor its headers and
+    /// footers hold what a pass after the first shows or what keeps a reflow from a page
+    /// checkpoint: a field that shows a page count, the page of a bookmark or the text of a
+    /// style's paragraph on the page (`NUMPAGES` in the body, `PAGEREF`, `STYLEREF`), a
+    /// floating drawing, or a footnote or endnote.
+    fn opens_in_steps(&self) -> bool {
+        let blocks = &self.parsed.body.blocks;
+        !blocks.is_empty()
+            && !crate::body::refers_to_pages(blocks)
+            && !crate::body::refers_to_styles(blocks)
+            && !crate::stories_refer_to_styles(&self.parsed.sections)
+            && !body_or_stories_any_content(&self.parsed, &[blocks], &|content| {
+                matches!(
+                    content,
+                    Content::PageRef(_)
+                        | Content::StyleRef(_)
+                        | Content::Floating(_)
+                        | Content::FootnoteReference(..)
+                        | Content::EndnoteReference(..)
+                )
+            })
+    }
+
+    /// Lays out the body from its start through the page after `last_visible_page` and pauses
+    /// at the next page that starts cleanly, with no page after it: the paragraphs from there to
+    /// the body's end wait for the tail reflow, which adds their pages
+    /// (**progressive open**).
+    fn open_in_steps(
+        &mut self,
+        last_visible_page: usize,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> IncrementalEditUpdate {
+        self.text_map = TextMap::new(
+            text_addresses::story_paragraphs(
+                &self.parsed.body.blocks,
+                &self.parsed.sections,
+                (&self.parsed.notes, &self.parsed.endnotes),
+            ),
+            crate::layout::break_texts(&self.parsed.quirks),
+            &[],
+            Vec::new(),
+        );
+        let dirty = DirtyBlocks {
+            same_paragraphs_from: FlowPlace::start(0),
+            last_dirty: FlowPlace::start(self.parsed.body.blocks.len()),
+            block_delta: 0,
+        };
+        self.reflow_pass(
+            0,
+            ReflowStart::BodyStart,
+            (dirty, Some(last_visible_page.saturating_add(1))),
+            (fonts, art),
+        )
     }
 
     /// Currently laid-out pages ready for `f-office-raster`.
@@ -1489,6 +1577,9 @@ impl EditableLayoutEngine {
             }
         };
         let waiting_blocks = self.tail.waiting_blocks(dirty.block_delta);
+        let unlaid_tail_end = self
+            .has_unlaid_tail()
+            .then(|| FlowPlace::start(self.parsed.body.blocks.len()));
         let old_total_pages = self.pages.len();
         let has_bookmark_refs = self.doc_flags.bookmark_refs;
         let old_styles = self.shown_styles.clone();
@@ -1508,6 +1599,7 @@ impl EditableLayoutEngine {
                     has_bookmark_refs,
                     old_styles,
                     pause_after_page,
+                    unlaid_tail_end,
                 };
                 let mut reflow = layout.reflow_from(&parsed.body, start, convergence);
                 let drawn_pages = font_choice
@@ -1518,10 +1610,15 @@ impl EditableLayoutEngine {
         );
         // A wrap or a later anchor that the reflow found asks for a pass after it, which only a
         // whole layout runs, as does an edit that changes what a header or footer shows of the
-        // styled text of the pages.
-        if !reflow.needs_pass.is_empty() {
-            let reason = ReflowReason::CheckpointsDisabled(reflow.needs_pass);
-            return self.run_full_layout(reason, (fonts, art));
+        // styled text of the pages. Turned text keeps its lines apart in the text map, which only
+        // a whole layout orders, and a whole layout of such a document keeps no checkpoint: the
+        // first reflow of a document that opened in steps meets it there.
+        let whole = reflow.needs_pass.with(
+            CheckpointDisabled::TURNED_TEXT,
+            reflow.lines.iter().any(|line| !line.upright()),
+        );
+        if !whole.is_empty() {
+            return self.run_full_layout(ReflowReason::CheckpointsDisabled(whole), (fonts, art));
         }
         let reflowed_pages = drawn_pages.len();
         let converged_early = reflow.converged_old_page.is_some() && reflow.paused.is_none();
@@ -1566,7 +1663,6 @@ impl EditableLayoutEngine {
             last_dirty: dirty.last_dirty,
             deltas: (dirty.block_delta, page_delta, line_delta),
             pages_before: old_total_pages,
-            chrome: reflow.has_headers_or_footers,
         });
         IncrementalEditUpdate {
             dirty_pages,
@@ -1700,6 +1796,10 @@ impl EditableLayoutEngine {
             - isize::try_from(old_page_end).unwrap_or(0);
 
         self.pages.splice(start_page..old_page_end, drawn_pages);
+        // The reflow drew the headers and footers of its pages with the page count that the
+        // pages have now.
+        let stamps = PageStamp::of_pages(start_page..start_page + reflowed_pages, self.pages.len());
+        self.stamps.splice(start_page..old_page_end, stamps);
         let written =
             self.text_map
                 .splice_lines(start.first_line()..old_line_end, new_lines, waiting);
@@ -1925,6 +2025,7 @@ impl EditableLayoutEngine {
             .into_pages();
         let total_pages = drawn_pages.len();
         self.pages = drawn_pages;
+        self.stamps = PageStamp::of_pages(0..total_pages, total_pages);
         self.text_map = text_map;
         self.fonts = effective;
         let mut slots = slots;
@@ -2114,10 +2215,16 @@ impl DocFeatureFlags {
     /// The flags of the document `parsed` whose body holds the blocks of `parts`, in order.
     fn of(parsed: &ParsedDocx, parts: &[&[Block]]) -> Self {
         let blocks = || parts.iter().flat_map(|part| part.iter());
+        let page_count = |c: &Content| matches!(c, Content::PageCount);
         Self {
-            page_count_fields: body_or_stories_any_content(parsed, parts, &|c| {
-                matches!(c, Content::PageCount | Content::PageRef(_))
-            }),
+            page_fields: PageFields {
+                deferred: body_or_stories_any_content(parsed, parts, &|c| {
+                    matches!(c, Content::PageRef(_))
+                }) || body_or_notes_any_content(parsed, parts, &page_count),
+                count_in_headers_or_footers: headers_or_footers_any_content(parsed, &page_count)
+                    || header_and_footer_blocks(parsed)
+                        .any(|blocks| blocks.iter().any(crate::buffers::block_has_text_boxes)),
+            },
             bookmark_refs: body_or_stories_any_content(parsed, parts, &|c| {
                 matches!(c, Content::PageRef(_) | Content::NumberRef(_))
             }),
@@ -2145,34 +2252,46 @@ fn body_or_stories_any_content(
     parts: &[&[Block]],
     pred: &impl Fn(&Content) -> bool,
 ) -> bool {
-    if parts.iter().any(|blocks| blocks_any_content(blocks, pred)) {
-        return true;
-    }
-    for i in 0..parsed.sections.count() {
-        if let Some(sec) = parsed.sections.get(i) {
-            for story in [
-                sec.headers.default.as_ref(),
-                sec.headers.first.as_ref(),
-                sec.headers.even.as_ref(),
-                sec.footers.default.as_ref(),
-                sec.footers.first.as_ref(),
-                sec.footers.even.as_ref(),
+    body_or_notes_any_content(parsed, parts, pred) || headers_or_footers_any_content(parsed, pred)
+}
+
+/// Whether a content of the blocks of the body's `parts` or of a footnote or an endnote of
+/// `parsed` answers `pred`.
+fn body_or_notes_any_content(
+    parsed: &ParsedDocx,
+    parts: &[&[Block]],
+    pred: &impl Fn(&Content) -> bool,
+) -> bool {
+    parts.iter().any(|blocks| blocks_any_content(blocks, pred))
+        || parsed
+            .notes
+            .by_id
+            .values()
+            .chain(parsed.endnotes.by_id.values())
+            .any(|blocks| blocks_any_content(blocks, pred))
+}
+
+/// The blocks of each header and each footer of each section of `parsed`.
+fn header_and_footer_blocks(parsed: &ParsedDocx) -> impl Iterator<Item = &[Block]> {
+    (0..parsed.sections.count())
+        .filter_map(|index| parsed.sections.get(index))
+        .flat_map(|section| {
+            [
+                section.headers.default.as_ref(),
+                section.headers.first.as_ref(),
+                section.headers.even.as_ref(),
+                section.footers.default.as_ref(),
+                section.footers.first.as_ref(),
+                section.footers.even.as_ref(),
             ]
-            .into_iter()
-            .flatten()
-            {
-                if blocks_any_content(&story.blocks, pred) {
-                    return true;
-                }
-            }
-        }
-    }
-    parsed
-        .notes
-        .by_id
-        .values()
-        .chain(parsed.endnotes.by_id.values())
-        .any(|blocks| blocks_any_content(blocks, pred))
+        })
+        .flatten()
+        .map(|story| &*story.blocks)
+}
+
+/// Whether a content of a header or a footer of `parsed` answers `pred`.
+fn headers_or_footers_any_content(parsed: &ParsedDocx, pred: &impl Fn(&Content) -> bool) -> bool {
+    header_and_footer_blocks(parsed).any(|blocks| blocks_any_content(blocks, pred))
 }
 
 fn blocks_any_content(blocks: &[Block], pred: &impl Fn(&Content) -> bool) -> bool {
@@ -2365,7 +2484,8 @@ mod tests {
         let art = ArtPictures::default();
         let bytes = make_multi_page_docx(1);
         let engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         let has = |family: &str| {
             fonts
                 .query(&FamilyName::new(family), false, false)
@@ -2393,7 +2513,8 @@ mod tests {
         let art = ArtPictures::default();
         let bytes = make_multi_page_docx(1);
         let engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         for (asked, stand_in) in [
             ("Times New Roman", "Tinos CF"),
             ("Arial", "Arimo CF"),
@@ -2421,7 +2542,8 @@ mod tests {
         let mut body = multi_page_body(80);
         let bytes = docx_of_body(&body.concat());
         let mut engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         assert!(engine.pages().len() >= 2, "expected multi-page document");
 
         // Edit a paragraph in the middle of the document without changing its line count.
@@ -2441,7 +2563,8 @@ mod tests {
         let mut body = multi_page_body(320);
         let bytes = docx_of_body(&body.concat());
         let mut engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         let initial_pages = engine.pages().len();
         assert!(
             initial_pages >= 6,
@@ -2490,11 +2613,12 @@ mod tests {
         let body = |first: &[String]| format!("{}{long}", first.concat());
         let bytes = docx_of_body(&body(&[paragraph("Opening")]));
         let mut engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         let fresh_starts = |first: &[String]| {
             let bytes = docx_of_body(&body(first));
             let fresh =
-                EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art))
+                EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
                     .unwrap();
             (bytes, buffer_starts(&fresh))
         };
@@ -2605,7 +2729,8 @@ mod tests {
         );
         let bytes = docx_with_notes(&body, "footnote", &[(1, "one"), (2, "two")]);
         let mut engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         assert_matches_layout_of(&engine, &bytes, &fonts, &art);
         assert_eq!(engine.pages().len(), 2);
 
@@ -2664,7 +2789,8 @@ mod tests {
         let art = ArtPictures::default();
         let bytes = docx_of_body(before);
         let mut engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         assert_matches_layout_of(&engine, &bytes, &fonts, &art);
         let update = engine
             .update_paragraph(1, second_paragraph(after), (&fonts, &art))
@@ -2750,7 +2876,8 @@ mod tests {
         );
         let bytes = landscape(&body(&short));
         let mut engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         assert_matches_layout_of(&engine, &bytes, &fonts, &art);
 
         let update = engine.update_paragraph(2, &long, (&fonts, &art)).unwrap();
@@ -2805,7 +2932,8 @@ mod tests {
         let bytes = write_new_package(&slices, &Limits::default()).unwrap();
 
         let engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         assert_matches_layout_of(&engine, &bytes, &fonts, &art);
 
         let body_paras = engine.text_map().story(crate::text_map::TextStory::Body);
@@ -2846,9 +2974,13 @@ mod tests {
 
         let empty_fonts = FontDb::new();
         let art = ArtPictures::default();
-        let mut engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&empty_fonts, &art))
-                .unwrap();
+        let mut engine = EditableLayoutEngine::open_bytes(
+            &bytes,
+            Options::default(),
+            (&empty_fonts, &art),
+            None,
+        )
+        .unwrap();
         let before = (
             engine.has_face_or_stand_in("Arial"),
             engine.missing_font_families().iter().any(|f| f == "Arial"),
@@ -2890,7 +3022,8 @@ mod tests {
         let mut body = three_items(DECIMAL_LIST);
         let bytes = docx_of_body(&body.concat());
         let mut engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         for text in ["X", "Y"] {
             type_into((&mut body, ""), &mut engine, (1, text), (&fonts, &art));
         }
@@ -2908,7 +3041,8 @@ mod tests {
         let mut body = three_items(r#"<w:pStyle w:val="ListNumber"/>"#);
         let bytes = docx_of_body_and_styles(&body.concat(), &style);
         let mut engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         type_into((&mut body, &style), &mut engine, (2, "X"), (&fonts, &art));
     }
 
@@ -2919,7 +3053,8 @@ mod tests {
         let mut body = three_items(&format!("<w:pageBreakBefore/>{DECIMAL_LIST}"));
         let bytes = docx_of_body(&body.concat());
         let mut engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         let update = type_into((&mut body, ""), &mut engine, (1, "Z"), (&fonts, &art));
         assert!(update.fast_path, "list edit must hit fast path: {update:?}");
     }
@@ -2945,7 +3080,8 @@ mod tests {
         ];
         let bytes = docx_of_body(&body.concat());
         let mut engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         let update = type_into((&mut body, ""), &mut engine, (0, "X "), (&fonts, &art));
         assert!(
             update.fast_path,
@@ -2964,7 +3100,8 @@ mod tests {
         ];
         let bytes = docx_of_body(&body.concat());
         let mut engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         for idx in [1, 2] {
             // Insert after the leading page break so the paragraph stays a leading-break paragraph.
             let update = type_into((&mut body, ""), &mut engine, (idx, "Q "), (&fonts, &art));
@@ -3005,7 +3142,7 @@ mod tests {
             );
             let bytes = docx_with_notes(&body, kind, &[(1, "one"), (2, "two"), (3, "three")]);
             let mut engine =
-                EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art))
+                EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
                     .unwrap();
             let edited_mid = format!(
                 r#"<w:p><w:r><w:br w:type="page"/><w:t>Second edited</w:t></w:r><w:r><w:{kind}Reference w:id="2"/></w:r></w:p>"#
@@ -3095,7 +3232,8 @@ mod tests {
         let build = |body_xml: &str| docx_with_footer_field(body_xml, "PAGE");
         let bytes = build(&body);
         let mut engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         assert!(engine.pages().len() >= 2);
         let xml =
             "<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>Updated on page two</w:t></w:r></w:p>";

@@ -91,13 +91,40 @@ struct Session {
 
 impl Session {
     /// The session of the document that `document` makes of the markup of the paragraphs
-    /// `body`, whose engine lays out through the viewport horizon `horizon`.
+    /// `body`, whose engine lays out the whole document at its open and then through the
+    /// viewport horizon `horizon`.
     fn open(body: Vec<Paragraph>, document: fn(&str) -> Vec<u8>, horizon: Option<usize>) -> Self {
+        Self::open_with(body, document, (None, horizon))
+    }
+
+    /// The session of [`Self::open`] whose engine opens in steps through the page after
+    /// `last_visible_page` and lays out through it as its horizon after.
+    fn open_in_steps(
+        body: Vec<Paragraph>,
+        document: fn(&str) -> Vec<u8>,
+        last_visible_page: usize,
+    ) -> Self {
+        Self::open_with(
+            body,
+            document,
+            (Some(last_visible_page), Some(last_visible_page)),
+        )
+    }
+
+    /// The session of the document that `document` makes of the markup of the paragraphs
+    /// `body`, whose engine opens with the last visible page `opened` and then lays out through
+    /// the viewport horizon `horizon`.
+    fn open_with(
+        body: Vec<Paragraph>,
+        document: fn(&str) -> Vec<u8>,
+        (opened, horizon): (Option<usize>, Option<usize>),
+    ) -> Self {
         let fonts = test_fonts();
         let art = ArtPictures::default();
         let bytes = document(&markup_of(&body));
         let mut engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), opened)
+                .unwrap();
         engine.set_viewport_horizon(horizon);
         let told = engine.pages().to_vec();
         Self {
@@ -169,8 +196,19 @@ impl Session {
         Some(self.told(update))
     }
 
-    /// Steps `pages` pages at a time until no paragraph waits, checking the engine's state after
-    /// each step, and returns the number of steps.
+    /// Steps `pages` pages at a time until no paragraph and no page stamp waits, checking the
+    /// engine's state after each step, and returns the number of steps.
+    /// Steps `pages` at a time while paragraphs wait, and returns the steps.
+    fn steps_through_tail(&mut self, pages: usize) -> usize {
+        let mut steps = 0;
+        while self.engine.has_pending_tail_reflow() {
+            assert!(self.step(pages).is_some(), "a step while paragraphs wait");
+            assert_coherent(&self.engine);
+            steps += 1;
+        }
+        steps
+    }
+
     fn steps_to_end(&mut self, pages: usize) -> usize {
         let mut steps = 0;
         while self.step(pages).is_some() {
@@ -298,6 +336,7 @@ impl Session {
     /// pages equal those of a layout from scratch.
     fn assert_cold(&self) {
         assert!(!self.engine.has_pending_tail_reflow());
+        assert!(!self.engine.has_stale_page_stamps());
         assert_eq!(self.told.len(), self.engine.pages().len());
         self.assert_shown();
         assert_matches_layout_of(&self.engine, &self.bytes(), &self.fonts, &self.art);
@@ -348,7 +387,12 @@ pub(super) fn assert_coherent(engine: &EditableLayoutEngine) {
         let items = engine.pages()[slot.page].items().len();
         assert!(slot.fast_bailout.is_some() || slot.items_range.end <= items);
     }
-    assert!(engine.pending_tail_page().is_none_or(|page| page < pages));
+    // A first page whose layout waits past the last page starts an unlaid tail.
+    assert!(
+        engine
+            .pending_tail_page()
+            .is_none_or(|page| page < pages || (page == pages && engine.has_unlaid_tail()))
+    );
 }
 
 /// The paragraph properties of a paragraph with a page break before it.
@@ -544,11 +588,12 @@ fn a_jump_and_a_flush_lay_out_the_paragraphs_that_wait() {
     session.assert_cold();
 }
 
-/// An edit that adds a page to a document whose footer shows the page count, with the horizon
-/// on the first page, leaves the count to the deferred fields once the paragraphs that wait are
-/// laid out, and their flush gives the layout from scratch.
+/// An edit that adds pages to a document whose footer shows the page count, with the horizon on
+/// the first page, leaves each page that a reflow laid out with the count of that reflow while
+/// paragraphs wait; once none waits, the steps lay out again the pages whose footers show
+/// another count, which gives the layout from scratch with no fields to flush.
 #[test]
-fn the_page_count_waits_for_the_paragraphs_that_wait() {
+fn the_footers_show_the_page_count_once_no_paragraph_waits() {
     let body = short_paragraphs(150, |_| false);
     let mut session = Session::open(
         body,
@@ -560,8 +605,163 @@ fn the_page_count_waits_for_the_paragraphs_that_wait() {
     assert!(session.engine.has_pending_tail_reflow(), "{update:?}");
     assert!(session.steps_to_end(1) >= 2);
     assert!(session.engine.pages().len() > pages);
-    assert!(session.engine.deferred_fields_dirty());
-    session.flush();
+    assert!(!session.engine.deferred_fields_dirty());
+    session.assert_cold();
+}
+
+/// A reflow without a horizon that adds a page and converges keeps the cached pages after it,
+/// whose footers show the page numbers from before; the steps lay out those pages again, which
+/// gives the layout from scratch with no fields to flush.
+#[test]
+fn the_footers_of_the_pages_that_moved_show_their_new_page_numbers() {
+    let body = short_paragraphs(120, |i| i > 0 && i % 20 == 0);
+    let mut session = Session::open(body, |body| docx_with_footer_field(body, "PAGE"), None);
+    let update = session.type_at(1, &"Words that wrap onto many more lines. ".repeat(60));
+    assert!(update.converged_early, "{update:?}");
+    assert!(session.engine.has_stale_page_stamps());
+    assert!(session.steps_to_end(1) >= 2);
+    assert!(!session.engine.deferred_fields_dirty());
+    session.assert_cold();
+}
+
+/// A document opened in steps shows its first pages as a layout of the whole document does, its
+/// other paragraphs on no page, and the steps add their pages until the pages are those of the
+/// layout of the whole document, with or without a footer that shows the page number or the
+/// page count (**progressive open**). The steps add the pages in their order, so that once no
+/// paragraph waits only the pages of a footer that shows the page count wait for the page stamp
+/// refresh.
+#[test]
+fn a_document_opened_in_steps_steps_to_the_layout_of_the_whole_document() {
+    let documents: [fn(&str) -> Vec<u8>; 3] = [
+        docx_of_body,
+        |body| docx_with_footer_field(body, "PAGE"),
+        |body| docx_with_footer_field(body, "NUMPAGES"),
+    ];
+    for (index, document) in documents.into_iter().enumerate() {
+        let body = short_paragraphs(150, |i| i % 37 == 36);
+        let whole = Session::open(body.clone(), document, None)
+            .engine
+            .pages()
+            .len();
+        let mut session = Session::open_in_steps(body, document, 0);
+        let opened = session.engine.pages().len();
+        assert!(
+            opened < whole,
+            "document {index}: {opened} of {whole} pages"
+        );
+        assert!(session.engine.has_pending_tail_reflow(), "document {index}");
+        if index == 0 {
+            session.assert_shown();
+        }
+        assert!(
+            session.steps_through_tail(1) >= whole - opened,
+            "document {index}"
+        );
+        assert_eq!(
+            session.engine.has_stale_page_stamps(),
+            index == 2,
+            "document {index}: the pages wait for their refresh"
+        );
+        session.steps_to_end(1);
+        session.assert_cold();
+    }
+}
+
+/// A document opened in steps whose body holds a table whose rows go over several pages, a
+/// section break to a section of another page size and the paragraphs after it steps to the
+/// layout of the whole document.
+#[test]
+fn a_document_of_a_table_and_two_sections_opened_in_steps_steps_to_the_whole_layout() {
+    let fonts = test_fonts();
+    let art = ArtPictures::default();
+    let cell = |text: &str| {
+        format!(
+            r#"<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"#
+        )
+    };
+    let rows: String = (0..120)
+        .map(|index| {
+            [
+                "<w:tr>",
+                &cell("Row"),
+                &cell(&multi_page_text(index)),
+                "</w:tr>",
+            ]
+            .concat()
+        })
+        .collect();
+    let table = format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="8000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>{rows}</w:tbl>"#
+    );
+    let section_break = concat!(
+        r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/>"#,
+        r#"<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#,
+        r#"</w:sectPr></w:pPr></w:p>"#,
+    );
+    let body = [
+        multi_page_body(40).concat(),
+        table,
+        section_break.to_owned(),
+        multi_page_body(60).concat(),
+    ]
+    .concat();
+    let bytes = docx_of_body(&body);
+    let mut engine =
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), Some(0))
+            .unwrap();
+    assert!(engine.has_pending_tail_reflow());
+    let mut steps = 0;
+    while engine.step_tail_reflow(1, (&fonts, &art)).is_some() {
+        steps += 1;
+        assert_coherent(&engine);
+    }
+    assert!(steps >= 2);
+    assert_matches_layout_of(&engine, &bytes, &fonts, &art);
+}
+
+/// A document opened in steps whose last paragraph ends with a page break before its mark, which
+/// starts a page inside the paragraph, steps to the pages and the checkpoints of the whole open,
+/// and an edit after the steps gives the layout of the edited document.
+#[test]
+fn a_document_that_ends_with_a_page_break_opened_in_steps_steps_to_the_whole_layout() {
+    let fonts = test_fonts();
+    let art = ArtPictures::default();
+    let mut body = multi_page_body(120);
+    body.push(r#"<w:p><w:r><w:t>End</w:t><w:br w:type="page"/></w:r></w:p>"#.to_owned());
+    let bytes = docx_of_body(&body.concat());
+    let mut engine =
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), Some(0))
+            .unwrap();
+    let whole =
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None).unwrap();
+    assert!(engine.has_pending_tail_reflow());
+    while engine.step_tail_reflow(1, (&fonts, &art)).is_some() {
+        assert_checkpoints_in_order(&engine);
+    }
+    assert_matches_layout_of(&engine, &bytes, &fonts, &art);
+    assert_eq!(engine.checkpoints.len(), whole.checkpoints.len());
+    engine.set_viewport_horizon(None);
+    type_into(
+        (&mut body, ""),
+        &mut engine,
+        (100, &"Words that wrap onto many more lines. ".repeat(30)),
+        (&fonts, &art),
+    );
+}
+
+/// Edits of a document opened in steps, before and between the steps, give the layout of the
+/// whole document once no paragraph waits.
+#[test]
+fn edits_of_a_document_opened_in_steps_give_the_layout_of_the_whole_document() {
+    let body = short_paragraphs(150, |_| false);
+    let mut session =
+        Session::open_in_steps(body, |body| docx_with_footer_field(body, "NUMPAGES"), 0);
+    session.type_at(2, &"Words that wrap onto many more lines. ".repeat(20));
+    session.step(2);
+    session.enter(100, 5);
+    session.step(3);
+    session.join_to_previous(4);
+    session.steps_to_end(2);
     session.assert_cold();
 }
 

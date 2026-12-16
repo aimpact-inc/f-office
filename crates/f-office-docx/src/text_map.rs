@@ -1925,6 +1925,7 @@ mod tests {
                 &build_docx(&body),
                 Options::default(),
                 (&fonts, &art),
+                None,
             )
             .unwrap();
             let tm = engine.text_map();
@@ -2013,6 +2014,7 @@ mod tests {
                 &build_docx(&body),
                 Options::default(),
                 (&fonts, &art),
+                None,
             )
             .unwrap();
             engine.set_viewport_horizon(horizon);
@@ -2113,7 +2115,8 @@ mod tests {
         }
         let bytes = build_docx(&body);
         let mut engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         let page_count = engine.pages().len();
         assert!(page_count >= 2);
         assert_text_map_indexed_parity(engine.text_map(), page_count);
@@ -2195,7 +2198,8 @@ mod tests {
         );
         let bytes = build_docx(body);
         let engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         let tm = engine.text_map();
         let mut index = tm.address_box_index();
         let p1 = Address::top(AddressStep::Paragraph(NonZeroUsize::new(1).unwrap()));

@@ -208,6 +208,7 @@ fn pages_resumed_from(
                 has_bookmark_refs: false,
                 old_styles: HeaderStyles::default(),
                 pause_after_page: None,
+                unlaid_tail_end: None,
             };
             let reflow =
                 layout.reflow_from(&parsed.body, ReflowStart::Checkpoint(&ckpt), convergence);
@@ -241,7 +242,8 @@ fn a_long_table_lays_out_as_a_layout_from_scratch_with_row_checkpoints() {
     for (kind, rows) in table_kinds() {
         let bytes = docx_of_body(&table_body(rows, 30, &[]));
         let engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         assert_matches_layout_of(&engine, &bytes, &fonts, &art);
         let pages = engine.pages().len();
         let rows_pages = row_checkpoint_pages(&engine);
@@ -262,7 +264,8 @@ fn a_reflow_from_each_row_checkpoint_lays_out_the_pages_of_the_full_layout() {
     for (kind, rows) in table_kinds() {
         let bytes = docx_of_body(&table_body(rows, 30, &[]));
         let mut engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         for page in row_checkpoint_pages(&engine) {
             let resumed = pages_resumed_from(&mut engine, page, (&fonts, &art));
             let cached = engine.pages().get(page..).unwrap_or_default();
@@ -308,7 +311,8 @@ impl TableSession {
         let art = ArtPictures::default();
         let bytes = docx_of_body(&table_body(rows, after, &edits));
         let mut engine =
-            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+            EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None)
+                .unwrap();
         engine.set_viewport_horizon(horizon);
         let told = engine.pages().to_vec();
         Self {

@@ -57,8 +57,30 @@ struct PassCounts {
     before: usize,
     least: usize,
     most: usize,
-    /// Whether a reflow drew headers, footers or page numbers.
-    chrome: bool,
+}
+
+/// What the headers and footers of a page show of its place among the pages (**page stamp**):
+/// the index of the page and the page count with which the layout drew them, which a page
+/// keeps while later layouts move it or change the page count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PageStamp {
+    page: usize,
+    count: usize,
+}
+
+impl PageStamp {
+    /// The stamps of the pages `pages`, whose headers and footers a layout drew with the page
+    /// count `count`.
+    pub(super) fn of_pages(pages: Range<usize>, count: usize) -> Vec<Self> {
+        pages.map(|page| Self { page, count }).collect()
+    }
+
+    /// Whether the headers and footers of page `page` of `count` pages may show another page
+    /// number or page count than the page's stamp: the page has another index, or another
+    /// count when a header or a footer may show the count (`count_shown`).
+    const fn stale(self, page: usize, count: usize, count_shown: bool) -> bool {
+        self.page != page || (count_shown && self.count != count)
+    }
 }
 
 /// Deferred off-screen pages of a plain multi-page paragraph updated on the fast path while a
@@ -127,8 +149,6 @@ pub(super) struct PassOutcome {
     pub(super) deltas: (isize, isize, isize),
     /// The page count before the reflow.
     pub(super) pages_before: usize,
-    /// Whether the reflow drew headers, footers or page numbers.
-    pub(super) chrome: bool,
 }
 
 impl EditableLayoutEngine {
@@ -181,9 +201,11 @@ impl EditableLayoutEngine {
     }
 
     /// Lays out at most `max_pages` pages (at least one) of the paragraphs that wait, from the
-    /// first page whose layout waits; `None` when no paragraph waits. An edit made between two
-    /// steps needs no step first: the engine lays out the paragraphs that wait before an edited
-    /// paragraph itself.
+    /// first page whose layout waits, or once no paragraph waits, the pages that wait for a page
+    /// stamp refresh ([`Self::has_stale_page_stamps`]); `None` when neither waits. An edit made
+    /// between two steps needs no step first: the engine lays out the paragraphs that wait before
+    /// an edited paragraph itself, and the pages that wait for their refresh need nothing before
+    /// an edit.
     pub fn step_tail_reflow(
         &mut self,
         max_pages: usize,
@@ -199,7 +221,9 @@ impl EditableLayoutEngine {
             let last_page = mp.first_page.saturating_add(max_pages.max(1) - 1);
             return Some(self.settle_pending_multipage(mp, Some(last_page), (fonts, art)));
         }
-        let first = self.tail.resumes.first()?.clone();
+        let Some(first) = self.tail.resumes.first().cloned() else {
+            return self.refresh_stale_stamps(Some(max_pages), (fonts, art));
+        };
         let last_page = first.page.saturating_add(max_pages.max(1) - 1);
         Some(self.resume_tail(&first, Some(last_page), (fonts, art)))
     }
@@ -230,8 +254,9 @@ impl EditableLayoutEngine {
         merged
     }
 
-    /// Lays out every paragraph that waits, such as before the whole document is read, written
-    /// or its fields updated; `None` when no paragraph waits.
+    /// Lays out every paragraph that waits and then every page that waits for a page stamp
+    /// refresh, such as before the whole document is read, written or its fields updated; `None`
+    /// when neither waits.
     pub fn finish_pending_reflow(
         &mut self,
         (fonts, art): (&FontDb, &ArtPictures),
@@ -243,6 +268,9 @@ impl EditableLayoutEngine {
         }
         while let Some(first) = self.tail.resumes.first().cloned() {
             let update = self.resume_tail(&first, None, (fonts, art));
+            merged = Some(merge_updates(merged, update));
+        }
+        if let Some(update) = self.refresh_stale_stamps(None, (fonts, art)) {
             merged = Some(merge_updates(merged, update));
         }
         merged
@@ -375,22 +403,20 @@ impl EditableLayoutEngine {
     }
 
     /// Counts the pages of the reflow, and once no paragraph waits, marks the document-wide
-    /// fields for their deferred refresh when the page count that a reflow drew in headers,
-    /// footers or fields may differ from the final count.
+    /// fields for their deferred refresh when a field of the body, a note or a bookmark's page
+    /// that a reflow drew may show another page than the final pages.
     fn count_pages(&mut self, outcome: &PassOutcome, waited: bool) {
         let after = self.pages.len();
         let counts = match self.tail.counts.filter(|_| waited) {
             Some(counts) => PassCounts {
                 least: counts.least.min(after),
                 most: counts.most.max(after),
-                chrome: counts.chrome || outcome.chrome,
                 ..counts
             },
             None => PassCounts {
                 before: outcome.pages_before,
                 least: after,
                 most: after,
-                chrome: outcome.chrome,
             },
         };
         if self.has_pending_tail_reflow() {
@@ -399,9 +425,87 @@ impl EditableLayoutEngine {
         }
         self.tail.counts = None;
         let moved = counts.before != after || counts.least != after || counts.most != after;
-        if moved && (counts.chrome || self.doc_flags.page_count_fields) {
+        if moved && self.doc_flags.page_fields.deferred {
             self.deferred_fields_dirty = true;
         }
+    }
+
+    /// Whether pages wait for a **page stamp refresh**: the document draws headers or footers,
+    /// and the stamp of a page shows another page index than the page now has, or another page
+    /// count when a header or a footer may show the count.
+    /// Once no paragraph waits, [`Self::step_tail_reflow`] lays out such pages again, and
+    /// [`Self::finish_pending_reflow`] lays out all of them.
+    #[must_use]
+    pub fn has_stale_page_stamps(&self) -> bool {
+        self.stale_stamps().is_some()
+    }
+
+    /// The pages from the first through the last whose stamps show another page index, or
+    /// another page count when a header or a footer may show it, than the pages now have, when
+    /// the document draws headers or footers.
+    fn stale_stamps(&self) -> Option<RangeInclusive<usize>> {
+        if !self.draws_headers_or_footers() {
+            return None;
+        }
+        let count = self.pages.len();
+        let count_shown = self.doc_flags.page_fields.count_in_headers_or_footers;
+        let stale = |(page, stamp): (usize, &PageStamp)| stamp.stale(page, count, count_shown);
+        let first = self.stamps.iter().enumerate().position(stale)?;
+        let last = self.stamps.iter().enumerate().rposition(stale)?;
+        Some(first..=last)
+    }
+
+    /// Lays out again the pages whose stamps are stale, once no paragraph waits (**page stamp
+    /// refresh**): from the last page at or before the first such page from which a layout
+    /// resumes, through at least `max_pages` pages (at least one) and the first such page, or
+    /// through the last such page for `None`. The body of the pages comes out as it was, because
+    /// the space that a header or a footer takes from the body does not depend on the page
+    /// number or the page count, so the reflow converges with the cached pages right after them
+    /// and draws only their headers and footers anew, as a layout of the whole document draws
+    /// them once it knows the page count. `None` when no page waits for its refresh.
+    fn refresh_stale_stamps(
+        &mut self,
+        max_pages: Option<usize>,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> Option<IncrementalEditUpdate> {
+        let stale = self.stale_stamps()?;
+        let (first, last_stale) = (*stale.start(), *stale.end());
+        let (page, checkpoint) = (0..=first).rev().find_map(|page| {
+            let checkpoint = self.checkpoints.get(page)?.cloned();
+            checkpoint.resumable().then_some((page, checkpoint))
+        })?;
+        let last = max_pages.map_or(last_stale, |pages| {
+            first
+                .max(page.saturating_add(pages.max(1) - 1))
+                .min(last_stale)
+        });
+        let through = self.checkpoints.get(last)?.place();
+        let dirty = DirtyBlocks {
+            same_paragraphs_from: checkpoint.place(),
+            last_dirty: through,
+            block_delta: 0,
+        };
+        Some(self.reflow_pass(
+            page,
+            ReflowStart::Checkpoint(&checkpoint),
+            (dirty, None),
+            (fonts, art),
+        ))
+    }
+
+    /// Whether a section of the document has a header or a footer, which may show the page
+    /// number or the page count, or differ between odd and even pages.
+    fn draws_headers_or_footers(&self) -> bool {
+        super::header_and_footer_blocks(&self.parsed)
+            .next()
+            .is_some()
+    }
+
+    /// Whether the cached pages end before the body does (**unlaid tail**): the last resume
+    /// point has no cached page after it, or no page is laid out yet.
+    pub(super) fn has_unlaid_tail(&self) -> bool {
+        self.pages.is_empty()
+            || (self.tail.resumes.last()).is_some_and(|resume| resume.page >= self.pages.len())
     }
 
     /// The pages that the reflow changed for the caller: its new pages, and the pages that moved

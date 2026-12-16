@@ -94,7 +94,7 @@ fn open_in(body: &str, mode: MarkupMode) -> (EditableLayoutEngine, FontDb, ArtPi
         markup_mode: mode,
         ..Options::default()
     };
-    let engine = EditableLayoutEngine::open_bytes(&bytes, options, (&fonts, &art)).unwrap();
+    let engine = EditableLayoutEngine::open_bytes(&bytes, options, (&fonts, &art), None).unwrap();
     (engine, fonts, art)
 }
 
@@ -158,7 +158,7 @@ fn check_fresh_package(
     engine.assert_windows_fresh();
     assert_eq!(engine.pages().len(), fresh.list.pages().len());
     assert_first_pages_match(engine, &fresh, engine.pages().len());
-    let opened = EditableLayoutEngine::open_bytes(bytes, options, (fonts, art)).unwrap();
+    let opened = EditableLayoutEngine::open_bytes(bytes, options, (fonts, art), None).unwrap();
     let mut blocks = engine.parsed.body.blocks.clone();
     let fresh_paragraphs = crate::body::all_paragraphs(&opened.parsed.body.blocks);
     for (paragraph, fresh) in crate::body::paragraphs_mut(&mut blocks)
@@ -852,7 +852,7 @@ fn open_with_picture(body: &str) -> (EditableLayoutEngine, FontDb, ArtPictures) 
     let fonts = test_fonts();
     let art = ArtPictures::default();
     let engine =
-        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None).unwrap();
     (engine, fonts, art)
 }
 
@@ -1178,7 +1178,7 @@ fn large_paragraph(index: usize) -> String {
 fn large_fragment(fonts: (&FontDb, &ArtPictures)) -> crate::transaction::Fragment {
     let body = format!("{}{}", large_paragraph(0), large_paragraph(1));
     let bytes = docx_of_body_and_styles(&body, LARGE_STYLE);
-    let other = EditableLayoutEngine::open_bytes(&bytes, Options::default(), fonts).unwrap();
+    let other = EditableLayoutEngine::open_bytes(&bytes, Options::default(), fonts, None).unwrap();
     let keys = paragraphs(other.source().main());
     other
         .source()
@@ -1342,7 +1342,8 @@ fn a_list_that_only_adds_lays_out_again_from_the_changed_text() {
     let art = ArtPictures::default();
     let fonts = (&fonts, &art);
     let bytes = docx_without_numbering(&paragraphs_body(60));
-    let mut engine = EditableLayoutEngine::open_bytes(&bytes, Options::default(), fonts).unwrap();
+    let mut engine =
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), fonts, None).unwrap();
     assert!(engine.pages().len() > 2);
     let update = new_list(&mut engine, 50..53, fonts);
     assert!(
@@ -1388,7 +1389,8 @@ fn a_list_that_the_text_named_before_lays_out_the_document_again_with_it() {
         })
         .collect();
     let bytes = docx_of_body(&body);
-    let mut engine = EditableLayoutEngine::open_bytes(&bytes, Options::default(), fonts).unwrap();
+    let mut engine =
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), fonts, None).unwrap();
     assert!(engine.pages().len() > 2);
     new_list(&mut engine, 100..101, fonts);
     check_fresh_written(&mut engine, fonts, &bytes);
@@ -1587,7 +1589,7 @@ fn a_new_table_gives_its_cells_and_the_blocks_after_it_their_addresses() {
     let main = engine.source().main().to_bytes();
     let bytes = docx_of_main(String::from_utf8(main).unwrap(), "");
     let fresh =
-        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None).unwrap();
     let heads = head_addresses(&engine);
     assert!(
         heads.iter().all(|(address, _)| address.is_some()),
@@ -1978,7 +1980,7 @@ fn page_break_before_heading_keeps_space_before_on_incremental_reflow() {
     let fonts = test_fonts();
     let art = ArtPictures::default();
     let mut engine =
-        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None).unwrap();
     assert_eq!(engine.pages().len(), 3);
     // Delete across the two body paragraphs on page 2 (forcing checkpoint reflow from page 2),
     // then again on page 3 (where the paragraph before the page break had 8 pt space-after).

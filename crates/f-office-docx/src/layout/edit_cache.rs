@@ -847,8 +847,6 @@ pub(crate) struct ReflowResult {
     pub(crate) converged_old_page: Option<usize>,
     /// Where the converged old page starts in the flow (in the new block numbering).
     pub(crate) converged_place: Option<FlowPlace>,
-    /// Whether any header/footer or page-number field may need a deferred full-document refresh.
-    pub(crate) has_headers_or_footers: bool,
     /// When the reflow ran to the end of the body without converging, how many of its `lines`
     /// it placed before it ended the body's flow (`Layout::end_body`).
     pub(crate) ended_from: Option<usize>,
@@ -963,6 +961,11 @@ pub(crate) struct ConvergenceTarget<'a> {
     /// first that starts at or after the same block stay in place. `None` lays out until
     /// convergence or the end.
     pub(crate) pause_after_page: Option<usize>,
+    /// The end of the body when the cached pages end before it (**unlaid tail**): no layout
+    /// placed the paragraphs after the last cached page yet, as after a **progressive open**. A
+    /// pause past `pause_after_page` that finds no cached page to keep then keeps none, and the
+    /// paragraphs from the page at which it paused to the body's end wait.
+    pub(crate) unlaid_tail_end: Option<FlowPlace>,
 }
 
 /// Storage for slots recorded during a full pass (dense) or reflow pass (sparse).
@@ -2310,7 +2313,6 @@ impl Layout<'_> {
             converged_old_page: converged.map(|(old_p, _)| old_p),
             converged_place: converged.map(|(_, place)| place),
             header_footer_lines,
-            has_headers_or_footers: stamped.has_headers_or_footers,
             ended_from,
             recorded_notes,
             paused,
@@ -3404,7 +3406,10 @@ fn check_convergence(
 /// So every paragraph that waits has the lines of an earlier layout, whose text the text map
 /// keeps for it: the text before the edit, for a paragraph whose text the edit changed. The
 /// cached pages kept may hold blocks whose layout changed, through the last dirty block; they
-/// wait too, and the later reflows converge only after that block.
+/// wait too, and the later reflows converge only after that block. Where no cached page is left
+/// to keep and the cached pages end before the body does (an **unlaid tail**), the reflow pauses
+/// all the same and keeps none: the paragraphs from `ckpt` to the body's end wait, those that
+/// no layout placed yet with no lines.
 fn pause_at(
     ckpt: &PageCheckpoint,
     local_page: usize,
@@ -3442,7 +3447,10 @@ fn pause_at(
         .inspect(|_| crate::work::count(crate::work::Counter::CheckpointsInspected, 1))
         .find(|(_, old)| old.stored().resumable())
         .map(|(page, old)| (page, old.place().shifted(conv.block_delta)));
-    let Some((old_page, first_place)) = kept else {
+    let Some((old_page, first_place)) = kept.or_else(|| {
+        conv.unlaid_tail_end
+            .map(|body_end| (conv.old_total_pages, body_end))
+    }) else {
         rec.no_kept_tail = true;
         return false;
     };

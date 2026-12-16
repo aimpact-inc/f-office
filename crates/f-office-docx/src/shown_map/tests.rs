@@ -47,7 +47,7 @@ fn open(body: &str) -> (EditableLayoutEngine, FontDb, ArtPictures) {
         .collect();
     let bytes = write_new_package(&slices, &Limits::default()).unwrap();
     let engine =
-        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None).unwrap();
     (engine, fonts, art)
 }
 

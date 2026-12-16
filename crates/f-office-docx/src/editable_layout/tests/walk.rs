@@ -175,7 +175,7 @@ fn every_walk_lays_out_the_same_pages_and_lines() {
         assert_same_layout(&stream, &whole, what);
     }
     let mut engine =
-        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None).unwrap();
     assert_matches_layout_of(&engine, &bytes, &fonts, &art);
     let first_page = body_text_of_page(&engine, 0);
     for row in ["First floating row", "Second floating row"] {
@@ -199,7 +199,7 @@ fn a_reflow_keeps_the_lines_of_the_headers_and_footers_of_every_page() {
     let body = |edited: &str| format!("{}{edited}{}", lines(0, 70), lines(71, 79));
     let bytes = with_header_and_footer(&body(&para("Line 070 of the body.")));
     let mut engine =
-        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None).unwrap();
     assert_matches_layout_of(&engine, &bytes, &fonts, &art);
     let pages_before = engine.pages().len();
 
@@ -245,7 +245,7 @@ fn a_reflow_inside_an_earlier_section_ends_that_section_as_a_whole_layout() {
     };
     let bytes = docx_of_body(&body(&para("Line 060 of the body.")));
     let mut engine =
-        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None).unwrap();
     assert_matches_layout_of(&engine, &bytes, &fonts, &art);
 
     let update = engine
@@ -301,7 +301,7 @@ fn a_reflow_numbers_the_text_boxes_of_its_pages_as_a_whole_layout() {
     };
     let bytes = docx_of_body(&body(&para("Line 066 of the body.")));
     let mut engine =
-        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None).unwrap();
     assert_matches_layout_of(&engine, &bytes, &fonts, &art);
     let box_pages: Vec<usize> = (0..engine.pages().len())
         .filter(|&page| {
@@ -378,7 +378,7 @@ fn a_reflow_from_a_title_page_starts_the_later_pages_below_their_own_header() {
     let body = |edited: &str| format!("{}{edited}{}", lines(0, 2), lines(3, 120));
     let bytes = with_a_tall_first_header(&body(&para("Line 002 of the body.")));
     let mut engine =
-        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None).unwrap();
     assert_matches_layout_of(&engine, &bytes, &fonts, &art);
     let body_top = |engine: &EditableLayoutEngine, page: usize| {
         engine
