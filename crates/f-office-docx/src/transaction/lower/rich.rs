@@ -6,17 +6,21 @@
 
 use std::sync::Arc;
 
+use f_office_units::Length;
 use f_office_xml::{NodeKey, escaped};
 
 use super::super::markup::{check_unlocked, index_in_parent, w_child, w_name};
+use super::super::query::section_of;
 use super::super::{BlockChange, Edit, EditPosition, EditRange, Refusal};
 use super::order::{RUN, SECTION, w_prefix};
 use super::{MARK_ONLY, Work, check_range, first_key, piece_of};
 use crate::LinkTarget;
+use crate::body::{ParagraphIds, first_column_width};
 use crate::ns::{A, PIC, R, W, WP};
 use crate::params;
 use crate::patch::Inline;
 use crate::patch::image::{self, Drawing, DrawingNamespaces};
+use crate::reader::PartReader;
 use crate::text::OBJECT_REPLACEMENT;
 use crate::text_source::{Affinity, SourcePosition, TextSourceMap};
 
@@ -271,7 +275,9 @@ impl Work<'_> {
 
     /// Inserts the picture `picture` at `at` in a run of its own that Word's proofing leaves
     /// out (`w:noProof`), with its file, the file's relationship and content type added, and
-    /// gives the place after it: the picture stands in its text line as one object.
+    /// gives the place after it: the picture stands in its text line as one object. A picture
+    /// without a width and a height takes its file's own size, made smaller in its aspect to
+    /// the width of the first text column of its section when it is wider.
     fn insert_picture(
         &mut self,
         at: EditPosition,
@@ -280,7 +286,8 @@ impl Work<'_> {
         if picture.descr.trim().is_empty() {
             return Err(Refusal::InvalidValue);
         }
-        let size = image::drawn_size(&picture.file, (picture.cx, picture.cy), None)
+        let column = self.first_column_width(at.paragraph);
+        let size = image::drawn_size(&picture.file, (picture.cx, picture.cy), column)
             .map_err(|_| Refusal::InvalidValue)?;
         let map = self.text_map(at.paragraph)?;
         check_range(&map, &(at.offset..at.offset))?;
@@ -322,6 +329,16 @@ impl Work<'_> {
             at.offset + width,
             Affinity::Before,
         ))
+    }
+
+    /// The width of the first text column of the section that holds `paragraph`, as the body
+    /// reader reads its page, its margins and its columns: none without a section or a width.
+    fn first_column_width(&self, paragraph: NodeKey) -> Option<Length> {
+        let section = section_of(&self.part, paragraph)?;
+        let doc = self.part.document_of(section).ok()?;
+        let ids = ParagraphIds::default();
+        let mut reader = PartReader::of_part(&doc, self.parts.main(), &ids);
+        first_column_width(&mut reader, doc.root().ok()?)
     }
 
     /// Adds the file `bytes` to the media folder beside the main part under a free name of the

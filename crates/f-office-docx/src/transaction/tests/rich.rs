@@ -227,6 +227,53 @@ fn square() -> Inline {
     Inline::new(file, "A square".to_owned())
 }
 
+/// The markup of the body after a picture of `width` by `height` points without a size of its
+/// own goes into the first paragraph of `body`.
+fn body_with_picture(body_xml: &str, (width, height): (i64, i64)) -> String {
+    let original = word_package(body_xml, |builder| builder);
+    let size = (
+        Length::from_points(width).unwrap(),
+        Length::from_points(height).unwrap(),
+    );
+    let file = ImageFile::new(ImageFormat::Png, png(), size).unwrap();
+    let applied = apply_checked(&original, |source| {
+        let paragraph = all_paragraphs(source)[0];
+        vec![Edit::InsertPicture {
+            at: EditPosition::new(paragraph, 1, Affinity::After),
+            picture: Inline::new(file, "A picture".to_owned()),
+        }]
+    });
+    body(&applied.source)
+}
+
+#[test]
+fn a_picture_wider_than_the_first_column_of_its_section_takes_its_width() {
+    // Columns of two and four inches: a picture of six inches by two goes to two inches by two
+    // thirds of an inch.
+    let markup = body_with_picture(
+        concat!(
+            r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/>"#,
+            r#"<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#,
+            r#"<w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="2880" w:space="720"/><w:col w:w="5760"/></w:cols>"#,
+            r#"</w:sectPr></w:pPr><w:r><w:t>ab</w:t></w:r></w:p>"#,
+        ),
+        (432, 144),
+    );
+    assert!(
+        markup.contains(r#"<wp:extent cx="1828800" cy="609600"/>"#),
+        "{markup}"
+    );
+}
+
+#[test]
+fn a_picture_taller_than_the_page_keeps_its_height() {
+    let markup = body_with_picture("<w:p><w:r><w:t>ab</w:t></w:r></w:p>", (72, 1_440));
+    assert!(
+        markup.contains(r#"<wp:extent cx="914400" cy="18288000"/>"#),
+        "{markup}"
+    );
+}
+
 #[test]
 fn a_picture_stands_in_its_text_line_with_the_caret_after_it() {
     let original = word_package("<w:p><w:r><w:t>ab</w:t></w:r></w:p>", |builder| builder);

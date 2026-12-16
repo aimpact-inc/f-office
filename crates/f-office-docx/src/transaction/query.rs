@@ -361,7 +361,7 @@ fn is_word_boundary(text: &str, start: usize, end: usize) -> bool {
 /// first paragraph at or after it in the body, outside tables and other stories, that ends a
 /// section, or else the body's own; none for a part without a body. The walk starts at the
 /// paragraph, or at the outermost table that holds it, and reads only the blocks after it.
-fn section_of(part: &XmlPart, paragraph: NodeKey) -> Option<NodeKey> {
+pub(in crate::transaction) fn section_of(part: &XmlPart, paragraph: NodeKey) -> Option<NodeKey> {
     let root = part.root_element().ok()?;
     let body = part
         .children(root)

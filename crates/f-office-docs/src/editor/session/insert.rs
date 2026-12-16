@@ -16,13 +16,9 @@ use crate::editor::{EditRefusal, Selection, SourceHost, words};
 /// The most rows and the most columns of a table that [`EditorCommand::InsertTable`] makes.
 const MOST_TABLE_SIZE: usize = 20;
 
-/// The text width that a table or a picture takes when the margins of its section leave none:
+/// The text width that a table takes when the margins of its section leave none:
 /// that of a US Letter page with one-inch margins, in twips.
 const FALLBACK_WIDTH: i32 = 9_360;
-
-/// The text height that a picture takes when the margins of its section leave none: that of a
-/// US Letter page with one-inch margins, in twips.
-const FALLBACK_HEIGHT: i32 = 12_960;
 
 /// The space between the columns that [`EditorCommand::SetColumns`] makes: half an inch, in
 /// twips.
@@ -218,8 +214,8 @@ impl<H: SourceHost> EditorSession<H> {
     }
 
     /// Inserts the picture of the image file `bytes` in place of the selection, at its size at
-    /// its resolution made smaller in its aspect to fit the text column and the text height of
-    /// the section, described by the name of its file.
+    /// its resolution made smaller in its aspect to the width of the first text column of its
+    /// section when it is wider, described by the name of its file.
     fn insert_picture(
         &mut self,
         bytes: Vec<u8>,
@@ -227,12 +223,8 @@ impl<H: SourceHost> EditorSession<H> {
     ) -> Result<CommandOutcome, EditRefusal> {
         let file = image_file(bytes, &EditLimits::default())
             .map_err(|error| EditRefusal::InvalidArgument(error.to_string()))?;
-        let setup = self.source().page_setup(self.selection.focus);
-        let (width, height) = fitted_size(file.size(), &setup);
         let description = display_name(filename).unwrap_or_else(|| PICTURE_DESCRIPTION.to_owned());
-        let mut picture = Inline::new(file, description);
-        picture.cx = Some(width);
-        picture.cy = Some(height);
+        let picture = Inline::new(file, description);
         let edits = self.at_selection_end(|at| Edit::InsertPicture { at, picture });
         self.commit_to_caret(&edits)
     }
@@ -520,39 +512,6 @@ fn column_width(setup: &PageSetup) -> i32 {
         .saturating_sub(setup.column_space_twips.saturating_mul(columns - 1))
         / columns;
     if width > 0 { width } else { FALLBACK_WIDTH }
-}
-
-/// The height of the text of the pages of `setup`, in twips: the page's height without the
-/// top and the bottom margins.
-fn text_height(setup: &PageSetup) -> i32 {
-    let height = setup
-        .height_twips
-        .saturating_sub(setup.margin_top_twips.saturating_abs())
-        .saturating_sub(setup.margin_bottom_twips.saturating_abs());
-    if height > 0 { height } else { FALLBACK_HEIGHT }
-}
-
-/// The size `(width, height)` of a picture, made smaller in its aspect to the column width and
-/// the text height of `setup` when it is larger.
-fn fitted_size((width, height): (Length, Length), setup: &PageSetup) -> (Length, Length) {
-    let twips = |value: i32| i128::from(value) * i128::from(Length::UNITS_PER_TWIP);
-    let (widest, highest) = (twips(column_width(setup)), twips(text_height(setup)));
-    let (mut width, mut height) = (i128::from(width.units()), i128::from(height.units()));
-    if width > widest && width > 0 {
-        height = rounded(height * widest, width);
-        width = widest;
-    }
-    if height > highest && height > 0 {
-        width = rounded(width * highest, height);
-        height = highest;
-    }
-    let length = |units: i128| Length::from_units(i64::try_from(units.max(1)).unwrap_or(i64::MAX));
-    (length(width), length(height))
-}
-
-/// `numerator` over `denominator`, which are more than zero, rounded to the nearest whole.
-const fn rounded(numerator: i128, denominator: i128) -> i128 {
-    (numerator + denominator / 2) / denominator
 }
 
 /// The name of the file `filename` without its folders and without characters that a

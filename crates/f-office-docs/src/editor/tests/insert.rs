@@ -535,6 +535,20 @@ fn a_picture_wider_than_the_column_is_made_as_wide_as_the_column() {
 }
 
 #[test]
+fn a_picture_taller_than_the_text_of_the_page_keeps_its_size() {
+    let mut session = EditorSession::blank().unwrap();
+    let mut letter = session.source().page_setup(session.selection().focus);
+    (letter.width_twips, letter.height_twips) = (12_240, 15_840);
+    (letter.margin_left_twips, letter.margin_right_twips) = (1_440, 1_440);
+    run(&mut session, EditorCommand::SetPageSetup(letter));
+    // 100 by 2,000 pixels at 96 pixels per inch: narrower than the column, and taller than the
+    // nine inches of text of the page.
+    session.insert_image(png(100, 2_000), None).unwrap();
+    let xml = main_xml(&session);
+    assert!(xml.contains(r#"cx="952500" cy="19050000""#), "{xml}");
+}
+
+#[test]
 fn a_link_at_a_caret_outside_words_inserts_its_address() {
     let mut session = session_of(r#"<w:p><w:r><w:t xml:space="preserve">See </w:t></w:r></w:p>"#);
     select(&mut session, 0, 4, 4);
