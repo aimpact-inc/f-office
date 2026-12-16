@@ -255,6 +255,19 @@ pub fn refers_to_styles(blocks: &[Block]) -> bool {
     })
 }
 
+/// The styles that the `STYLEREF` fields of `blocks` name, by the name or the ID that each field
+/// gives, in the same places as [`refers_to_styles`].
+pub(crate) fn named_styles(blocks: &[Block]) -> Vec<String> {
+    let mut names = Vec::new();
+    any_content(blocks, &mut |content| {
+        if let Content::StyleRef(field) = content {
+            names.push(field.style.clone());
+        }
+        false
+    });
+    names
+}
+
 /// Gives the `DOCPROPERTY` fields of the main document their stored results, also in table
 /// cells and in the text boxes of floating and inline drawings and of the parts of their
 /// groups. Word updates these fields in headers and footers when it prints, but not in the

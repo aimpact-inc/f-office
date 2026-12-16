@@ -28,6 +28,7 @@ use f_office_xml::enumeration::{Values, own};
 use f_office_xml::{Document, NodeId};
 
 pub(crate) use fields::Updates;
+pub(crate) use fields::named_styles;
 use fields::resolve_fields;
 pub use fields::{refers_to_pages, refers_to_pages_and_numbers, refers_to_styles};
 pub(crate) use formatting::{ChangeBy, RunChange};

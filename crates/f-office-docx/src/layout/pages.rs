@@ -179,7 +179,7 @@ impl<'a> Layout<'a> {
         // With the styled text of an earlier pass, the header and footer of the page being
         // started show its `STYLEREF` text, which may take more or fewer lines.
         if self.context.earlier.header_styles.0.is_some() {
-            self.story_page = Some(self.output.pages.len());
+            self.story_page = Some(self.first_page + self.output.pages.len());
         }
         let kinds = [Kind::First, Kind::Even, Kind::Default];
         self.tops = kinds.map(|kind| self.body_top(kind));
@@ -257,7 +257,7 @@ impl<'a> Layout<'a> {
         index: usize,
         count: i64,
     ) -> (Vec<Item>, Vec<PlacedLine>) {
-        self.story_page = Some(index);
+        self.story_page = Some(self.first_page + index);
         let kind = self.kind(index);
         let info = self.page_info(index);
         let fit_page = self.story_fit_page(index, info.section, kind);

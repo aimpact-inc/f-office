@@ -1022,8 +1022,11 @@ impl Layout<'_> {
             story_margins: _,
             style_page: _,
             sections: _,
+            first_page: _,
             // A result of the cascade for its inputs, which a trial cannot change.
             resolved_reuse: _,
+            // Found from the sections, which a trial cannot change.
+            story_styles: _,
             // Changed only when a section or a page starts. A trial starts no section:
             // `sections_flow` lays out the blocks of a section between the starts. A trial
             // starts a page only in the open gap that `Self::rewind` names at `pages`.

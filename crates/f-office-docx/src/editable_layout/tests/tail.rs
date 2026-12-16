@@ -813,23 +813,81 @@ fn a_reflow_of_two_passes_that_moves_no_page_break_shows_the_fields_as_from_scra
     session.assert_cold();
 }
 
-/// A footer that shows the styled text of its page (`STYLEREF`), which Word shows anew after
-/// each edit, keeps the checkpoints from starting a reflow.
+/// The paragraph properties of a heading of style `Heading1` that starts a page.
+const CHAPTER_HEADING: &str = r#"<w:pPr><w:pStyle w:val="Heading1"/><w:pageBreakBefore/></w:pPr>"#;
+
+/// A body of 160 short paragraphs whose every 20th paragraph, from the first, is a heading of
+/// the paragraph properties `heading`.
+fn chapters(heading: &str) -> Vec<Paragraph> {
+    let mut body = short_paragraphs(160, |_| false);
+    for paragraph in body.iter_mut().step_by(20) {
+        paragraph.properties = heading.to_owned();
+    }
+    body
+}
+
+/// The document of `body` whose footer shows the text of the first heading of its page, or else
+/// of the last one before it (`STYLEREF`), which an earlier pass finds.
+fn docx_with_heading_footer(body: &str) -> Vec<u8> {
+    docx_with_footer_field(body, r#"STYLEREF "Heading 1""#)
+}
+
+/// An edit that moves no heading to another page and changes no heading's text lays out from a
+/// page checkpoint, as the footers show of the headings what they showed, and the pages are
+/// those of a layout from scratch.
 #[test]
-fn a_footer_that_shows_the_styled_text_of_its_page_lays_out_the_whole_document() {
-    let mut session = Session::open(
-        short_paragraphs(150, |_| false),
-        |body| docx_with_footer_field(body, "STYLEREF Normal"),
-        None,
-    );
-    let disabled = CheckpointDisabled::HEADER_STYLES;
-    assert_eq!(session.engine.checkpoint_disabled, disabled);
-    let update = session.type_at(60, &MANY_LINES.repeat(40));
+fn an_edit_that_keeps_what_the_footers_show_reflows_from_a_checkpoint() {
+    let mut session = Session::open(chapters(CHAPTER_HEADING), docx_with_heading_footer, None);
+    assert!(session.engine.kept_earlier.is_some());
+    assert_eq!(session.engine.checkpoint_disabled, CheckpointDisabled::NONE);
+    let pages = session.engine.pages().len();
+    let update = session.type_at(65, &MANY_LINES.repeat(2));
     assert_eq!(
-        update.reflow_reason,
-        Some(ReflowReason::CheckpointsDisabled(disabled)),
+        (update.reflow_reason, update.converged_early),
+        (Some(ReflowReason::Checkpoint), true),
         "{update:?}"
     );
+    assert_eq!(session.engine.pages().len(), pages);
+    session.assert_shown();
+    session.flush();
+    session.assert_cold();
+}
+
+/// Typing in a heading whose text the footers show leaves the fast path, and its reflow, which
+/// finds another text of the heading, gives way to a layout of the whole document.
+#[test]
+fn typing_in_a_heading_that_the_footers_show_lays_out_the_whole_document() {
+    let heading = r#"<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>"#;
+    let mut session = Session::open(chapters(heading), docx_with_heading_footer, None);
+    let update = session.type_at(60, "New ");
+    assert_eq!(
+        (update.fast_path_bailout, update.reflow_reason),
+        (
+            Some(FastPathBailout::StoryText),
+            Some(ReflowReason::CheckpointsDisabled(
+                CheckpointDisabled::HEADER_STYLES
+            ))
+        ),
+        "{update:?}"
+    );
+    session.assert_cold();
+}
+
+/// An edit that moves the later headings to other pages gives way to a layout of the whole
+/// document, as the footers of the pages after it show other headings.
+#[test]
+fn an_edit_that_moves_the_headings_lays_out_the_whole_document() {
+    let mut session = Session::open(chapters(CHAPTER_HEADING), docx_with_heading_footer, None);
+    let pages = session.engine.pages().len();
+    let update = session.type_at(65, &MANY_LINES.repeat(60));
+    assert_eq!(
+        update.reflow_reason,
+        Some(ReflowReason::CheckpointsDisabled(
+            CheckpointDisabled::HEADER_STYLES
+        )),
+        "{update:?}"
+    );
+    assert!(session.engine.pages().len() > pages);
     session.assert_cold();
 }
 

@@ -203,17 +203,15 @@ impl EarlierPass {
     /// This earlier pass as a layout sees it whose first page is page `first` of the pass, as a
     /// reflow from the checkpoint of that page: what it found on each page counts from page
     /// `first`. A layout from a later page meets no wrap when none lies on page `first` or
-    /// after it; else, and for the styled text of headers and footers, which the pass found
-    /// for every page, it gives the reason why such a layout cannot start there.
+    /// after it; else it gives the reason why such a layout cannot start there. The styled text
+    /// of the pages keeps the pages of the whole pass, as such a layout looks it up by the page
+    /// of the whole document.
     pub(crate) fn seen_from_page(&self, first: usize) -> Result<Self, CheckpointDisabled> {
         if first == 0 {
             return Ok(self.clone());
         }
         if self.wraps.end_page() > first {
             return Err(CheckpointDisabled::WRAPS);
-        }
-        if self.header_styles.0.is_some() {
-            return Err(CheckpointDisabled::HEADER_STYLES);
         }
         Ok(Self {
             wraps: PageWraps::default(),
@@ -1558,11 +1556,18 @@ pub struct Layout<'a> {
     /// For a story on a page, the section's un-pushed `(top, bottom)` margins for `sizeRelV`
     /// relative to `bottomMargin` and for story floating-table and frame vertical anchors.
     story_margins: (Length, Length),
-    /// The page whose header or footer is being laid out.
+    /// The page whose header or footer is being laid out, counted from the whole document's
+    /// first page, as the styled text of the pages counts them.
     story_page: Option<usize>,
     /// The styled text of the body's pages and the page of the header or footer that this
     /// layout fills, for its `STYLEREF` fields.
     style_page: Option<(std::rc::Rc<style_refs::StyledPages>, usize)>,
+    /// The page of the whole document that this layout's first page is: the page of the
+    /// checkpoint from which a reflow starts, else 0.
+    first_page: usize,
+    /// The styles whose text the headers and footers of the sections can show, found when the
+    /// layout first asks for them.
+    story_styles: std::cell::OnceCell<style_refs::StoryStyles>,
     /// The paragraph being measured, for relative number references.
     number_context: Option<NumberContext>,
     /// The bands of the page being filled that floating drawings keep free of text, with their
@@ -1951,6 +1956,8 @@ impl<'a> Layout<'a> {
             story_margins: (Length::ZERO, Length::ZERO),
             story_page: None,
             style_page: None,
+            first_page: 0,
+            story_styles: std::cell::OnceCell::new(),
             number_context: None,
             bands: Vec::new(),
             hyphen_runs: None,

@@ -1,16 +1,18 @@
 //! `STYLEREF` fields: the text of the paragraphs and runs of each style on each page of the
 //! body, and the text that a field in a header or footer takes from it.
 
+use std::ops::Range;
 use std::rc::Rc;
 
+use crate::body::Sections;
 use crate::body::{Content, Paragraph, ParagraphId, StyleRef};
 use crate::numbering::{Label, ReferenceKind};
 use crate::styles::Styles;
 
-use super::{Layout, decisions};
+use super::{Layout, SectionLayout, decisions};
 
 /// The text of one paragraph of the body, by style.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 struct Styled {
     /// The paragraph style ID.
     style: Option<String>,
@@ -94,6 +96,41 @@ impl StyledPages {
             })
     }
 
+    /// The entries of the pages in `pages` whose paragraphs a header or footer can show, by
+    /// `keys`, with their pages, in the order of the body.
+    fn shown_on<'s>(
+        &'s self,
+        keys: &'s StoryStyles,
+        pages: Range<usize>,
+    ) -> impl Iterator<Item = (usize, Shown<'s>)> {
+        self.pages
+            .iter()
+            .filter(move |(page, _)| pages.contains(page))
+            .filter_map(|&(page, index)| Some((page, keys.shown(self.paragraphs.get(index)?)?)))
+    }
+
+    /// Whether the headers and footers of every page show with `reflowed` what they show with
+    /// this styled text, which `reflowed` replaces from page `first` of the whole document: the
+    /// styled text that a reflow recorded on the pages that it laid out from there, from
+    /// `first` to `new_end`, in place of the pages from `first` to `old_end` (to the end when
+    /// `None`). It holds when the paragraphs that `keys` can show stand on the same pages with
+    /// the same text, and the pages that the reflow moved hold none of them. What the reflow
+    /// recorded on the page where it found the layout as it was counts for none of its pages.
+    pub(super) fn shows_as(
+        &self,
+        reflowed: &Self,
+        keys: &StoryStyles,
+        first: usize,
+        (old_end, new_end): (Option<usize>, usize),
+    ) -> bool {
+        let replaced = first..old_end.unwrap_or(usize::MAX);
+        self.shown_on(keys, replaced)
+            .eq(reflowed.shown_on(keys, first..new_end))
+            && old_end.is_none_or(|end| {
+                end == new_end || self.shown_on(keys, end..usize::MAX).next().is_none()
+            })
+    }
+
     /// The chapter number on page `page`: the number of the first numbered paragraph of the
     /// heading style of `level` on the page, or else of the last one before it.
     fn chapter(&self, styles: &Styles, level: u8, page: usize) -> Option<i64> {
@@ -117,6 +154,85 @@ impl StyledPages {
                     .find_map(number)
             })
     }
+}
+
+/// The styles whose text the headers and footers of a document can show, by their IDs: the
+/// styles that their `STYLEREF` fields name, and the heading styles whose numbers start the page
+/// numbers of a section with chapter numbers.
+#[derive(Debug, Default)]
+pub(super) struct StoryStyles {
+    /// The styles that the `STYLEREF` fields of the headers and footers name.
+    texts: Vec<String>,
+    /// The heading styles of the chapter numbers of the sections.
+    chapters: Vec<String>,
+}
+
+impl StoryStyles {
+    /// The styles whose text the headers and footers of `sections` can show.
+    pub(super) fn of(sections: &Sections<SectionLayout>, styles: &Styles) -> Self {
+        let mut keys = Self::default();
+        let add = |ids: &mut Vec<String>, name: &str| {
+            let id = styles.id_of(name);
+            if !ids.iter().any(|known| known == id) {
+                ids.push(id.to_owned());
+            }
+        };
+        for layout in sections {
+            let stories = [&layout.headers, &layout.footers]
+                .into_iter()
+                .flat_map(|stories| [&stories.default, &stories.first, &stories.even])
+                .flatten();
+            for story in stories {
+                for name in crate::body::named_styles(&story.blocks) {
+                    add(&mut keys.texts, &name);
+                }
+            }
+            if let Some(chapter) = layout.section.chapter {
+                add(&mut keys.chapters, &format!("heading {}", chapter.level));
+            }
+        }
+        keys
+    }
+
+    /// Whether a header or footer can show text or the number of `paragraph`: its style, the
+    /// style of its mark or of one of its runs is one that a `STYLEREF` field names, or its
+    /// style is the heading style of a chapter number.
+    pub(super) fn show(&self, paragraph: &Paragraph) -> bool {
+        let named = |style: Option<&str>| {
+            style.is_some_and(|style| self.texts.iter().any(|id| id == style))
+        };
+        let style = paragraph.props.style.as_deref();
+        named(style)
+            || named(paragraph.props.mark_style.as_deref())
+            || paragraph.runs.iter().any(|run| named(run.style.as_deref()))
+            || style.is_some_and(|style| self.chapters.iter().any(|id| id == style))
+    }
+
+    /// What a header or footer can show of `styled`: its text, the text of its runs and its
+    /// number when a `STYLEREF` field names its style or the style of one of its runs, or the
+    /// number of a chapter heading; `None` when it shows nothing of it.
+    fn shown<'s>(&self, styled: &'s Styled) -> Option<Shown<'s>> {
+        let style = styled.style.as_deref();
+        let named = |id: &String| {
+            style == Some(id.as_str()) || styled.runs.iter().any(|(run, _)| run == id)
+        };
+        if self.texts.iter().any(named) {
+            return Some(Shown::Text(styled));
+        }
+        self.chapters
+            .iter()
+            .any(|id| style == Some(id.as_str()))
+            .then_some(Shown::Chapter(style, styled.number))
+    }
+}
+
+/// What a header or footer can show of a paragraph ([`StoryStyles::shown`]).
+#[derive(Debug, PartialEq)]
+enum Shown<'s> {
+    /// The paragraph's style or that of one of its runs is one that a `STYLEREF` field names.
+    Text(&'s Styled),
+    /// The paragraph is a chapter heading of this style and number.
+    Chapter(Option<&'s str>, Option<i64>),
 }
 
 /// Appends `text` of character style `style` to `runs`, joining it onto the previous stretch
@@ -201,7 +317,7 @@ impl Layout<'_> {
     /// the page being filled.
     pub(super) fn note_styled(&mut self, paragraph: &Paragraph, label: Option<&Label>) {
         let number = label.map(|label| label.value);
-        let page = self.output.pages.len();
+        let page = self.first_page + self.output.pages.len();
         if let (Some(chapter), Some(number)) = (self.section.chapter, number) {
             let name = format!("heading {}", chapter.level);
             if paragraph.props.style.as_deref() == Some(self.styles.id_of(&name)) {
@@ -219,6 +335,36 @@ impl Layout<'_> {
             });
             self.output.styled = Some(record);
         }
+    }
+
+    /// Gives the headers and footers of a reflow's pages the shown styled text `shown`, the
+    /// styled text of the pages that the headers and footers of the cached pages show, and says
+    /// whether it holds for them: whether they show with it what they show with the styled text
+    /// that the reflow recorded on its pages, from page `first` of the whole document to
+    /// `new_end`, in place of the cached pages from `first` to `old_end` (to the end when
+    /// `None`). Then every header and footer of the document shows what it showed.
+    pub(super) fn take_shown_styles(
+        &mut self,
+        shown: super::HeaderStyles,
+        first: usize,
+        ends: (Option<usize>, usize),
+    ) -> bool {
+        let reflowed = self.output.styled.take().map(Record::finish);
+        let holds = match (&shown.0, &reflowed) {
+            (Some(shown), Some(reflowed)) => {
+                shown.shows_as(reflowed, self.story_styles(), first, ends)
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        self.output.style_pages = shown.0;
+        holds
+    }
+
+    /// The styles whose text the headers and footers of the layout's sections can show.
+    pub(super) fn story_styles(&self) -> &StoryStyles {
+        self.story_styles
+            .get_or_init(|| StoryStyles::of(&self.sections, self.styles))
     }
 
     /// The chapter number that page numbers start with: in a header or footer, the number of

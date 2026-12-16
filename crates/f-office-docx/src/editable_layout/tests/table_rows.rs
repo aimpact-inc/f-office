@@ -206,6 +206,7 @@ fn pages_resumed_from(
                 start_page: page,
                 old_total_pages,
                 has_bookmark_refs: false,
+                old_styles: HeaderStyles::default(),
                 pause_after_page: None,
             };
             let reflow =

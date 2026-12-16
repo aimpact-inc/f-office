@@ -144,6 +144,10 @@ pub enum FastPathBailout {
     NonFastContent(ContentKind),
     /// The paragraph holds a page break after content of its own.
     PageBreak,
+    /// A header or footer can show the paragraph's text or number: its style, the style of its
+    /// mark or of one of its runs is one that a `STYLEREF` field of a header or footer names,
+    /// or it is the heading of a chapter number.
+    StoryText,
     /// The paragraph runs over more than one page.
     MultiPage,
     /// The paragraph's page does not paint its items in place: a cell clip of a table names
@@ -217,6 +221,7 @@ impl FastPathBailout {
             Self::PageBreakBeforeChanged => "PageBreakBeforeChanged",
             Self::PageKeepsChanged => "PageKeepsChanged",
             Self::PageBreak => "PageBreak",
+            Self::StoryText => "StoryText",
             Self::MultiPage => "MultiPage",
             Self::MixedItems => "MixedItems",
             Self::Notes => "Notes",
@@ -257,8 +262,9 @@ impl fmt::Display for FastPathBailout {
 }
 
 /// The reasons why the document's page checkpoints, or the checkpoint from which a reflow would
-/// start, cannot start a reflow, so that the edit lays out the whole document again
-/// (**Checkpoint disabled**). A set of reasons; empty when the checkpoints can start a reflow.
+/// start, cannot start a reflow, or why a reflow gave way, so that the edit lays out the whole
+/// document again (**Checkpoint disabled**). A set of reasons; empty when the checkpoints can
+/// start a reflow.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CheckpointDisabled(u16);
 
@@ -296,8 +302,9 @@ impl CheckpointDisabled {
     pub const NOTES_MISSED: Self = DisabledBit::NotesMissed.set();
     /// The end of the body took pages away.
     pub const PAGES_DROPPED: Self = DisabledBit::PagesDropped.set();
-    /// A header or a footer shows the styled text of its page (`STYLEREF`), which an earlier
-    /// pass found and which a reflow cannot show anew.
+    /// A reflow changed what a header or a footer shows of the styled text of the pages
+    /// (`STYLEREF`, or the chapter of a page number): a paragraph of a style that it can show
+    /// got another text or number, or stands on another page.
     pub const HEADER_STYLES: Self = DisabledBit::HeaderStyles.set();
     /// The document holds turned text.
     pub const TURNED_TEXT: Self = DisabledBit::TurnedText.set();

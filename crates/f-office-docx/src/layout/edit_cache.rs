@@ -19,7 +19,8 @@ use super::sections::SectionIndex;
 use super::shift_list::{Moved, Shift, ShiftList};
 use super::table::RowStart;
 use super::{
-    BodyEastAsian, BodyTop, Layout, Pass, PlacedLine, Resolved, Rest, TableChain, TwipsRest,
+    BodyEastAsian, BodyTop, HeaderStyles, Layout, Pass, PlacedLine, Resolved, Rest, TableChain,
+    TwipsRest,
 };
 
 /// Where a page starts in the flow of the body, or how far an edit changed the layout (**flow
@@ -678,6 +679,8 @@ pub(crate) struct ConvergenceTarget<'a> {
     pub(crate) start_page: usize,
     pub(crate) old_total_pages: usize,
     pub(crate) has_bookmark_refs: bool,
+    /// The styled text of the pages that the headers and footers of the cached pages show.
+    pub(crate) old_styles: HeaderStyles,
     /// The last page that the reflow must lay out: past it, the reflow pauses at the first page
     /// that starts cleanly at or after `same_paragraphs_from`, and the cached pages from the
     /// first that starts at or after the same block stay in place. `None` lays out until
@@ -1062,6 +1065,9 @@ impl Layout<'_> {
         ) {
             return Err(bailout);
         }
+        if self.story_styles().show(para) {
+            return Err(FastPathBailout::StoryText);
+        }
         if !self.fast_numbering_ok(slot, &pstate, para) {
             return Err(FastPathBailout::NumberingChanged);
         }
@@ -1280,6 +1286,7 @@ impl Layout<'_> {
     ) -> ReflowResult {
         let start_page = convergence.start_page;
         let old_total_pages = convergence.old_total_pages;
+        let old_styles = convergence.old_styles.clone();
         let (mut rec, mut cursor) = match start {
             ReflowStart::Checkpoint(ckpt) => {
                 self.restore_checkpoint(body, ckpt, start_page, convergence.old_notes);
@@ -1321,6 +1328,14 @@ impl Layout<'_> {
             }
             None => start_page + reflowed_count,
         };
+        let styles_kept = self.take_shown_styles(
+            old_styles,
+            start_page,
+            (
+                converged.map(|(old_page, _)| old_page),
+                start_page + reflowed_count,
+            ),
+        );
         let provisional_count = f_office_units::count_factor(new_total_pages);
         let stamped = self.stamp_pages_with_chrome(provisional_count);
         let (stamped_pages, header_prefixes) = (stamped.pages, stamped.prefixes);
@@ -1353,7 +1368,8 @@ impl Layout<'_> {
             .with(
                 CheckpointDisabled::LATER_ANCHORS,
                 !self.output.found_later.is_empty(),
-            );
+            )
+            .with(CheckpointDisabled::HEADER_STYLES, !styles_kept);
         ReflowResult {
             pages: stamped_pages,
             lines,
@@ -1399,6 +1415,10 @@ impl Layout<'_> {
         old_notes: &RecordedNotes,
     ) {
         self.body_part = std::rc::Rc::clone(&body.part);
+        self.first_page = start_page;
+        // The styled text of the reflowed pages, which the reflow compares with the cached.
+        self.output.styled = crate::stories_read_styled_text(&self.sections)
+            .then(super::style_refs::Record::default);
         self.east_asian_text = ckpt.east_asian_text;
         self.section = ckpt.section;
         self.take_section_device();
@@ -2029,6 +2049,11 @@ impl Layout<'_> {
         .into_iter()
         .find_map(|(holds, bailout)| holds.then_some(bailout))
         .or_else(|| paragraph_bailout(para, resolved, at_page_top, has_bookmark_refs))
+        .or_else(|| {
+            self.story_styles()
+                .show(para)
+                .then_some(FastPathBailout::StoryText)
+        })
         .or_else(|| self.context_bailout())
         .or_else(|| {
             (self.held_borders != HeldBorders::NONE).then_some(FastPathBailout::HeldBorders)

@@ -19,8 +19,8 @@ use crate::body::{Block, Content, Paragraph, ParagraphId, all_paragraphs};
 use crate::font_choice::FontChoice;
 use crate::layout::{
     CheckpointDisabled, CheckpointMove, Context, ConvergenceTarget, EarlierPass,
-    FastParagraphResult, FastPathBailout, FlowPlace, Layout, Moved, PageCheckpoint, ParagraphSlot,
-    RecordedNotes, ReflowReason, ReflowStart, ShiftList, SlotMove,
+    FastParagraphResult, FastPathBailout, FlowPlace, HeaderStyles, Layout, Moved, PageCheckpoint,
+    ParagraphSlot, RecordedNotes, ReflowReason, ReflowStart, ShiftList, SlotMove,
 };
 use crate::parts::{self, Reading};
 use crate::pass_loop::{PassDecision, PassLoop};
@@ -30,8 +30,7 @@ use crate::text_map::{TextMap, turned_apart};
 use crate::web_settings::{HtmlDivs, HtmlDivsCache};
 use crate::work::{self, Counter};
 use crate::{
-    ArtPictures, Error, Fonts as _, Options, ParsedDocx, Warnings, profile,
-    stories_refer_to_styles, text_addresses,
+    ArtPictures, Error, Fonts as _, Options, ParsedDocx, Warnings, profile, text_addresses,
 };
 
 mod projection;
@@ -223,6 +222,9 @@ pub struct EditableLayoutEngine {
     /// count, the pages and the paragraph numbers of the bookmarks. None after a layout of one
     /// pass.
     kept_earlier: Option<EarlierPass>,
+    /// The styled text of the pages that the headers and footers show
+    /// (**Shown styled text**).
+    shown_styles: HeaderStyles,
     deferred_fields_dirty: bool,
     doc_flags: DocFeatureFlags,
     rel_target_lens: HashMap<String, usize>,
@@ -290,6 +292,7 @@ impl EditableLayoutEngine {
             ended_line_count: 0,
             checkpoint_disabled: CheckpointDisabled::NONE,
             kept_earlier: None,
+            shown_styles: HeaderStyles::default(),
             deferred_fields_dirty: false,
             doc_flags,
             rel_target_lens,
@@ -1196,6 +1199,7 @@ impl EditableLayoutEngine {
         let waiting_blocks = self.tail.waiting_blocks(dirty.block_delta);
         let old_total_pages = self.pages.len();
         let has_bookmark_refs = self.doc_flags.bookmark_refs;
+        let old_styles = self.shown_styles.clone();
         let (effective, _, (drawn_pages, reflow)) = self.with_layout(
             (fonts, art),
             earlier,
@@ -1210,6 +1214,7 @@ impl EditableLayoutEngine {
                     start_page,
                     old_total_pages,
                     has_bookmark_refs,
+                    old_styles,
                     pause_after_page,
                 };
                 let mut reflow = layout.reflow_from(&parsed.body, start, convergence);
@@ -1220,7 +1225,8 @@ impl EditableLayoutEngine {
             },
         );
         // A wrap or a later anchor that the reflow found asks for a pass after it, which only a
-        // whole layout runs.
+        // whole layout runs, as does an edit that changes what a header or footer shows of the
+        // styled text of the pages.
         if !reflow.needs_pass.is_empty() {
             let reason = ReflowReason::CheckpointsDisabled(reflow.needs_pass);
             return self.run_full_layout(reason, (fonts, art));
@@ -1567,7 +1573,6 @@ impl EditableLayoutEngine {
         let mut pass_loop = PassLoop::new();
         let mut earlier = EarlierPass::default();
         let has_bookmark_refs = self.doc_flags.bookmark_refs;
-        let header_styles = stories_refer_to_styles(&self.parsed.sections);
         let (
             effective,
             final_pass,
@@ -1601,9 +1606,7 @@ impl EditableLayoutEngine {
                         recorded.recorded_notes,
                         (recorded.body_line_count, recorded.ended_line_count),
                         (
-                            recorded
-                                .checkpoint_disabled
-                                .with(CheckpointDisabled::HEADER_STYLES, header_styles),
+                            recorded.checkpoint_disabled,
                             (!single_pass).then_some(shown),
                         ),
                     );
@@ -1645,6 +1648,7 @@ impl EditableLayoutEngine {
         self.checkpoint_disabled =
             checkpoint_disabled.with(CheckpointDisabled::TURNED_TEXT, !turned_empty);
         self.kept_earlier = kept_earlier;
+        self.shown_styles = final_pass.styles;
         self.tail = TailReflow::default();
         self.deferred_fields_dirty = false;
         let dirty_pages = (0..total_pages)
