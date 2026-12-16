@@ -22,6 +22,7 @@ use f_office_xml::{NodeKey, XmlPart, escaped};
 use super::super::markup::{check_unlocked, index_in_parent, is_marker, w_child};
 use super::super::{BlockChange, EditPosition, EditRange, Refusal, SourceDocument};
 use super::{REMOVED_STOPS, Work, check_range, first_key, is_empty};
+use crate::kinds;
 use crate::ns::{A, ASVG, PIC, R, REL_NUMBERING, REL_STYLES, W, W14, WP};
 use crate::text::OBJECT_REPLACEMENT;
 use crate::text_source::Affinity;
@@ -491,7 +492,7 @@ impl Work<'_> {
         };
         let name = match self.parts.part_by_type(REL_STYLES) {
             Some(name) => name,
-            None => self.add_styles_part()?,
+            None => self.add_word_part(kinds::STYLES)?,
         };
         let target = self.parts.xml_mut(&name).ok_or(Refusal::NoSuchPart)?;
         let root = target.root_element()?;

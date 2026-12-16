@@ -274,7 +274,7 @@ impl Work<'_> {
         let own = style.definition().ok_or(Refusal::InvalidValue)?;
         let name = match self.parts.part_by_type(REL_STYLES) {
             Some(name) => name,
-            None => self.add_styles_part()?,
+            None => self.add_word_part(kinds::STYLES)?,
         };
         let part = self.parts.xml(&name).ok_or(Refusal::NoSuchPart)?;
         let root = part.root_element()?;
@@ -317,9 +317,11 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// Adds the styles part beside the main part, with its relationship and its content type,
-    /// and gives its name.
-    pub(super) fn add_styles_part(&mut self) -> Result<String, Refusal> {
+    /// Adds an empty part of the kind `kind`, such as the styles or the settings part, beside
+    /// the main part, with its relationship and its content type, and gives its name: its root
+    /// element and its file take the name of its relationship type, as in Word's packages.
+    pub(super) fn add_word_part(&mut self, kind: kinds::Kind) -> Result<String, Refusal> {
+        let local = kind.relationship;
         let folder = self
             .parts
             .main()
@@ -327,25 +329,22 @@ impl Work<'_> {
             .map_or("", |(folder, _)| folder)
             .to_owned();
         let name = if folder.is_empty() {
-            "styles.xml".to_owned()
+            format!("{local}.xml")
         } else {
-            format!("{folder}/styles.xml")
+            format!("{folder}/{local}.xml")
         };
         let name = if self.parts.holds(&name) {
-            self.parts
-                .free_name(&folder, kinds::STYLES.relationship, "xml")
+            self.parts.free_name(&folder, local, "xml")
         } else {
             name
         };
         let xml = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<w:styles xmlns:w=\"{}\"></w:styles>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<w:{local} xmlns:w=\"{}\"></w:{local}>",
             self.parts.namespace(W)
         );
         self.parts.add_xml(&name, &xml)?;
-        self.parts
-            .ensure_override(&name, kinds::STYLES.content_type)?;
-        self.parts
-            .add_relationship(kinds::STYLES.relationship, &name, false)?;
+        self.parts.ensure_override(&name, kind.content_type)?;
+        self.parts.add_relationship(local, &name, false)?;
         Ok(name)
     }
 }

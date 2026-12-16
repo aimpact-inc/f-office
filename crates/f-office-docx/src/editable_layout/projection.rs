@@ -324,6 +324,13 @@ impl EditableLayoutEngine {
         &self.projection.source
     }
 
+    /// Sets the revision author of the engine's source, whose name the tracked changes of its
+    /// edits record while the document tracks its changes
+    /// ([`SourceDocument::set_revision_author`]). It changes no page.
+    pub fn set_revision_author(&mut self, author: Option<String>) {
+        self.projection.source.set_revision_author(author);
+    }
+
     /// Runs `edits` as one transaction on the document's source, with `selection` the selection
     /// before it, and lays out again what the transaction changed: the blocks that its change set
     /// names are read again in their places, and the pages from the first that holds one of

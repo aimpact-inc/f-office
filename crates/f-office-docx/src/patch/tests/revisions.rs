@@ -545,6 +545,29 @@ fn settings_track_revisions_created_inserted_in_xsd_order_and_not_duplicated() {
 }
 
 #[test]
+fn settings_track_revisions_turns_a_switch_that_is_off_on() {
+    let file = File::with(&p("Hello"), |b| {
+        b.word_part(
+            "settings",
+            "settings",
+            "settings.xml",
+            "settings",
+            r#"<w:zoom w:percent="100"/><w:trackRevisions w:val="0"/>"#,
+        )
+    });
+    let out = apply_tracked(
+        &file.bytes,
+        &[replace_text("p1", "Hello", "There")],
+        Some(track_with_settings("Alice")),
+    );
+    let settings = part_text(&out, "word/settings.xml");
+    assert!(
+        settings.contains(r#"<w:zoom w:percent="100"/><w:trackRevisions/>"#),
+        "{settings}"
+    );
+}
+
+#[test]
 fn global_w_id_uniqueness_across_document_comments_and_headers() {
     let header_xml =
         r#"<w:p><w:ins w:id="42" w:author="HeaderAuth"><w:r><w:t>Hdr</w:t></w:r></w:ins></w:p>"#;

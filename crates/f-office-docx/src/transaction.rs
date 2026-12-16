@@ -413,6 +413,15 @@ pub enum Edit {
         /// Whether to paste plain text only with the formatting of the place.
         text_only: bool,
     },
+    /// Turns Word's Track Changes on or off for the document, as the switch of its settings
+    /// part (`w:trackRevisions`): while it is on, an edit of the content is written as a
+    /// tracked change of the source's revision author
+    /// ([`SourceDocument::set_revision_author`]). Makes the settings part to turn it on when
+    /// the source has none.
+    SetTrackRevisions {
+        /// Whether the document tracks its changes.
+        on: bool,
+    },
 }
 
 /// A version of a document's source (**Source version**): each transaction makes a new one,
@@ -636,6 +645,12 @@ pub enum Refusal {
     /// The source holds the largest number of a kind that the edit gives, such as a drawing ID
     /// or the number of an annotation.
     NoFreeNumber,
+    /// The document tracks its changes and the source has no revision author, whose name a
+    /// tracked change records ([`SourceDocument::set_revision_author`]).
+    MissingRevisionAuthor,
+    /// The document tracks its changes and the edit has no tracked form: it would change the
+    /// content without a record of the change.
+    UntrackedEdit,
     /// The XML part refused the change.
     Xml(f_office_xml::Error),
 }
@@ -658,6 +673,12 @@ impl fmt::Display for Refusal {
             Self::InvalidValue => f.write_str("a value of the edit is outside its property"),
             Self::NoFreeNumber => {
                 f.write_str("the source holds the largest number of a kind that the edit gives")
+            }
+            Self::MissingRevisionAuthor => {
+                f.write_str("the document tracks its changes and no revision author is set")
+            }
+            Self::UntrackedEdit => {
+                f.write_str("the document tracks its changes and the edit has no tracked form")
             }
             Self::Xml(error) => write!(f, "the XML part refused the change: {error}"),
         }
@@ -774,6 +795,9 @@ pub struct SourceDocument {
     /// The composition of an input method that the current version shows over the committed
     /// version, while one is open.
     composed: Option<Composed>,
+    /// The name that the tracked changes of its edits record, while the document tracks its
+    /// changes (**Revision author**).
+    author: Option<String>,
 }
 
 impl SourceDocument {
@@ -796,6 +820,7 @@ impl SourceDocument {
             numbers,
             formats: Formats::default(),
             composed: None,
+            author: None,
         }
     }
 
@@ -882,6 +907,31 @@ impl SourceDocument {
         self.markup_mode
     }
 
+    /// Sets the revision author: the name that the tracked changes of the edits record while
+    /// the document tracks its changes, as Word records its user's name. Without one, or with
+    /// a name of white space only, an edit of the content of such a document is refused with
+    /// [`Refusal::MissingRevisionAuthor`]. The author is no part of the document: an undo or a
+    /// redo keeps it.
+    pub fn set_revision_author(&mut self, author: Option<String>) {
+        self.author = author;
+    }
+
+    /// The revision author, if one is set ([`Self::set_revision_author`]).
+    #[must_use]
+    pub fn revision_author(&self) -> Option<&str> {
+        self.author.as_deref()
+    }
+
+    /// Whether the current version tracks its changes: its settings part turns Word's Track
+    /// Changes on (`w:trackRevisions`).
+    #[must_use]
+    pub fn tracks_revisions(&self) -> bool {
+        self.parts
+            .part_by_type(crate::ns::REL_SETTINGS)
+            .and_then(|name| self.parts.xml(&name))
+            .is_some_and(lower::settings::tracks_revisions)
+    }
+
     /// The current version.
     #[must_use]
     pub const fn version(&self) -> VersionId {
@@ -960,7 +1010,8 @@ impl SourceDocument {
             self.committed(),
             (self.markup_mode, &self.definitions),
             self.numbers.clone(),
-        );
+        )
+        .with_author(self.author.as_deref());
         for edit in edits {
             work.edit(edit)?;
         }
@@ -1023,7 +1074,8 @@ impl SourceDocument {
             self.committed(),
             (self.markup_mode, &self.definitions),
             self.numbers.clone(),
-        );
+        )
+        .with_author(self.author.as_deref());
         for edit in edits {
             work.edit(edit)?;
         }

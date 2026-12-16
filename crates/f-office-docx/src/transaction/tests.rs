@@ -14,6 +14,7 @@ mod query;
 mod rich;
 mod staged;
 mod tables;
+mod tracking;
 
 use std::collections::HashMap;
 use std::sync::Arc;

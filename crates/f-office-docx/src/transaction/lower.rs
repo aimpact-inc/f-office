@@ -14,6 +14,7 @@ pub(crate) mod review;
 pub(crate) mod revisions;
 pub(crate) mod rewrite;
 pub(super) mod rich;
+pub(crate) mod settings;
 pub(super) mod table;
 pub(crate) mod tags;
 
@@ -46,6 +47,10 @@ pub(super) struct Work<'d> {
     changes: ChangeSet,
     positions: PositionMap,
     selection: Option<EditRange>,
+    /// The revision author of the source, if one is set.
+    author: Option<&'d str>,
+    /// Whether the transaction's version tracks its changes.
+    tracking: bool,
 }
 
 /// What a finished transaction did.
@@ -54,6 +59,13 @@ pub(super) struct Done {
     pub(super) positions: PositionMap,
     pub(super) selection: Option<EditRange>,
     pub(super) numbers: NextNumbers,
+}
+
+/// Whether the edit `edit` changes the content of the document, which a document that tracks
+/// its changes records as a tracked change: every edit but the definition of a style and the
+/// switch of tracked changes.
+const fn changes_content(edit: &Edit) -> bool {
+    !matches!(edit, Edit::AddStyle { .. } | Edit::SetTrackRevisions { .. })
 }
 
 /// The text of the paragraph `paragraph` of `part` in the markup mode `markup`.
@@ -335,7 +347,7 @@ impl<'d> Work<'d> {
         (markup, definitions): (MarkupMode, &'d EditDefinitions),
         numbers: NextNumbers,
     ) -> Self {
-        Self {
+        let mut work = Self {
             part,
             parts,
             markup_mode: markup,
@@ -344,7 +356,29 @@ impl<'d> Work<'d> {
             changes: ChangeSet::new(),
             positions: PositionMap::default(),
             selection: None,
+            author: None,
+            tracking: false,
+        };
+        work.tracking = work.tracks_revisions();
+        work
+    }
+
+    /// The transaction, whose tracked changes record the revision author `author`.
+    pub(super) fn with_author(self, author: Option<&'d str>) -> Self {
+        Self { author, ..self }
+    }
+
+    /// Checks that the edit `edit` may change the source as the source tracks its changes or
+    /// not: an edit of the content of a version that tracks its changes needs a revision
+    /// author, and a tracked form, which no edit has yet.
+    fn check_tracking(&self, edit: &Edit) -> Result<(), Refusal> {
+        if !self.tracking || !changes_content(edit) {
+            return Ok(());
         }
+        if self.author.is_none_or(|author| author.trim().is_empty()) {
+            return Err(Refusal::MissingRevisionAuthor);
+        }
+        Err(Refusal::UntrackedEdit)
     }
 
     pub(super) fn finish(mut self) -> (XmlPart, SourceParts, Done) {
@@ -362,31 +396,37 @@ impl<'d> Work<'d> {
     }
 
     /// Makes one edit, its places found where the earlier edits of the transaction moved them.
+    /// An edit that moves no text, such as a style definition, a table's sizes and borders or
+    /// the switch of tracked changes, leaves the selection where the edits before left it.
     pub(super) fn edit(&mut self, edit: &Edit) -> Result<(), Refusal> {
-        let selection = match edit {
+        self.check_tracking(edit)?;
+        if let Some(selection) = self.lower(edit)? {
+            self.selection = Some(selection);
+        }
+        Ok(())
+    }
+
+    /// Makes one edit and gives the selection after it: none when it moves no text.
+    fn lower(&mut self, edit: &Edit) -> Result<Option<EditRange>, Refusal> {
+        let caret = |at: Result<EditPosition, Refusal>| at.map(|at| Some(EditRange::caret(at)));
+        match edit {
             Edit::ReplaceText { range, text } => {
                 let range = self.positions.map_range(*range);
-                EditRange::caret(self.replace(range, text)?)
+                caret(self.replace(range, text))
             }
             Edit::SplitParagraph { at } => {
                 let at = self.positions.map(*at);
-                EditRange::caret(self.split(at)?)
+                caret(self.split(at))
             }
-            Edit::MergeParagraphs { first, second } => {
-                EditRange::caret(self.merge(*first, *second)?)
-            }
+            Edit::MergeParagraphs { first, second } => caret(self.merge(*first, *second)),
             Edit::SetRunProperties { .. }
             | Edit::ClearRunProperties { .. }
             | Edit::SetParagraphProperties { .. }
             | Edit::ClearParagraphProperties { .. }
-            | Edit::CopyFormatting { .. } => self.format(edit)?,
-            Edit::AddStyle { style } => {
-                // A definition moves no text: the selection stays where the edits before left it.
-                self.add_style(*style)?;
-                return Ok(());
-            }
+            | Edit::CopyFormatting { .. } => self.format(edit).map(Some),
+            Edit::AddStyle { style } => self.add_style(*style).map(|()| None),
             Edit::SetList { .. } | Edit::ChangeListLevel { .. } | Edit::NewList { .. } => {
-                self.list(edit)?
+                self.list(edit).map(Some)
             }
             Edit::InsertTable { .. }
             | Edit::InsertRows { .. }
@@ -394,21 +434,16 @@ impl<'d> Work<'d> {
             | Edit::DeleteRows { .. }
             | Edit::DeleteColumns { .. }
             | Edit::DeleteTable { .. }
-            | Edit::SetCellProperties { .. } => self.table(edit)?,
+            | Edit::SetCellProperties { .. } => self.table(edit).map(Some),
             Edit::ResizeTableColumn { .. }
             | Edit::ResizeTableRow { .. }
             | Edit::SetCellSize { .. }
-            | Edit::SetCellBorders { .. } => {
-                // A table's sizes and borders move no text: the selection stays where the edits
-                // before left it.
-                self.table_look(edit)?;
-                return Ok(());
-            }
+            | Edit::SetCellBorders { .. } => self.table_look(edit).map(|()| None),
             Edit::InsertBreak { .. }
             | Edit::SetHyperlink { .. }
             | Edit::RemoveHyperlink { .. }
             | Edit::InsertPicture { .. }
-            | Edit::SetSectionProperties { .. } => self.rich(edit)?,
+            | Edit::SetSectionProperties { .. } => self.rich(edit).map(Some),
             // Clipboard
             Edit::Paste {
                 range,
@@ -416,11 +451,10 @@ impl<'d> Work<'d> {
                 text_only,
             } => {
                 let range = self.positions.map_range(*range);
-                self.paste(range, fragment, *text_only)?
+                self.paste(range, fragment, *text_only).map(Some)
             }
-        };
-        self.selection = Some(selection);
-        Ok(())
+            Edit::SetTrackRevisions { on } => self.set_track_revisions(*on).map(|()| None),
+        }
     }
 
     fn text_map(&self, paragraph: NodeKey) -> Result<TextSourceMap, Refusal> {

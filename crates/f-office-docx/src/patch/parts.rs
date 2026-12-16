@@ -24,6 +24,7 @@ use crate::part_names::{first_free, key};
 use crate::transaction::Refusal;
 use crate::transaction::lower::numbers::NextNumbers;
 use crate::transaction::lower::rewrite::{Place, Rewrite};
+use crate::transaction::lower::settings::{set_track_revisions, tracks_revisions};
 use crate::transaction::staged::{StagedPackage, StagedPartChange};
 
 /// The content type of a comments part (ECMA-376 Part 1, 11.3.2).
@@ -44,41 +45,6 @@ const SETTINGS_TYPE: &str =
 
 /// The relationship type of a settings part, after the base.
 const SETTINGS: &str = "settings";
-
-/// Elements of `CT_Settings` that precede `w:trackRevisions` in ECMA-376 Transitional XSD order.
-const BEFORE_TRACK_REVISIONS: [&str; 31] = [
-    "writeProtection",
-    "view",
-    "zoom",
-    "removePersonalInformation",
-    "removeDateAndTime",
-    "doNotDisplayPageBoundaries",
-    "displayBackgroundShape",
-    "printPostScriptOverText",
-    "printFractionalCharacterWidth",
-    "printFormsData",
-    "embedTrueTypeFonts",
-    "embedSystemFonts",
-    "saveSubsetFonts",
-    "saveFormsData",
-    "mirrorMargins",
-    "alignBordersAndEdges",
-    "bordersDoNotSurroundHeader",
-    "bordersDoNotSurroundFooter",
-    "gutterAtTop",
-    "hideSpellingErrors",
-    "hideGrammaticalErrors",
-    "activeWritingStyle",
-    "proofState",
-    "formsDesign",
-    "attachedTemplate",
-    "linkStyles",
-    "stylePaneFormatFilter",
-    "stylePaneSortMethod",
-    "documentType",
-    "mailMerge",
-    "revisionView",
-];
 
 /// The end of the type of the package relationship of the main document part, after the base
 /// that the other relationship types share.
@@ -865,38 +831,19 @@ impl<'a> Additions<'a> {
         }
         self.read(&track.name).map_err(at)?;
         let refusal = |refusal| at(refused(&track.name, refusal));
-        let Some(part) = self.stage.xml(&track.name) else {
-            return Err(at(PatchFault::Part {
-                part: track.name.clone(),
-                why: NOT_HELD.to_owned(),
-            }));
-        };
-        let root = part.root_element().map_err(Refusal::Xml).map_err(refusal)?;
-        if part
-            .children(root)
-            .any(|child| part.is(child, W, "trackRevisions"))
-        {
-            return Ok(());
-        }
-        let element = (part.qualified_name(root, W, "trackRevisions"))
-            .ok_or(PatchFault::NoPrefix)
-            .map_err(at)?;
-        let index = (part.children(root).enumerate())
-            .filter(|(_, child)| {
-                BEFORE_TRACK_REVISIONS
-                    .iter()
-                    .any(|local| part.is(*child, W, local))
-            })
-            .last()
-            .map_or(0, |(index, _)| index + 1);
-        let part = self.stage.xml_mut(&track.name).ok_or_else(|| {
+        let namespace = self.namespace(W);
+        let not_held = || {
             at(PatchFault::Part {
                 part: track.name.clone(),
                 why: NOT_HELD.to_owned(),
             })
-        })?;
-        let written = part.replace_children(root, index..index, &format!("<{element}/>"));
-        written.map_err(Refusal::Xml).map_err(refusal)?;
+        };
+        let part = self.stage.xml(&track.name).ok_or_else(not_held)?;
+        if tracks_revisions(part) {
+            return Ok(());
+        }
+        let part = self.stage.xml_mut(&track.name).ok_or_else(not_held)?;
+        set_track_revisions(part, true, namespace).map_err(refusal)?;
         self.note(track.edit);
         Ok(())
     }

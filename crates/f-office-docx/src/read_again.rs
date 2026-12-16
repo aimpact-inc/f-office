@@ -140,13 +140,14 @@ impl ParsedDocx {
 
     /// The parts beside the main part that the edits of its source read and change: the
     /// content types part, the main part's relationships, and the parts of its styles, its
-    /// numbering and its other stories, with the names of every part of the package and the
-    /// conformance of its relationship types.
+    /// numbering, its settings and its other stories, with the names of every part of the
+    /// package and the conformance of its relationship types.
     fn source_parts(&self, package: &Package) -> SourceParts {
         /// The relationship types, after their last `/`, of the parts that the edits read.
-        const READ: [&str; 8] = [
+        const READ: [&str; 9] = [
             "/styles",
             "/numbering",
+            "/settings",
             "/header",
             "/footer",
             "/footnotes",
