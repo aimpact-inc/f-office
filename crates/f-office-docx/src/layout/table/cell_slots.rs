@@ -303,17 +303,17 @@ impl Layout<'_> {
 
     /// The flat items, among those of the body entries, of each cell slot of the page being
     /// filled whose items wait for their places, by the slot's index: the fills entries before
-    /// a cell are full once the page is.
+    /// a cell are full once the page is. A flat item is one item of an entry, a group of the
+    /// dashes of a line too, as the walk of the cells' clips counts them.
     pub(in crate::layout) fn cell_slots_flat(&self) -> Vec<(usize, Range<usize>)> {
         let page = self.output.pages.len();
         let slots = self.output.cell_slots.iter().enumerate().rev();
         slots
             .take_while(|(_, (at, _))| *at == page)
             .filter_map(|(index, (_, slot))| match &slot.items {
-                CellItems::Entries(entries) => Some((
-                    index,
-                    self.items.count_before(entries.start)..self.items.count_before(entries.end),
-                )),
+                CellItems::Entries(entries) => {
+                    Some((index, self.items.flat_range(entries.clone())?))
+                }
                 CellItems::Group(_) | CellItems::Flat(_) | CellItems::Mixed => None,
             })
             .collect()
@@ -381,7 +381,7 @@ impl Layout<'_> {
         }
         let own = own_frame(cell, (place.top.at, place.bottom, place.outside_rule));
         self.frame_lines(lines, self.cell_place(cell), Some(own));
-        let flat = self.items.count_before(items.start)..self.items.count_before(items.end);
+        let flat = self.items.flat_range(items)?;
         let counters_kept = match (&unchanged, slot.numbering.as_deref()) {
             (Some(before), _) => before == self.numbering.counters(),
             (None, Some((_, after))) => after == self.numbering.counters(),

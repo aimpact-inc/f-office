@@ -396,6 +396,32 @@ fn typing_in_a_cell_of_a_table_with_cell_spacing_lays_out_the_cell_in_place() {
     }
 }
 
+/// A letter typed in a cell of the second row of a table with dashed lines, whose first row's
+/// lines come before the cell's items as groups of dashes, lays out that cell alone in place.
+#[test]
+fn typing_in_a_cell_below_dashed_table_lines_lays_out_the_cell_in_place() {
+    let dashed = |side: &str| {
+        format!("<w:{side} w:val=\"dashed\" w:sz=\"4\" w:space=\"0\" w:color=\"000000\"/>")
+    };
+    let borders: String = ["top", "left", "bottom", "right", "insideH", "insideV"]
+        .iter()
+        .map(|side| dashed(side))
+        .collect();
+    let table = fixed_table().replace(
+        "<w:tblLayout w:type=\"fixed\"/>",
+        &format!("<w:tblLayout w:type=\"fixed\"/><w:tblBorders>{borders}</w:tblBorders>"),
+    );
+    let body = format!("{}{table}{}", paragraphs_body(4), paragraphs_body(60));
+    let (mut engine, fonts, art) = open(&body);
+    let fonts = (&fonts, &art);
+    let (fourth, _) = paragraph_of(&mut engine, 8);
+    let block = engine.body_block_of(fourth).unwrap();
+    let update = edit(&mut engine, &[typed_at_start(fourth)], fonts);
+    assert!(update.fast_path, "{update:?}");
+    assert_eq!(update.laid_out_blocks, block..block + 1);
+    check_fresh(&mut engine, fonts);
+}
+
 /// An edit of the text of a cell that changes what the cell gives the table does not lay out
 /// the cell alone: words typed into a cell of a table of fixed columns until its row grows, and
 /// a letter typed into a cell of a table whose columns fit their text, which widens its column.
