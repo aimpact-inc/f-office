@@ -17,7 +17,7 @@ mod markup;
 mod navigation;
 mod parts;
 mod positions;
-mod staged;
+pub(crate) mod staged;
 pub(crate) mod styles;
 #[cfg(test)]
 mod tests;

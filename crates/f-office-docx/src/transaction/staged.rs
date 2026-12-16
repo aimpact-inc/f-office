@@ -361,13 +361,6 @@ impl StagedPackage {
     ///
     /// Returns [`Refusal::NoSuchPart`] when the package does not hold the part, and
     /// [`Refusal::Xml`] when a part refuses the change.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the planner of package changes removes its parts through the stage next"
-        )
-    )]
     pub(crate) fn remove(&mut self, package: &Package, name: &str) -> Result<(), Refusal> {
         if !self.holds(name) || key(name) == key(CONTENT_TYPES_PART) {
             return Err(Refusal::NoSuchPart);
@@ -544,6 +537,17 @@ impl StagedPackage {
             })
     }
 
+    /// Whether a relationship of the part `source` has the ID `id`.
+    pub(crate) fn has_relationship(&self, source: &str, id: &str) -> bool {
+        let relationships = f_office_opc::relationships_part(source);
+        let Some(part) = self.xml(&relationships) else {
+            return false;
+        };
+        self.relationship_elements(&relationships)
+            .into_iter()
+            .any(|(_, element)| part.attribute(element, None, "Id") == Some(id))
+    }
+
     /// The name of the part that the first internal relationship of the part `source` whose
     /// type ends in `suffix`, such as `/numbering`, names.
     pub(crate) fn part_by_type(&self, source: &str, suffix: &str) -> Option<String> {
@@ -562,10 +566,10 @@ impl StagedPackage {
     }
 
     /// Adds a relationship of the part `source` of the type `kind` (the last segment of its
-    /// URI, such as `hyperlink`) to `target`, a part's name, or an outside address when
-    /// `external`, and gives its ID: `rId` with the first number above those of the IDs of
-    /// that form of the part's relationships. A source whose relationships part the package
-    /// lacks gets a new one.
+    /// URI, such as `hyperlink`, or a whole URI) to `target`, a part's name, or an outside
+    /// address when `external`, and gives its ID: `rId` with the first number above those of
+    /// the IDs of that form of the part's relationships. A source whose relationships part the
+    /// package lacks gets a new one.
     ///
     /// # Errors
     ///
@@ -579,13 +583,53 @@ impl StagedPackage {
         external: bool,
     ) -> Result<String, Refusal> {
         let name = f_office_opc::relationships_part(source);
-        if !self.holds(&name) {
-            self.add_xml(&name, &empty_relationships())?;
+        self.ensure_relationships(&name)?;
+        let id = format!("rId{}", self.next_relationship_number(&name));
+        self.write_relationship(source, &id, (kind, target), external)?;
+        Ok(id)
+    }
+
+    /// Adds an internal relationship of the part `source` with the ID `id`, which no
+    /// relationship of the source has, of the type `kind` to the part `target`, as
+    /// [`Self::add_relationship`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add_relationship`].
+    pub(crate) fn add_relationship_as(
+        &mut self,
+        source: &str,
+        id: &str,
+        (kind, target): (&str, &str),
+    ) -> Result<(), Refusal> {
+        self.ensure_relationships(&f_office_opc::relationships_part(source))?;
+        self.write_relationship(source, id, (kind, target), false)
+    }
+
+    /// Adds the relationships part `name` with its content type when the package lacks it.
+    fn ensure_relationships(&mut self, name: &str) -> Result<(), Refusal> {
+        if !self.holds(name) {
+            self.add_xml(name, &empty_relationships())?;
             self.ensure_default(RELATIONSHIPS_EXTENSION, RELATIONSHIPS_CONTENT_TYPE)?;
         }
-        let number = self.next_relationship_number(&name);
-        let id = format!("rId{number}");
-        let types = self.types.clone();
+        Ok(())
+    }
+
+    /// Writes the relationship `id` of the part `source`, of the type `kind` to `target`, after
+    /// the last relationship of the source's relationships part.
+    fn write_relationship(
+        &mut self,
+        source: &str,
+        id: &str,
+        (kind, target): (&str, &str),
+        external: bool,
+    ) -> Result<(), Refusal> {
+        let name = f_office_opc::relationships_part(source);
+        let types = if kind.contains("://") {
+            String::new()
+        } else {
+            self.types.clone()
+        };
         let target = if external {
             target.to_owned()
         } else {
@@ -610,11 +654,12 @@ impl StagedPackage {
             root,
             count..count,
             &format!(
-                r#"<{element} Id="{id}" Type="{types}{kind}" Target="{}"{mode}/>"#,
+                r#"<{element} Id="{}" Type="{types}{kind}" Target="{}"{mode}/>"#,
+                escaped(id),
                 escaped(&target)
             ),
         )?;
-        Ok(id)
+        Ok(())
     }
 
     /// The first number above those of the IDs `rId<number>` of the relationships part
@@ -679,6 +724,38 @@ impl StagedPackage {
             escaped(&wanted),
             escaped(content_type)
         ))
+    }
+
+    /// Gives the new part `name` the content type `content_type`: by the `Default` of its
+    /// extension, in lower case, when the content types part has none for the extension or one
+    /// of that type, else, and for a name without an extension, by an `Override`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::ensure_default`].
+    pub(crate) fn ensure_type(&mut self, name: &str, content_type: &str) -> Result<(), Refusal> {
+        let extension = (name.rsplit('/').next())
+            .and_then(|file| file.rsplit_once('.'))
+            .map_or_else(String::new, |(_, extension)| extension.to_ascii_lowercase());
+        if extension.is_empty() {
+            return self.ensure_override(name, content_type);
+        }
+        match self.default_type(&extension)? {
+            Some(held) if held.eq_ignore_ascii_case(content_type) => Ok(()),
+            Some(_) => self.ensure_override(name, content_type),
+            None => self.ensure_default(&extension, content_type),
+        }
+    }
+
+    /// The content type that the `Default` of the extension `extension` gives, if one does.
+    fn default_type(&self, extension: &str) -> Result<Option<String>, Refusal> {
+        let index = self.content_types_element("Default", "Extension", extension)?;
+        let part = self.xml(CONTENT_TYPES_PART).ok_or(Refusal::NoSuchPart)?;
+        let root = part.root_element()?;
+        Ok(index
+            .and_then(|index| part.children(root).nth(index))
+            .and_then(|element| part.attribute(element, None, "ContentType"))
+            .map(str::to_owned))
     }
 
     /// Removes each `Override` of the content types part that gives the part `name` its

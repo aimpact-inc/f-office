@@ -51,15 +51,17 @@ use f_office_xml::{Document, Error as XmlError, Limits as XmlLimits, NodeId, Xml
 use crate::body::{ParagraphIds, first_column_width};
 use crate::kinds;
 use crate::ns::{self, A, PIC, R, W, WP};
+use crate::part_names::key;
 use crate::reader::PartReader;
 use crate::table::cell_nodes;
 use crate::text_blocks::{Address, PICTURE_MARKER, TextBlock, TextBlockKind};
 use crate::transaction::lower::review::{self, ReviewFault};
 use crate::transaction::lower::revisions::{RevisionStamp, TrackFault, track_attrs};
 use crate::transaction::lower::rewrite::{self, Place, Rewrite, Side};
+use crate::transaction::staged::StagedPartChange;
 use expected::Outcome;
 use image::{Drawing, DrawingNamespaces};
-use parts::{Additions, NewPart};
+use parts::Additions;
 use path::Selected;
 use styles::Styles;
 use tree::{Target, Tree};
@@ -382,7 +384,7 @@ impl NewRelationship {
 #[non_exhaustive]
 pub struct Plan {
     /// The changes of the parts, one for each part.
-    changes: Vec<PartEdit>,
+    changes: Vec<StagedPartChange>,
     /// The text blocks that the new file must have, when the operations say what they do to
     /// them: none when no operation changes a block in a known way, or when an operation
     /// changes the main document part's XML in a way that the planner does not know.
@@ -398,37 +400,9 @@ impl Plan {
     pub fn part_changes(&self) -> Vec<PartChange<'_>> {
         self.changes
             .iter()
-            .map(|change| match change {
-                PartEdit::Replace { name, data } => PartChange::Replace { name, data },
-                PartEdit::Add { name, data } => PartChange::Add { name, data },
-                PartEdit::Remove { name } => PartChange::Remove { name },
-            })
+            .map(StagedPartChange::part_change)
             .collect()
     }
-}
-
-/// The change of one part.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum PartEdit {
-    /// The part's new bytes.
-    Replace {
-        /// The part's name as the package holds it.
-        name: String,
-        /// Its new bytes.
-        data: Vec<u8>,
-    },
-    /// A new part.
-    Add {
-        /// The part's name.
-        name: String,
-        /// Its bytes.
-        data: Vec<u8>,
-    },
-    /// A part that goes.
-    Remove {
-        /// The part's name as the package holds it.
-        name: String,
-    },
 }
 
 /// Why the operations of a list could not be made: the fault, with the index of the operation
@@ -1686,7 +1660,6 @@ impl<'p, 'o> Planner<'p, 'o> {
             PartShape::Remove => {
                 let held = self.held(name)?;
                 self.main_changed |= held == self.main_name;
-                self.additions.remove_part(index, &held)?;
                 self.whole.push(WholeChange {
                     edit: index,
                     name: held,
@@ -2234,11 +2207,11 @@ impl<'p, 'o> Planner<'p, 'o> {
         for (name, rewrite) in std::mem::take(&mut self.rewrites) {
             writes.entry(name).or_default().rewrites.push(rewrite);
         }
-        let (related, new_parts) = self.additions.finish()?;
+        let related = self.additions.finish()?;
         for (name, splice) in std::mem::take(&mut self.splices).into_iter().chain(related) {
             writes.entry(name).or_default().splices.push(splice);
         }
-        let changes = self.part_changes(writes, new_parts)?;
+        let changes = self.part_changes(writes)?;
         let expected = (!self.main_changed && !self.outcomes.is_empty())
             .then(|| ExpectedBlocks::new(self.blocks, &self.outcomes));
         Ok(Plan {
@@ -2248,72 +2221,98 @@ impl<'p, 'o> Planner<'p, 'o> {
         })
     }
 
-    /// The changes of the parts: the new bytes of each part that `writes` change, the new parts
-    /// `new_parts` that typed payloads add, and the whole parts of the list. Two operations on
-    /// one whole part, or on a whole part and a node of it, overlap.
+    /// The changes of the parts: the new bytes of each part that `writes` change, what the
+    /// related parts take, and the whole parts of the list. Two operations on one whole part,
+    /// or on a whole part and a node of it or a change of it that another operation makes,
+    /// overlap.
     fn part_changes(
         &mut self,
         writes: BTreeMap<String, PartWrites>,
-        new_parts: Vec<NewPart>,
-    ) -> Result<Vec<PartEdit>, PatchError> {
+    ) -> Result<Vec<StagedPartChange>, PatchError> {
         let whole = std::mem::take(&mut self.whole);
-        let mut whole_names: BTreeMap<String, usize> = BTreeMap::new();
+        let whole_names = self.whole_names(&whole, &writes)?;
         for change in &whole {
-            if let Some(other) = whole_names.insert(change.name.to_ascii_lowercase(), change.edit) {
+            if matches!(change.change, WholeKind::Remove) {
+                self.remove_part(change, &whole_names)?;
+            }
+        }
+        for (name, part_writes) in writes {
+            self.write_part(&name, part_writes)?;
+        }
+        for change in whole {
+            if let WholeKind::Add(data) | WholeKind::Replace(data) = change.change {
+                self.additions.put_part(&change.name, data);
+            }
+        }
+        Ok(self.additions.changes())
+    }
+
+    /// Removes the whole part of `change` with its relationships and its content type: the
+    /// overlap of the removal with another whole part of the list, `whole_names`, that it
+    /// changes.
+    fn remove_part(
+        &mut self,
+        change: &WholeChange,
+        whole_names: &BTreeMap<String, usize>,
+    ) -> Result<(), PatchError> {
+        let removed = self.additions.remove_part(change.edit, &change.name);
+        for name in removed.map_err(at_edit(change.edit))? {
+            match whole_names.get(&name) {
+                Some(&other) if other != change.edit => return Err(overlap(change.edit, other)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The names of the whole parts of the list, in ASCII lower case, with their operations:
+    /// the overlap of two of them on one part, of one with a part that `writes` change, or of
+    /// one with a related part that another operation changed.
+    fn whole_names(
+        &self,
+        whole: &[WholeChange],
+        writes: &BTreeMap<String, PartWrites>,
+    ) -> Result<BTreeMap<String, usize>, PatchError> {
+        let mut names: BTreeMap<String, usize> = BTreeMap::new();
+        for change in whole {
+            if let Some(other) = names.insert(key(&change.name), change.edit) {
                 return Err(overlap(change.edit, other));
             }
         }
-        let mut changes = Vec::new();
+        for change in whole {
+            if let Some(other) = self.additions.changed_by_other(&change.name, change.edit) {
+                return Err(overlap(other, change.edit));
+            }
+        }
         for (name, part_writes) in writes {
-            if let Some(&other) = whole_names.get(&name.to_ascii_lowercase()) {
+            if let Some(&other) = names.get(&key(name)) {
                 return Err(overlap(part_writes.first_edit().unwrap_or(other), other));
             }
-            let data = self.written_part(&name, part_writes)?;
-            changes.push(PartEdit::Replace { name, data });
         }
-        for part in new_parts {
-            if whole_names.contains_key(&part.name.to_ascii_lowercase()) {
-                return Err(PatchError {
-                    edit: Some(part.edit),
-                    fault: PatchFault::WholePart(WholePartFault::Exists(part.name)),
-                });
-            }
-            changes.push(PartEdit::Add {
-                name: part.name,
-                data: part.data,
-            });
-        }
-        changes.extend(whole.into_iter().map(|change| match change.change {
-            WholeKind::Add(data) => PartEdit::Add {
-                name: change.name,
-                data,
-            },
-            WholeKind::Replace(data) => PartEdit::Replace {
-                name: change.name,
-                data,
-            },
-            WholeKind::Remove => PartEdit::Remove { name: change.name },
-        }));
-        Ok(changes)
+        Ok(names)
     }
 
-    /// The new bytes of the part `name` with `writes` in place: its rewrites written into the
-    /// editable part, or, while the comments, the fields or the TOC give splices of it, every
-    /// change as a splice of its bytes.
-    fn written_part(&self, name: &str, writes: PartWrites) -> Result<Vec<u8>, PatchError> {
+    /// Writes `writes` into the part `name`: its rewrites into the related part that the list
+    /// changes there, or into a copy of its editable part, or, while the comments give splices
+    /// of it, every change as a splice of its bytes.
+    fn write_part(&mut self, name: &str, writes: PartWrites) -> Result<(), PatchError> {
         let PartWrites {
             rewrites,
             mut splices,
         } = writes;
         if splices.is_empty() {
-            let part = self
+            let first = rewrites.iter().map(|rewrite| rewrite.edit).min();
+            if let Some(part) = self.additions.staged_part(name) {
+                write_rewrites(part, rewrites, self.limits)?;
+                return Ok(());
+            }
+            let tree = self
                 .tree(name)
-                .map_err(|fault| PatchError {
-                    edit: rewrites.iter().map(|rewrite| rewrite.edit).min(),
-                    fault,
-                })?
-                .part;
-            return written(part, rewrites, self.limits);
+                .map_err(|fault| PatchError { edit: first, fault })?;
+            let mut part = tree.part.clone();
+            let bytes = write_rewrites(&mut part, rewrites, self.limits)?;
+            self.additions.put_part(name, bytes);
+            return Ok(());
         }
         for rewrite in rewrites {
             let edit = rewrite.edit;
@@ -2327,7 +2326,9 @@ impl<'p, 'o> Planner<'p, 'o> {
             edit: splices.iter().map(|splice| splice.edit).min(),
             fault: PatchFault::NoSuchPart(name.to_owned()),
         })?;
-        spliced(bytes, splices, self.limits)
+        let bytes = spliced(bytes, splices, self.limits)?;
+        self.additions.put_part(name, bytes);
+        Ok(())
     }
 
     /// Plans the ranges of text of each paragraph together: their splices, and the new text of
@@ -2423,10 +2424,10 @@ impl PartWrites {
     }
 }
 
-/// The bytes of the editable part `part` with `rewrites` written into it: the rewrites must not
-/// overlap where one of them replaces bytes, and the part must parse after them.
-fn written(
-    part: &XmlPart,
+/// Writes `rewrites` into the editable part `part`, and gives its new bytes: the rewrites must
+/// not overlap where one of them replaces bytes, and the part must parse after them.
+fn write_rewrites(
+    part: &mut XmlPart,
     rewrites: Vec<Rewrite>,
     limits: &XmlLimits,
 ) -> Result<Vec<u8>, PatchError> {
@@ -2444,8 +2445,7 @@ fn written(
         edit: first,
         fault: PatchFault::PartBroken(error),
     };
-    let mut part = part.clone();
-    rewrite::apply(&mut part, rewrites).map_err(|fault| broken(fault.fault))?;
+    rewrite::apply(part, rewrites).map_err(|fault| broken(fault.fault))?;
     let bytes = part.to_bytes();
     Document::parse(&bytes, limits).map_err(broken)?;
     Ok(bytes)

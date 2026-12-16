@@ -101,7 +101,7 @@ fn comments_on_a_paragraph_and_adds_the_comments_part() {
     );
     let relationships = part_text(&bytes, "word/_rels/document.xml.rels");
     assert!(
-        relationships.contains(r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>"#)
+        relationships.contains(r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>"#)
             && relationships.contains(r#"Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/>"#),
         "{relationships}"
     );
@@ -226,8 +226,8 @@ fn adds_pictures_with_their_sizes_ids_and_relationships() {
         main.contains(r#"<wp:extent cx="914400" cy="457200"/><wp:docPr id="2" name="Picture 2" descr="A chart"/>"#),
         "{main}"
     );
+    assert!(main.contains(r#"<a:blip r:embed="rId1"/>"#), "{main}");
     assert!(main.contains(r#"<a:blip r:embed="rId2"/>"#), "{main}");
-    assert!(main.contains(r#"<a:blip r:embed="rId3"/>"#), "{main}");
     assert_eq!(texts(&blocks), ["one", "{PICTURE}", "two", "{PICTURE}"]);
 }
 
@@ -236,7 +236,7 @@ fn adds_pictures_with_their_parts_and_one_content_type() {
     let (bytes, _) = two_pictures();
     let relationships = part_text(&bytes, "word/_rels/document.xml.rels");
     assert!(
-        relationships.contains(r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image2.png"/>"#),
+        relationships.contains(r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image2.png"/>"#),
         "{relationships}"
     );
     assert!(has_part(&bytes, "word/media/image1.png"));
@@ -307,10 +307,7 @@ fn refuses_a_picture_when_the_content_types_part_does_not_read() {
         panic!("{fault:?}");
     };
     assert_eq!(part, "[Content_Types].xml");
-    assert!(
-        why.starts_with("bad content types part: malformed XML"),
-        "{why}"
-    );
+    assert!(why.starts_with("malformed XML"), "{why}");
 }
 
 #[test]
@@ -535,6 +532,25 @@ fn replaces_a_whole_part_and_refuses_another_change_of_it() {
         file.fault(&[replace_main, replace_text("p1", "one", "two")]),
         (Some(1), PatchFault::Overlap { other: 0 })
     );
+}
+
+#[test]
+fn removes_a_part_with_its_own_relationships_and_the_package_relationship_to_it() {
+    let file = File::with(&p("one"), |builder| {
+        builder
+            .word_part("rIdHeader", "header", "header1.xml", "hdr", &p("head"))
+            .relationship("word/header1.xml", "rId1", "image", "media/logo.png")
+            .part("word/media/logo.png", [1_u8, 2])
+            .relationship("", "rIdTop", "header", "word/header1.xml")
+    });
+    let (bytes, _) = file.edited_file(&[whole(Verb::Remove, "word/header1.xml", None)]);
+    assert!(!has_part(&bytes, "word/header1.xml"));
+    assert!(!has_part(&bytes, "word/_rels/header1.xml.rels"));
+    assert!(has_part(&bytes, "word/media/logo.png"));
+    let package = part_text(&bytes, "_rels/.rels");
+    assert!(!package.contains("rIdTop"), "{package}");
+    let relationships = part_text(&bytes, "word/_rels/document.xml.rels");
+    assert!(!relationships.contains("rIdHeader"), "{relationships}");
 }
 
 #[test]

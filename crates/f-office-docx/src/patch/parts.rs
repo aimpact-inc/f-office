@@ -1,32 +1,29 @@
 //! The parts besides the one that an operation names, which comments, pictures and whole
-//! parts change or add: the relationships parts, the content types, the comments part and the
-//! picture files, with the IDs that the new comments, relationships and drawings take.
+//! parts change or add: the relationships parts, the content types, the settings, the comments
+//! part and the picture files, with the IDs that the new comments and drawings take.
 //!
-//! A new element goes last in its part's root element, so that it changes no byte of the part
-//! before it; a new part comes with its content type and, when the operation gives one, its
-//! relationship; a removed part takes its content type override and the relationships to it
-//! along. The relationship types take the base of the package's own relationship of the main
-//! document, Transitional or Strict (ECMA-376 Part 1, 9.1, and the Strict namespaces of Part 1,
-//! 8.1).
+//! The parts go through the staged package of the list: a new relationship goes last in its
+//! source's relationships part with the ID `rId` and one more than the largest number of those
+//! IDs, a new part comes with its content type and, when the operation gives one, its
+//! relationship, and a removed part takes the relationships to it, its own relationships part
+//! and its content type override along. The relationship types take the base of the package's
+//! own relationship of the main document, Transitional or Strict (ECMA-376 Part 1, 9.1, and the
+//! Strict namespaces of Part 1, 8.1).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use f_office_opc::{
-    CONTENT_TYPES_PART, ContentTypes, Package, RELATIONSHIPS_NAMESPACE, Relationship,
-    relationships_part,
-};
-use f_office_xml::{Document, Limits as XmlLimits, NodeId, empty_element, qualified};
+use f_office_opc::{CONTENT_TYPES_PART, Package, Relationship, relationships_part};
+use f_office_xml::{Document, Limits as XmlLimits, NodeId, XmlPart};
 
-use super::build::{insert_last, wrap_empty};
+use super::build::insert_last;
 use super::comments_ops::{self, CommentExSpec};
 use super::{Comment, ImageFile, NewRelationship, PatchError, PatchFault, Splice, WholePartFault};
 use crate::kinds::Kind;
 use crate::ns::{self, MC, W, W14, W15, WP};
-use crate::part_names::{first_free, source_of_relationships};
-use crate::transaction::lower::tags::start_tag_end;
-
-/// The content type of a relationships part (ECMA-376 Part 2, 9.3).
-const RELATIONSHIPS_TYPE: &str = "application/vnd.openxmlformats-package.relationships+xml";
+use crate::part_names::{first_free, key};
+use crate::transaction::Refusal;
+use crate::transaction::staged::{StagedPackage, StagedPartChange};
 
 /// The content type of a comments part (ECMA-376 Part 1, 11.3.2).
 const COMMENTS_TYPE: &str =
@@ -90,25 +87,14 @@ const OFFICE_DOCUMENT: &str = "officeDocument";
 const TRANSITIONAL_TYPES: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 
-/// The start of the Strict namespaces and relationship types.
-const STRICT: &str = "http://purl.oclc.org/ooxml/";
-
 /// The relationship type of a comments part, after the base.
 const COMMENTS: &str = "comments";
 
 /// The relationship type of an image, after the base.
 const IMAGE: &str = "image";
 
-/// The start of the name of a new relationship ID.
-const RELATIONSHIP_ID: &str = "rId";
-
-/// A new part that comments and pictures add: the index of the operation that first needs it,
-/// its name and its bytes.
-pub(super) struct NewPart {
-    pub(super) edit: usize,
-    pub(super) name: String,
-    pub(super) data: Vec<u8>,
-}
+/// The fault of a part that the package lacks.
+const NOT_HELD: &str = "the package does not hold it";
 
 /// A new comment: the index of its operation, its ID, its `w14:paraId`, and the comment.
 struct NewComment {
@@ -118,15 +104,12 @@ struct NewComment {
     comment: Comment,
 }
 
-/// A new relationship: the index of its operation, its source part (empty for the package), its
-/// ID, its type after the base (or a full URI when it contains `://`), and its target relative
-/// to the source's folder.
-struct Added {
+/// The settings part that `w:trackRevisions` goes into: the index of the operation that asks
+/// for it, the part's name, and whether the package holds the part.
+struct TrackRevisions {
     edit: usize,
-    source: String,
-    id: String,
-    kind: &'static str,
-    target: String,
+    name: String,
+    held: bool,
 }
 
 /// An existing comment or extended part: held in the package or created fresh.
@@ -143,21 +126,12 @@ pub(super) struct Additions<'a> {
     limits: &'a XmlLimits,
     /// The main document part's name.
     main: &'a str,
-    /// The base of the package's relationship types.
-    types: String,
-    /// Whether the package is Strict, whose new XML takes the Strict namespaces.
-    strict: bool,
-    relationships: Vec<Added>,
-    /// The relationship IDs that each source part takes, by the source, read on first use.
-    taken_ids: HashMap<String, HashSet<String>>,
-    /// The new defaults of the content types: the index of the operation, the extension and
-    /// the type.
-    defaults: Vec<(usize, String, &'static str)>,
-    /// The new overrides of the content types: the index of the operation, the part and the
-    /// type.
-    overrides: Vec<(usize, String, &'static str)>,
-    /// The content types of the package, read on first use.
-    held_types: Option<ContentTypes>,
+    /// The parts that the list changes besides those whose nodes its operations name, as it
+    /// changes them.
+    stage: StagedPackage,
+    /// Each part that the stage changed, by its name in ASCII lower case, with the operation
+    /// that changed it, in the order of the changes.
+    changed: Vec<(String, usize)>,
     comments: Vec<NewComment>,
     comments_part: Option<CommentsPart>,
     comments_ex_part: Option<CommentsPart>,
@@ -172,12 +146,9 @@ pub(super) struct Additions<'a> {
     next_para_id: u32,
     next_w_id: Option<i64>,
     next_drawing: Option<u64>,
-    enable_track_revisions: Option<usize>,
-    pictures: Vec<NewPart>,
+    track_revisions: Option<TrackRevisions>,
     /// The names of the parts that the list adds as a whole.
     reserved: Vec<String>,
-    /// The splices that removed parts make in other parts.
-    removals: Vec<(String, Splice)>,
 }
 
 impl<'a> Additions<'a> {
@@ -188,19 +159,16 @@ impl<'a> Additions<'a> {
             .ok()
             .and_then(|part| Relationship::by_type(&part.relationships, "/officeDocument"))
             .and_then(|rel| rel.rel_type.strip_suffix(OFFICE_DOCUMENT))
-            .unwrap_or(TRANSITIONAL_TYPES)
-            .to_owned();
+            .unwrap_or(TRANSITIONAL_TYPES);
+        let stage = StagedPackage::new(*limits)
+            .with_names(package.part_names())
+            .with_types(types);
         Self {
             package,
             limits,
             main,
-            strict: types.starts_with(STRICT),
-            types,
-            relationships: Vec::new(),
-            taken_ids: HashMap::new(),
-            defaults: Vec::new(),
-            overrides: Vec::new(),
-            held_types: None,
+            stage,
+            changed: Vec::new(),
             comments: Vec::new(),
             comments_part: None,
             comments_ex_part: None,
@@ -215,23 +183,15 @@ impl<'a> Additions<'a> {
             next_para_id: 1,
             next_w_id: None,
             next_drawing: None,
-            enable_track_revisions: None,
-            pictures: Vec::new(),
+            track_revisions: None,
             reserved: Vec::new(),
-            removals: Vec::new(),
         }
     }
 
     /// The namespace URI that new XML of the package writes for the Transitional namespace
     /// `namespace`: its Strict spelling in a Strict package.
     pub(super) fn namespace(&self, namespace: &'static str) -> &'static str {
-        if !self.strict {
-            return namespace;
-        }
-        ns::STRICT_ALIASES
-            .iter()
-            .find(|(_, transitional)| *transitional == namespace)
-            .map_or(namespace, |(strict, _)| strict)
+        self.stage.namespace(namespace)
     }
 
     /// Keeps the name `name` of a part that the list adds as a whole from the names that new
@@ -258,10 +218,9 @@ impl<'a> Additions<'a> {
     /// Requests that `<w:trackRevisions/>` be present in `word/settings.xml`, creating the
     /// settings part and its relationship/content type if absent.
     pub(super) fn enable_track_revisions(&mut self, edit: usize) -> Result<(), PatchFault> {
-        if self.enable_track_revisions.is_some() {
+        if self.track_revisions.is_some() {
             return Ok(());
         }
-        self.enable_track_revisions = Some(edit);
         let held = self
             .package
             .relationships(self.main)
@@ -269,13 +228,23 @@ impl<'a> Additions<'a> {
             .and_then(|part| Relationship::by_type(&part.relationships, ns::REL_SETTINGS))
             .filter(|rel| !rel.external)
             .map(|rel| rel.target.clone());
-        if held.is_none() {
-            let name = self.unused_name("settings", ".xml");
-            let main = self.main.to_owned();
-            self.relationship(edit, &main, SETTINGS, &name, None)?;
-            self.overrides
-                .push((edit, format!("/{name}"), SETTINGS_TYPE));
+        if let Some(name) = held {
+            self.track_revisions = Some(TrackRevisions {
+                edit,
+                name,
+                held: true,
+            });
+            return Ok(());
         }
+        let name = self.unused_name("settings", ".xml");
+        let main = self.main.to_owned();
+        self.relationship(edit, &main, SETTINGS, &name, None)?;
+        self.override_type(edit, &name, SETTINGS_TYPE)?;
+        self.track_revisions = Some(TrackRevisions {
+            edit,
+            name,
+            held: false,
+        });
         Ok(())
     }
 
@@ -523,8 +492,7 @@ impl<'a> Additions<'a> {
         let name = self.unused_name("commentsExtended", ".xml");
         let main = self.main.to_owned();
         self.relationship(edit, &main, COMMENTS_EXTENDED_REL, &name, None)?;
-        self.overrides
-            .push((edit, format!("/{name}"), COMMENTS_EXTENDED_TYPE));
+        self.override_type(edit, &name, COMMENTS_EXTENDED_TYPE)?;
         self.comments_ex_part = Some(CommentsPart::New { name });
         Ok(())
     }
@@ -560,8 +528,7 @@ impl<'a> Additions<'a> {
         let name = self.unused_name("comments", ".xml");
         let main = self.main.to_owned();
         self.relationship(edit, &main, COMMENTS, &name, None)?;
-        self.overrides
-            .push((edit, format!("/{name}"), COMMENTS_TYPE));
+        self.override_type(edit, &name, COMMENTS_TYPE)?;
         Ok(CommentsPart::New { name })
     }
 
@@ -622,7 +589,7 @@ impl<'a> Additions<'a> {
         let name = self.unused_name("media/image", &format!(".{extension}"));
         let source = self.main.to_owned();
         let id = self.relationship(edit, &source, IMAGE, &name, None)?;
-        self.default_type(edit, &name, content_type)?;
+        self.part_type(edit, &name, content_type)?;
         let drawing = match self.next_drawing {
             Some(id) => id,
             None => self.first_drawing_id(main),
@@ -633,20 +600,12 @@ impl<'a> Additions<'a> {
                 .ok_or(PatchFault::NoFreeId("drawing"))?,
         );
         let file = name.rsplit('/').next().unwrap_or(&name).to_owned();
-        self.pictures.push(NewPart {
-            edit,
-            name,
-            data: image.data().to_vec(),
-        });
+        self.add_part(edit, &name, image.data());
         let svg_id = if let Some(svg_bytes) = image.svg_data() {
             let svg_name = self.unused_name("media/image", ".svg");
             let svg_rel = self.relationship(edit, &source, IMAGE, &svg_name, None)?;
-            self.default_type(edit, &svg_name, "image/svg+xml")?;
-            self.pictures.push(NewPart {
-                edit,
-                name: svg_name,
-                data: svg_bytes.to_vec(),
-            });
+            self.part_type(edit, &svg_name, "image/svg+xml")?;
+            self.add_part(edit, &svg_name, svg_bytes);
             Some(svg_rel)
         } else {
             None
@@ -688,61 +647,35 @@ impl<'a> Additions<'a> {
         kind: Kind,
     ) -> Result<(), PatchFault> {
         if kind.binary {
-            return self.default_type(edit, name, kind.content_type);
+            return self.part_type(edit, name, kind.content_type);
         }
-        self.overrides
-            .push((edit, format!("/{name}"), kind.content_type));
+        self.override_type(edit, name, kind.content_type)
+    }
+
+    /// Gives the new binary part `name` the content type `content_type`, for the operation
+    /// `edit`: by the default of its extension when the content types have it or can take it,
+    /// else by an override.
+    fn part_type(&mut self, edit: usize, name: &str, content_type: &str) -> Result<(), PatchFault> {
+        self.read_types()?;
+        let types = self.stage.ensure_type(name, content_type);
+        types.map_err(|refusal| refused(CONTENT_TYPES_PART, refusal))?;
+        self.note(edit);
         Ok(())
     }
 
-    /// Gives the new binary part `name` the content type `content_type`: by the default of its
-    /// extension when the content types have it or can take it, else by an override.
-    fn default_type(
+    /// Gives the new part `name` the content type `content_type` by an override, for the
+    /// operation `edit`.
+    fn override_type(
         &mut self,
         edit: usize,
         name: &str,
-        content_type: &'static str,
+        content_type: &str,
     ) -> Result<(), PatchFault> {
-        let extension = name
-            .rsplit('/')
-            .next()
-            .and_then(|file| file.rsplit_once('.'))
-            .map_or_default(|(_, extension)| extension.to_ascii_lowercase());
-        if extension.is_empty() {
-            self.overrides
-                .push((edit, format!("/{name}"), content_type));
-            return Ok(());
-        }
-        let held = (self.held_types()?.of_extension(&extension)).map(str::to_owned);
-        let added = self
-            .defaults
-            .iter()
-            .find(|(_, known, _)| *known == extension)
-            .map(|(_, _, added)| (*added).to_owned());
-        match held.or(added) {
-            Some(known) if known.eq_ignore_ascii_case(content_type) => {}
-            Some(_) => self
-                .overrides
-                .push((edit, format!("/{name}"), content_type)),
-            None => self.defaults.push((edit, extension, content_type)),
-        }
+        self.read_types()?;
+        let types = self.stage.ensure_override(name, content_type);
+        types.map_err(|refusal| refused(CONTENT_TYPES_PART, refusal))?;
+        self.note(edit);
         Ok(())
-    }
-
-    /// The content types of the package, read on first use within the package's limits: none
-    /// for a package without a content types part.
-    fn held_types(&mut self) -> Result<&ContentTypes, PatchFault> {
-        if self.held_types.is_none() {
-            let read = self
-                .package
-                .content_types()
-                .map_err(|error| PatchFault::Part {
-                    part: CONTENT_TYPES_PART.to_owned(),
-                    why: error.to_string(),
-                })?;
-            self.held_types = Some(read.unwrap_or_default());
-        }
-        Ok(self.held_types.get_or_insert_default())
     }
 
     /// Adds the relationship `rel` of the operation `edit` to the new part `name`, whose type
@@ -770,9 +703,9 @@ impl<'a> Additions<'a> {
     }
 
     /// Adds a relationship of the part `source`, or of the package when it is empty, of the
-    /// type `kind` after the base to the part `name`, for the operation `edit`, and gives its
-    /// ID: `id` when it is given, or else `rId` and the first number from one more than the
-    /// count of the IDs that the part and the list take that no ID takes.
+    /// type `kind` after the base (or a whole URI) to the part `name`, for the operation
+    /// `edit`, and gives its ID: `id` when it is given, or else `rId` and one more than the
+    /// largest number of the source's IDs of that form.
     fn relationship(
         &mut self,
         edit: usize,
@@ -781,104 +714,113 @@ impl<'a> Additions<'a> {
         name: &str,
         id: Option<&str>,
     ) -> Result<String, PatchFault> {
-        let package = self.package;
-        let taken = self.taken_ids.entry(source.to_owned()).or_insert_with(|| {
-            package.relationships(source).map_or_default(|part| {
-                part.relationships
-                    .iter()
-                    .map(|rel| rel.id.clone())
-                    .collect()
-            })
-        });
-        let id = if let Some(id) = id {
-            if id.is_empty() || taken.contains(id) {
-                return Err(PatchFault::WholePart(WholePartFault::RelationshipIdTaken(
-                    id.to_owned(),
-                )));
-            }
-            id.to_owned()
-        } else {
-            let mut number = taken.len() + 1;
-            loop {
-                let id = format!("{RELATIONSHIP_ID}{number}");
-                if !taken.contains(&id) {
-                    break id;
+        let relationships = relationships_part(source);
+        self.read(&relationships)?;
+        self.read_types()?;
+        let refusal = |refusal| refused(&relationships, refusal);
+        let id = match id {
+            Some(id) => {
+                if id.is_empty() || self.stage.has_relationship(source, id) {
+                    return Err(PatchFault::WholePart(WholePartFault::RelationshipIdTaken(
+                        id.to_owned(),
+                    )));
                 }
-                number += 1;
+                let added = self.stage.add_relationship_as(source, id, (kind, name));
+                added.map_err(refusal)?;
+                id.to_owned()
             }
+            None => (self.stage.add_relationship(source, (kind, name), false)).map_err(refusal)?,
         };
-        taken.insert(id.clone());
-        let folder = source
-            .rfind('/')
-            .map_or("", |at| source.get(..=at).unwrap_or_default());
-        let target = name
-            .strip_prefix(folder)
-            .map_or_else(|| format!("/{name}"), str::to_owned);
-        self.relationships.push(Added {
-            edit,
-            source: source.to_owned(),
-            id: id.clone(),
-            kind,
-            target,
-        });
+        self.note(edit);
         Ok(id)
     }
 
-    /// Takes the content type override of the part `name` and the relationships to it out of
-    /// the package, for the operation `edit` that removes it.
-    pub(super) fn remove_part(&mut self, edit: usize, name: &str) -> Result<(), PatchFault> {
-        if let Some(types) = self.package.part_name(CONTENT_TYPES_PART) {
-            let bytes = self.package.part(types).unwrap_or_default();
-            let doc = self.parse(types, bytes)?;
-            let (root, _) = root_and_prefix(&doc, types)?;
-            let part_name = format!("/{name}");
-            for node in doc.child_elements(root) {
-                if doc
-                    .attribute(node, None, "PartName")
-                    .is_some_and(|held| held.eq_ignore_ascii_case(&part_name))
-                {
-                    let span = doc.span(node).map_err(|error| part_fault(types, &error))?;
-                    self.removals
-                        .push((types.to_owned(), Splice::new(edit, span, String::new())));
-                }
-            }
-        }
-        let own = relationships_part(name);
-        let sources: Vec<String> = self
-            .package
-            .part_names()
-            .filter_map(source_of_relationships)
-            .filter(|source| !source.eq_ignore_ascii_case(name))
+    /// Removes the part `name` for the operation `edit`, with the relationships to it, its own
+    /// relationships part and its content type override, and gives the names of the parts that
+    /// the removal changed or removed, in ASCII lower case.
+    pub(super) fn remove_part(
+        &mut self,
+        edit: usize,
+        name: &str,
+    ) -> Result<Vec<String>, PatchFault> {
+        let removed = self.stage.remove(self.package, name);
+        removed.map_err(|refusal| refused(name, refusal))?;
+        let touched: Vec<String> = (self.stage.take_touched().iter())
+            .map(|name| key(name))
             .collect();
-        for source in sources {
-            let Ok(relationships) = self.package.relationships(&source) else {
-                continue;
-            };
-            let ids: Vec<String> = relationships
-                .relationships
-                .iter()
-                .filter(|rel| !rel.external && rel.target.eq_ignore_ascii_case(name))
-                .map(|rel| rel.id.clone())
-                .collect();
-            if ids.is_empty() || relationships.name.eq_ignore_ascii_case(&own) {
-                continue;
-            }
-            let held = relationships.name.clone();
-            let bytes = self.package.part(&held).unwrap_or_default();
-            let doc = self.parse(&held, bytes)?;
-            let (root, _) = root_and_prefix(&doc, &held)?;
-            for node in doc.child_elements(root) {
-                if doc
-                    .attribute(node, None, "Id")
-                    .is_some_and(|id| ids.iter().any(|gone| gone == id))
-                {
-                    let span = doc.span(node).map_err(|error| part_fault(&held, &error))?;
-                    self.removals
-                        .push((held.clone(), Splice::new(edit, span, String::new())));
-                }
-            }
+        self.changed
+            .extend(touched.iter().map(|name| (name.clone(), edit)));
+        Ok(touched)
+    }
+
+    /// Puts the part `name` with the bytes `bytes` into the stage: a new part, or the new bytes
+    /// of a part of the package.
+    pub(super) fn put_part(&mut self, name: &str, bytes: Vec<u8>) {
+        self.stage.add_bytes(name, Arc::from(bytes));
+    }
+
+    /// The part `name` of the stage to change, when an operation changed it there.
+    pub(super) fn staged_part(&mut self, name: &str) -> Option<&mut XmlPart> {
+        let name = key(name);
+        if !self.changed.iter().any(|(changed, _)| *changed == name) {
+            return None;
         }
-        Ok(())
+        self.stage.xml_mut(&name)
+    }
+
+    /// The first operation other than `edit` that changed the part `name` in the stage.
+    pub(super) fn changed_by_other(&self, name: &str, edit: usize) -> Option<usize> {
+        let name = key(name);
+        (self.changed.iter())
+            .filter(|(changed, by)| *changed == name && *by != edit)
+            .map(|(_, by)| *by)
+            .min()
+    }
+
+    /// The changes of the parts of the stage, in the order of their names.
+    pub(super) fn changes(&self) -> Vec<StagedPartChange> {
+        self.stage.changes()
+    }
+
+    /// Adds the new part `name` of the bytes `bytes`, for the operation `edit`.
+    fn add_part(&mut self, edit: usize, name: &str, bytes: &[u8]) {
+        self.stage.add_bytes(name, Arc::from(bytes));
+        self.note(edit);
+    }
+
+    /// Notes that the operation `edit` changed the parts that the stage changed since the last
+    /// note.
+    fn note(&mut self, edit: usize) {
+        for name in self.stage.take_touched() {
+            self.changed.push((key(&name), edit));
+        }
+    }
+
+    /// Reads the part `name` of the package into the stage when the stage does not hold it yet:
+    /// the fault of an XML part that does not read.
+    fn read(&mut self, name: &str) -> Result<(), PatchFault> {
+        if !self.stage.read_from(self.package, name) || self.stage.xml(name).is_some() {
+            return Ok(());
+        }
+        let bytes = self.stage.bytes(name).unwrap_or_else(|| Arc::from(&[][..]));
+        let error = XmlPart::parse(bytes, self.limits, ns::STRICT_ALIASES).err();
+        Err(PatchFault::Part {
+            part: name.to_owned(),
+            why: error.map_or_else(|| "it is not XML".to_owned(), |error| error.to_string()),
+        })
+    }
+
+    /// Reads the content types part into the stage: the fault of a package without one, or of
+    /// one that does not read.
+    fn read_types(&mut self) -> Result<(), PatchFault> {
+        self.read(CONTENT_TYPES_PART)?;
+        if self.stage.holds(CONTENT_TYPES_PART) {
+            return Ok(());
+        }
+        Err(PatchFault::Part {
+            part: CONTENT_TYPES_PART.to_owned(),
+            why: NOT_HELD.to_owned(),
+        })
     }
 
     /// The first name `{folder}{stem}{N}{extension}`, or `{folder}{stem}{extension}` for a
@@ -892,10 +834,7 @@ impl<'a> Additions<'a> {
             .map_or("", |at| self.main.get(..=at).unwrap_or_default());
         let taken = |name: &str| {
             self.package.part_name(name).is_some()
-                || self
-                    .pictures
-                    .iter()
-                    .any(|part| part.name.eq_ignore_ascii_case(name))
+                || self.stage.holds(name)
                 || self
                     .reserved
                     .iter()
@@ -905,7 +844,7 @@ impl<'a> Additions<'a> {
         if matches!(stem, "comments" | "commentsExtended" | "settings") && !taken(&plain) {
             return plain;
         }
-        let names = self.package.part_names().count() + self.pictures.len() + self.reserved.len();
+        let names = self.package.part_names().count() + self.changed.len() + self.reserved.len();
         first_free((&format!("{folder}{stem}"), extension), names, taken).unwrap_or(plain)
     }
 
@@ -917,92 +856,71 @@ impl<'a> Additions<'a> {
         })
     }
 
-    /// The splices of the other parts, and the new parts.
-    pub(super) fn finish(&mut self) -> Result<Changes, PatchError> {
-        let mut splices = self.removals.clone();
-        let mut parts = Vec::new();
-        self.finish_comments(&mut splices, &mut parts)?;
-        self.finish_comments_extended(&mut splices, &mut parts)?;
-        self.finish_settings(&mut splices, &mut parts)?;
-        let new_relationships = self.finish_relationships(&mut splices, &mut parts)?;
-        self.finish_content_types(&mut splices, new_relationships)?;
-        parts.append(&mut self.pictures);
-        Ok((splices, parts))
+    /// Writes what the list adds to the related parts into the stage, and gives the splices of
+    /// the comments parts that the package holds.
+    pub(super) fn finish(&mut self) -> Result<Vec<(String, Splice)>, PatchError> {
+        let mut splices = Vec::new();
+        self.finish_comments(&mut splices)?;
+        self.finish_comments_extended(&mut splices)?;
+        self.finish_settings()?;
+        Ok(splices)
     }
 
-    /// Ensures `<w:trackRevisions/>` is present in `word/settings.xml` when requested.
-    fn finish_settings(
-        &self,
-        splices: &mut Vec<(String, Splice)>,
-        parts: &mut Vec<NewPart>,
-    ) -> Result<(), PatchError> {
-        let Some(edit) = self.enable_track_revisions else {
+    /// Puts `<w:trackRevisions/>` into the settings part when the list asks for it: a new
+    /// settings part, or the element after the elements that come before it in the settings.
+    fn finish_settings(&mut self) -> Result<(), PatchError> {
+        let Some(track) = self.track_revisions.take() else {
             return Ok(());
         };
-        let at = super::at_edit(edit);
-        let held = self
-            .package
-            .relationships(self.main)
-            .ok()
-            .and_then(|part| Relationship::by_type(&part.relationships, ns::REL_SETTINGS))
-            .filter(|rel| !rel.external)
-            .map(|rel| rel.target.clone());
-        let Some(name) = held else {
-            let name = self.unused_name("settings", ".xml");
-            parts.push(NewPart {
-                edit,
-                name,
-                data: format!(
-                    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>{}<w:settings xmlns:w="{}"><w:trackRevisions/></w:settings>"#,
-                    "\r\n",
-                    self.namespace(W)
-                )
-                .into_bytes(),
-            });
+        let at = super::at_edit(track.edit);
+        if !track.held {
+            let data = format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>{}<w:settings xmlns:w="{}"><w:trackRevisions/></w:settings>"#,
+                "\r\n",
+                self.namespace(W)
+            );
+            self.add_part(track.edit, &track.name, data.as_bytes());
             return Ok(());
+        }
+        self.read(&track.name).map_err(at)?;
+        let refusal = |refusal| at(refused(&track.name, refusal));
+        let Some(part) = self.stage.xml(&track.name) else {
+            return Err(at(PatchFault::Part {
+                part: track.name.clone(),
+                why: NOT_HELD.to_owned(),
+            }));
         };
-        let bytes = self.package.part(&name).ok_or_else(|| {
+        let root = part.root_element().map_err(Refusal::Xml).map_err(refusal)?;
+        if part
+            .children(root)
+            .any(|child| part.is(child, W, "trackRevisions"))
+        {
+            return Ok(());
+        }
+        let element = (part.qualified_name(root, W, "trackRevisions"))
+            .ok_or(PatchFault::NoPrefix)
+            .map_err(at)?;
+        let index = (part.children(root).enumerate())
+            .filter(|(_, child)| {
+                BEFORE_TRACK_REVISIONS
+                    .iter()
+                    .any(|local| part.is(*child, W, local))
+            })
+            .last()
+            .map_or(0, |(index, _)| index + 1);
+        let part = self.stage.xml_mut(&track.name).ok_or_else(|| {
             at(PatchFault::Part {
-                part: name.clone(),
-                why: "the package does not hold it".to_owned(),
+                part: track.name.clone(),
+                why: NOT_HELD.to_owned(),
             })
         })?;
-        let doc = self.parse(&name, bytes).map_err(at)?;
-        let (root, w) = root_and_prefix(&doc, &name).map_err(at)?;
-        let w = w.ok_or(PatchFault::NoPrefix).map_err(at)?;
-        if doc.child(root, W, "trackRevisions").is_some() {
-            return Ok(());
-        }
-        let xml = format!("<{w}:trackRevisions/>");
-        let root_span = doc
-            .span(root)
-            .map_err(|error| at(part_fault(&name, &error)))?;
-        if let Some(wrapped) = wrap_empty(bytes, &root_span, &xml) {
-            splices.push((name, Splice::new(edit, root_span, wrapped)));
-            return Ok(());
-        }
-        let mut insert_at = start_tag_end(bytes, root_span.start);
-        for child in doc.child_elements(root) {
-            let local = doc.element(child).map_or("", |e| e.name.local);
-            if BEFORE_TRACK_REVISIONS.contains(&local)
-                && doc
-                    .element(child)
-                    .and_then(|e| e.name.namespace)
-                    .is_some_and(|ns| doc.namespace_uri(ns) == W)
-                && let Ok(sp) = doc.span(child)
-            {
-                insert_at = sp.end;
-            }
-        }
-        splices.push((name, Splice::new(edit, insert_at..insert_at, xml)));
+        let written = part.replace_children(root, index..index, &format!("<{element}/>"));
+        written.map_err(Refusal::Xml).map_err(refusal)?;
+        self.note(track.edit);
         Ok(())
     }
 
-    fn finish_comments(
-        &self,
-        splices: &mut Vec<(String, Splice)>,
-        parts: &mut Vec<NewPart>,
-    ) -> Result<(), PatchError> {
+    fn finish_comments(&mut self, splices: &mut Vec<(String, Splice)>) -> Result<(), PatchError> {
         let first = self
             .comments
             .iter()
@@ -1025,16 +943,13 @@ impl<'a> Additions<'a> {
                     .iter()
                     .map(|c| comments_ops::comment_xml("w", c.id, &c.comment, &c.para_id, false))
                     .collect();
-                parts.push(NewPart {
-                    edit: first,
-                    name: name.clone(),
-                    data: format!(
-                        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>{}<w:comments xmlns:w="{}" xmlns:w14="{W14}" xmlns:mc="{MC}" mc:Ignorable="w14">{xml}</w:comments>"#,
-                        "\r\n",
-                        self.namespace(W)
-                    )
-                    .into_bytes(),
-                });
+                let data = format!(
+                    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>{}<w:comments xmlns:w="{}" xmlns:w14="{W14}" xmlns:mc="{MC}" mc:Ignorable="w14">{xml}</w:comments>"#,
+                    "\r\n",
+                    self.namespace(W)
+                );
+                let name = name.clone();
+                self.add_part(first, &name, data.as_bytes());
             }
             None => {}
         }
@@ -1086,9 +1001,8 @@ impl<'a> Additions<'a> {
     }
 
     fn finish_comments_extended(
-        &self,
+        &mut self,
         splices: &mut Vec<(String, Splice)>,
-        parts: &mut Vec<NewPart>,
     ) -> Result<(), PatchError> {
         let first = self
             .comment_ex_adds
@@ -1108,15 +1022,12 @@ impl<'a> Additions<'a> {
             }
             Some(CommentsPart::New { name }) => {
                 let xml = self.new_comments_ex_entries(&HashSet::new(), "w15");
-                parts.push(NewPart {
-                    edit: first,
-                    name: name.clone(),
-                    data: format!(
-                        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>{}<w15:commentsEx xmlns:w15="{W15}" xmlns:mc="{MC}" mc:Ignorable="w15">{xml}</w15:commentsEx>"#,
-                        "\r\n"
-                    )
-                    .into_bytes(),
-                });
+                let data = format!(
+                    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>{}<w15:commentsEx xmlns:w15="{W15}" xmlns:mc="{MC}" mc:Ignorable="w15">{xml}</w15:commentsEx>"#,
+                    "\r\n"
+                );
+                let name = name.clone();
+                self.add_part(first, &name, data.as_bytes());
             }
             None => {}
         }
@@ -1199,163 +1110,7 @@ impl<'a> Additions<'a> {
         }
         out
     }
-
-    /// Adds the new relationships, each to the relationships part of its source, and gives the
-    /// index of the first operation that made a new relationships part, if one did.
-    fn finish_relationships(
-        &self,
-        splices: &mut Vec<(String, Splice)>,
-        parts: &mut Vec<NewPart>,
-    ) -> Result<Option<usize>, PatchError> {
-        let mut sources: Vec<&str> = Vec::new();
-        for rel in &self.relationships {
-            if !sources.contains(&rel.source.as_str()) {
-                sources.push(&rel.source);
-            }
-        }
-        let mut new_part = None;
-        for source in sources {
-            let added: Vec<&Added> = self
-                .relationships
-                .iter()
-                .filter(|rel| rel.source == source)
-                .collect();
-            let Some(first) = added.first().map(|rel| rel.edit) else {
-                continue;
-            };
-            let at = super::at_edit(first);
-            let held = self
-                .package
-                .relationships(source)
-                .map_or_default(|part| part.name.clone());
-            let element = |prefix: &Option<String>, rel: &Added| {
-                let name = qualified(prefix.as_deref(), "Relationship");
-                let rel_type = if rel.kind.contains("://") {
-                    rel.kind.to_owned()
-                } else {
-                    format!("{}{}", self.types, rel.kind)
-                };
-                let attributes = [
-                    ("Id", rel.id.as_str()),
-                    ("Type", rel_type.as_str()),
-                    ("Target", rel.target.as_str()),
-                ];
-                empty_element(&name, &attributes)
-            };
-            if held.is_empty() {
-                let xml: String = added.iter().map(|rel| element(&None, rel)).collect();
-                parts.push(NewPart {
-                    edit: first,
-                    name: relationships_part(source),
-                    data: format!(
-                        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>{}<Relationships xmlns="{RELATIONSHIPS_NAMESPACE}">{xml}</Relationships>"#,
-                        "\r\n"
-                    )
-                    .into_bytes(),
-                });
-                new_part = Some(new_part.map_or(first, |seen: usize| seen.min(first)));
-                continue;
-            }
-            let bytes = self.package.part(&held).ok_or_else(|| {
-                at(PatchFault::Part {
-                    part: held.clone(),
-                    why: "the package does not hold it".to_owned(),
-                })
-            })?;
-            let doc = self.parse(&held, bytes).map_err(at)?;
-            let (root, prefix) = root_and_prefix(&doc, &held).map_err(at)?;
-            let xml: String = added.iter().map(|rel| element(&prefix, rel)).collect();
-            let span = doc
-                .span(root)
-                .map_err(|error| at(part_fault(&held, &error)))?;
-            let (range, xml) = insert_last(bytes, span, &xml);
-            splices.push((held, Splice::new(first, range, xml)));
-        }
-        Ok(new_part)
-    }
-
-    /// Adds the new content types: a default for each new extension, and for a new
-    /// relationships part, of the operation `new_relationships`; an override for each new part
-    /// that needs one.
-    fn finish_content_types(
-        &self,
-        splices: &mut Vec<(String, Splice)>,
-        new_relationships: Option<usize>,
-    ) -> Result<(), PatchError> {
-        let first = self
-            .defaults
-            .iter()
-            .map(|(edit, _, _)| *edit)
-            .chain(self.overrides.iter().map(|(edit, _, _)| *edit))
-            .chain(new_relationships)
-            .min();
-        let Some(first) = first else {
-            return Ok(());
-        };
-        let at = super::at_edit(first);
-        let name = self
-            .package
-            .part_name(CONTENT_TYPES_PART)
-            .ok_or_else(|| {
-                at(PatchFault::Part {
-                    part: CONTENT_TYPES_PART.to_owned(),
-                    why: "the package does not hold it".to_owned(),
-                })
-            })?
-            .to_owned();
-        let bytes = self.package.part(&name).unwrap_or_default();
-        let doc = self.parse(&name, bytes).map_err(at)?;
-        let (root, prefix) = root_and_prefix(&doc, &name).map_err(at)?;
-        let held: Vec<String> = doc
-            .child_elements(root)
-            .filter_map(|node| doc.attribute(node, None, "Extension"))
-            .map(str::to_ascii_lowercase)
-            .collect();
-        let mut defaults: Vec<(&str, &str)> = self
-            .defaults
-            .iter()
-            .map(|(_, extension, kind)| (extension.as_str(), *kind))
-            .collect();
-        if new_relationships.is_some() {
-            defaults.push(("rels", RELATIONSHIPS_TYPE));
-        }
-        let default = qualified(prefix.as_deref(), "Default");
-        let mut xml = String::new();
-        let mut written: Vec<&str> = Vec::new();
-        for (extension, kind) in defaults
-            .iter()
-            .filter(|(extension, _)| !held.iter().any(|known| known == extension))
-        {
-            if written.contains(extension) {
-                continue;
-            }
-            written.push(extension);
-            xml.push_str(&empty_element(
-                &default,
-                &[("Extension", extension), ("ContentType", kind)],
-            ));
-        }
-        let overriding = qualified(prefix.as_deref(), "Override");
-        for (_, part, kind) in &self.overrides {
-            xml.push_str(&empty_element(
-                &overriding,
-                &[("PartName", part), ("ContentType", kind)],
-            ));
-        }
-        if xml.is_empty() {
-            return Ok(());
-        }
-        let span = doc
-            .span(root)
-            .map_err(|error| at(part_fault(&name, &error)))?;
-        let (range, xml) = insert_last(bytes, span, &xml);
-        splices.push((name, Splice::new(first, range, xml)));
-        Ok(())
-    }
 }
-
-/// The splices of the other parts, each with its part's name, and the new parts.
-type Changes = (Vec<(String, Splice)>, Vec<NewPart>);
 
 /// The root element of the part `name` and its prefix.
 fn root_and_prefix(doc: &Document, name: &str) -> Result<(NodeId, Option<String>), PatchFault> {
@@ -1364,6 +1119,19 @@ fn root_and_prefix(doc: &Document, name: &str) -> Result<(NodeId, Option<String>
         .element(root)
         .and_then(|element| element.name.prefix.map(str::to_owned));
     Ok((root, prefix))
+}
+
+/// The fault of the part `name` whose change the stage refused.
+fn refused(name: &str, refusal: Refusal) -> PatchFault {
+    let why = match refusal {
+        Refusal::NoSuchPart => NOT_HELD.to_owned(),
+        Refusal::Xml(error) => error.to_string(),
+        other => other.to_string(),
+    };
+    PatchFault::Part {
+        part: name.to_owned(),
+        why,
+    }
 }
 
 /// The fault of the part `name` that does not read.
