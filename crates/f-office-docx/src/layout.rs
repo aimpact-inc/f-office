@@ -61,7 +61,7 @@ pub use line_text::{LineText, LineTextEnd, LineTurn, TextCluster};
 pub(crate) use measure::{label_space_props, list_label_props, mark_run_props};
 pub(crate) use metafile::metafile_props;
 pub use notes::NotePlaces;
-pub(crate) use shift_list::{Moved, ShiftList};
+pub(crate) use shift_list::{Moved, Shift, ShiftList};
 
 use std::borrow::Cow;
 use std::rc::Rc;

@@ -740,7 +740,7 @@ impl TextMap {
             let (Some(span), Some(map)) = (spans.span(page), maps.get_mut(slot)) else {
                 continue;
             };
-            self.read_body_page(span, map);
+            self.read_body_page(&span, map);
         }
     }
 
@@ -886,7 +886,7 @@ impl TextMap {
     ) -> Option<Vec<(usize, StoryParagraph)>> {
         let mut found: Vec<Option<usize>> = vec![None; addresses.len()];
         for span in pages.iter().filter_map(|&page| spans.span(page)) {
-            for (id, paragraph) in self.span_paragraphs(span) {
+            for (id, paragraph) in self.span_paragraphs(&span) {
                 let slot = self
                     .addresses
                     .get(&id)
