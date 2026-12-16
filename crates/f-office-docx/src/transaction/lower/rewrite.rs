@@ -17,13 +17,6 @@ pub(crate) enum Place {
     Node(NodeKey),
     /// In place of the nodes from the first to the last, which are children of one element in
     /// this order, with all that they hold.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the fields of a paragraph replace runs of siblings by it once they give rewrites"
-        )
-    )]
     Nodes(NodeKey, NodeKey),
     /// Before the node.
     Before(NodeKey),
@@ -196,6 +189,14 @@ pub(crate) struct RewriteFault {
     pub(crate) fault: XmlError,
 }
 
+impl RewriteFault {
+    /// The fault that the part gives of a rewrite of the operation `edit`, as `map_err` takes
+    /// it.
+    fn of(edit: usize) -> impl Fn(XmlError) -> Self {
+        move |fault| Self { edit, fault }
+    }
+}
+
 /// One rewrite at the children of an element: the range of its children that it replaces, in
 /// the version that the rewrites were made for.
 struct Normal {
@@ -212,10 +213,7 @@ struct Normal {
 pub(crate) fn apply(part: &mut XmlPart, rewrites: Vec<Rewrite>) -> Result<(), RewriteFault> {
     let mut by_parent: BTreeMap<NodeKey, Vec<Normal>> = BTreeMap::new();
     for rewrite in rewrites {
-        let fault = |fault| RewriteFault {
-            edit: rewrite.edit,
-            fault,
-        };
+        let fault = RewriteFault::of(rewrite.edit);
         match &rewrite.place {
             Place::Attribute(element, name) => part
                 .set_attribute(
@@ -270,20 +268,14 @@ fn write_children(
     }
     for change in groups.into_iter().rev() {
         part.replace_children(parent, change.children, &change.xml)
-            .map_err(|fault| RewriteFault {
-                edit: change.edit,
-                fault,
-            })?;
+            .map_err(RewriteFault::of(change.edit))?;
     }
     Ok(())
 }
 
 /// The rewrite `rewrite` as a change of the children of one element.
 fn normal(part: &XmlPart, rewrite: Rewrite) -> Result<Normal, RewriteFault> {
-    let fault = |fault| RewriteFault {
-        edit: rewrite.edit,
-        fault,
-    };
+    let fault = RewriteFault::of(rewrite.edit);
     let at = |node: NodeKey| -> Result<(NodeKey, usize), RewriteFault> {
         let parent = part
             .parent(node)

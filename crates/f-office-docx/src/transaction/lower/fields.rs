@@ -1,18 +1,20 @@
 //! Package-safe edit-time writeback of cached field results (`=` formulas and `SEQ` counters).
 //!
-//! Replaces only the cached result runs between `fldChar(separate)` and `fldChar(end)` (or the
-//! inner runs of `w:fldSimple`), preserving run formatting (`<w:rPr>`), locked fields
-//! (`w:fldLock="true"`), untouched bytes inside modified XML parts, and every untouched ZIP part.
+//! The new result of a field is a **rewrite** of its editable XML part: in place of the nodes
+//! between the run of its `fldChar(separate)` and the run of its `fldChar(end)`, or of the
+//! content of a `w:fldSimple`. The refresh keeps run formatting (`<w:rPr>`), locked fields
+//! (`w:fldLock="true"`) and fields that hold another field as they are, and every byte that no
+//! rewrite covers and every part that no field changes stays as read.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::ops::Range;
+use std::sync::Arc;
 
 use f_office_opc::{Package, PartChange, Relationship};
-use f_office_xml::{Document, Limits as XmlLimits, NodeId, escaped};
+use f_office_xml::{Document, Limits as XmlLimits, NodeId, NodeKey, XmlPart, escaped};
 
-use super::PatchFault;
-use super::build::{content_after, prefix, wrap_empty};
+use super::rewrite::{self, Place, Rewrite};
 use crate::body::ParagraphIds;
 use crate::configuration::NumberSeparators;
 use crate::fields_eval::{
@@ -23,9 +25,11 @@ use crate::ns::{self, W};
 use crate::on_off;
 use crate::params::BODY_TEXT_OUTLINE_LEVEL;
 use crate::parts;
+use crate::patch::PatchFault;
 use crate::props::ParaProps;
 use crate::reader::PartReader;
 use crate::styles::Styles;
+use crate::transaction::staged::{self, StagedPackage, StagedPartChange};
 use crate::warnings::Warnings;
 
 /// Summary of cached field updates performed by field refresh.
@@ -74,7 +78,7 @@ pub(super) fn fld_char_kind(doc: &Document, fld_char: NodeId) -> Option<FldCharK
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FieldRefreshPlan {
-    replacements: Vec<(String, Vec<u8>)>,
+    changes: Vec<StagedPartChange>,
     /// Counts of updated fields and formula diagnostics.
     pub report: FieldRefreshReport,
 }
@@ -83,33 +87,85 @@ impl FieldRefreshPlan {
     /// Returns `true` when no part bytes need to be rewritten.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.replacements.is_empty()
+        self.changes.is_empty()
     }
 
     /// Borrows the planned part replacements for `f_office_opc::write_package`.
     #[must_use]
     pub fn part_changes(&self) -> Vec<PartChange<'_>> {
-        self.replacements
-            .iter()
-            .map(|(name, data)| PartChange::Replace { name, data })
-            .collect()
+        staged::part_changes(&self.changes)
     }
 }
 
-/// Opens and parses the main document XML part through [`parts::xml`] (handling both Transitional
-/// and Strict WordprocessingML namespaces).
-pub(super) fn open_main_part<'a>(
-    package: &'a Package,
+/// The main document part of `package` as an editable XML part, with its name: the fault of a
+/// package without one, or of a main part that does not parse within `limits` (with the
+/// namespaces of Strict read as those of Transitional).
+pub(super) fn main_part(
+    package: &Package,
     limits: &XmlLimits,
-) -> Result<(String, &'a [u8], Document, NodeId), PatchFault> {
-    let main_name = package
+) -> Result<(String, XmlPart), PatchFault> {
+    let name = package
         .main_document()
         .map_err(|err| PatchFault::MainPart(err.to_string()))?;
-    let main_bytes = package
-        .part(&main_name)
-        .ok_or_else(|| PatchFault::NoSuchPart(main_name.clone()))?;
-    let (main_doc, root) = parse_part_xml(package, &main_name, main_bytes, limits)?;
-    Ok((main_name, main_bytes, main_doc, root))
+    let bytes = package
+        .part(&name)
+        .ok_or_else(|| PatchFault::NoSuchPart(name.clone()))?;
+    let part = XmlPart::parse(Arc::from(bytes), limits, ns::STRICT_ALIASES)
+        .map_err(PatchFault::PartNotXml)?;
+    Ok((name, part))
+}
+
+/// The staged package of a refresh of `package`, whose XML parts read within `limits`: it
+/// reads the parts besides the main document part, and keeps the new bytes of each part that
+/// the refresh changes.
+pub(super) fn refresh_stage(package: &Package, limits: &XmlLimits) -> StagedPackage {
+    StagedPackage::new(*limits).with_names(package.part_names())
+}
+
+/// Writes `rewrites`, made for the part `part` as read, into a copy of it, and keeps the copy's
+/// bytes in `stage` as the new bytes of the part `name` when they differ from those as read. In
+/// the order of their footprints, a rewrite whose footprint overlaps that of a rewrite before
+/// it is left out, as of a field inside the result of another field.
+///
+/// # Errors
+///
+/// Returns [`PatchFault::PartBroken`] when the part refuses a rewrite.
+pub(super) fn write_refresh(
+    stage: &mut StagedPackage,
+    (name, part): (&str, &XmlPart),
+    rewrites: Vec<Rewrite>,
+) -> Result<(), PatchFault> {
+    let kept = without_overlaps(part, rewrites);
+    if kept.is_empty() {
+        return Ok(());
+    }
+    let mut edited = part.clone();
+    rewrite::apply(&mut edited, kept).map_err(|fault| PatchFault::PartBroken(fault.fault))?;
+    let bytes = edited.to_bytes();
+    if bytes.as_slice() != part.original_bytes() {
+        stage.add_bytes(name, Arc::from(bytes));
+    }
+    Ok(())
+}
+
+/// The rewrites `rewrites` of `part` without those whose footprints overlap the footprint of
+/// one before them, in the order of the starts and then the ends of their footprints, each
+/// rewrite of one footprint in the order of `rewrites`.
+fn without_overlaps(part: &XmlPart, rewrites: Vec<Rewrite>) -> Vec<Rewrite> {
+    let mut placed: Vec<(Range<usize>, Rewrite)> = rewrites
+        .into_iter()
+        .filter_map(|rewrite| Some((rewrite.footprint(part)?, rewrite)))
+        .collect();
+    placed.sort_by_key(|(footprint, _)| (footprint.start, footprint.end));
+    let mut reach = 0;
+    let mut kept = Vec::with_capacity(placed.len());
+    for (footprint, rewrite) in placed {
+        if footprint.start >= reach {
+            reach = footprint.end;
+            kept.push(rewrite);
+        }
+    }
+    kept
 }
 
 fn parse_part_xml(
@@ -141,48 +197,48 @@ pub fn plan_field_refresh(
     separators: NumberSeparators,
     limits: &XmlLimits,
 ) -> Result<FieldRefreshPlan, PatchFault> {
-    let (main_name, main_bytes, main_doc, _root) = open_main_part(package, limits)?;
+    let (main_name, main) = main_part(package, limits)?;
 
     let styles = read_styles(package, &main_name, limits);
-    let bookmarks = collect_bookmarks(&main_doc, separators);
+    let bookmarks = collect_bookmarks(main.original(), separators);
     let mut seq = SeqTracker::new();
-    let mut plan = FieldRefreshPlan::default();
+    let mut report = FieldRefreshReport::default();
+    let mut stage = refresh_stage(package, limits);
 
-    if let Some(updated) = refresh_story(
-        &main_doc,
-        main_bytes,
+    let rewrites = refresh_story(
+        &main,
         &styles,
         &bookmarks,
         &mut seq,
         separators,
         true,
-        &mut plan.report,
-    ) {
-        plan.replacements.push((main_name.clone(), updated));
-    }
+        &mut report,
+    );
+    write_refresh(&mut stage, (&main_name, &main), rewrites)?;
 
     for part_name in header_footer_parts(package, &main_name) {
-        let Some(bytes) = package.part(&part_name) else {
+        if !stage.read_from(package, &part_name) {
+            continue;
+        }
+        let Some(part) = stage.xml(&part_name).cloned() else {
             continue;
         };
-        let Ok((doc, _)) = parse_part_xml(package, &part_name, bytes, limits) else {
-            continue;
-        };
-        if let Some(updated) = refresh_story(
-            &doc,
-            bytes,
+        let rewrites = refresh_story(
+            &part,
             &styles,
             &bookmarks,
             &mut seq,
             separators,
             false,
-            &mut plan.report,
-        ) {
-            plan.replacements.push((part_name, updated));
-        }
+            &mut report,
+        );
+        write_refresh(&mut stage, (&part_name, &part), rewrites)?;
     }
 
-    Ok(plan)
+    Ok(FieldRefreshPlan {
+        changes: stage.changes(),
+        report,
+    })
 }
 
 fn header_footer_parts(package: &Package, main_name: &str) -> Vec<String> {
@@ -301,15 +357,16 @@ pub(super) fn collect_direct_text(doc: &Document, node: NodeId) -> String {
     out
 }
 
+/// Where the new result of a field goes in its part.
 #[derive(Clone, Debug)]
 enum FieldTarget {
-    Complex {
-        replace_range: Range<usize>,
-        insert_separate: bool,
-    },
-    Simple {
-        elem_span: Range<usize>,
-    },
+    /// The result of a complex field at `place`: the nodes between the run of its separator
+    /// and the run of its end, or the place after the run of its separator when nothing stands
+    /// between them; for a field without a separator (`separator` false), the place before the
+    /// run of its end, where the run of a new separator goes first.
+    Complex { place: Place, separator: bool },
+    /// The content of the simple field (`w:fldSimple`).
+    Simple { field: NodeKey },
 }
 
 #[derive(Clone, Debug)]
@@ -320,69 +377,66 @@ struct FoundField {
     target: FieldTarget,
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct ByteSplice {
-    pub(super) range: Range<usize>,
-    pub(super) replacement: String,
-}
-
 struct StoryContext<'a> {
+    part: &'a XmlPart,
     doc: &'a Document,
-    bytes: &'a [u8],
     w_prefix: String,
     styles: &'a Styles,
     bookmarks: &'a BookmarkContext,
     seq: &'a mut SeqTracker,
     separators: NumberSeparators,
     is_main_body: bool,
-    splices: Vec<ByteSplice>,
+    rewrites: Vec<Rewrite>,
     report: &'a mut FieldRefreshReport,
 }
 
+/// The prefix of the root element `root` with its colon, which the new elements of a refresh
+/// take: none for a root without a prefix, whose part a refresh leaves alone.
 pub(super) fn w_prefix_with_colon(doc: &Document, root: NodeId) -> Option<String> {
-    let raw_prefix = prefix(doc, root).ok()?;
-    Some(if raw_prefix.is_empty() {
-        String::new()
-    } else {
-        format!("{raw_prefix}:")
-    })
+    let prefix = doc.element(root)?.name.prefix?;
+    Some(format!("{prefix}:"))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "single internal story-refresh entry point bundling read-only context and mutable report"
-)]
+/// The rewrites of the new results of the fields of the story of `part`: the body of the main
+/// document part when `is_main_body` holds, else the whole part, such as a header.
 fn refresh_story(
-    doc: &Document,
-    bytes: &[u8],
+    part: &XmlPart,
     styles: &Styles,
     bookmarks: &BookmarkContext,
     seq: &mut SeqTracker,
     separators: NumberSeparators,
     is_main_body: bool,
     report: &mut FieldRefreshReport,
-) -> Option<Vec<u8>> {
-    let root = doc.root().ok()?;
-    let w_prefix = w_prefix_with_colon(doc, root)?;
+) -> Vec<Rewrite> {
+    let doc = part.original();
+    let Ok(root) = doc.root() else {
+        return Vec::new();
+    };
+    let Some(w_prefix) = w_prefix_with_colon(doc, root) else {
+        return Vec::new();
+    };
     let container = if is_main_body {
-        doc.child(root, W, "body")?
+        doc.child(root, W, "body")
     } else {
-        root
+        Some(root)
+    };
+    let Some(container) = container else {
+        return Vec::new();
     };
     let mut ctx = StoryContext {
+        part,
         doc,
-        bytes,
         w_prefix,
         styles,
         bookmarks,
         seq,
         separators,
         is_main_body,
-        splices: Vec::new(),
+        rewrites: Vec::new(),
         report,
     };
     ctx.walk_blocks(container);
-    apply_byte_splices(bytes, ctx.splices)
+    ctx.rewrites
 }
 
 impl StoryContext<'_> {
@@ -406,7 +460,7 @@ impl StoryContext<'_> {
         {
             self.seq.on_heading(level);
         }
-        let fields = collect_paragraph_fields(self.doc, self.bytes, para);
+        let fields = collect_paragraph_fields(self.part, para);
         for field in fields {
             self.evaluate_standalone_field(&field);
         }
@@ -416,7 +470,7 @@ impl StoryContext<'_> {
         let instr = field.instr.trim();
         if let Some(new_text) = self.eval_seq(instr) {
             if new_text != field.cached_text {
-                self.push_field_splice(field, &new_text);
+                self.push_field_rewrite(field, &new_text);
                 self.report.updated_seq += 1;
             }
             return;
@@ -431,7 +485,7 @@ impl StoryContext<'_> {
                 }
             };
             if new_text != field.cached_text {
-                self.push_field_splice(field, &new_text);
+                self.push_field_rewrite(field, &new_text);
                 self.report.updated_formulas += 1;
             }
         }
@@ -467,7 +521,7 @@ impl StoryContext<'_> {
                 }
             };
             if new_text != field.cached_text {
-                self.push_field_splice(&field, &new_text);
+                self.push_field_rewrite(&field, &new_text);
                 self.report.updated_formulas += 1;
             }
         }
@@ -538,11 +592,11 @@ impl StoryContext<'_> {
         {
             self.seq.on_heading(level);
         }
-        for field in collect_paragraph_fields(self.doc, self.bytes, para) {
+        for field in collect_paragraph_fields(self.part, para) {
             let instr = field.instr.trim();
             if let Some(seq_text) = self.eval_seq(instr) {
                 if seq_text != field.cached_text {
-                    self.push_field_splice(&field, &seq_text);
+                    self.push_field_rewrite(&field, &seq_text);
                     self.report.updated_seq += 1;
                 }
             } else if instr.starts_with('=') && formula_field.is_none() {
@@ -557,42 +611,29 @@ impl StoryContext<'_> {
         }
     }
 
-    fn push_field_splice(&mut self, field: &FoundField, new_text: &str) {
+    /// Adds the rewrite of the new result `new_text` of the field `field`: one run with the run
+    /// properties of its cached result, after the run of a new separator for a complex field
+    /// that has none.
+    fn push_field_rewrite(&mut self, field: &FoundField, new_text: &str) {
         let run_xml = build_result_run(&self.w_prefix, &field.rpr_xml, new_text);
-        match &field.target {
-            FieldTarget::Complex {
-                replace_range,
-                insert_separate,
-            } => {
-                let mut replacement = String::new();
-                if *insert_separate {
+        let (place, xml) = match &field.target {
+            FieldTarget::Complex { place, separator } => {
+                let mut xml = String::new();
+                if !*separator {
                     let p = &self.w_prefix;
                     let _ = write!(
-                        replacement,
+                        xml,
                         "<{p}r>{}<{p}fldChar {p}fldCharType=\"separate\"/></{p}r>",
                         field.rpr_xml
                     );
                 }
-                replacement.push_str(&run_xml);
-                self.splices.push(ByteSplice {
-                    range: replace_range.clone(),
-                    replacement,
-                });
+                xml.push_str(&run_xml);
+                (place.clone(), xml)
             }
-            FieldTarget::Simple { elem_span } => {
-                if let Some(wrapped) = wrap_empty(self.bytes, elem_span, &run_xml) {
-                    self.splices.push(ByteSplice {
-                        range: elem_span.clone(),
-                        replacement: wrapped,
-                    });
-                } else if let Some(inner) = content_after(self.bytes, elem_span, None) {
-                    self.splices.push(ByteSplice {
-                        range: inner,
-                        replacement: run_xml,
-                    });
-                }
-            }
-        }
+            FieldTarget::Simple { field } => (Place::Content(*field), run_xml),
+        };
+        let edit = self.rewrites.len();
+        self.rewrites.push(Rewrite::new(edit, place, xml));
     }
 }
 
@@ -632,35 +673,36 @@ struct ActiveComplex {
     cached_text: String,
     code_rpr: Option<String>,
     result_rpr: Option<String>,
-    separate_end: Option<usize>,
+    /// The run of the field's separator, once the walk passed it.
+    separator: Option<NodeId>,
 }
 
-fn collect_paragraph_fields(doc: &Document, bytes: &[u8], para: NodeId) -> Vec<FoundField> {
+fn collect_paragraph_fields(part: &XmlPart, paragraph: NodeId) -> Vec<FoundField> {
     let mut found = Vec::new();
     let mut stack: Vec<ActiveComplex> = Vec::new();
-    walk_inline_fields(doc, bytes, para, &mut stack, &mut found);
+    walk_inline_fields(part, paragraph, &mut stack, &mut found);
     found
 }
 
 fn walk_inline_fields(
-    doc: &Document,
-    bytes: &[u8],
+    part: &XmlPart,
     parent: NodeId,
     stack: &mut Vec<ActiveComplex>,
     found: &mut Vec<FoundField>,
 ) {
+    let doc = part.original();
     for child in doc.child_elements(parent) {
         if doc.is(child, W, "pPr") || doc.is(child, W, "del") || doc.is(child, W, "moveFrom") {
             continue;
         }
         if doc.is(child, W, "fldSimple") {
-            if let Some(simple) = read_simple_field(doc, bytes, child) {
+            if let Some(simple) = read_simple_field(part, child) {
                 found.push(simple);
             }
             continue;
         }
         if doc.is(child, W, "r") {
-            handle_run_field_parts(doc, bytes, parent, child, stack, found);
+            handle_run_field_parts(part, parent, child, stack, found);
             continue;
         }
         if doc.is(child, W, "hyperlink")
@@ -670,39 +712,38 @@ fn walk_inline_fields(
             || doc.is(child, W, "sdt")
             || doc.is(child, W, "sdtContent")
         {
-            walk_inline_fields(doc, bytes, child, stack, found);
+            walk_inline_fields(part, child, stack, found);
         }
     }
 }
 
 fn handle_run_field_parts(
-    doc: &Document,
-    bytes: &[u8],
+    part: &XmlPart,
     parent: NodeId,
     run: NodeId,
     stack: &mut Vec<ActiveComplex>,
     found: &mut Vec<FoundField>,
 ) {
-    let Ok(run_span) = doc.span(run) else {
-        return;
-    };
-    let rpr_xml = extract_rpr_xml(doc, bytes, run);
+    let doc = part.original();
+    let rpr_xml = extract_rpr_xml(part, run);
     if let Some(fld_char) = doc.child(run, W, "fldChar") {
-        handle_fld_char(doc, fld_char, parent, run_span, rpr_xml, stack, found);
+        handle_fld_char(part, fld_char, (parent, run), rpr_xml, stack, found);
     } else if let Some(top) = stack.last_mut() {
         append_run_field_text(doc, run, rpr_xml, top);
     }
 }
 
+/// Steps the open complex fields `stack` over the field character `fld_char` of the run `run`,
+/// a child of `parent`.
 fn handle_fld_char(
-    doc: &Document,
+    part: &XmlPart,
     fld_char: NodeId,
-    parent: NodeId,
-    run_span: Range<usize>,
+    (parent, run): (NodeId, NodeId),
     rpr_xml: Option<String>,
     stack: &mut Vec<ActiveComplex>,
     found: &mut Vec<FoundField>,
 ) {
+    let doc = part.original();
     let Some(kind) = fld_char_kind(doc, fld_char) else {
         return;
     };
@@ -722,24 +763,27 @@ fn handle_fld_char(
                 cached_text: String::new(),
                 code_rpr: rpr_xml,
                 result_rpr: None,
-                separate_end: None,
+                separator: None,
             });
         }
         FldCharKind::Separate => {
             if let Some(top) = stack.last_mut()
                 && top.parent == parent
-                && top.separate_end.is_none()
+                && top.separator.is_none()
             {
-                top.separate_end = Some(run_span.end);
+                top.separator = Some(run);
             }
         }
-        FldCharKind::End => close_complex_field(parent, run_span.start, stack, found),
+        FldCharKind::End => close_complex_field(part, (parent, run), stack, found),
     }
 }
 
+/// Closes the innermost open complex field at the run of its end `end`, a child of `parent`:
+/// a field that is not locked, holds no other field and ends in the parent where it began is
+/// found, with the place of its result.
 fn close_complex_field(
-    parent: NodeId,
-    end_run_start: usize,
+    part: &XmlPart,
+    (parent, end): (NodeId, NodeId),
     stack: &mut Vec<ActiveComplex>,
     found: &mut Vec<FoundField>,
 ) {
@@ -749,20 +793,46 @@ fn close_complex_field(
     if active.locked || active.has_nested || active.parent != parent {
         return;
     }
-    let (replace_range, insert_separate) = match active.separate_end {
-        Some(sep_end) if sep_end <= end_run_start => (sep_end..end_run_start, false),
-        None => (end_run_start..end_run_start, true),
-        Some(_) => return,
+    let target = match active.separator {
+        Some(separator) => {
+            let Some(place) = result_place(part, parent, (separator, end)) else {
+                return;
+            };
+            FieldTarget::Complex {
+                place,
+                separator: true,
+            }
+        }
+        None => FieldTarget::Complex {
+            place: Place::Before(part.key(end)),
+            separator: false,
+        },
     };
     found.push(FoundField {
         instr: active.instr,
         cached_text: active.cached_text,
         rpr_xml: active.result_rpr.or(active.code_rpr).unwrap_or_default(),
-        target: FieldTarget::Complex {
-            replace_range,
-            insert_separate,
-        },
+        target,
     });
+}
+
+/// The place of the cached result of a complex field among the children of `parent`: the
+/// nodes between the run of its separator `separator` and the run of its end `end`, or the
+/// place after the separator's run when nothing stands between them; none when the end does
+/// not come after the separator there.
+fn result_place(
+    part: &XmlPart,
+    parent: NodeId,
+    (separator, end): (NodeId, NodeId),
+) -> Option<Place> {
+    let siblings = part.original().children(parent);
+    let first = siblings.iter().position(|&node| node == separator)? + 1;
+    let after = siblings.iter().position(|&node| node == end)?;
+    let between = siblings.get(first..after)?;
+    Some(match (between.first(), between.last()) {
+        (Some(&first), Some(&last)) => Place::Nodes(part.key(first), part.key(last)),
+        _ => Place::After(part.key(separator)),
+    })
 }
 
 fn append_run_field_text(
@@ -771,7 +841,7 @@ fn append_run_field_text(
     rpr_xml: Option<String>,
     top: &mut ActiveComplex,
 ) {
-    if top.separate_end.is_none() {
+    if top.separator.is_none() {
         if top.code_rpr.is_none() && rpr_xml.is_some() {
             top.code_rpr = rpr_xml;
         }
@@ -792,7 +862,8 @@ fn append_run_field_text(
     }
 }
 
-fn read_simple_field(doc: &Document, bytes: &[u8], node: NodeId) -> Option<FoundField> {
+fn read_simple_field(part: &XmlPart, node: NodeId) -> Option<FoundField> {
+    let doc = part.original();
     if doc
         .attribute(node, Some(W), "fldLock")
         .is_some_and(|v| on_off::read(v) == Some(true))
@@ -800,13 +871,12 @@ fn read_simple_field(doc: &Document, bytes: &[u8], node: NodeId) -> Option<Found
         return None;
     }
     let instr = doc.attribute(node, Some(W), "instr")?.to_owned();
-    let elem_span = doc.span(node).ok()?;
     let mut rpr_xml = None;
     let mut cached_text = String::new();
     for child in doc.child_elements(node) {
         if doc.is(child, W, "r") {
             if rpr_xml.is_none() {
-                rpr_xml = extract_rpr_xml(doc, bytes, child);
+                rpr_xml = extract_rpr_xml(part, child);
             }
             for sub in doc.child_elements(child) {
                 if doc.is(sub, W, "t") {
@@ -819,45 +889,20 @@ fn read_simple_field(doc: &Document, bytes: &[u8], node: NodeId) -> Option<Found
         instr,
         cached_text,
         rpr_xml: rpr_xml.unwrap_or_default(),
-        target: FieldTarget::Simple { elem_span },
+        target: FieldTarget::Simple {
+            field: part.key(node),
+        },
     })
 }
 
-fn extract_rpr_xml(doc: &Document, bytes: &[u8], run: NodeId) -> Option<String> {
+/// The run properties (`w:rPr`) of the run `run` as written in `part`.
+fn extract_rpr_xml(part: &XmlPart, run: NodeId) -> Option<String> {
+    let doc = part.original();
     let rpr = doc.child(run, W, "rPr")?;
     let span = doc.span(rpr).ok()?;
-    let slice = bytes.get(span)?;
+    let slice = part.original_bytes().get(span)?;
     Some(String::from_utf8_lossy(slice).into_owned())
 }
 
-pub(super) fn apply_byte_splices(bytes: &[u8], mut splices: Vec<ByteSplice>) -> Option<Vec<u8>> {
-    if splices.is_empty() {
-        return None;
-    }
-    splices.sort_by_key(|s| (s.range.start, s.range.end));
-    // Guard against any overlapping spans (fail closed by skipping overlaps).
-    let mut non_overlapping: Vec<ByteSplice> = Vec::with_capacity(splices.len());
-    let mut last_end = 0usize;
-    for splice in splices {
-        if splice.range.start >= last_end && splice.range.end <= bytes.len() {
-            last_end = splice.range.end;
-            non_overlapping.push(splice);
-        }
-    }
-    if non_overlapping.is_empty() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut cursor = 0usize;
-    for splice in non_overlapping {
-        if let Some(prefix_bytes) = bytes.get(cursor..splice.range.start) {
-            out.extend_from_slice(prefix_bytes);
-        }
-        out.extend_from_slice(splice.replacement.as_bytes());
-        cursor = splice.range.end;
-    }
-    if let Some(tail) = bytes.get(cursor..) {
-        out.extend_from_slice(tail);
-    }
-    (out != bytes).then_some(out)
-}
+#[cfg(test)]
+mod tests;

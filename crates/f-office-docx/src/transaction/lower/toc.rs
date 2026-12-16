@@ -4,7 +4,8 @@
 //! Uses the library's laid-out [`TextBlock`] entries (`source`, `outline_level`, `toc_level`,
 //! `page_indices`), [`Styles`], [`crate::body::toc`] switch rules, and formatted layout page numbers
 //! (respecting section restarts, number formats, and chapter prefixes). Missing `_Toc...`
-//! bookmarks are allocated with [`Additions::next_w_id`] across all story parts.
+//! bookmarks take the next annotation numbers of [`NextNumbers`] across all story parts. The
+//! new entries of a field and the new bookmarks are **rewrites** of the main document part.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
@@ -12,14 +13,14 @@ use std::ops::Range;
 use f_office_opc::{Package, PartChange};
 use f_office_units::Length;
 use f_office_units::scale::THOUSANDTHS;
-use f_office_xml::{Document, Limits as XmlLimits, NodeId, escaped};
+use f_office_xml::{Document, Limits as XmlLimits, NodeId, XmlPart, escaped};
 
-use super::PatchFault;
 use super::fields::{
-    ByteSplice, FldCharKind, apply_byte_splices, collect_direct_text, fld_char_kind,
-    open_main_part, read_styles, w_prefix_with_colon,
+    FldCharKind, collect_direct_text, fld_char_kind, main_part, read_styles, refresh_stage,
+    w_prefix_with_colon, write_refresh,
 };
-use super::parts::Additions;
+use super::numbers::NextNumbers;
+use super::rewrite::{Place, Rewrite};
 use crate::body::ParagraphIds;
 use crate::body::toc::{EntryField, entry_field, entry_field_text};
 use crate::fields_eval::{
@@ -29,9 +30,11 @@ use crate::lengths;
 use crate::ns::W;
 use crate::on_off;
 use crate::params::{DEFAULT_MARGIN, DEFAULT_PAGE_SIZE};
+use crate::part_names::is_xml_name;
+use crate::patch::PatchFault;
 use crate::styles::Styles;
 use crate::text_blocks::{TextBlock, TextBlockKind};
-use crate::transaction::lower::tags::{end_tag_start, start_tag_end};
+use crate::transaction::staged::{self, StagedPackage, StagedPartChange};
 
 /// Base numeric offset for synthesized `_Toc` bookmark names (`1_000_000`).
 const TOC_BOOKMARK_BASE: u64 = (THOUSANDTHS as u64) * (THOUSANDTHS as u64);
@@ -53,7 +56,7 @@ pub struct TocLayout<'a> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TocRefreshPlan {
-    replacement: Option<(String, Vec<u8>)>,
+    changes: Vec<StagedPartChange>,
     /// Number of unlocked `TOC` / `TOF` fields found in the main document body.
     pub toc_count: usize,
     /// Number of `TOC` / `TOF` fields whose XML changed in this pass.
@@ -64,17 +67,13 @@ impl TocRefreshPlan {
     /// Returns `true` when no part bytes need to be rewritten.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.replacement.is_none()
+        self.changes.is_empty()
     }
 
     /// Borrows the planned part replacements for `f_office_opc::write_package`.
     #[must_use]
     pub fn part_changes(&self) -> Vec<PartChange<'_>> {
-        self.replacement
-            .as_ref()
-            .map(|(name, data)| PartChange::Replace { name, data })
-            .into_iter()
-            .collect()
+        staged::part_changes(&self.changes)
     }
 }
 
@@ -85,11 +84,13 @@ impl TocRefreshPlan {
 /// Returns [`PatchFault`] when the main document part cannot be opened or parsed as XML within
 /// `limits`.
 pub fn has_unlocked_toc(package: &Package, limits: &XmlLimits) -> Result<bool, PatchFault> {
-    let (_main_name, _main_bytes, main_doc, root) = open_main_part(package, limits)?;
+    let (_main_name, main) = main_part(package, limits)?;
+    let main_doc = main.original();
+    let root = main_doc.root().map_err(PatchFault::PartNotXml)?;
     let Some(body) = main_doc.child(root, W, "body") else {
         return Ok(false);
     };
-    Ok(!find_toc_regions(&main_doc, body).is_empty())
+    Ok(!find_toc_regions(main_doc, body).is_empty())
 }
 
 /// Rebuilds all unlocked `TOC`, `TOC \c`, and `TOC \a` fields in the main document part,
@@ -105,29 +106,30 @@ pub fn plan_toc_refresh(
     layout: &TocLayout<'_>,
     limits: &XmlLimits,
 ) -> Result<TocRefreshPlan, PatchFault> {
-    let (main_name, main_bytes, main_doc, root) = open_main_part(package, limits)?;
+    let (main_name, main) = main_part(package, limits)?;
+    let main_doc = main.original();
+    let root = main_doc.root().map_err(PatchFault::PartNotXml)?;
     let Some(body) = main_doc.child(root, W, "body") else {
         return Ok(TocRefreshPlan::default());
     };
-    let Some(w_prefix) = w_prefix_with_colon(&main_doc, root) else {
+    let Some(w_prefix) = w_prefix_with_colon(main_doc, root) else {
         return Ok(TocRefreshPlan::default());
     };
 
-    let regions = find_toc_regions(&main_doc, body);
+    let regions = find_toc_regions(main_doc, body);
     if regions.is_empty() {
         return Ok(TocRefreshPlan::default());
     }
 
     let styles = read_styles(package, &main_name, limits);
-    let tab_pos_twips = body_text_width_twips(&main_doc, body);
-    let mut bookmarks = BookmarkAllocator::new(package, &main_name, &main_doc, root, limits);
+    let tab_pos_twips = body_text_width_twips(main_doc, body);
+    let mut bookmarks = BookmarkAllocator::new(package, (&main_name, &main), limits);
     let block_index = index_text_blocks(layout.text_blocks);
-    let candidates =
-        collect_target_paragraphs(&main_doc, main_bytes, body, &block_index, layout, &regions);
+    let candidates = collect_target_paragraphs(&main, body, &block_index, layout, &regions);
 
-    let (splices, updated_tocs) = build_toc_splices(
-        &SpliceContext {
-            bytes: main_bytes,
+    let (rewrites, updated_tocs) = build_toc_rewrites(
+        &RewriteContext {
+            part: &main,
             w_prefix: &w_prefix,
             styles: &styles,
             layout,
@@ -138,9 +140,10 @@ pub fn plan_toc_refresh(
         &mut bookmarks,
     )?;
 
-    let replacement = apply_byte_splices(main_bytes, splices).map(|updated| (main_name, updated));
+    let mut stage = bookmarks.stage;
+    write_refresh(&mut stage, (&main_name, &main), rewrites)?;
     Ok(TocRefreshPlan {
-        replacement,
+        changes: stage.changes(),
         toc_count: regions.len(),
         updated_tocs,
     })
@@ -158,9 +161,16 @@ fn index_text_blocks(blocks: &[TextBlock]) -> HashMap<(usize, usize), &TextBlock
     map
 }
 
+/// The paragraphs of one `TOC` field, from the paragraph of its begin to the paragraph of its
+/// end, siblings in one container.
 #[derive(Clone, Debug)]
 struct TocRegion {
+    /// The bytes of the paragraphs in the part as read.
     replace_span: Range<usize>,
+    /// The paragraph of the field's begin.
+    first: NodeId,
+    /// The paragraph of the field's end.
+    last: NodeId,
     instr: String,
     spec: ParsedTocField,
 }
@@ -169,7 +179,8 @@ struct TocRegion {
 struct RegionScanState {
     depth: usize,
     locked: bool,
-    start_para_start: Option<usize>,
+    /// The paragraph of the open field's begin, with the start of its span.
+    start: Option<(NodeId, usize)>,
     in_code: bool,
     instr: String,
 }
@@ -202,7 +213,7 @@ fn scan_para_for_toc(
     collect_para_runs(doc, para, &mut runs);
     for run in runs {
         if let Some(fld_char) = doc.child(run, W, "fldChar") {
-            step_toc_fld_char(doc, fld_char, &para_span, state, regions);
+            step_toc_fld_char(doc, fld_char, (para, &para_span), state, regions);
         } else if state.depth == 1 && state.in_code {
             append_run_instr_text(doc, run, &mut state.instr);
         }
@@ -212,7 +223,7 @@ fn scan_para_for_toc(
 fn step_toc_fld_char(
     doc: &Document,
     fld_char: NodeId,
-    para_span: &Range<usize>,
+    (para, para_span): (NodeId, &Range<usize>),
     state: &mut RegionScanState,
     regions: &mut Vec<TocRegion>,
 ) {
@@ -222,7 +233,7 @@ fn step_toc_fld_char(
     match kind {
         FldCharKind::Begin => {
             if state.depth == 0 {
-                state.start_para_start = Some(para_span.start);
+                state.start = Some((para, para_span.start));
                 state.locked = doc
                     .attribute(fld_char, Some(W), "fldLock")
                     .is_some_and(|v| on_off::read(v) == Some(true));
@@ -239,11 +250,13 @@ fn step_toc_fld_char(
         FldCharKind::End => {
             if state.depth == 1 {
                 if !state.locked
-                    && let Some(start) = state.start_para_start
+                    && let Some((first, start)) = state.start
                     && let Some(spec) = parse_toc_field(&state.instr)
                 {
                     regions.push(TocRegion {
                         replace_span: start..para_span.end,
+                        first,
+                        last: para,
                         instr: state.instr.clone(),
                         spec,
                     });
@@ -275,24 +288,26 @@ fn collect_para_runs(doc: &Document, node: NodeId, out: &mut Vec<NodeId>) {
     }
 }
 
+/// The names and the annotation numbers (`w:id`) of the new `_Toc` bookmarks of a refresh.
 struct BookmarkAllocator<'a> {
-    additions: Additions<'a>,
-    main_doc: &'a Document,
+    package: &'a Package,
+    /// The main document part, with its name.
+    main: (&'a str, &'a XmlPart),
+    /// The stage of the refresh, which reads the parts beside the main document part.
+    stage: StagedPackage,
+    /// The annotation numbers, found at the first bookmark: above those of the main document
+    /// part and of the XML parts that its relationships name.
+    numbers: Option<NextNumbers>,
     names: HashSet<String>,
     next_seq: u64,
     assigned_by_para: HashMap<usize, String>,
 }
 
 impl<'a> BookmarkAllocator<'a> {
-    fn new(
-        package: &'a Package,
-        main_name: &'a str,
-        main_doc: &'a Document,
-        root: NodeId,
-        limits: &'a XmlLimits,
-    ) -> Self {
+    fn new(package: &'a Package, main: (&'a str, &'a XmlPart), limits: &XmlLimits) -> Self {
+        let main_doc = main.1.original();
         let mut names = HashSet::new();
-        let mut stack = vec![root];
+        let mut stack: Vec<NodeId> = main_doc.root().into_iter().collect();
         while let Some(node) = stack.pop() {
             if main_doc.is(node, W, "bookmarkStart")
                 && let Some(name) = main_doc.attribute(node, Some(W), "name")
@@ -302,16 +317,43 @@ impl<'a> BookmarkAllocator<'a> {
             stack.extend(main_doc.child_elements(node));
         }
         Self {
-            additions: Additions::new(package, main_name, limits),
-            main_doc,
+            package,
+            main,
+            stage: refresh_stage(package, limits),
+            numbers: None,
             names,
             next_seq: 0,
             assigned_by_para: HashMap::new(),
         }
     }
 
-    fn allocate(&mut self) -> Result<(i64, String), PatchFault> {
-        let id = self.additions.next_w_id(self.main_doc, None)?;
+    /// The annotation numbers of the refresh: at the first call, those above the numbers of the
+    /// main document part and of each XML part that its relationships name, which the stage
+    /// reads; a part that does not read holds none.
+    fn numbers(&mut self) -> &mut NextNumbers {
+        let (package, (main_name, main)) = (self.package, self.main);
+        let stage = &mut self.stage;
+        self.numbers.get_or_insert_with(|| {
+            let related: Vec<String> = package.relationships(main_name).map_or_default(|part| {
+                (part.relationships.iter())
+                    .filter(|rel| !rel.external && is_xml_name(&rel.target))
+                    .map(|rel| rel.target.clone())
+                    .collect()
+            });
+            for name in &related {
+                stage.read_from(package, name);
+            }
+            (related.iter())
+                .filter_map(|name| stage.xml(name))
+                .fold(NextNumbers::of_main(main), NextNumbers::with_part)
+        })
+    }
+
+    fn allocate(&mut self) -> Result<(u64, String), PatchFault> {
+        let id = self
+            .numbers()
+            .take_annotation()
+            .ok_or(PatchFault::NoFreeId("bookmark"))?;
         loop {
             self.next_seq = self.next_seq.saturating_add(1);
             let candidate = format!("_Toc{}", TOC_BOOKMARK_BASE + self.next_seq);
@@ -334,8 +376,10 @@ struct TcEntry {
 
 struct TargetParagraph {
     para_start: usize,
-    after_ppr_offset: usize,
-    end_tag_offset: usize,
+    /// Where the start of a new bookmark goes: after the paragraph's properties, or first in it.
+    start_place: Place,
+    /// Where the end of a new bookmark goes: last in the paragraph.
+    end_place: Place,
     style: Option<String>,
     outline_level: Option<u8>,
     seq_captions: Vec<SeqCaption>,
@@ -346,52 +390,50 @@ struct TargetParagraph {
 }
 
 fn collect_target_paragraphs(
-    doc: &Document,
-    bytes: &[u8],
+    part: &XmlPart,
     container: NodeId,
     blocks: &HashMap<(usize, usize), &TextBlock>,
     layout: &TocLayout<'_>,
     regions: &[TocRegion],
 ) -> Vec<TargetParagraph> {
     let mut out = Vec::new();
-    walk_target_paragraphs(doc, bytes, container, blocks, layout, regions, &mut out);
+    walk_target_paragraphs(part, container, blocks, layout, regions, &mut out);
     out
 }
 
 fn walk_target_paragraphs(
-    doc: &Document,
-    bytes: &[u8],
+    part: &XmlPart,
     node: NodeId,
     blocks: &HashMap<(usize, usize), &TextBlock>,
     layout: &TocLayout<'_>,
     regions: &[TocRegion],
     out: &mut Vec<TargetParagraph>,
 ) {
+    let doc = part.original();
     for child in doc.child_elements(node) {
         if doc.is(child, W, "p") {
-            if let Some(target) = read_target_paragraph(doc, bytes, child, blocks, layout, regions)
-            {
+            if let Some(target) = read_target_paragraph(part, child, blocks, layout, regions) {
                 out.push(target);
             }
         } else if doc.is(child, W, "sdt") {
             if let Some(content) = doc.child(child, W, "sdtContent") {
-                walk_target_paragraphs(doc, bytes, content, blocks, layout, regions, out);
+                walk_target_paragraphs(part, content, blocks, layout, regions, out);
             }
         } else if doc.is(child, W, "tbl") || doc.is(child, W, "tr") || doc.is(child, W, "tc") {
-            walk_target_paragraphs(doc, bytes, child, blocks, layout, regions, out);
+            walk_target_paragraphs(part, child, blocks, layout, regions, out);
         }
     }
 }
 
 fn read_target_paragraph(
-    doc: &Document,
-    bytes: &[u8],
-    para: NodeId,
+    part: &XmlPart,
+    paragraph: NodeId,
     blocks: &HashMap<(usize, usize), &TextBlock>,
     layout: &TocLayout<'_>,
     regions: &[TocRegion],
 ) -> Option<TargetParagraph> {
-    let span = doc.span(para).ok()?;
+    let doc = part.original();
+    let span = doc.span(paragraph).ok()?;
     if regions
         .iter()
         .any(|r| span.start >= r.replace_span.start && span.end <= r.replace_span.end)
@@ -403,18 +445,19 @@ fn read_target_paragraph(
         return None;
     };
     let normalized_text = text.replace(['\t', '\n'], " ").trim().to_owned();
-    let (seq_captions, tc_entries) = collect_paragraph_toc_fields(doc, para);
+    let (seq_captions, tc_entries) = collect_paragraph_toc_fields(doc, paragraph);
     if normalized_text.is_empty() && tc_entries.is_empty() {
         return None;
     }
-    let after_ppr_offset = doc
-        .child(para, W, "pPr")
-        .and_then(|ppr| doc.span(ppr).ok())
-        .map_or_else(|| start_tag_end(bytes, span.start), |ppr_span| ppr_span.end);
-    let end_tag_offset = end_tag_start(bytes, &span);
-    if after_ppr_offset > end_tag_offset {
+    // A paragraph written as one empty tag holds nothing that a bookmark could mark.
+    if doc.start_tag_span(paragraph).ok()?.end == span.end {
         return None;
     }
+    let start_place = doc
+        .child(paragraph, W, "pPr")
+        .map_or(Place::First(part.key(paragraph)), |ppr| {
+            Place::After(part.key(ppr))
+        });
     let page_text = block
         .page_indices
         .as_ref()
@@ -422,15 +465,15 @@ fn read_target_paragraph(
         .cloned();
     Some(TargetParagraph {
         para_start: span.start,
-        after_ppr_offset,
-        end_tag_offset,
+        start_place,
+        end_place: Place::Last(part.key(paragraph)),
         style: style.clone(),
         outline_level: block.outline_level,
         seq_captions,
         tc_entries,
         text: normalized_text,
         page_text,
-        existing_bookmark: find_para_bookmark(doc, para),
+        existing_bookmark: find_para_bookmark(doc, paragraph),
     })
 }
 
@@ -609,26 +652,28 @@ fn append_run_instr_text(doc: &Document, run: NodeId, instr: &mut String) {
     }
 }
 
-struct SpliceContext<'a> {
-    bytes: &'a [u8],
+struct RewriteContext<'a> {
+    part: &'a XmlPart,
     w_prefix: &'a str,
     styles: &'a Styles,
     layout: &'a TocLayout<'a>,
     tab_pos_twips: i64,
 }
 
-fn build_toc_splices(
-    ctx: &SpliceContext<'_>,
+/// The rewrites of the entries of each field of `regions` whose XML changes, with the new
+/// bookmarks of their target paragraphs, and the number of those fields.
+fn build_toc_rewrites(
+    ctx: &RewriteContext<'_>,
     regions: &[TocRegion],
     candidates: &[TargetParagraph],
     bookmarks: &mut BookmarkAllocator<'_>,
-) -> Result<(Vec<ByteSplice>, usize), PatchFault> {
-    let mut splices = Vec::new();
+) -> Result<(Vec<Rewrite>, usize), PatchFault> {
+    let mut rewrites = Vec::new();
     let mut updated_tocs = 0usize;
 
     for region in regions {
         let entries =
-            build_entries_for_region(ctx, &region.spec, candidates, bookmarks, &mut splices)?;
+            build_entries_for_region(ctx, &region.spec, candidates, bookmarks, &mut rewrites)?;
         let rendered = render_toc_xml(
             ctx.w_prefix,
             &region.instr,
@@ -638,26 +683,25 @@ fn build_toc_splices(
             escaped,
         );
         let existing = ctx
-            .bytes
+            .part
+            .original_bytes()
             .get(region.replace_span.clone())
             .unwrap_or_default();
         if existing != rendered.as_bytes() {
             updated_tocs += 1;
-            splices.push(ByteSplice {
-                range: region.replace_span.clone(),
-                replacement: rendered,
-            });
+            let place = Place::Nodes(ctx.part.key(region.first), ctx.part.key(region.last));
+            rewrites.push(Rewrite::new(rewrites.len(), place, rendered));
         }
     }
-    Ok((splices, updated_tocs))
+    Ok((rewrites, updated_tocs))
 }
 
 fn build_entries_for_region(
-    ctx: &SpliceContext<'_>,
+    ctx: &RewriteContext<'_>,
     spec: &ParsedTocField,
     candidates: &[TargetParagraph],
     bookmarks: &mut BookmarkAllocator<'_>,
-    splices: &mut Vec<ByteSplice>,
+    rewrites: &mut Vec<Rewrite>,
 ) -> Result<Vec<TocEntrySpec>, PatchFault> {
     let mut entries = Vec::new();
     for target in candidates {
@@ -667,7 +711,7 @@ fn build_entries_for_region(
         if entry_text.is_empty() {
             continue;
         }
-        let bookmark = ensure_target_bookmark(ctx.w_prefix, target, bookmarks, splices)?;
+        let bookmark = ensure_target_bookmark(ctx.w_prefix, target, bookmarks, rewrites)?;
         let page_text = resolve_page_text(&bookmark, target, ctx.layout);
         entries.push(TocEntrySpec {
             level,
@@ -735,7 +779,7 @@ fn ensure_target_bookmark(
     w_prefix: &str,
     target: &TargetParagraph,
     bookmarks: &mut BookmarkAllocator<'_>,
-    splices: &mut Vec<ByteSplice>,
+    rewrites: &mut Vec<Rewrite>,
 ) -> Result<String, PatchFault> {
     if let Some(existing) = &target.existing_bookmark {
         return Ok(existing.clone());
@@ -747,16 +791,15 @@ fn ensure_target_bookmark(
     bookmarks
         .assigned_by_para
         .insert(target.para_start, name.clone());
-    splices.push(ByteSplice {
-        range: target.after_ppr_offset..target.after_ppr_offset,
-        replacement: format!(
-            "<{w_prefix}bookmarkStart {w_prefix}id=\"{id}\" {w_prefix}name=\"{name}\"/>"
-        ),
-    });
-    splices.push(ByteSplice {
-        range: target.end_tag_offset..target.end_tag_offset,
-        replacement: format!("<{w_prefix}bookmarkEnd {w_prefix}id=\"{id}\"/>"),
-    });
+    let start =
+        format!("<{w_prefix}bookmarkStart {w_prefix}id=\"{id}\" {w_prefix}name=\"{name}\"/>");
+    rewrites.push(Rewrite::new(
+        rewrites.len(),
+        target.start_place.clone(),
+        start,
+    ));
+    let end = format!("<{w_prefix}bookmarkEnd {w_prefix}id=\"{id}\"/>");
+    rewrites.push(Rewrite::new(rewrites.len(), target.end_place.clone(), end));
     Ok(name)
 }
 

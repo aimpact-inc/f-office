@@ -18,7 +18,6 @@ mod build;
 mod comment;
 mod comments_ops;
 mod expected;
-mod fields;
 pub(crate) mod image;
 mod names;
 mod node;
@@ -29,15 +28,18 @@ mod styles;
 #[cfg(test)]
 mod tests;
 mod text;
-mod toc;
 mod tree;
 
+pub use crate::transaction::lower::fields::{
+    FieldRefreshPlan, FieldRefreshReport, plan_field_refresh,
+};
+pub use crate::transaction::lower::toc::{
+    TocLayout, TocRefreshPlan, has_unlocked_toc, plan_toc_refresh,
+};
 pub use expected::{ExpectedBlocks, Mismatch};
-pub use fields::{FieldRefreshPlan, FieldRefreshReport, plan_field_refresh};
 pub use image::ImageFile;
 pub use names::ElementPaths;
 pub use path::{Path, PathError};
-pub use toc::{TocLayout, TocRefreshPlan, has_unlocked_toc, plan_toc_refresh};
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -58,7 +60,7 @@ use crate::text_blocks::{Address, PICTURE_MARKER, TextBlock, TextBlockKind};
 use crate::transaction::lower::review::{self, ReviewFault};
 use crate::transaction::lower::revisions::{RevisionStamp, TrackFault, track_attrs};
 use crate::transaction::lower::rewrite::{self, Place, Rewrite, Side};
-use crate::transaction::staged::StagedPartChange;
+use crate::transaction::staged::{self, StagedPartChange};
 use expected::Outcome;
 use image::{Drawing, DrawingNamespaces};
 use parts::Additions;
@@ -398,10 +400,7 @@ impl Plan {
     /// The changes of the parts, one for each part, which the package writer makes.
     #[must_use]
     pub fn part_changes(&self) -> Vec<PartChange<'_>> {
-        self.changes
-            .iter()
-            .map(StagedPartChange::part_change)
-            .collect()
+        staged::part_changes(&self.changes)
     }
 }
 

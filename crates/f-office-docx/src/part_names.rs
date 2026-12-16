@@ -1,6 +1,6 @@
 //! The names of the parts of a package as edits use them (ECMA-376 Part 2, 6.2.2 and 9.3): the
-//! key that names compare by, the source part of a relationships part, and the first free
-//! numbered name for a new part.
+//! key that names compare by, the source part of a relationships part, the first free numbered
+//! name for a new part, and whether a name is that of an XML part.
 
 /// The key of the part name `name`: the name without a leading `/`, with its ASCII letters in
 /// lower case, as part names compare (ECMA-376 Part 2, 6.2.2.3).
@@ -18,6 +18,12 @@ pub(crate) fn source_of_relationships(name: &str) -> Option<String> {
         return Some(String::new());
     }
     Some(format!("{folder}{file}"))
+}
+
+/// Whether the part `name` is an XML part by its extension, `xml` in any case.
+pub(crate) fn is_xml_name(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("xml"))
 }
 
 /// The first name `{prefix}{number}{suffix}`, with the numbers from 1, that `taken` does not

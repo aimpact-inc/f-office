@@ -20,7 +20,7 @@ use super::comments_ops::{self, CommentExSpec};
 use super::{Comment, ImageFile, NewRelationship, PatchError, PatchFault, WholePartFault};
 use crate::kinds::Kind;
 use crate::ns::{self, MC, W, W14, W15};
-use crate::part_names::{first_free, key};
+use crate::part_names::{first_free, is_xml_name, key};
 use crate::transaction::Refusal;
 use crate::transaction::lower::numbers::NextNumbers;
 use crate::transaction::lower::rewrite::{Place, Rewrite};
@@ -112,8 +112,6 @@ pub(super) struct Additions<'a> {
     /// The annotation numbers, drawing IDs and paragraph IDs that the list gives, found at the
     /// first that it takes.
     numbers: Option<NextNumbers>,
-    /// The next annotation number of a bookmark of the TOC refresh, found at its first.
-    toc_w_id: Option<i64>,
     track_revisions: Option<TrackRevisions>,
     /// The names of the parts that the list adds as a whole.
     reserved: Vec<String>,
@@ -148,7 +146,6 @@ impl<'a> Additions<'a> {
             deleted_para_ids: HashMap::new(),
             touched_comments: HashMap::new(),
             numbers: None,
-            toc_w_id: None,
             track_revisions: None,
             reserved: Vec::new(),
         }
@@ -164,57 +161,6 @@ impl<'a> Additions<'a> {
     /// pictures and comments parts take.
     pub(super) fn reserve_name(&mut self, name: &str) {
         self.reserved.push(name.to_owned());
-    }
-
-    /// The next annotation number (`w:id`) of a bookmark of the TOC refresh: one above the
-    /// largest of the main document part `main`, of the part `extra` and of the XML parts that
-    /// the main document part's relationships name, from a walk of its own.
-    pub(super) fn next_w_id(
-        &mut self,
-        main: &Document,
-        extra: Option<&Document>,
-    ) -> Result<i64, PatchFault> {
-        let id = match self.toc_w_id {
-            Some(id) => id,
-            None => self.first_w_id(main, extra)?,
-        };
-        self.toc_w_id = Some(id.checked_add(1).ok_or(PatchFault::NoFreeId("revision"))?);
-        Ok(id)
-    }
-
-    /// One more than the largest `w:id` across `main`, optional `extra`, the comments part, and
-    /// related XML parts (headers, footers, footnotes, endnotes), or 0 when none exists.
-    fn first_w_id(&self, main: &Document, extra: Option<&Document>) -> Result<i64, PatchFault> {
-        let mut largest: Option<i64> = None;
-        let mut scan_doc = |doc: &Document| {
-            for node in elements(doc) {
-                if let Some(id) = doc
-                    .attribute(node, Some(W), "id")
-                    .and_then(|id| id.trim().parse::<i64>().ok())
-                {
-                    largest = Some(largest.map_or(id, |seen| seen.max(id)));
-                }
-            }
-        };
-        scan_doc(main);
-        if let Some(extra) = extra {
-            scan_doc(extra);
-        }
-        if let Some(CommentsPart::Held { name, bytes }) = &self.comments_part {
-            let doc = self.parse(name, bytes)?;
-            scan_doc(&doc);
-        }
-        for name in related_xml_parts(self.package, self.main) {
-            if let Some(bytes) = self.package.part(&name)
-                && let Ok(doc) =
-                    Document::parse_with_aliases(bytes, self.limits, ns::STRICT_ALIASES)
-            {
-                scan_doc(&doc);
-            }
-        }
-        largest.map_or(Ok(0), |id| {
-            id.checked_add(1).ok_or(PatchFault::NoFreeId("comment"))
-        })
     }
 
     /// The next annotation number (`w:id`) of a revision: above those of the main document
@@ -1072,12 +1018,6 @@ fn part_fault(name: &str, error: &f_office_xml::Error) -> PatchFault {
     }
 }
 
-/// Whether the part `name` is an XML part by its extension.
-fn is_xml_name(name: &str) -> bool {
-    name.rsplit_once('.')
-        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("xml"))
-}
-
 /// The numbers above those of `main`, of `extra` and of each XML part that the relationships of
 /// the main document part `source` of `package` name, read with the limits `limits`; a part
 /// that does not read holds none.
@@ -1111,15 +1051,4 @@ fn related_xml_parts(package: &Package, source: &str) -> Vec<String> {
             .map(|rel| rel.target.clone())
             .collect()
     })
-}
-
-/// Every element of `doc`.
-fn elements(doc: &Document) -> Vec<NodeId> {
-    let mut found = Vec::new();
-    let mut stack: Vec<NodeId> = doc.root().into_iter().collect();
-    while let Some(node) = stack.pop() {
-        found.push(node);
-        stack.extend(doc.child_elements(node));
-    }
-    found
 }

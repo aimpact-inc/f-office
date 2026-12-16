@@ -1682,6 +1682,47 @@ fn toc_rebuild_uses_section_page_number_restarts_and_formats() {
 }
 
 #[test]
+fn toc_bookmarks_take_numbers_above_every_story_part_after_the_paragraph_properties() {
+    let body = concat!(
+        r#"<w:p>"#,
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+        r#"<w:r><w:instrText xml:space="preserve"> TOC \o "1-1" </w:instrText></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+        r#"<w:r><w:t>Old</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>Alpha</w:t></w:r></w:p>"#,
+        r#"<w:p><w:bookmarkStart w:id="3" w:name="x"/><w:r><w:t>Body</w:t></w:r><w:bookmarkEnd w:id="3"/></w:p>"#,
+    );
+    let header = r#"<w:p><w:bookmarkStart w:id="40" w:name="h"/><w:bookmarkEnd w:id="40"/></w:p>"#;
+    let original = testing::docx(body)
+        .plain_styles()
+        .word_part("rIdHeader", "header", "header1.xml", "hdr", header)
+        .zip()
+        .unwrap();
+
+    let refreshed =
+        crate::Document::refresh_fields(&original, &carlito(), &crate::Options::default()).unwrap();
+    assert_eq!(refreshed.value.report.updated_tocs, 1);
+    let pkg = Package::open(&refreshed.value.docx, &Limits::default()).unwrap();
+    let xml = std::str::from_utf8(pkg.part("word/document.xml").unwrap()).unwrap();
+    assert!(
+        xml.contains(concat!(
+            r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>"#,
+            r#"<w:bookmarkStart w:id="41" w:name="_Toc1000001"/>"#,
+            r#"<w:r><w:t>Alpha</w:t></w:r><w:bookmarkEnd w:id="41"/></w:p>"#,
+        )),
+        "{xml}"
+    );
+    assert!(xml.contains("PAGEREF _Toc1000001"), "{xml}");
+    assert!(!xml.contains("Old"), "{xml}");
+    let before = Package::open(&original, &Limits::default()).unwrap();
+    assert_eq!(
+        pkg.part("word/header1.xml"),
+        before.part("word/header1.xml"),
+        "the refresh changed the header"
+    );
+}
+
+#[test]
 fn refresh_fields_and_toc_rebuild_work_on_strict_ooxml_package() {
     let w = "http://purl.oclc.org/ooxml/wordprocessingml/main";
     let main_xml = format!(

@@ -44,6 +44,11 @@ pub(crate) enum StagedPartChange {
     Remove { name: String },
 }
 
+/// The changes `changes` as the package's writer takes them, in their order.
+pub(crate) fn part_changes(changes: &[StagedPartChange]) -> Vec<PartChange<'_>> {
+    changes.iter().map(StagedPartChange::part_change).collect()
+}
+
 impl StagedPartChange {
     /// The name of the part, without a leading `/`.
     pub(crate) fn name(&self) -> &str {

@@ -6,6 +6,7 @@
 
 pub(super) mod clipboard;
 pub(super) mod definitions;
+pub(crate) mod fields;
 pub(super) mod format;
 pub(super) mod lists;
 pub(crate) mod numbers;
@@ -17,6 +18,7 @@ pub(super) mod rich;
 pub(crate) mod settings;
 pub(super) mod table;
 pub(crate) mod tags;
+pub(crate) mod toc;
 mod tracked;
 
 use std::ops::Range;
