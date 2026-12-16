@@ -149,6 +149,9 @@ struct Slot<'t> {
     /// The cell's own borders, from its properties, its table style's regions or the table's
     /// borders, before they meet the lines of the cells beside it and above it.
     own_borders: Sides<Option<Border>>,
+    /// Width of the cell's unmirrored OOXML left own border (before `<w:bidiVisual/>` mirroring
+    /// and neighbor border collapse), which sets the minimum left text start in collapsed cells.
+    logical_own_left: Length,
     /// The lines with which a cell of a table with cell spacing draws its own box: those of
     /// `borders`, but where the target draws a side that the cell does not set with the table's
     /// inside line of that side's direction, at the table's edges as well. The box keeps the room
@@ -287,7 +290,7 @@ impl Slot<'_> {
             margins: (self.margins.left, self.margins.right),
             left_margin_set: self.left_margin_set,
             lines: (width(self.borders.left), width(self.borders.right)),
-            own_left_line: width(self.own_borders.left),
+            own_left_line: self.logical_own_left,
             gaps: self.gaps.map(|gaps| CellGaps {
                 left: gaps.left,
                 right: gaps.right,

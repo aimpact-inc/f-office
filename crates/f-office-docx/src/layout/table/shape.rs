@@ -1038,6 +1038,7 @@ impl<'t> TableGrid<'t> {
                     bottom_room: self.bottom_room(row, *span, mine.bottom),
                     borders,
                     own_borders: mine,
+                    logical_own_left: width(mine.left),
                     box_lines,
                     top_parts: self.slot_top_parts(row, *span, mine.top, (joined_above, edges)),
                     gaps: spacing.map(|s| Gaps {

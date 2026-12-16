@@ -386,3 +386,40 @@ fn cell_left_start_uses_own_left_border_while_width_keeps_collapsed_borders() {
         assert_eq!(right_x - left_x, (width_twips - 100) * unit);
     }
 }
+
+#[test]
+fn rtl_table_cell_left_start_uses_unmirrored_own_left_border() {
+    use crate::layout::testing::target_at;
+    // In a <w:bidiVisual/> table, cell 1 sits in the middle column visually. When its OOXML
+    // <w:left> border is nil and <w:right> is 36 eighths (90 twips, half = 45 twips), Word uses
+    // the unmirrored OOXML <w:left> (0) for the left-start minimum, whereas when <w:left> is 36
+    // and <w:right> is nil, Word uses 45 twips — shifting cell 1 by +45 twips relative to the
+    // <w:left val="nil"/> case across left, center, and right alignments.
+    let b36 = r#"w:val="single" w:sz="36""#;
+    let target = target_at(600, |p| p.with_variant(CellTextRoom::CombinedBorderMinimum));
+    let cell1_x = |c1_borders: &str, jc: &str| {
+        let body = format!(
+            concat!(
+                r#"<w:tbl><w:tblPr><w:bidiVisual/><w:tblLayout w:type="fixed"/>"#,
+                r#"<w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr>"#,
+                r#"<w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>"#,
+                r#"<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/><w:tcBorders><w:left {b36}/><w:right {b36}/></w:tcBorders></w:tcPr><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc>"#,
+                r#"<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/><w:tcBorders>{c1_borders}</w:tcBorders></w:tcPr><w:p><w:pPr><w:jc w:val="{jc}"/></w:pPr><w:r><w:t>m</w:t></w:r></w:p></w:tc>"#,
+                r#"<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/><w:tcBorders><w:left {b36}/><w:right {b36}/></w:tcBorders></w:tcPr><w:p><w:r><w:t>z</w:t></w:r></w:p></w:tc>"#,
+                r#"</w:tr></w:tbl>"#,
+            ),
+            b36 = b36,
+            c1_borders = c1_borders,
+            jc = jc,
+        );
+        let pass = pass_with(&body, ("", Some(15)), None, Numbering::default(), target);
+        find_all(&pass.list, 'm')[0].1
+    };
+    let left_nil = format!(r#"<w:left w:val="nil"/><w:right {b36}/>"#);
+    let right_nil = format!(r#"<w:left {b36}/><w:right w:val="nil"/>"#);
+    let expected = 45 * f_office_units::Length::UNITS_PER_TWIP;
+    for jc in ["left", "center", "right"] {
+        let diff = cell1_x(&right_nil, jc) - cell1_x(&left_nil, jc);
+        assert!((diff - expected).abs() <= 3048, "jc={jc}: diff={diff}");
+    }
+}
