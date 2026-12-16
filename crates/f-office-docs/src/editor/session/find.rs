@@ -171,8 +171,8 @@ impl<H: SourceHost> EditorSession<H> {
         Ok(self.changed())
     }
 
-    /// Puts `replacement` in place of every match, in one transaction, and puts the caret at
-    /// the start of the body.
+    /// Puts `replacement` in place of every match, in one transaction, and keeps the caret near
+    /// its current position (mapped through the transaction's position map).
     fn replace_all(&mut self, replacement: &str) -> Result<CommandOutcome, EditRefusal> {
         self.refresh_matches();
         let edits: Vec<Edit> = self
@@ -187,10 +187,10 @@ impl<H: SourceHost> EditorSession<H> {
         if edits.is_empty() {
             return Ok(CommandOutcome::Replaced { count: 0 });
         }
-        self.commit(&edits, HistoryMode::New)?;
-        if let Some(start) = self.source().start() {
-            self.selection = Selection::caret(start);
-        }
+        let before_focus = self.selection.focus;
+        let commit = self.commit(&edits, HistoryMode::New)?;
+        let mapped = commit.positions.map(before_focus);
+        self.selection = Selection::caret(mapped);
         self.refresh_matches();
         self.find.current = None;
         Ok(CommandOutcome::Replaced { count: edits.len() })

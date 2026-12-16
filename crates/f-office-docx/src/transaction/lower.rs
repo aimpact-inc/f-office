@@ -982,7 +982,7 @@ impl<'d> Work<'d> {
         check_range(&map, &(at.offset..at.offset))?;
         self.check_unjoined(at.paragraph)?;
         check_unlocked(&self.part, at.paragraph)?;
-        if is_empty(&map) && self.leaves_list(at.paragraph)? {
+        if is_empty(&map) && self.outdent_or_leave_list(at.paragraph)? {
             return Ok(at);
         }
         self.split_keeping_list(at)
@@ -1011,17 +1011,17 @@ impl<'d> Work<'d> {
         Ok(EditPosition::new(new, 0, Affinity::After))
     }
 
-    /// Removes the list of the paragraph `paragraph` when its own properties give it one, and
-    /// says whether they did.
-    fn leaves_list(&mut self, paragraph: NodeKey) -> Result<bool, Refusal> {
-        let list = w_child(&self.part, paragraph, "pPr")
-            .and_then(|properties| w_child(&self.part, properties, "numPr"));
-        let Some(list) = list else {
+    /// Promotes an empty nested list item (`ilvl > 0`) by one level, or removes the list at top
+    /// level (`ilvl == 0`), matching Google Docs; returns whether `paragraph` was in a list.
+    fn outdent_or_leave_list(&mut self, paragraph: NodeKey) -> Result<bool, Refusal> {
+        let Some(level) = self.list_level(paragraph) else {
             return Ok(false);
         };
-        self.remove(list)?;
-        self.changes
-            .record(BlockChange::Changed { node: paragraph });
+        if level > 0 {
+            self.change_level(paragraph, -1)?;
+        } else {
+            self.set_list(paragraph, None)?;
+        }
         Ok(true)
     }
 

@@ -2,52 +2,16 @@
 //! a place and of the word after it, as `Ctrl+Backspace` and `Ctrl+Delete` delete to them, and
 //! the word that holds a place, which the formatting at a caret and the link's text take.
 
-/// The place where `Ctrl+Backspace` deletes to from `offset` of `text`: back over the white
-/// space before `offset`, then over the characters other than white space before that.
+/// The place where `Ctrl+Backspace` / `Option+Backspace` deletes to from `offset` of `text`,
+/// using the same punctuation-aware word stops as `CaretMove::WordLeft`.
 pub(super) fn previous_word_start(text: &str, offset: usize) -> usize {
-    let Some(prefix) = text.get(..offset) else {
-        return offset;
-    };
-    let mut end = prefix.len();
-    for (byte, ch) in prefix.char_indices().rev() {
-        if !ch.is_whitespace() {
-            end = byte + ch.len_utf8();
-            break;
-        }
-        end = byte;
-    }
-    let Some(trimmed) = text.get(..end) else {
-        return end;
-    };
-    let mut start = end;
-    for (byte, ch) in trimmed.char_indices().rev() {
-        if ch.is_whitespace() {
-            break;
-        }
-        start = byte;
-    }
-    start
+    crate::text::navigate::prev_word_start(text, offset)
 }
 
-/// The place where `Ctrl+Delete` deletes to from `offset` of `text`: over the characters other
-/// than white space after `offset`, then over the white space after them.
+/// The place where `Ctrl+Delete` / `Option+Delete` deletes to from `offset` of `text`,
+/// using the same punctuation-aware word stops as `CaretMove::WordRight`.
 pub(super) fn next_word_start(text: &str, offset: usize) -> usize {
-    let Some(suffix) = text.get(offset..) else {
-        return offset;
-    };
-    let mut end = 0usize;
-    let mut seen_space = false;
-    for (byte, ch) in suffix.char_indices() {
-        if ch.is_whitespace() {
-            seen_space = true;
-            end = byte + ch.len_utf8();
-        } else if seen_space {
-            return offset + byte;
-        } else {
-            end = byte + ch.len_utf8();
-        }
-    }
-    offset + end
+    crate::text::navigate::next_word_start(text, offset)
 }
 
 /// The bytes of the word of letters and digits of `text` that holds `offset`: from the first of
@@ -104,12 +68,13 @@ mod tests {
     use super::{next_word_start, previous_word_start, word_at, word_sides};
 
     #[test]
-    fn word_deletes_go_over_spaces_then_a_word() {
-        let text = "one two  three";
-        assert_eq!(previous_word_start(text, 9), 4);
+    fn word_deletes_match_punctuation_aware_word_navigation() {
+        let text = "one two, three";
+        assert_eq!(previous_word_start(text, 9), 7);
         assert_eq!(previous_word_start(text, 7), 4);
         assert_eq!(previous_word_start(text, 0), 0);
-        assert_eq!(next_word_start(text, 4), 9);
+        assert_eq!(next_word_start(text, 4), 7);
+        assert_eq!(next_word_start(text, 7), 9);
         assert_eq!(next_word_start(text, 9), 14);
     }
 

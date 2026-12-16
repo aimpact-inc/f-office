@@ -154,6 +154,12 @@ fn replace_all_is_one_step_and_counts_the_matches() {
         "<w:p><w:r><w:t>one cat</w:t></w:r></w:p>",
         "<w:p><w:r><w:t>cat cat</w:t></w:r></w:p>",
     ));
+    let p1 = paragraph(&session, 1);
+    let caret_p1 = place(&session, 1, 3);
+    run(
+        &mut session,
+        EditorCommand::SetSelection(Selection::caret(caret_p1)),
+    );
     run(
         &mut session,
         EditorCommand::SetFindQuery(FindQuery::new("cat".to_owned())),
@@ -165,9 +171,9 @@ fn replace_all_is_one_step_and_counts_the_matches() {
     assert_eq!(text(&session), "one lion\nlion lion");
     assert_eq!(session.source().word_count(None).words, 4);
     assert_eq!(
-        session.selection().focus.offset,
-        0,
-        "the caret goes to the start"
+        session.selection().focus.paragraph,
+        p1,
+        "ReplaceAll keeps the caret in its current paragraph instead of jumping to doc start"
     );
     run(&mut session, EditorCommand::Undo);
     assert_eq!(text(&session), "one cat\ncat cat");

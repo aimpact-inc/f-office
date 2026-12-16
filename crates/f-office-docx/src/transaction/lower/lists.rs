@@ -187,7 +187,7 @@ impl Work<'_> {
 
     /// The level of the list of `paragraph`, by its own list reference and its style; `None`
     /// for a paragraph in no list.
-    fn list_level(&self, paragraph: NodeKey) -> Option<u8> {
+    pub(super) fn list_level(&self, paragraph: NodeKey) -> Option<u8> {
         let reference = self.list_reference(paragraph);
         let own_level = self
             .reference_value(reference, "ilvl")
@@ -207,7 +207,11 @@ impl Work<'_> {
 
     /// Puts `paragraph` at the level of the list of `list`, or takes it out of its list for
     /// `None`: a paragraph whose style puts it in a list takes the list `0`, which is none.
-    fn set_list(&mut self, paragraph: NodeKey, list: Option<ListPlace>) -> Result<(), Refusal> {
+    pub(super) fn set_list(
+        &mut self,
+        paragraph: NodeKey,
+        list: Option<ListPlace>,
+    ) -> Result<(), Refusal> {
         check_unlocked(&self.part, paragraph)?;
         match list {
             Some(place) => {
@@ -236,7 +240,7 @@ impl Work<'_> {
     }
 
     /// Moves `paragraph`, when it is in a list, by `levels` levels within the levels of a list.
-    fn change_level(&mut self, paragraph: NodeKey, levels: i8) -> Result<(), Refusal> {
+    pub(super) fn change_level(&mut self, paragraph: NodeKey, levels: i8) -> Result<(), Refusal> {
         let Some(level) = self.list_level(paragraph) else {
             return Ok(());
         };

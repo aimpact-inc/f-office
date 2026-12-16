@@ -10,7 +10,7 @@ use f_office::transaction::{
 use f_office::{BorderLine, BorderSide, BorderStyle, Length, LineStyle, LinkTarget};
 
 use super::{EditorSession, inserted, is_empty};
-use crate::editor::commands::{CommandOutcome, EditorCommand, TableEdit};
+use crate::editor::commands::{BORDER_PEN_WIDTHS, CommandOutcome, EditorCommand, TableEdit};
 use crate::editor::{EditRefusal, Selection, SourceHost, words};
 
 /// The most rows and the most columns of a table that [`EditorCommand::InsertTable`] makes.
@@ -59,6 +59,9 @@ pub(super) const fn handles(cmd: &EditorCommand) -> bool {
             | EditorCommand::ResizeTableRow { .. }
             | EditorCommand::SetCellSize { .. }
             | EditorCommand::SetCellBorders { .. }
+            | EditorCommand::SetBorderPenStyle(_)
+            | EditorCommand::SetBorderPenWidth(_)
+            | EditorCommand::SetBorderPenColor(_)
             | EditorCommand::ApplyBorderPen(_)
             | EditorCommand::InsertOrEditLink { .. }
             | EditorCommand::ApplyLink { .. }
@@ -98,6 +101,21 @@ impl<H: SourceHost> EditorSession<H> {
                 width_twips,
             } => self.set_cell_size(height_twips, width_twips),
             EditorCommand::SetCellBorders { sides, line } => self.set_cell_borders(sides, line),
+            EditorCommand::SetBorderPenStyle(style) => {
+                self.view_state.border_pen.style = style;
+                self.apply_pen_if_in_table()
+            }
+            EditorCommand::SetBorderPenWidth(width) => {
+                if !BORDER_PEN_WIDTHS.contains(&width) {
+                    return Ok(CommandOutcome::NoOp);
+                }
+                self.view_state.border_pen.width_eighth_points = width;
+                self.apply_pen_if_in_table()
+            }
+            EditorCommand::SetBorderPenColor(color) => {
+                self.view_state.border_pen.color = color;
+                self.apply_pen_if_in_table()
+            }
             EditorCommand::ApplyBorderPen(sides) => {
                 self.set_cell_borders(sides, self.view_state.border_pen.line())
             }
@@ -334,6 +352,16 @@ impl<H: SourceHost> EditorSession<H> {
         }])
     }
 
+    /// Immediately applies the current border pen to all borders of the selected table cell(s)
+    /// when the selection is inside a table; outside a table, keeps the updated pen state only.
+    fn apply_pen_if_in_table(&mut self) -> Result<CommandOutcome, EditRefusal> {
+        if self.selected_cells().is_ok() {
+            self.set_cell_borders(CellBorderSides::All, self.view_state.border_pen.line())
+        } else {
+            Ok(CommandOutcome::ViewUpdated)
+        }
+    }
+
     /// Runs the edit that `edit` makes of the table cell that holds `at` as one new undo step,
     /// with the selection where it was.
     fn edit_cell_at(
@@ -359,15 +387,15 @@ impl<H: SourceHost> EditorSession<H> {
         tooltip: Option<String>,
     ) -> Result<CommandOutcome, EditRefusal> {
         let url = url.trim();
-        let target = match url.strip_prefix('#') {
-            Some(name) => LinkTarget::Bookmark(name.to_owned()),
-            None => LinkTarget::External(url.to_owned()),
-        };
         if url.is_empty() || url == "#" {
             return Err(EditRefusal::InvalidArgument(
                 "Type the address of the link.".to_owned(),
             ));
         }
+        let target = match url.strip_prefix('#') {
+            Some(name) => LinkTarget::Bookmark(name.to_owned()),
+            None => LinkTarget::External(normalize_external_url(url)),
+        };
         let text = text.filter(|text| !text.is_empty());
         let range = self.word_or_selection()?;
         let shown = self.source().plain_text(Some(range));
@@ -578,4 +606,19 @@ fn check_page_setup(setup: &PageSetup) -> Result<(), EditRefusal> {
         return refuse("The spaces between the columns leave too little text width.");
     }
     Ok(())
+}
+
+/// Prepends `https://` to bare domains (e.g. `example.com`) while preserving explicit URI schemes
+/// (`http://`, `https://`, `mailto:`, `tel:`, etc.) and root-relative paths.
+fn normalize_external_url(url: &str) -> String {
+    let has_scheme = url.split_once(':').is_some_and(|(scheme, _)| {
+        let mut bytes = scheme.bytes();
+        bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+            && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    });
+    if has_scheme || url.starts_with('/') {
+        url.to_owned()
+    } else {
+        format!("https://{url}")
+    }
 }

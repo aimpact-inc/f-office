@@ -6,7 +6,7 @@
 mod boxes;
 mod hit;
 mod links;
-mod navigate;
+pub(crate) mod navigate;
 mod reading;
 mod search;
 mod table_lines;

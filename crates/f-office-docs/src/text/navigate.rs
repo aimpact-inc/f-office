@@ -24,6 +24,10 @@ pub enum CaretMove {
     LineUp,
     /// Move down one visual line, preserving the horizontal goal coordinate.
     LineDown,
+    /// Move up by one viewport height, preserving the horizontal goal coordinate (`PageUp`).
+    PageUp,
+    /// Move down by one viewport height, preserving the horizontal goal coordinate (`PageDown`).
+    PageDown,
     /// Move to the start of the current paragraph, or previous paragraph if already at offset 0.
     ParagraphUp,
     /// Move to the start of the next paragraph (or end of the last paragraph).
@@ -48,8 +52,12 @@ impl Texts {
         place: TextPlace,
         motion: CaretMove,
         goal_x: &mut Option<f64>,
+        page_jump: Option<(&[f64], f64)>,
     ) -> TextPlace {
-        if !matches!(motion, CaretMove::LineUp | CaretMove::LineDown) {
+        if !matches!(
+            motion,
+            CaretMove::LineUp | CaretMove::LineDown | CaretMove::PageUp | CaretMove::PageDown
+        ) {
             *goal_x = None;
         }
         match motion {
@@ -61,6 +69,8 @@ impl Texts {
             CaretMove::LineEnd => self.move_line_edge(place, true),
             CaretMove::LineUp => self.move_line_vertical(place, false, goal_x),
             CaretMove::LineDown => self.move_line_vertical(place, true, goal_x),
+            CaretMove::PageUp => self.move_page_vertical(place, false, goal_x, page_jump),
+            CaretMove::PageDown => self.move_page_vertical(place, true, goal_x, page_jump),
             CaretMove::ParagraphUp => self.move_paragraph(place, false),
             CaretMove::ParagraphDown => self.move_paragraph(place, true),
             CaretMove::StoryStart => self.story_edge(place.story, false),
@@ -173,18 +183,7 @@ impl Texts {
         let Some(idx) = find_visual_line_index(&lines, place) else {
             return self.move_paragraph(place, down);
         };
-        let x = if let Some(saved) = *goal_x {
-            saved
-        } else {
-            let measured = self
-                .caret(place.story, place.at, place.line_end, |_| true)
-                .map_or_else(
-                    || lines.get(idx).map_or(0.0, |v| v.line.left),
-                    |box_pt| box_pt.left,
-                );
-            *goal_x = Some(measured);
-            measured
-        };
+        let x = self.vertical_goal_x(place, &lines, idx, goal_x);
         // The next line in the layout's order can lie beside the caret's line, such as a line of
         // the next cell of a table row, where the goal column hits the caret's own place again:
         // the move goes on to the first line whose hit gives another place.
@@ -209,6 +208,81 @@ impl Texts {
                 return next;
             }
         }
+    }
+
+    fn vertical_goal_x(
+        &self,
+        place: TextPlace,
+        lines: &[VisualLine<'_>],
+        idx: usize,
+        goal_x: &mut Option<f64>,
+    ) -> f64 {
+        if let Some(saved) = *goal_x {
+            return saved;
+        }
+        let measured = self
+            .caret(place.story, place.at, place.line_end, |_| true)
+            .map_or_else(
+                || lines.get(idx).map_or(0.0, |v| v.line.left),
+                |box_pt| box_pt.left,
+            );
+        *goal_x = Some(measured);
+        measured
+    }
+
+    fn move_page_vertical(
+        &self,
+        place: TextPlace,
+        down: bool,
+        goal_x: &mut Option<f64>,
+        page_jump: Option<(&[f64], f64)>,
+    ) -> TextPlace {
+        let lines = self.story_visual_lines(place.story);
+        let Some(idx) = find_visual_line_index(&lines, place) else {
+            return self.story_edge(place.story, down);
+        };
+        let x = self.vertical_goal_x(place, &lines, idx, goal_x);
+        let (page_tops, step_pt) = page_jump.unwrap_or((&[], 720.0));
+        let line_y = |v: &VisualLine<'_>| {
+            let page_top = page_tops.get(v.page).copied().unwrap_or(0.0);
+            page_top + f64::midpoint(v.line.top, v.line.bottom)
+        };
+        let Some(cur) = lines.get(idx) else {
+            return place;
+        };
+        let cur_y = line_y(cur);
+        let target_y = if down {
+            cur_y + step_pt
+        } else {
+            cur_y - step_pt
+        };
+        let candidate = if down {
+            let after = idx + 1;
+            if after >= lines.len() {
+                return self.story_edge(place.story, true);
+            }
+            lines[after..]
+                .iter()
+                .enumerate()
+                .find(|(_, v)| line_y(v) >= target_y)
+                .map_or(lines.len() - 1, |(rel, _)| after + rel)
+        } else {
+            if idx == 0 {
+                return self.story_edge(place.story, false);
+            }
+            lines[..idx]
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, v)| line_y(v) <= target_y)
+                .map_or(0, |(i, _)| i)
+        };
+        let Some(target) = lines.get(candidate) else {
+            return self.story_edge(place.story, down);
+        };
+        let mid_y = f64::midpoint(target.line.top, target.line.bottom);
+        self.hit(target.page, (x, mid_y), Some(place.story))
+            .unwrap_or_else(|| target.line.place(target.line.start))
     }
 
     fn story_visual_lines(&self, story: TextStory) -> Vec<VisualLine<'_>> {
@@ -270,7 +344,7 @@ fn char_class(ch: char) -> CharClass {
     }
 }
 
-fn next_word_start(text: &str, offset: usize) -> usize {
+pub(crate) fn next_word_start(text: &str, offset: usize) -> usize {
     let Some(suffix) = text.get(offset..) else {
         return offset;
     };
@@ -307,7 +381,7 @@ fn skip_spaces_after(text: &str, from: usize) -> usize {
     text.len()
 }
 
-fn prev_word_start(text: &str, offset: usize) -> usize {
+pub(crate) fn prev_word_start(text: &str, offset: usize) -> usize {
     let Some(prefix) = text.get(..offset) else {
         return offset;
     };

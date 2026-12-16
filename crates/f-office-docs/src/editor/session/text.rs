@@ -309,7 +309,10 @@ impl<H: SourceHost> EditorSession<H> {
         }
         let at = range.start;
         let at_start = is_empty(range) && at.offset == 0;
-        if at_start && self.source().own_list(at.paragraph).is_some() {
+        if at_start && let Some(place) = self.source().own_list(at.paragraph) {
+            if shift && place.level == 0 {
+                return self.commit_here(&[Edit::SetList { range, list: None }]);
+            }
             return self.commit_here(&[Edit::ChangeListLevel {
                 range,
                 levels: if shift { -1 } else { 1 },

@@ -360,7 +360,7 @@ fn the_borders_of_the_selected_cells_change_in_one_step_and_reopen() {
 }
 
 #[test]
-fn the_pen_of_a_session_starts_as_word_s_and_changes_no_document() {
+fn the_pen_updates_without_edit_outside_table_and_applies_immediately_inside_table() {
     let mut session = table_session();
     let pen = session.view_state().border_pen;
     assert_eq!(
@@ -373,6 +373,13 @@ fn the_pen_of_a_session_starts_as_word_s_and_changes_no_document() {
         )),
         "a single line, half a point wide, of the automatic color"
     );
+    // Outside the table, setting pen style/width/color updates view state without editing.
+    let outside = session.source().paragraphs().len() - 1;
+    let outside_pos = place(&session, outside, 0);
+    run(
+        &mut session,
+        EditorCommand::SetSelection(Selection::caret(outside_pos)),
+    );
     let revision = session.revision();
     for command in [
         EditorCommand::SetBorderPenStyle(Some(BorderStyle::Dashes(DashStyle::Dashed))),
@@ -381,7 +388,7 @@ fn the_pen_of_a_session_starts_as_word_s_and_changes_no_document() {
     ] {
         assert_eq!(run(&mut session, command), CommandOutcome::ViewUpdated);
     }
-    assert_eq!(session.revision(), revision, "no edit of the document");
+    assert_eq!(session.revision(), revision, "no edit outside a table");
     let pen = session.view_state().border_pen;
     assert_eq!(
         (pen.style, pen.width_eighth_points, pen.color),
@@ -391,11 +398,22 @@ fn the_pen_of_a_session_starts_as_word_s_and_changes_no_document() {
             Some([0xC0, 0x00, 0x00])
         )
     );
-    run(&mut session, EditorCommand::Undo);
-    assert!(
-        !main_xml(&session).contains("<w:tbl>"),
-        "the last undo step is still the table's insertion"
+    // Inside the table, changing border style/width/color immediately applies to the cell(s).
+    let inside_pos = place(&session, 0, 0);
+    run(
+        &mut session,
+        EditorCommand::SetSelection(Selection::caret(inside_pos)),
     );
+    assert!(matches!(
+        run(
+            &mut session,
+            EditorCommand::SetBorderPenColor(Some([0x00, 0x80, 0x00])),
+        ),
+        CommandOutcome::DocumentChanged { .. }
+    ));
+    assert!(main_xml(&session).contains(r#"w:color="008000""#));
+    run(&mut session, EditorCommand::Undo);
+    assert!(!main_xml(&session).contains(r#"w:color="008000""#));
 }
 
 #[test]
@@ -415,9 +433,13 @@ fn the_pen_takes_no_weight_outside_word_s_line_weights() {
 #[test]
 fn the_pen_draws_the_chosen_sides_of_the_selected_cells_in_one_step() {
     let mut session = table_session();
-    let before = main_xml(&session);
-    let spanned = Selection::new(place(&session, 0, 0), place(&session, 3, 0));
-    run(&mut session, EditorCommand::SetSelection(spanned));
+    // Configure the pen outside the table so ApplyBorderPen(Inside) is tested in isolation.
+    let outside = session.source().paragraphs().len() - 1;
+    let outside_pos = place(&session, outside, 0);
+    run(
+        &mut session,
+        EditorCommand::SetSelection(Selection::caret(outside_pos)),
+    );
     run(
         &mut session,
         EditorCommand::SetBorderPenStyle(Some(BorderStyle::Dashes(DashStyle::Dashed))),
@@ -427,6 +449,9 @@ fn the_pen_draws_the_chosen_sides_of_the_selected_cells_in_one_step() {
         &mut session,
         EditorCommand::SetBorderPenColor(Some([0xC0, 0x00, 0x00])),
     );
+    let before = main_xml(&session);
+    let spanned = Selection::new(place(&session, 0, 0), place(&session, 3, 0));
+    run(&mut session, EditorCommand::SetSelection(spanned));
     run(
         &mut session,
         EditorCommand::ApplyBorderPen(CellBorderSides::Inside),
@@ -444,16 +469,70 @@ fn the_pen_draws_the_chosen_sides_of_the_selected_cells_in_one_step() {
     assert_eq!(count(&reopened), 8);
     run(&mut session, EditorCommand::Undo);
     assert_eq!(main_xml(&session), before, "one undo step");
+    // Picking None style inside a table immediately clears All borders in one step.
     run(&mut session, EditorCommand::SetBorderPenStyle(None));
-    run(
-        &mut session,
-        EditorCommand::ApplyBorderPen(CellBorderSides::All),
-    );
     let removed = main_xml(&session);
     assert_eq!(
         removed.matches(r#"w:val="nil""#).count(),
         16,
-        "a pen of no line takes the borders away"
+        "a pen of no line immediately takes the borders away"
+    );
+}
+
+#[test]
+fn bare_domain_links_prepend_https_while_preserving_explicit_schemes_and_bookmarks() {
+    let mut session = session_of("<w:p><w:r><w:t>one two three four</w:t></w:r></w:p>");
+    select(&mut session, 0, 0, 3);
+    run(
+        &mut session,
+        EditorCommand::InsertOrEditLink {
+            url: "example.com/docs".to_owned(),
+            text: None,
+            tooltip: None,
+        },
+    );
+    assert_eq!(
+        session.selection_format().active_link_url.as_deref(),
+        Some("https://example.com/docs")
+    );
+    select(&mut session, 0, 4, 7);
+    run(
+        &mut session,
+        EditorCommand::InsertOrEditLink {
+            url: "http://plain.example".to_owned(),
+            text: None,
+            tooltip: None,
+        },
+    );
+    assert_eq!(
+        session.selection_format().active_link_url.as_deref(),
+        Some("http://plain.example")
+    );
+    select(&mut session, 0, 8, 13);
+    run(
+        &mut session,
+        EditorCommand::InsertOrEditLink {
+            url: "mailto:hi@example.com".to_owned(),
+            text: None,
+            tooltip: None,
+        },
+    );
+    assert_eq!(
+        session.selection_format().active_link_url.as_deref(),
+        Some("mailto:hi@example.com")
+    );
+    select(&mut session, 0, 14, 18);
+    run(
+        &mut session,
+        EditorCommand::InsertOrEditLink {
+            url: "#intro".to_owned(),
+            text: None,
+            tooltip: None,
+        },
+    );
+    assert_eq!(
+        session.selection_format().active_link_url.as_deref(),
+        Some("#intro")
     );
 }
 

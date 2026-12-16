@@ -533,11 +533,18 @@ impl<H: SourceHost> EditorSession<H> {
             .unwrap_or_default()
         {
             let here = EditRange::caret(EditPosition::typing(paragraph, 0));
-            if self.source().own_list(paragraph).is_some() {
-                edits.push(Edit::ChangeListLevel {
-                    range: here,
-                    levels: steps,
-                });
+            if let Some(place) = self.source().own_list(paragraph) {
+                if steps < 0 && place.level == 0 {
+                    edits.push(Edit::SetList {
+                        range: here,
+                        list: None,
+                    });
+                } else {
+                    edits.push(Edit::ChangeListLevel {
+                        range: here,
+                        levels: steps,
+                    });
+                }
                 continue;
             }
             let start = self
