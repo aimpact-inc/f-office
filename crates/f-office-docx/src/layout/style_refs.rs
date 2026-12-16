@@ -12,7 +12,7 @@ use crate::styles::Styles;
 use super::{Layout, SectionLayout, decisions};
 
 /// The text of one paragraph of the body, by style.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default)]
 struct Styled {
     /// The paragraph style ID.
     style: Option<String>,
@@ -25,6 +25,21 @@ struct Styled {
     /// The paragraph number that a `STYLEREF` field with `\n` shows: the rendered pattern of
     /// the paragraph's level without trailing periods, as for a `REF` field with `\n`.
     pattern: Option<String>,
+}
+
+impl Styled {
+    /// The text that a `STYLEREF` field of the style `id` takes from the paragraph: its text
+    /// when it has that paragraph style, else the text of its first stretch of runs of that
+    /// character style without the spaces around it; `None` when it has neither.
+    fn text_of(&self, id: &str) -> Option<&str> {
+        if self.style.as_deref() == Some(id) {
+            return Some(self.text.as_str());
+        }
+        self.runs
+            .iter()
+            .find(|(style, _)| style == id)
+            .map(|(_, text)| text.trim_matches([' ', '\u{a0}']))
+    }
 }
 
 /// The styled text of the body, with the pages that each paragraph has lines on.
@@ -59,15 +74,7 @@ impl StyledPages {
     fn find(&self, styles: &Styles, field: &StyleRef, page: usize) -> Option<(usize, &str)> {
         let id = styles.id_of(&field.style);
         let found = |index: usize| -> Option<(usize, &str)> {
-            let paragraph = self.paragraphs.get(index)?;
-            if paragraph.style.as_deref() == Some(id) {
-                return Some((index, paragraph.text.as_str()));
-            }
-            paragraph
-                .runs
-                .iter()
-                .find(|(style, _)| style == id)
-                .map(|(_, text)| (index, text.trim_matches([' ', '\u{a0}'])))
+            Some((index, self.paragraphs.get(index)?.text_of(id)?))
         };
         let on = |p: &&(usize, usize), wanted: fn(usize, usize) -> bool| wanted(p.0, page);
         let mut here = self
@@ -208,17 +215,19 @@ impl StoryStyles {
             || style.is_some_and(|style| self.chapters.iter().any(|id| id == style))
     }
 
-    /// What a header or footer can show of `styled`: its text, the text of its runs and its
-    /// number when a `STYLEREF` field names its style or the style of one of its runs, or the
-    /// number of a chapter heading; `None` when it shows nothing of it.
+    /// What a header or footer can show of `styled`: the text that a `STYLEREF` field of each
+    /// style that it names takes from it ([`Styled::text_of`]), with its number, when one
+    /// takes any; else the number of a chapter heading; `None` when it shows nothing of it.
     fn shown<'s>(&self, styled: &'s Styled) -> Option<Shown<'s>> {
-        let style = styled.style.as_deref();
-        let named = |id: &String| {
-            style == Some(id.as_str()) || styled.runs.iter().any(|(run, _)| run == id)
-        };
-        if self.texts.iter().any(named) {
-            return Some(Shown::Text(styled));
+        let texts: Vec<Option<&str>> = self.texts.iter().map(|id| styled.text_of(id)).collect();
+        if texts.iter().any(Option::is_some) {
+            return Some(Shown::Text {
+                texts,
+                number: styled.number,
+                pattern: styled.pattern.as_deref(),
+            });
         }
+        let style = styled.style.as_deref();
         self.chapters
             .iter()
             .any(|id| style == Some(id.as_str()))
@@ -229,8 +238,14 @@ impl StoryStyles {
 /// What a header or footer can show of a paragraph ([`StoryStyles::shown`]).
 #[derive(Debug, PartialEq)]
 enum Shown<'s> {
-    /// The paragraph's style or that of one of its runs is one that a `STYLEREF` field names.
-    Text(&'s Styled),
+    /// The paragraph's style or that of one of its runs is one that a `STYLEREF` field names:
+    /// the text that a field of each style of the **story styles** takes from it, and its
+    /// number and the pattern of its number, which a field with `\n` shows.
+    Text {
+        texts: Vec<Option<&'s str>>,
+        number: Option<i64>,
+        pattern: Option<&'s str>,
+    },
     /// The paragraph is a chapter heading of this style and number.
     Chapter(Option<&'s str>, Option<i64>),
 }
@@ -476,7 +491,7 @@ pub(super) struct RecordMark {
 mod tests {
     use f_office_xml::{Document, Limits};
 
-    use super::{Record, Styled, StyledPages};
+    use super::{Record, StoryStyles, Styled, StyledPages};
     use crate::body::Paragraph;
     use crate::layout::testing::{
         find_all, lay_out_with_header, on_base, on_base_with, pass_with, with_layout,
@@ -514,6 +529,47 @@ mod tests {
             (0..4).map(|page| pages.chapter(&styles, 1, page)).collect();
         assert_eq!(chapters, [Some(1), Some(1), Some(2), Some(2)]);
         assert_eq!(pages.chapter(&styles, 2, 2), None);
+    }
+
+    /// A reflow shows in the headers what they showed when a heading's text changes outside the
+    /// stretch of the character style that a header's field names, and not when that stretch
+    /// changes or the heading moves to another page. What the reflow noted on the page where it
+    /// found the old layout counts for none of its pages.
+    #[test]
+    fn a_reflow_shows_what_the_headers_showed_while_the_named_stretches_stay() {
+        let keys = StoryStyles {
+            texts: vec!["Number".into()],
+            chapters: Vec::new(),
+        };
+        let heading = |text: &str, number: &str| Styled {
+            style: Some("Heading".into()),
+            text: text.into(),
+            runs: vec![("Number".into(), number.into())],
+            ..Styled::default()
+        };
+        let body = || Styled {
+            text: "Body".into(),
+            ..Styled::default()
+        };
+        // Headings on pages 0 and 2, and a paragraph of body text on page 1.
+        let old = StyledPages {
+            paragraphs: vec![heading("1 One", "1"), body(), heading("2 Two", "2")],
+            pages: vec![(0, 0), (1, 1), (2, 2)],
+        };
+        // A reflow of page 2, which found the old layout at page 3, where it noted a heading.
+        let reflow = |text: &str, number: &str| StyledPages {
+            paragraphs: vec![heading(text, number), heading("3 Three", "3")],
+            pages: vec![(2, 0), (3, 1)],
+        };
+        let page_2 = (Some(3), 3);
+        assert!(old.shows_as(&reflow("2 Two, typed", "2"), &keys, 2, page_2));
+        assert!(!old.shows_as(&reflow("4 Two", "4"), &keys, 2, page_2));
+        // A reflow of pages 1 and 2 into one page, which moves the heading of page 2.
+        let moved = StyledPages {
+            paragraphs: vec![body(), heading("2 Two", "2")],
+            pages: vec![(1, 0), (1, 1)],
+        };
+        assert!(!old.shows_as(&moved, &keys, 1, (Some(3), 2)));
     }
 
     #[test]
