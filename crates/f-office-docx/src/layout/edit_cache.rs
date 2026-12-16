@@ -2,13 +2,15 @@
 //! and early-stopping checkpoint reflow for interactive editing.
 
 use std::ops::{Add, Neg, Range, RangeInclusive};
+use std::rc::Rc;
 
 use f_office_paint::{Item, Page};
 use f_office_units::Length;
 
-use crate::body::{Body, Content, LineNumberRestart, PageAlign, Paragraph, Section};
+use crate::body::{Block, Body, Content, LineNumberRestart, PageAlign, Paragraph, Section};
 use crate::note_setup::NoteRestart;
 use crate::numbering::{ListCounters, Numbering};
+use crate::table::{Cell, Table};
 
 use super::cursor::{BodyObserver, Budget, LayoutCursor};
 use super::edit_route::{CheckpointDisabled, ContentKind, FastPathBailout, ReflowReason};
@@ -18,7 +20,7 @@ use super::page_items::BodyPlaces;
 use super::paragraph::{HeldBorders, NewPageSpace, ParagraphChunkState, Previous};
 use super::sections::SectionIndex;
 use super::shift_list::{Moved, Shift, ShiftList};
-use super::table::RowStart;
+use super::table::{CellAlone, CellItems, CellSlot, RowStart};
 use super::{
     BodyEastAsian, BodyTop, HeaderStyles, Layout, Pass, PlacedLine, Resolved, Rest, TableChain,
     TwipsRest,
@@ -325,6 +327,18 @@ pub(crate) struct PageCheckpoint {
     /// For a page that starts between two rows of the table `first_block_idx`, what the layout
     /// of its rows holds there (**row checkpoint**).
     pub(crate) table_row: Option<Box<RowStart>>,
+    /// The **cell slots** of the cells that the rows of the page hold whole, which the
+    /// layout of the page after its start noted, with their body blocks and line records
+    /// counted from the page's.
+    cells: Rc<Vec<PageCell>>,
+}
+
+/// A **cell slot** of a page: the body block of its table, counted from the page's first block,
+/// and the slot, whose line records count from the page's first line.
+#[derive(Clone, Debug)]
+struct PageCell {
+    block: isize,
+    slot: CellSlot,
 }
 
 impl PageCheckpoint {
@@ -471,6 +485,21 @@ impl PageCheckpoint {
 }
 
 impl Moved<'_, PageCheckpoint> {
+    /// The cell slot of cell `cell` of row `row` of the table of body block `block`, when the
+    /// page holds it, with its line records among the text map's.
+    pub(crate) fn cell_slot(self, block: usize, (row, cell): (usize, usize)) -> Option<CellSlot> {
+        let first_block = self.first_block_idx();
+        let first_line = self.first_line_idx();
+        let found = self.stored().cells.iter().find(|noted| {
+            first_block.checked_add_signed(noted.block) == Some(block)
+                && noted.slot.row() == row
+                && noted.slot.cell() == cell
+        })?;
+        let mut slot = found.slot.clone();
+        slot.lines = first_line + slot.lines.start..first_line + slot.lines.end;
+        Some(slot)
+    }
+
     /// The first body block that starts on the page.
     pub(crate) fn first_block_idx(self) -> usize {
         self.stored()
@@ -729,6 +758,8 @@ struct Recorder<'a> {
     no_kept_tail: bool,
     /// The state before the paragraph that the layout lays out now, for its slot.
     before: Option<PreParagraphSnap>,
+    /// The body block of each table that the walk laid out, by the table's number.
+    tables: Vec<(usize, usize)>,
 }
 
 impl<'a> Recorder<'a> {
@@ -745,6 +776,7 @@ impl<'a> Recorder<'a> {
             paused: None,
             no_kept_tail: false,
             before: None,
+            tables: Vec::new(),
         }
     }
 
@@ -767,6 +799,7 @@ impl<'a> Recorder<'a> {
             paused: None,
             no_kept_tail: false,
             before: None,
+            tables: Vec::new(),
         }
     }
 }
@@ -841,6 +874,7 @@ impl BodyObserver for Recorder<'_> {
     // A page that starts with the table gets its checkpoint, as one that starts with a
     // paragraph does.
     fn before_table(&mut self, layout: &Layout<'_>, (block, section): (usize, usize)) -> bool {
+        self.tables.push((layout.output.tables + 1, block));
         !layout.record_clean_page_start(block, (section, &layout.numbering), self)
     }
 
@@ -850,6 +884,7 @@ impl BodyObserver for Recorder<'_> {
         (block, section): (usize, usize),
         start: &RowStart,
     ) -> bool {
+        self.tables.push((start.table_number(), block));
         !layout.record_row_page_start(block, section, start, self)
     }
 }
@@ -910,6 +945,30 @@ fn content_bailout(content: &Content, has_bookmark_refs: bool) -> Option<FastPat
     let kind = ContentKind::of(content)?;
     (kind != ContentKind::Bookmark || has_bookmark_refs)
         .then_some(FastPathBailout::NonFastContent(kind))
+}
+
+/// Why the content of the table cell `cell` keeps an edit of its text from the fast path: a
+/// table in it, a note's reference, or content that the fast path does not lay out; `None` when
+/// it qualifies.
+pub(crate) fn cell_bailout(cell: &Cell, has_bookmark_refs: bool) -> Option<FastPathBailout> {
+    let paragraphs = cell.blocks.iter().map(|block| match block {
+        Block::Paragraph(paragraph) => Ok(paragraph),
+        Block::Table(_) => Err(FastPathBailout::NotParagraph),
+    });
+    let deleted = cell.deleted_paragraphs.iter().map(Ok);
+    paragraphs.chain(deleted).find_map(|paragraph| {
+        let paragraph = match paragraph {
+            Ok(paragraph) => paragraph,
+            Err(bailout) => return Some(bailout),
+        };
+        let contents = paragraph.runs.iter().flat_map(|run| &run.content);
+        contents.into_iter().find_map(|content| match content {
+            Content::FootnoteReference(..) | Content::EndnoteReference(..) => {
+                Some(FastPathBailout::Notes)
+            }
+            other => content_bailout(other, has_bookmark_refs),
+        })
+    })
 }
 
 /// Whether `para` contains exactly one explicit `Content::PageBreak` and zero visible/note
@@ -1009,6 +1068,7 @@ impl Layout<'_> {
         let raw_pages_before_finish = self.output.pages.len();
         self.end_body();
         let ended_line_count = self.output.placed.len();
+        let cells = std::mem::take(&mut self.output.cell_slots);
         let (pass, header_prefixes, body_places, footnotes, endnotes) =
             self.finish_ended_pass_with_meta();
         let final_pages = pass.list.pages();
@@ -1021,6 +1081,12 @@ impl Layout<'_> {
             &mut rec.checkpoints,
             (&header_prefixes, &body_places),
             final_pages,
+        );
+        put_cell_slots(
+            &mut rec.checkpoints,
+            (&rec.tables, rec.line_offset),
+            cells,
+            &header_prefixes,
         );
         // Wraps leave the checkpoints of the pages before their last page only: the engine asks
         // the earlier pass whether a reflow can start on a page.
@@ -1148,13 +1214,7 @@ impl Layout<'_> {
         {
             return Err(FastPathBailout::SectionChanged);
         }
-        self.section = ckpt_end.section;
-        self.section_index = SectionIndex::from_raw(ckpt_end.section_index);
-        self.take_section_device();
-        self.set_columns();
-        self.tops = ckpt_end.tops;
-        self.bottoms = ckpt_end.bottoms;
-        self.column_top = ckpt_end.body_area.top;
+        self.enter_page_section(ckpt_end);
         if slot.placement.at_page_top {
             self.move_to_body_top(0);
             self.first_column();
@@ -1173,12 +1233,51 @@ impl Layout<'_> {
             slot.before.line_count,
             usize::from(slot.placement.breaks_before_items),
         );
-        self.east_asian_text = ckpt_end.east_asian_text;
         if let Some(nums) = &slot.numbering {
             self.numbering.restore_counters(&nums.0);
         }
         self.seed_fast_notes(slot, recorded_notes);
         Ok(())
+    }
+
+    /// Stands in the section of the page of `ckpt`, as the page holds it after its start: its
+    /// geometry, device and columns, the tops and bottoms of the body, and whether East Asian
+    /// text came before.
+    fn enter_page_section(&mut self, ckpt: &PageCheckpoint) {
+        self.section = ckpt.section;
+        self.section_index = SectionIndex::from_raw(ckpt.section_index);
+        self.take_section_device();
+        self.set_columns();
+        self.tops = ckpt.tops;
+        self.bottoms = ckpt.bottoms;
+        self.column_top = ckpt.body_area.top;
+        self.east_asian_text = ckpt.east_asian_text;
+    }
+
+    /// Lays out the content of the cell of `slot` in `table` alone, on the page of `ckpt`, as
+    /// [`Self::lay_out_cell_alone`] does, after `columns` asked whether `table` keeps the
+    /// widths of the columns of the slot's table; else why it does not: the table takes other
+    /// columns, has no such cell, or the content ended the page or put floating items on it.
+    pub(crate) fn cell_alone(
+        mut self,
+        (table, columns): (&Table, bool),
+        slot: &CellSlot,
+        ckpt: &PageCheckpoint,
+    ) -> Result<CellAlone, FastPathBailout> {
+        self.enter_page_section(ckpt);
+        if columns && !self.keeps_cell_columns(table, slot) {
+            return Err(FastPathBailout::TableGridChanged);
+        }
+        let alone = self
+            .lay_out_cell_alone(table, slot)
+            .ok_or(FastPathBailout::NoSlot)?;
+        if !self.output.pages.is_empty() {
+            return Err(FastPathBailout::HeightChanged);
+        }
+        if !(self.behind.is_empty() && self.front.is_empty()) {
+            return Err(FastPathBailout::FloatingItems);
+        }
+        Ok(alone)
     }
 
     fn seed_fast_notes(&mut self, slot: &ParagraphSlot, recorded: &RecordedNotes) {
@@ -1407,6 +1506,13 @@ impl Layout<'_> {
         for (local_p, ckpt_out) in rec.checkpoints.iter_mut().enumerate() {
             ckpt_out.header_prefix_len = header_prefixes.get(local_p).copied().unwrap_or(0);
         }
+        let cells = std::mem::take(&mut self.output.cell_slots);
+        put_cell_slots(
+            &mut rec.checkpoints,
+            (&rec.tables, rec.line_offset),
+            cells,
+            &header_prefixes,
+        );
         let needs_pass = CheckpointDisabled::NONE
             .with(CheckpointDisabled::WRAPS, !self.output.found.is_empty())
             .with(
@@ -1436,7 +1542,7 @@ impl Layout<'_> {
     /// `start_page` is the page of `ckpt`. A checkpoint of no row start holds no columns.
     pub(crate) fn table_keeps_columns(
         mut self,
-        (body, table): (&Body, &crate::table::Table),
+        (body, table): (&Body, &Table),
         (ckpt, start_page): (&PageCheckpoint, usize),
         old_notes: &RecordedNotes,
     ) -> bool {
@@ -1444,7 +1550,7 @@ impl Layout<'_> {
             return false;
         };
         self.restore_checkpoint(body, ckpt, start_page, old_notes);
-        self.keeps_frame_columns(table, start)
+        self.keeps_frame_columns(table, start.frame())
     }
 
     /// Restores the state of the page that `ckpt`, the checkpoint of page `start_page` of an
@@ -1603,6 +1709,7 @@ impl Layout<'_> {
             first_line_idx: rec.line_offset + self.output.placed.len(),
             resume: Resume::of(resumable, false),
             table_row: None,
+            cells: Rc::default(),
         }
     }
 
@@ -1689,6 +1796,7 @@ impl Layout<'_> {
             first_line_idx: rec.line_offset + snap.lines_start,
             resume: Resume::of(snap.resumable_context && goes_at_top, kept),
             table_row: None,
+            cells: Rc::default(),
         };
         let notes_before_para = self
             .output
@@ -2082,6 +2190,7 @@ impl Layout<'_> {
             first_line_idx: rec.line_offset + first_on_page,
             resume: Resume::Never,
             table_row: None,
+            cells: Rc::default(),
         };
         self.fill_page_checkpoints(page_after, &ckpt, rec);
         rec.checkpoints.push(ckpt);
@@ -2293,6 +2402,47 @@ fn lines_vertical_bounds_on_page(
     match bounds {
         Some((top, bottom)) => (top.min(fallback_top), bottom.max(fallback_bottom)),
         None => (fallback_top, fallback_bottom),
+    }
+}
+
+/// Puts each of `cells`, the cell slots that a layout noted with their pages, into the
+/// checkpoint of its page among `checkpoints`, with the body block of its table, which `tables`
+/// gives by the table's number, its items after the items of its page's header and footer
+/// (`header_prefixes`), and its line records counted from the page's first line: the layout's
+/// first line is the text map's line `line_offset`. A slot of a page without a checkpoint or of
+/// a table that the walk did not see, or whose items wait for their page's end, is left out.
+fn put_cell_slots(
+    checkpoints: &mut [PageCheckpoint],
+    (tables, line_offset): (&[(usize, usize)], usize),
+    cells: Vec<(usize, CellSlot)>,
+    header_prefixes: &[usize],
+) {
+    {
+        for (page, mut slot) in cells {
+            let number = slot.table_number();
+            let block = tables.iter().rev().find(|(at, _)| *at == number);
+            let (Some(&(_, block)), Some(ckpt)) = (block, checkpoints.get_mut(page)) else {
+                continue;
+            };
+            let header = header_prefixes.get(page).copied().unwrap_or(0);
+            slot.items = match &slot.items {
+                CellItems::Entries(_) => continue,
+                placed => placed.moved(isize::try_from(header).unwrap_or(0)),
+            };
+            let lines = (line_offset + slot.lines.start).checked_sub(ckpt.first_line_idx);
+            let (Some(first), Ok(block), Ok(first_block)) = (
+                lines,
+                isize::try_from(block),
+                isize::try_from(ckpt.first_block_idx),
+            ) else {
+                continue;
+            };
+            slot.lines = first..first + slot.lines.len();
+            Rc::make_mut(&mut ckpt.cells).push(PageCell {
+                block: block - first_block,
+                slot,
+            });
+        }
     }
 }
 

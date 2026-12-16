@@ -184,8 +184,9 @@ pub enum FastPathBailout {
     Unresolved,
     /// The engine keeps no place of the paragraph, as for a paragraph that waits for its layout.
     NoSlot,
-    /// The edit changed a paragraph that is not a body paragraph of its own, such as one in a
-    /// table.
+    /// The edit changed a paragraph that is not a body paragraph of its own, and not the text
+    /// of the paragraphs of one table cell of a body table that holds paragraphs only: the
+    /// paragraphs of more than one cell, a table in a cell, or the table's rows or properties.
     NotParagraph,
     /// The edit added or removed paragraphs.
     BlockCount,
@@ -206,6 +207,8 @@ pub enum FastPathBailout {
     /// The state of the layout after the paragraph changed, such as the paragraph that the next
     /// one follows.
     StateMismatch,
+    /// The edit of a paragraph in a table cell changed the widths of the table's columns.
+    TableGridChanged,
 }
 
 impl FastPathBailout {
@@ -250,6 +253,7 @@ impl FastPathBailout {
             Self::HeightChanged => "HeightChanged",
             Self::LineBoxesChanged => "LineBoxesChanged",
             Self::StateMismatch => "StateMismatch",
+            Self::TableGridChanged => "TableGridChanged",
         }
     }
 }

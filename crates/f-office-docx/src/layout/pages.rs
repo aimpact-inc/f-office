@@ -1148,7 +1148,9 @@ impl<'a> Layout<'a> {
             self.chapter_prefix().unwrap_or_default() + &self.section.page_number(info.number);
         self.output.page_numbers.push(page_text);
         self.output.body_areas.push(area);
+        let cells = self.cell_slots_flat();
         let (items, body_places) = self.placed_page_items();
+        self.place_cell_slots(cells, &body_places);
         self.output.page_body_places.push(body_places);
         // A page keeps its exact size; the target's PDF writer rounds it in the output stage.
         // The page carries its section's orientation to the PDF writer's page offsets.

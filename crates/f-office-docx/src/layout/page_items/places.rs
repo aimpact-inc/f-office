@@ -16,15 +16,25 @@ struct Stretch {
     fewer: usize,
 }
 
+/// A group of the finished page that holds each of the items of one cell, which no other cell
+/// holds: the cell's flat items and the group's place among the finished page's items.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CellGroup {
+    items: Range<usize>,
+    at: usize,
+}
+
 /// **Item places**: the places among the flat items of a page's entries, the fills of a fills
 /// entry each at its own place, that lie outside every cell, each with how many items fewer the
 /// finished page holds before it, where the items of each cell before it went into groups. A
 /// place outside every cell is one at which the walk that makes the cells' groups has no cell
 /// open. Flat items stand at their finished places when the walk took each of them alone,
-/// outside every cell, between two places of one stretch.
+/// outside every cell, between two places of one stretch. They also give the place of the
+/// group of each cell that holds each of the cell's items, alone among the page's items.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::layout) struct ItemPlaces {
     stretches: Vec<Stretch>,
+    cells: Vec<CellGroup>,
 }
 
 impl ItemPlaces {
@@ -45,6 +55,12 @@ impl ItemPlaces {
         }
     }
 
+    /// Notes that the flat items `items` of one cell, and no others, went into the group at the
+    /// place `at` among the finished page's items. The cells come in their order.
+    pub(in crate::layout) fn note_cell(&mut self, items: Range<usize>, at: usize) {
+        self.cells.push(CellGroup { items, at });
+    }
+
     /// The places counted from the place `start` on, which becomes the first: the places of
     /// the page's own fills, which come before its entries, drop out.
     pub(in crate::layout) fn counted_from(mut self, start: usize) -> Self {
@@ -56,7 +72,34 @@ impl ItemPlaces {
             stretch.last -= start;
             true
         });
+        self.cells.retain_mut(|cell| {
+            let (Some(first), Some(end), Some(at)) = (
+                cell.items.start.checked_sub(start),
+                cell.items.end.checked_sub(start),
+                cell.at.checked_sub(start),
+            ) else {
+                return false;
+            };
+            *cell = CellGroup {
+                items: first..end,
+                at,
+            };
+            true
+        });
         self
+    }
+
+    /// The place among the finished page's items of the group that holds the flat items
+    /// `items`, each of the items of one cell and no others; `None` when no such group holds
+    /// them.
+    pub(in crate::layout) fn cell_group(&self, items: &Range<usize>) -> Option<usize> {
+        let at = self
+            .cells
+            .partition_point(|cell| cell.items.start < items.start);
+        self.cells
+            .get(at)
+            .filter(|cell| cell.items == *items)
+            .map(|cell| cell.at)
     }
 
     /// The range among the finished page's items of the flat items `range`, when each of its
@@ -91,6 +134,12 @@ impl BodyPlaces {
     pub(in crate::layout) fn range(&self, range: Range<usize>) -> Option<Range<usize>> {
         let finished = self.items.finished(range)?;
         Some(finished.start + self.prefix..finished.end + self.prefix)
+    }
+
+    /// The place among the finished page's items, before its header's, of the group that holds
+    /// the flat items `items` of its body entries, each of the items of one cell and no others.
+    pub(in crate::layout) fn cell_group(&self, items: &Range<usize>) -> Option<usize> {
+        Some(self.items.cell_group(items)? + self.prefix)
     }
 }
 
@@ -144,6 +193,17 @@ mod tests {
         assert_eq!(places.finished(1..3), None);
         assert_eq!(places.finished(3..4), None);
         assert_eq!(places.finished(1..6), None);
+    }
+
+    #[test]
+    fn the_group_of_a_cell_counted_after_the_page_fills_keeps_its_place() {
+        let mut places = around_a_cell();
+        places.note_cell(2..5, 2);
+        assert_eq!(places.cell_group(&(2..5)), Some(2));
+        assert_eq!(places.cell_group(&(2..4)), None);
+        let body = BodyPlaces::new(3, places.counted_from(1));
+        assert_eq!(body.cell_group(&(1..4)), Some(4));
+        assert_eq!(body.cell_group(&(2..5)), None);
     }
 
     #[test]

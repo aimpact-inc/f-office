@@ -52,6 +52,9 @@ pub(super) struct PassOutput {
     pub(super) blank_pages: Vec<usize>,
     /// The lines placed so far.
     pub(super) placed: Vec<PlacedLine>,
+    /// The **cell slots** of the cells that the rows laid out so far hold whole, each with the
+    /// page that holds it, where the layout notes them.
+    pub(super) cell_slots: Vec<(usize, super::table::CellSlot)>,
     /// The story parts of the lines placed so far.
     pub(super) story_parts: StoryParts,
     /// The pictures of the inline objects measured so far, which object pieces name by index.

@@ -28,7 +28,7 @@ impl Layout<'_> {
             if slot.merged_below || slot.merged_above() || !slot.upright() {
                 continue;
             }
-            let frame = CellFrame::new((slot.left, slot.right), (top, bottom), 1, outside_rule);
+            let frame = super::cell_slots::own_frame(slot, (top, bottom, outside_rule));
             self.frame_lines(lines.clone(), self.cell_place(slot), Some(frame));
         }
     }
@@ -80,7 +80,12 @@ impl Layout<'_> {
 
     /// Sets the frame of each line among the line records `lines` that lies upright in the cell
     /// `place` on this page to `frame`. The lines of a table nested in the cell keep their own.
-    fn frame_lines(&mut self, lines: Range<usize>, place: CellPlace, frame: Option<CellFrame>) {
+    pub(super) fn frame_lines(
+        &mut self,
+        lines: Range<usize>,
+        place: CellPlace,
+        frame: Option<CellFrame>,
+    ) {
         let page = self.output.pages.len();
         for line in self.output.placed.get_mut(lines).into_iter().flatten() {
             if line.cell == Some(place) && line.page == page && line.upright() {

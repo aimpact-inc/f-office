@@ -1,6 +1,7 @@
 //! Tables: grid lines, cell text areas, row heights, page breaks and borders.
 
 mod borders;
+mod cell_slots;
 mod clips;
 mod columns;
 mod floating;
@@ -28,6 +29,7 @@ use crate::props::{Anchor, Border, Color};
 use crate::quirks::Quirks;
 use crate::styles::TableStyle;
 use crate::table::{Cell, HeightRule, Row, Table, TableAlignment, TablePlacement, VerticalAlign};
+pub(super) use cell_slots::{CellAlone, CellItems, CellSlot};
 pub(super) use clips::CellClips;
 use keeps::Around;
 use merges::{FirstPart, Merges};

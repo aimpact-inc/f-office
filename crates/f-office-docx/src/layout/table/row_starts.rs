@@ -77,6 +77,28 @@ pub(crate) struct TableFrame {
     outer_table_number: usize,
 }
 
+impl TableFrame {
+    /// The table's number among the tables of its story.
+    pub(crate) const fn table_number(&self) -> usize {
+        self.table_number
+    }
+
+    /// The text column of the body that holds the table.
+    pub(super) fn place_column(&self) -> Column {
+        self.column.column()
+    }
+
+    /// The style of the paragraph before the table.
+    pub(super) const fn table_prev(&self) -> Option<&String> {
+        self.table_prev.as_ref()
+    }
+
+    /// The widths of the cells' content, as the table measured them at its start.
+    pub(super) fn least(&self) -> &[Vec<CellContent>] {
+        &self.least
+    }
+}
+
 impl PartialEq for TableFrame {
     fn eq(&self, other: &Self) -> bool {
         self.column == other.column
@@ -118,6 +140,16 @@ impl RowStart {
         self.row
     }
 
+    /// The number of the row's table among the tables of its story.
+    pub(crate) fn table_number(&self) -> usize {
+        self.frame.table_number
+    }
+
+    /// The frame of the row's table.
+    pub(crate) fn frame(&self) -> &TableFrame {
+        &self.frame
+    }
+
     /// Whether the row came to the page in a chain of kept rows, whose place the page before
     /// decided: the chain moved from the row, or a chain from above holds the row.
     pub(crate) const fn in_kept_chain(&self) -> bool {
@@ -150,6 +182,11 @@ impl RowStarts {
     /// Takes the row start at which the rows stopped.
     pub(crate) const fn take_stop(&mut self) -> Option<RowStart> {
         self.stopped.take()
+    }
+
+    /// The frame of the table whose rows the layout lays out now, when they can stop.
+    pub(super) const fn frame(&self) -> Option<&Rc<TableFrame>> {
+        self.frame.as_ref()
     }
 
     /// Sets the frame of a table whose rows the layout lays out now, and stops no table that
@@ -317,18 +354,18 @@ impl Layout<'_> {
         );
     }
 
-    /// Whether `table`, after an edit that changed only the content of the cells of its rows
-    /// from the row of `start` on, takes the columns that the frame of `start` holds, so that
-    /// the rows before stay as they lie: its cells' content measured as at the table's start,
-    /// in the frame's column from the list counters before the table, gives the same column
-    /// widths. The layout must stand where the page of `start` starts. A table whose cells
-    /// show text that depends on the page where it is measured, such as a page number,
-    /// measures differently there than at its start, and takes no columns from a frame.
-    pub(crate) fn keeps_frame_columns(&mut self, table: &Table, start: &RowStart) -> bool {
+    /// Whether `table`, after an edit that changed only the content of the cells of its rows,
+    /// takes the columns that `frame`, the frame of the table before the edit, holds, so that
+    /// the rows that the edit left stay as they lie: its cells' content measured as at the
+    /// table's start, in the frame's column from the list counters before the table, gives the
+    /// same column widths. The layout must stand in the section of a page of the table. A
+    /// table whose cells show text that depends on the page where it is measured, such as a
+    /// page number, measures differently there than at its start, and takes no columns from a
+    /// frame.
+    pub(crate) fn keeps_frame_columns(&mut self, table: &Table, frame: &TableFrame) -> bool {
         if table_shows_place_text(table) {
             return false;
         }
-        let frame = &start.frame;
         let style = self.styles.table(table.props.style.as_deref());
         let column = frame.column.column();
         self.column = column.clone();

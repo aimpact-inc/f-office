@@ -6,6 +6,7 @@ use f_office_paint::{Item, Rect, Rgb};
 use f_office_units::{Edges, Length};
 
 use super::borders::{OutlineEnd, OutlinePart, RowTop};
+use super::cell_slots::{RowCell, RowPlace};
 use super::merges::{Carried, Merges, Open, RegionStart, Regions};
 use super::shape::{Above, HeaderRoom, PageEdges};
 use super::{
@@ -18,6 +19,7 @@ use crate::layout::floating::Square;
 use crate::layout::line::height::{REST_PARTS, REST_PER_PART, twips_rest};
 use crate::layout::page_items::FillsEntry;
 use crate::layout::{CellRests, FirstItem, Layout, MovedTop, PlacedLine, RowRests, TwipsRest};
+use crate::numbering::ListCounters;
 use crate::quirks::Quirks;
 use crate::styles::Styles;
 use crate::table::{HeightRule, VerticalAlign};
@@ -47,6 +49,22 @@ struct RowContents {
     rests: Vec<CellRests>,
     /// Line records and note-addition flag per cell for re-cutting vertically merged regions.
     records: Vec<(Range<usize>, bool)>,
+    /// The list counters before and after each cell whose content changed them, where the
+    /// layout notes cell slots ([`Layout::cell_slots_on`]).
+    counters: Vec<Option<Box<(ListCounters, ListCounters)>>>,
+}
+
+/// What the layout of the content of one table cell gives: its entries, its two bottoms, its
+/// rests, its line records and whether it added notes, the second fills over its text lines
+/// ([`Layout::line_fills`]), and the lines that go on on the next page.
+pub(super) struct LaidCell {
+    pub(super) items: Range<usize>,
+    pub(super) bottom: CellBottom,
+    pub(super) rests: CellRests,
+    pub(super) lines: Range<usize>,
+    pub(super) notes: bool,
+    pub(super) line_fills: Vec<Item>,
+    carried: Option<Carried>,
 }
 
 /// The lowest bottoms of the drawings anchored in a table cell that are placed from their
@@ -731,6 +749,7 @@ impl Layout<'_> {
             rest: top_rests.map(|rests| rests.twips),
         };
         let mark = self.row_mark();
+        let row_rests = self.table_twips.row;
         // The content of a merged region breaks at the page's foot as the lines of a row do,
         // and the lines below it go on on the next page.
         let carry = (merges.paginate && self.fragment.is_none()).then(|| {
@@ -837,8 +856,68 @@ impl Layout<'_> {
             (row_top, inner, top + height),
             &regions.closed,
         );
+        if self.cell_slots_on() {
+            let place = RowPlace {
+                index,
+                edges,
+                top: row_top,
+                inner,
+                bottom: top + height,
+                outside_rule: outside,
+                rests: row_rests,
+            };
+            let counters = std::mem::take(&mut row_contents.counters);
+            let gives = (
+                row_contents.records.as_slice(),
+                row_contents.align.as_slice(),
+                row_contents.rests.as_slice(),
+                row_contents.line_fills.as_slice(),
+            );
+            self.note_row_cell_slots(shape, &place, (&slots, &moves), gives, (laid, counters));
+        }
         self.end_row_twips(outer, end.filter(|_| bottoms == Length::ZERO));
         height + bottoms
+    }
+
+    /// Notes the slot of each cell of the row at `place`, whose cells `slots` moved by
+    /// `moves` for their vertical alignment, with the line records, alignment bottoms, rests
+    /// and line fills of their content (`gives`), its entries and row bottoms (`laid`) and the
+    /// list counters that it changed ([`Self::note_cell_slot`]).
+    fn note_row_cell_slots(
+        &mut self,
+        shape: &Shape,
+        place: &RowPlace,
+        (slots, moves): (&[Slot], &[(Length, Option<MovedTop>)]),
+        (records, aligns, rests, fills): (
+            &[(Range<usize>, bool)],
+            &[Length],
+            &[CellRests],
+            &[Vec<Item>],
+        ),
+        (laid, counters): (
+            Vec<(Range<usize>, Length)>,
+            Vec<Option<Box<(ListCounters, ListCounters)>>>,
+        ),
+    ) {
+        let cells = slots.iter().zip(laid).zip(counters).enumerate();
+        for (i, ((slot, (items, bottom)), numbering)) in cells {
+            let (Some((lines, notes)), Some(&align), Some(rests), Some(fills)) =
+                (records.get(i), aligns.get(i), rests.get(i), fills.get(i))
+            else {
+                continue;
+            };
+            let cell = RowCell {
+                slot,
+                index: i,
+                items,
+                lines: lines.clone(),
+                gives: (CellBottom { row: bottom, align }, *rests, fills),
+                notes: *notes,
+                shift: moves.get(i).copied().unwrap_or((Length::ZERO, None)),
+                numbering,
+            };
+            self.note_cell_slot(shape, place, cell);
+        }
     }
 
     /// Re-cuts open vertically merged regions that started on this page and overflowed below `top`
@@ -1161,7 +1240,9 @@ impl Layout<'_> {
             fills: Vec::new(),
             rests: Vec::new(),
             records: Vec::new(),
+            counters: Vec::new(),
         };
+        let noted = self.cell_slots_on();
         for (i, slot) in slots.iter().enumerate() {
             // Each cell keeps a fills entry before its content, for the fills that the target
             // paints there ([`Self::put_cell_fills`]), and a cell that a merged region may go
@@ -1170,36 +1251,59 @@ impl Layout<'_> {
             contents
                 .fills
                 .push(slot.merged_below.then(|| self.items.open_fills()));
-            let start = self.items.len();
-            let lines = self.output.placed.len();
-            let notes_before = self.notes_height();
+            let before = noted.then(|| self.numbering.counters().clone());
             let (shift, moved) = shifts.get(i).copied().unwrap_or((Length::ZERO, None));
-            let starts_region = slot.merged_below && !slot.merged_above() && slot.upright();
-            self.table_twips.cell = CellRests::default();
-            self.table_twips.moved = moved;
-            let (bottom, carried) = match carry.filter(|_| starts_region) {
-                Some(limits) => self.region_content(slot, inner + shift, limits, moved_on),
-                None => (self.content(slot, inner + shift, moved_on), None),
-            };
-            self.table_twips.moved = None;
-            let cell = std::mem::take(&mut self.table_twips.cell);
-            contents.rests.push(CellRests {
-                end: cell.end.filter(|end| end.at == bottom.row),
-                ..cell
-            });
-            contents.laid.push((start..self.items.len(), bottom.row));
-            contents.records.push((
-                lines..self.output.placed.len(),
-                self.notes_height() != notes_before,
-            ));
-            // The lines of a merged region that go on to a later page wait for it.
-            contents
-                .line_fills
-                .push(self.line_fills(slot, lines, stays_here));
-            contents.align.push(bottom.align);
-            contents.carried.push(carried);
+            let laid = self.cell_content(slot, (inner + shift, moved), (carry, moved_on));
+            contents.counters.push(
+                before
+                    .filter(|before| before != self.numbering.counters())
+                    .map(|before| Box::new((before, self.numbering.counters().clone()))),
+            );
+            contents.rests.push(laid.rests);
+            contents.laid.push((laid.items, laid.bottom.row));
+            contents.records.push((laid.lines, laid.notes));
+            contents.line_fills.push(laid.line_fills);
+            contents.align.push(laid.bottom.align);
+            contents.carried.push(laid.carried);
         }
         contents
+    }
+
+    /// Lays out the content of the cell `slot` with its top at `top`, below which its top
+    /// margin lies, where its vertical alignment moved it `moved`, as [`Self::contents`] does
+    /// for each cell of a row: with `carry`, the first cell of a merged region keeps its lines
+    /// down to the lowest bottom on this page.
+    pub(super) fn cell_content(
+        &mut self,
+        slot: &Slot,
+        (top, moved): (Length, Option<MovedTop>),
+        (carry, moved_on): (Option<(Length, Length)>, bool),
+    ) -> LaidCell {
+        let start = self.items.len();
+        let lines = self.output.placed.len();
+        let notes_before = self.notes_height();
+        let starts_region = slot.merged_below && !slot.merged_above() && slot.upright();
+        self.table_twips.cell = CellRests::default();
+        self.table_twips.moved = moved;
+        let (bottom, carried) = match carry.filter(|_| starts_region) {
+            Some(limits) => self.region_content(slot, top, limits, moved_on),
+            None => (self.content(slot, top, moved_on), None),
+        };
+        self.table_twips.moved = None;
+        let cell = std::mem::take(&mut self.table_twips.cell);
+        LaidCell {
+            items: start..self.items.len(),
+            bottom,
+            rests: CellRests {
+                end: cell.end.filter(|end| end.at == bottom.row),
+                ..cell
+            },
+            lines: lines..self.output.placed.len(),
+            notes: self.notes_height() != notes_before,
+            // The lines of a merged region that go on to a later page wait for it.
+            line_fills: self.line_fills(slot, lines, stays_here),
+            carried,
+        }
     }
 
     /// Lays out the content of a cell below `top` and its top margin, and returns its row-height
@@ -1375,7 +1479,7 @@ impl Layout<'_> {
 
     /// The outer `wrapTopAndBottom` / `notBeside` bands that overlap `slot` horizontally.
     /// Cells of a floating table ignore outer bands from outside the table.
-    fn cell_bands(&self, slot: &Slot) -> Vec<crate::layout::Band> {
+    pub(super) fn cell_bands(&self, slot: &Slot) -> Vec<crate::layout::Band> {
         if slot.floating {
             return Vec::new();
         }

@@ -93,9 +93,7 @@ impl Layout<'_> {
             if !slot.upright() || slot.merged_above() || slot.merged_below {
                 continue;
             }
-            let (rect, picture_rect) =
-                self.cell_clip_rects((shape, index), slot, (top, inner, bottom));
-            self.items.clip_cell(items.clone(), rect, picture_rect);
+            self.clip_cell((shape, index), slot, items.clone(), (top, inner, bottom));
         }
         let page = self.output.pages.len();
         for open in closed {
@@ -111,6 +109,20 @@ impl Layout<'_> {
                 self.items.clip_cell(open.items.clone(), rect, picture_rect);
             }
         }
+    }
+
+    /// Adds the clip of the upright cell `slot` of row `index`, outside every merged region,
+    /// whose content is `items`, in a row from `top`, whose cells' top lines end at `inner`,
+    /// down to `bottom`.
+    pub(super) fn clip_cell(
+        &mut self,
+        (shape, index): (&Shape, usize),
+        slot: &Slot,
+        items: Range<usize>,
+        (top, inner, bottom): (RowTop, Length, Length),
+    ) {
+        let (rect, picture_rect) = self.cell_clip_rects((shape, index), slot, (top, inner, bottom));
+        self.items.clip_cell(items, rect, picture_rect);
     }
 
     /// Computes `(text_and_fill_rect, device_snapped_picture_rect)` for a single upright cell.
@@ -409,14 +421,16 @@ impl CellClips {
     }
 }
 
-/// A cell that the walk of [`CellClips::apply`] is in: the end of its items, its text/fill clip
-/// (`None` for a spaced table), its device-snapped picture clip, and its items since its group
-/// last opened.
+/// A cell that the walk of [`CellClips::apply`] is in: the start and the end of its items, its
+/// text/fill clip (`None` for a spaced table), its device-snapped picture clip, its items since
+/// its group last opened, and whether it made a group already.
 struct OpenCell {
+    start: usize,
     end: usize,
     rect: Option<Edges<Length>>,
     picture_rect: Edges<Length>,
     run: Vec<Item>,
+    grouped: bool,
 }
 
 impl OpenCell {
@@ -425,11 +439,18 @@ impl OpenCell {
     fn group(&mut self) -> Option<Item> {
         let rect = self.rect?;
         (!self.run.is_empty()).then(|| {
+            self.grouped = true;
             Item::Group(Group::of_cell(
                 std::mem::take(&mut self.run),
                 group_clip(rect),
             ))
         })
+    }
+
+    /// Whether the cell's next group holds each of its items alone: it made no group before,
+    /// and each of its items joined its run, none in a group of a cell inside it or alone.
+    fn whole(&self) -> bool {
+        !self.grouped && self.run.len() == self.end - self.start
     }
 }
 
@@ -462,10 +483,12 @@ impl Walk {
         self.note_place(at);
         while let Some(cell) = self.cells.next_if(|cell| cell.items.start <= at) {
             self.open.push(OpenCell {
+                start: cell.items.start,
                 end: cell.items.end,
                 rect: cell.rect,
                 picture_rect: cell.picture_rect,
                 run: Vec::new(),
+                grouped: false,
             });
         }
         while self
@@ -549,9 +572,17 @@ impl Walk {
         }
     }
 
-    /// Ends the innermost open cell: its group joins the group of the cell around it.
+    /// Ends the innermost open cell: its group joins the group of the cell around it, or the
+    /// page's items, where the **item places** note it when it holds each of the cell's items.
     fn close(&mut self) {
-        if let Some(group) = self.open.pop().and_then(|mut cell| cell.group()) {
+        let Some(mut cell) = self.open.pop() else {
+            return;
+        };
+        let whole = cell.whole();
+        if let Some(group) = cell.group() {
+            if whole && self.open.is_empty() {
+                self.places.note_cell(cell.start..cell.end, self.out.len());
+            }
             self.push(group);
         }
     }
@@ -645,6 +676,11 @@ mod tests {
         assert_eq!(places.finished(1..2), None);
         assert_eq!(places.finished(9..10), None);
         assert_eq!(places.finished(10..10), Some(5..5));
+        // The last cell's group holds its item alone; the outer cell's items lie in two groups
+        // around its drawing, and the nested cell's group lies in the outer cell's.
+        assert_eq!(places.cell_group(&(9..10)), Some(4));
+        assert_eq!(places.cell_group(&(1..9)), None);
+        assert_eq!(places.cell_group(&(3..5)), None);
     }
 
     #[test]
