@@ -5122,7 +5122,7 @@ pub fn shrinks_space(piece: &Piece) -> bool {
 
 /// Whether a piece is the space of an operator where an equation may break
 /// ([`SpaceKind::Operator`]).
-fn is_operator_space(piece: &Piece) -> bool {
+pub(crate) fn is_operator_space(piece: &Piece) -> bool {
     matches!(piece, Piece::Glyph(g) if g.space == SpaceKind::Operator)
 }
 

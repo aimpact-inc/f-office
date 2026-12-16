@@ -418,11 +418,11 @@ pub(super) struct Visual<'a> {
     /// `1` for right-to-left, `2` for embedded left-to-right inside right-to-left, etc.); empty
     /// when every piece lies at level `0`.
     pub levels: Vec<u8>,
-    /// How many pieces at the start of `line` hold its written text. In a right-to-left
-    /// paragraph these are all but the line's trailing spaces in its own order, which stay at
-    /// the visual end, so that the spaces that start the line lie among them, at their visual
-    /// end. In a left-to-right paragraph they end at the last piece of `line` that is not a
-    /// space.
+    /// How many pieces at the start of `line` hold its written text: all but the line's
+    /// unkept trailing spaces in its own order, which stay at the visual end. In a
+    /// right-to-left paragraph the spaces that start the line lie among them at the visual end;
+    /// in a left-to-right paragraph kept end spaces (`Line::written_end_spaces`) and spaces of
+    /// right-to-left runs that reorder to the visual end lie among them too.
     pub written: usize,
     /// For each piece of `line`, the index of the piece in the line's own order; empty when the
     /// two orders are the same.
@@ -441,10 +441,9 @@ pub(super) struct Visual<'a> {
 /// order as the line's other pieces do. With `units`, the runs without `w:rtl` side by side
 /// that hold a right-to-left letter are left-to-right units ([`left_units`]).
 pub(super) fn visual(line: &Line, rtl: bool, units: bool) -> Visual<'_> {
-    let own = line.written();
+    let written = line.written();
     let end_spaces = if rtl { trailing_spaces(line) } else { 0 };
     let (line, right_to_left, levels, order) = reorder(line, rtl, units);
-    let written = if rtl { own } else { line.written() };
     Visual {
         line,
         right_to_left,
@@ -590,6 +589,34 @@ fn mirror_bracket(piece: &mut Piece) {
     }
 }
 
+/// How many spaces past the last non-space glyph in `placed[..content]` belong to the line's
+/// kept logical end spaces (`kept`) after reordering into `order[..content]`.
+fn reordered_written_end_spaces(
+    placed: &[crate::lines::Placed],
+    order: &[usize],
+    content: usize,
+    kept: usize,
+) -> usize {
+    if kept == 0 {
+        return 0;
+    }
+    let kept_start = content.saturating_sub(kept);
+    let last_non_space = placed
+        .get(..content)
+        .unwrap_or_default()
+        .iter()
+        .rposition(|p| !is_trailing_space(&p.piece) && !crate::lines::is_operator_space(&p.piece));
+    let last_kept = order
+        .get(..content)
+        .unwrap_or_default()
+        .iter()
+        .rposition(|&orig| orig >= kept_start);
+    match (last_non_space, last_kept) {
+        (Some(non_space), Some(last_kept)) => last_kept.saturating_sub(non_space),
+        _ => 0,
+    }
+}
+
 /// The pieces of [`visual`] and their directions.
 fn reorder(line: &Line, rtl: bool, units: bool) -> (Cow<'_, Line>, Vec<bool>, Vec<u8>, Vec<usize>) {
     let turns = |piece: &Piece| right_to_left(char_of(piece)) || run_rtl(piece) == Some(true);
@@ -676,11 +703,13 @@ fn reorder(line: &Line, rtl: bool, units: bool) -> (Cow<'_, Line>, Vec<bool>, Ve
         x += piece.advance;
         placed.push(piece);
     }
+    let written_end_spaces =
+        reordered_written_end_spaces(&placed, &order, content, line.written_end_spaces);
     (
-        // The spaces that count as written text stand inside the line now.
+        // Kept logical end spaces that stay past the last non-space glyph remain written text.
         Cow::Owned(Line {
             placed,
-            written_end_spaces: 0,
+            written_end_spaces,
             wraps_into_rtl_letter: false,
             ..line.clone()
         }),
@@ -1284,5 +1313,44 @@ mod tests {
                 "expected 0 kept spaces for {input:?}"
             );
         }
+    }
+
+    #[test]
+    fn preserves_kept_end_spaces_in_ltr_reorder() {
+        // LTR line with an RTL run (such as a header/footer PAGE field or Hebrew text) followed
+        // by kept trailing LTR spaces (`w:wordWrap w:val="0"`): both `visual.written` and
+        // `visual.line.written()` must keep those spaces after reordering.
+        let mut page_dash = runs(&[("- 1 -", true), ("  ", false)]);
+        page_dash.written_end_spaces = 2;
+        let vis = visual(&page_dash, false, false);
+        assert_eq!(shown(&vis.line), "- 1 -  ");
+        assert_eq!((vis.written, vis.line.written()), (7, 7));
+
+        // Unkept trailing spaces stay excluded when `written_end_spaces == 0`.
+        let unkept = runs(&[("- 1 -", true), ("  ", false)]);
+        let vis_unkept = visual(&unkept, false, false);
+        assert_eq!((vis_unkept.written, vis_unkept.line.written()), (5, 5));
+    }
+
+    #[test]
+    fn preserves_visual_end_rtl_space_room_in_ltr_reorder() {
+        // Leading space in an RTL run reorders between the RTL word and kept LTR trailing spaces.
+        let mut bridged = runs(&[(" \u{05D0}\u{05D1}", true), ("  ", false)]);
+        bridged.written_end_spaces = 2;
+        let vis_bridged = visual(&bridged, false, false);
+        assert_eq!(shown(&vis_bridged.line), "\u{05D1}\u{05D0}   ");
+        assert_eq!((vis_bridged.written, vis_bridged.line.written()), (5, 5));
+
+        // An inner RTL-run space that reorders to the visual right end of an LTR line counts as
+        // written alignment room (`visual.written == 8`), while `visual.line.written()` stays at
+        // the last non-space piece (`7`) because no logical end spaces were kept.
+        let inner_rtl = runs(&[
+            ("\u{05D1}\u{05D3} ", true),
+            ("ef", false),
+            (" \u{05D4}\u{05E7}", true),
+        ]);
+        let vis_inner = visual(&inner_rtl, false, false);
+        assert_eq!(shown(&vis_inner.line), format!(" {D1}ef{D2} "));
+        assert_eq!((vis_inner.written, vis_inner.line.written()), (8, 7));
     }
 }
