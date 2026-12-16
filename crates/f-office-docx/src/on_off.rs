@@ -33,7 +33,14 @@ pub fn element(doc: &Document, node: NodeId, namespace: &str) -> bool {
 /// off (so `off` reads as on), matching section and settings readers.
 #[must_use]
 pub fn off_only_for_0_or_false(doc: &Document, node: NodeId) -> bool {
-    !matches!(doc.attribute(node, Some(W), "val"), Some("0" | "false"))
+    on_unless_0_or_false(doc.attribute(node, Some(W), "val"))
+}
+
+/// Whether an on/off element whose `val` is `value` is on under [`off_only_for_0_or_false`]: on
+/// without a value, off for `0` and `false`.
+#[must_use]
+pub(crate) fn on_unless_0_or_false(value: Option<&str>) -> bool {
+    !matches!(value, Some("0" | "false"))
 }
 
 /// Whether the WordprocessingML on/off element `node` is on, treating `0`, `false`, `off`, and

@@ -4,10 +4,11 @@
 
 use f_office_xml::{NodeKey, XmlPart, escaped};
 
-use super::super::Refusal;
+use super::super::{Refusal, SourceParts};
 use super::Work;
 use crate::kinds;
 use crate::ns::{REL_SETTINGS, W};
+use crate::on_off::on_unless_0_or_false;
 
 /// The elements of the settings (`CT_Settings`) that come before `w:trackRevisions` in the
 /// order of the schema of the transitional conformance.
@@ -58,9 +59,7 @@ fn switch(part: &XmlPart) -> Option<(usize, NodeKey)> {
 /// switch's value does not turn it off, which only `0` and `false` do, as for the other
 /// settings.
 pub(crate) fn tracks_revisions(part: &XmlPart) -> bool {
-    switch(part).is_some_and(|(_, node)| {
-        !matches!(part.attribute(node, Some(W), "val"), Some("0" | "false"))
-    })
+    switch(part).is_some_and(|(_, node)| on_unless_0_or_false(part.attribute(node, Some(W), "val")))
 }
 
 /// Turns tracked changes on in the settings part `part`, as the element `<w:trackRevisions/>`
@@ -119,20 +118,21 @@ fn switch_markup(part: &XmlPart, root: NodeKey, namespace: &str) -> String {
     )
 }
 
-impl Work<'_> {
-    /// Whether the source's settings part turns tracked changes on.
-    pub(super) fn tracks_revisions(&self) -> bool {
-        self.parts
-            .part_by_type(REL_SETTINGS)
-            .and_then(|name| self.parts.xml(&name))
-            .is_some_and(tracks_revisions)
-    }
+/// Whether the settings part of the source whose other parts are `parts` turns tracked changes
+/// on.
+pub(crate) fn parts_track_revisions(parts: &SourceParts) -> bool {
+    parts
+        .part_by_type(REL_SETTINGS)
+        .and_then(|name| parts.xml(&name))
+        .is_some_and(tracks_revisions)
+}
 
+impl Work<'_> {
     /// Turns tracked changes on or off in the source's settings part, for the edits after it
     /// too; makes the settings part, with its relationship and its content type, to turn them
     /// on when the source has none.
     pub(super) fn set_track_revisions(&mut self, on: bool) -> Result<(), Refusal> {
-        if self.tracks_revisions() == on {
+        if self.tracking == on {
             return Ok(());
         }
         let name = match self.parts.part_by_type(REL_SETTINGS) {

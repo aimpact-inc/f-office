@@ -117,6 +117,7 @@ impl SourceDocument {
             (self.main.clone(), self.parts.clone()),
             (self.markup_mode, &self.definitions),
             self.numbers.clone(),
+            false,
         );
         let paragraphs = work.range_paragraphs(range)?;
         validate_endpoints(&work, range)?;

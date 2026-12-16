@@ -62,6 +62,8 @@ pub(super) struct Done {
     pub(super) positions: PositionMap,
     pub(super) selection: Option<EditRange>,
     pub(super) numbers: NextNumbers,
+    /// Whether the version after the transaction tracks its changes.
+    pub(super) tracking: bool,
 }
 
 /// Whether the edit `edit` changes the content of the document, which a document that tracks
@@ -351,12 +353,15 @@ fn holds(range: &Range<usize>, field: &[Stop<NodeKey>]) -> bool {
 }
 
 impl<'d> Work<'d> {
+    /// The transaction on a copy of the version of `part` and `parts`, which tracks its
+    /// changes when `tracking`.
     pub(super) fn new(
         (part, parts): (XmlPart, SourceParts),
         (markup, definitions): (MarkupMode, &'d EditDefinitions),
         numbers: NextNumbers,
+        tracking: bool,
     ) -> Self {
-        let mut work = Self {
+        Self {
             part,
             parts,
             markup_mode: markup,
@@ -366,10 +371,8 @@ impl<'d> Work<'d> {
             positions: PositionMap::default(),
             selection: None,
             author: None,
-            tracking: false,
-        };
-        work.tracking = work.tracks_revisions();
-        work
+            tracking,
+        }
     }
 
     /// The transaction, whose tracked changes record the revision author `author`.
@@ -402,6 +405,7 @@ impl<'d> Work<'d> {
                 positions: self.positions,
                 selection: self.selection,
                 numbers: self.numbers,
+                tracking: self.tracking,
             },
         )
     }

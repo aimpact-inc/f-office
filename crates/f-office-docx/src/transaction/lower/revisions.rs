@@ -169,7 +169,8 @@ fn is_break_without_run<T: MarkupTree>(tree: &T, node: T::Node) -> bool {
 
 /// The break `node`, which stands without a run, in a run of its own without properties.
 fn break_in_run<T: MarkupTree>(tree: &T, node: T::Node, w: &str) -> String {
-    format!("<{w}:r>{}</{w}:r>", tree.markup(node))
+    let content = tree.markup(node);
+    format!("<{w}:r>{content}</{w}:r>")
 }
 
 /// The inline children `children` of a paragraph wrapped in `w:ins`, with `w:fldSimple` and

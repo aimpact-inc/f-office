@@ -798,6 +798,9 @@ pub struct SourceDocument {
     /// The name that the tracked changes of its edits record, while the document tracks its
     /// changes (**Revision author**).
     author: Option<String>,
+    /// Whether a version tracks its changes, as a transaction last read the switch or set it,
+    /// so that the next transaction from that version need not read the settings part again.
+    tracking: Option<(VersionId, bool)>,
 }
 
 impl SourceDocument {
@@ -821,6 +824,7 @@ impl SourceDocument {
             formats: Formats::default(),
             composed: None,
             author: None,
+            tracking: None,
         }
     }
 
@@ -926,10 +930,24 @@ impl SourceDocument {
     /// Changes on (`w:trackRevisions`).
     #[must_use]
     pub fn tracks_revisions(&self) -> bool {
-        self.parts
-            .part_by_type(crate::ns::REL_SETTINGS)
-            .and_then(|name| self.parts.xml(&name))
-            .is_some_and(lower::settings::tracks_revisions)
+        match self.tracking {
+            Some((version, on)) if version == self.version && self.composed.is_none() => on,
+            _ => lower::settings::parts_track_revisions(&self.parts),
+        }
+    }
+
+    /// Whether the committed version, whose other parts are `parts`, tracks its changes: as
+    /// the source last knew it of that version, else as its settings part says, which the
+    /// source then keeps.
+    fn committed_tracking(&mut self, parts: &SourceParts) -> bool {
+        if let Some((version, on)) = self.tracking
+            && version == self.version
+        {
+            return on;
+        }
+        let on = lower::settings::parts_track_revisions(parts);
+        self.tracking = Some((self.version, on));
+        on
     }
 
     /// The current version.
@@ -1006,10 +1024,13 @@ impl SourceDocument {
         selection: Option<EditRange>,
         mode: HistoryMode,
     ) -> Result<(Commit, SourceStep), Refusal> {
+        let (main, committed) = self.committed();
+        let tracking = self.committed_tracking(&committed);
         let mut work = Work::new(
-            self.committed(),
+            (main, committed),
             (self.markup_mode, &self.definitions),
             self.numbers.clone(),
+            tracking,
         )
         .with_author(self.author.as_deref());
         for edit in edits {
@@ -1023,6 +1044,7 @@ impl SourceDocument {
         self.numbers = done.numbers;
         self.version = VersionId(self.next_version);
         self.next_version += 1;
+        self.tracking = Some((self.version, done.tracking));
         self.revision = PublicationRevision(self.revision.0 + 1);
         let changes = Arc::new(done.changes);
         replaced.definitions = self.read_definitions_again(&before_parts, &changes);
@@ -1070,10 +1092,13 @@ impl SourceDocument {
 
     /// [`Self::compose`], with what the composition changed, for [`Self::take_back`].
     pub(crate) fn compose_step(&mut self, edits: &[Edit]) -> Result<(Commit, SourceStep), Refusal> {
+        let (main, committed) = self.committed();
+        let tracking = self.committed_tracking(&committed);
         let mut work = Work::new(
-            self.committed(),
+            (main, committed),
             (self.markup_mode, &self.definitions),
             self.numbers.clone(),
+            tracking,
         )
         .with_author(self.author.as_deref());
         for edit in edits {
