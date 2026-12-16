@@ -274,6 +274,62 @@ fn typing_after_empty_paragraphs_of_a_tree_lays_out_the_paragraph_in_place() {
     check_fresh(&mut engine, (&fonts, &art));
 }
 
+/// A paragraph of a section that starts on the page after the start of another section, with
+/// a wider left margin, does not lay out alone with the margins of the section in which its
+/// page starts: a typed letter there lays out the page again, as a layout from scratch does.
+#[test]
+fn a_paragraph_of_a_section_that_starts_on_its_page_keeps_its_margins() {
+    let second_section_end = "<w:p><w:pPr><w:sectPr><w:type w:val=\"continuous\"/>\
+        <w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" \
+        w:bottom=\"1440\" w:left=\"2880\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>\
+        </w:sectPr></w:pPr><w:r><w:t>Section end</w:t></w:r></w:p>";
+    let body = format!(
+        "{}{}{}{second_section_end}{}",
+        paragraphs_body(4),
+        section_end("nextPage"),
+        paragraphs_body(8),
+        paragraphs_body(30),
+    );
+    let (mut engine, fonts, art) = open(&body);
+    // The second section's third paragraph, after the four of the first and its end.
+    let (key, _) = paragraph_of(&mut engine, 7);
+    let typed = Edit::ReplaceText {
+        range: EditRange::caret(at(key, 0)),
+        text: "X".to_owned(),
+    };
+    let update = edit(&mut engine, &[typed], (&fonts, &art));
+    assert_eq!(
+        update.fast_path_bailout,
+        Some(FastPathBailout::SectionChanged),
+        "a typed letter: {update:?}"
+    );
+    check_fresh(&mut engine, (&fonts, &art));
+}
+
+/// A paragraph of a section that numbers every fifth line lays out alone with the count of the
+/// lines before it: a typed letter in a paragraph in the middle of a page keeps its numbers on
+/// the lines that a layout from scratch numbers.
+#[test]
+fn a_paragraph_alone_keeps_the_count_of_the_numbered_lines_before_it() {
+    let numbered_section_end = "<w:p><w:pPr><w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+        <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+        w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>\
+        <w:lnNumType w:countBy=\"5\" w:restart=\"continuous\"/></w:sectPr></w:pPr>\
+        <w:r><w:t>Section end</w:t></w:r></w:p>";
+    let body = format!("{}{numbered_section_end}", paragraphs_body(40));
+    let (mut engine, fonts, art) = open(&body);
+    let (key, _) = paragraph_of(&mut engine, 9);
+    let block = engine.body_block_of(key).unwrap();
+    let typed = Edit::ReplaceText {
+        range: EditRange::caret(at(key, 0)),
+        text: "X".to_owned(),
+    };
+    let update = edit(&mut engine, &[typed], (&fonts, &art));
+    assert!(update.fast_path, "a typed letter: {update:?}");
+    assert_eq!(update.laid_out_blocks, block..block + 1);
+    check_fresh(&mut engine, (&fonts, &art));
+}
+
 /// A body of `count` paragraphs of different lengths whose paragraph 25 holds a highlighted
 /// word and a hyperlink to a bookmark.
 fn marked_words_body(count: usize) -> String {

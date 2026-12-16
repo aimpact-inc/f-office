@@ -192,7 +192,8 @@ pub enum FastPathBailout {
     BlocksMoved,
     /// The engine has no checkpoint of the paragraph's pages.
     NoCheckpoint,
-    /// The paragraph's pages lie in sections of another geometry.
+    /// The paragraph lies in another section than the one in which its page starts, or its
+    /// pages lie in sections of another geometry.
     SectionChanged,
     /// The edit changed the paragraph's list numbering.
     NumberingChanged,

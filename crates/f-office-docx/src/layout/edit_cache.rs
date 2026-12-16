@@ -6,7 +6,7 @@ use std::ops::{Add, Neg, Range, RangeInclusive};
 use f_office_paint::{Item, Page};
 use f_office_units::Length;
 
-use crate::body::{Body, Content, PageAlign, Paragraph, Section};
+use crate::body::{Body, Content, LineNumberRestart, PageAlign, Paragraph, Section};
 use crate::note_setup::NoteRestart;
 use crate::numbering::{ListCounters, Numbering};
 
@@ -94,6 +94,9 @@ struct SlotFlowState {
     after_break: bool,
     new_page_space: NewPageSpace,
     started: bool,
+    /// The count of the section's numbered lines that the paragraph's first line goes on from,
+    /// where it enters; where it leaves, the count after its last line.
+    line_count: i64,
 }
 
 /// Footnote and endnote state captured for a fast-path paragraph slot when the paragraph or its
@@ -130,6 +133,8 @@ pub(crate) struct ParagraphSlot {
     pub(crate) page: usize,
     /// Page-top and page-break placement flags.
     placement: SlotPlacement,
+    /// The index of the section that holds the paragraph.
+    section_index: usize,
     /// Flow cursor state entering and leaving this paragraph.
     before: SlotFlowState,
     after: SlotFlowState,
@@ -1104,6 +1109,11 @@ impl Layout<'_> {
         ckpt_end: &PageCheckpoint,
         recorded_notes: &RecordedNotes,
     ) -> Result<(), FastPathBailout> {
+        // The layout of the paragraph alone takes the geometry of the section in which its page
+        // starts, which a section that starts on the page after it does not have.
+        if slot.section_index != ckpt_end.section_index {
+            return Err(FastPathBailout::SectionChanged);
+        }
         if slot.placement.breaks_before_items
             && (ckpt_start.section_index != ckpt_end.section_index
                 || ckpt_start.body_top != ckpt_end.body_top
@@ -1130,6 +1140,12 @@ impl Layout<'_> {
         self.after_break = slot.before.after_break;
         self.new_page_space = slot.before.new_page_space;
         self.started = slot.before.started;
+        // The paragraph's lines stand on the first page of the layout, or on the second after a
+        // leading page break.
+        self.output.line_count = (
+            slot.before.line_count,
+            usize::from(slot.placement.breaks_before_items),
+        );
         self.east_asian_text = ckpt_end.east_asian_text;
         if let Some(nums) = &slot.numbering {
             self.numbering.restore_counters(&nums.0);
@@ -1188,7 +1204,8 @@ impl Layout<'_> {
         let state_kept = self.previous == slot.after.previous
             && self.after_break == slot.after.after_break
             && self.new_page_space == slot.after.new_page_space
-            && self.started == slot.after.started;
+            && self.started == slot.after.started
+            && self.output.line_count.0 == slot.after.line_count;
         let floating_kept = self.behind.is_empty() && self.front.is_empty();
         [
             (height_kept, FastPathBailout::HeightChanged),
@@ -1924,7 +1941,8 @@ impl Layout<'_> {
         let (visual_top, visual_bottom) =
             lines_vertical_bounds_on_page(para_lines, slot_local_page, fallback_top, self.y);
         let lines_start = snap.lines_start;
-        let before = build_before_state(moved_wholly, y_start, snap);
+        let line_count = self.line_count_on(snap.line_count, slot_local_page);
+        let before = build_before_state(moved_wholly, (y_start, line_count), snap);
         let after = self.capture_after_state();
         let placement = SlotPlacement {
             at_page_top,
@@ -1938,6 +1956,7 @@ impl Layout<'_> {
             start_page: rec.page_offset + start_local_page,
             page: rec.page_offset + slot_local_page,
             placement,
+            section_index,
             before,
             after,
             numbering,
@@ -1971,6 +1990,21 @@ impl Layout<'_> {
         })
     }
 
+    /// The count of the section's numbered lines that a line on the page `page` goes on from,
+    /// after the count `count` of the lines numbered through the page `counted_page`: none when
+    /// the section numbers its lines anew on each page and `counted_page` is another page.
+    fn line_count_on(&self, (count, counted_page): (i64, usize), page: usize) -> i64 {
+        let anew = self
+            .section
+            .line_numbers
+            .is_some_and(|numbers| numbers.restart == LineNumberRestart::NewPage);
+        if anew && counted_page != page {
+            0
+        } else {
+            count
+        }
+    }
+
     fn capture_after_state(&self) -> SlotFlowState {
         SlotFlowState {
             y: self.y,
@@ -1980,6 +2014,7 @@ impl Layout<'_> {
             after_break: self.after_break,
             new_page_space: self.new_page_space,
             started: self.started,
+            line_count: self.output.line_count.0,
         }
     }
 
@@ -2073,7 +2108,7 @@ impl Layout<'_> {
 
 fn build_before_state(
     moved_wholly: bool,
-    y_start: Length,
+    (y_start, line_count): (Length, i64),
     snap: PreParagraphSnap,
 ) -> SlotFlowState {
     if moved_wholly {
@@ -2085,6 +2120,7 @@ fn build_before_state(
             after_break: true,
             new_page_space: NewPageSpace::Goes,
             started: true,
+            line_count,
         }
     } else {
         SlotFlowState {
@@ -2095,6 +2131,7 @@ fn build_before_state(
             after_break: snap.after_break_before,
             new_page_space: snap.new_page_space_before,
             started: snap.started_before,
+            line_count,
         }
     }
 }
