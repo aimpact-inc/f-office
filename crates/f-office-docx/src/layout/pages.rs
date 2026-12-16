@@ -21,7 +21,7 @@ use super::decisions;
 use super::line::height::{REST_PARTS, twips_rest};
 use super::notes::{Footnote, Separator};
 use super::output::{BodyArea, PassOutput};
-use super::page_items::painted;
+use super::page_items::{BodyPlaces, painted};
 use super::sections::Parity;
 use super::style_refs::StyledPages;
 use super::{
@@ -1073,14 +1073,22 @@ impl<'a> Layout<'a> {
     /// Takes the items of the page being filled, with the drawings behind the text first and
     /// the drawings in front of it last, each layer from the bottom of its stack up.
     fn page_items(&mut self) -> Vec<Item> {
+        self.placed_page_items().0
+    }
+
+    /// Takes the items of the page being filled as [`Self::page_items`] does, with the places
+    /// of the items of its body entries among them.
+    fn placed_page_items(&mut self) -> (Vec<Item>, BodyPlaces) {
         let stacked = |mut layer: Vec<(u64, Item)>| {
             layer.sort_by_key(|(stack, _)| *stack);
             layer.into_iter().map(|(_, item)| item)
         };
+        let prefix = self.behind.len() + self.items.page_fills_len();
         let mut items: Vec<Item> = stacked(std::mem::take(&mut self.behind)).collect();
-        items.append(&mut self.items.take());
+        let (mut body, places) = self.items.take();
+        items.append(&mut body);
         items.extend(stacked(std::mem::take(&mut self.front)));
-        items
+        (items, BodyPlaces::new(prefix, places))
     }
 
     /// Moves the body of the page being filled down by half the room below it, or by all of
@@ -1140,9 +1148,8 @@ impl<'a> Layout<'a> {
             self.chapter_prefix().unwrap_or_default() + &self.section.page_number(info.number);
         self.output.page_numbers.push(page_text);
         self.output.body_areas.push(area);
-        let body_prefix = self.behind.len() + self.items.page_fills_len();
-        self.output.page_body_prefixes.push(body_prefix);
-        let items = self.page_items();
+        let (items, body_places) = self.placed_page_items();
+        self.output.page_body_places.push(body_places);
         // A page keeps its exact size; the target's PDF writer rounds it in the output stage.
         // The page carries its section's orientation to the PDF writer's page offsets.
         let section = &self.section;

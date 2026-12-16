@@ -33,9 +33,10 @@ pub(super) struct BodyArea {
 pub(super) struct PassOutput {
     /// The pages filled so far.
     pub(super) pages: Vec<Page>,
-    /// Number of page-level prefix items (`behind.len() + items.page_fills_len()`) prepended
-    /// ahead of `items.entries[0]` on each finished page before headers/footers are stamped.
-    pub(super) page_body_prefixes: Vec<usize>,
+    /// Where the items of the body entries of each finished page stand among its items before
+    /// its header and footer are stamped: after the drawings behind the text and the page's
+    /// own fills, at the places that the groups of its cells leave them.
+    pub(super) page_body_places: Vec<super::page_items::BodyPlaces>,
     /// The section and number of each finished page.
     pub(super) page_infos: Vec<PageInfo>,
     /// The formatted page number text of each finished page (respecting section restarts,

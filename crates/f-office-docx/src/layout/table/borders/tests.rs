@@ -107,7 +107,7 @@ fn keeps_a_border_line_once_when_a_fill_goes_in_before_it() {
 fn starts_the_list_afresh_with_the_items_of_a_new_page() {
     with_layout(|layout| {
         draw(layout);
-        assert_eq!(layout.items.take(), [line()]);
+        assert_eq!(layout.items.take().0, [line()]);
         // On the next page, a rectangle that is no border line stands where the line stood.
         layout.items.push(line());
         draw(layout);

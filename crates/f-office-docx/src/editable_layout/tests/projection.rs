@@ -274,6 +274,36 @@ fn typing_after_empty_paragraphs_of_a_tree_lays_out_the_paragraph_in_place() {
     check_fresh(&mut engine, (&fonts, &art));
 }
 
+/// On a page that holds a table, the paragraphs after the table keep the places of their items
+/// among the page's items, where the cells' items went into groups under their clips: a word
+/// made bold, which changes the count of its paragraph's items, and a letter typed in the next
+/// paragraph each lay out their paragraph alone in place.
+#[test]
+fn the_paragraphs_after_a_table_of_their_page_lay_out_in_place() {
+    let body = format!("{}{TABLE}{}", paragraphs_body(4), paragraphs_body(60));
+    let (mut engine, fonts, art) = open(&body);
+    // The four paragraphs before the table and the five of its cells come first.
+    let (key, _) = paragraph_of(&mut engine, 9);
+    let block = engine.body_block_of(key).unwrap();
+    let bold = Edit::SetRunProperties {
+        range: EditRange::new(at(key, 4), at(key, 9)),
+        properties: vec![RunProperty::Bold(Some(true))],
+    };
+    let update = edit(&mut engine, &[bold], (&fonts, &art));
+    assert!(update.fast_path, "a word made bold: {update:?}");
+    assert_eq!(update.laid_out_blocks, block..block + 1);
+    check_fresh(&mut engine, (&fonts, &art));
+    let (key, _) = paragraph_of(&mut engine, 10);
+    let typed = Edit::ReplaceText {
+        range: EditRange::caret(at(key, 0)),
+        text: "X".to_owned(),
+    };
+    let update = edit(&mut engine, &[typed], (&fonts, &art));
+    assert!(update.fast_path, "a typed letter: {update:?}");
+    assert_eq!(update.laid_out_blocks, block + 1..block + 2);
+    check_fresh(&mut engine, (&fonts, &art));
+}
+
 /// A paragraph of a section that starts on the page after the start of another section, with
 /// a wider left margin, does not lay out alone with the margins of the section in which its
 /// page starts: a typed letter there lays out the page again, as a layout from scratch does.

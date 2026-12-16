@@ -2209,15 +2209,16 @@ impl<'a> Layout<'a> {
         self.finish_ended_pass_with_meta().0
     }
 
-    /// Like [`Self::finish_ended_pass`], also returning per-page header prefixes, per-page body
-    /// prefixes (`behind + page_fills`), and the finalized footnote and endnote numbering tables.
+    /// Like [`Self::finish_ended_pass`], also returning per-page header prefixes, the places of
+    /// each page's body items ([`page_items::BodyPlaces`]), and the finalized footnote and
+    /// endnote numbering tables.
     #[must_use]
     fn finish_ended_pass_with_meta(
         mut self,
     ) -> (
         Pass,
         Vec<usize>,
-        Vec<usize>,
+        Vec<page_items::BodyPlaces>,
         Vec<notes::NumberedNote>,
         Vec<notes::NumberedNote>,
     ) {
@@ -2233,7 +2234,7 @@ impl<'a> Layout<'a> {
         self.print_markup();
         let styles = HeaderStyles(self.output.style_pages.clone());
         let note_places = self.output.notes.take_places();
-        let page_body_prefixes = std::mem::take(&mut self.output.page_body_prefixes);
+        let page_body_places = std::mem::take(&mut self.output.page_body_places);
         let recorded_footnotes = self.output.notes.numbered().to_vec();
         let recorded_endnotes = std::mem::take(&mut self.output.endnotes);
         let areas = &self.output.body_areas;
@@ -2262,7 +2263,7 @@ impl<'a> Layout<'a> {
         (
             pass,
             header_prefixes,
-            page_body_prefixes,
+            page_body_places,
             recorded_footnotes,
             recorded_endnotes,
         )

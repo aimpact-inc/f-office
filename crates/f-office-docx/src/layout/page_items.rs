@@ -11,8 +11,10 @@ use f_office_units::{Edges, Length};
 use super::table::{CellClips, move_items};
 use lines::BorderLines;
 pub(in crate::layout) use lines::LineMark;
+pub(in crate::layout) use places::{BodyPlaces, ItemPlaces};
 
 mod lines;
+mod places;
 
 /// The key of the next fills entry. Each entry gets its own, so that a row whose page items
 /// went aside while it was laid out, as those of a cell of a row that splits do, finds no
@@ -241,13 +243,11 @@ impl PageItems {
         self.page_fills.len()
     }
 
-    /// The range of the items that the entries of `range` paint among the items of the entries,
-    /// in the order of painting, when no cell clip names items by their places: an item, or the
-    /// fills of a fills entry, such as the run backgrounds of a line.
+    /// The range of the items that the entries of `range` paint among the flat items of the
+    /// entries, in the order of painting: an item, or the fills of a fills entry, such as the
+    /// run backgrounds of a line. The page's **item places** give where they stand on the
+    /// finished page.
     pub(in crate::layout) fn flat_range(&self, range: Range<usize>) -> Option<Range<usize>> {
-        if self.clips.count() != 0 {
-            return None;
-        }
         let items =
             |entries: &[Entry]| -> usize { entries.iter().map(|entry| entry.items().len()).sum() };
         let start = items(self.entries.get(..range.start)?);
@@ -433,16 +433,19 @@ impl PageItems {
     }
 
     /// Takes the items of the page, each fills entry's fills at its place and the items of
-    /// each cell grouped under its clip ([`CellClips::apply`]), and starts afresh.
-    pub(in crate::layout) fn take(&mut self) -> Vec<Item> {
+    /// each cell grouped under its clip ([`CellClips::apply`]), with the **item places** of the
+    /// entries' flat items, and starts afresh.
+    pub(in crate::layout) fn take(&mut self) -> (Vec<Item>, ItemPlaces) {
         let Self {
             page_fills,
             entries,
             mut clips,
             ..
         } = std::mem::take(self);
+        let fills = page_fills.len();
         let (items, starts) = flattened(page_fills, entries);
-        clips.apply(items, &starts)
+        let (items, places) = clips.apply(items, &starts);
+        (items, places.counted_from(fills))
     }
 
     /// The items alone, without their clips: the part of a cell of a row that splits shows
@@ -676,7 +679,7 @@ mod tests {
         items.put_fills(drawings, vec![rect(1)]);
         items.put_fills(fills, vec![rect(2)]);
         assert_eq!(items.to_vec(), [1, 2, 0].map(rect));
-        let taken = items.take();
+        let (taken, _) = items.take();
         assert_eq!(taken.first(), Some(&rect(1)));
         assert!(matches!(taken.get(1), Some(Item::Group(_))));
     }
@@ -691,7 +694,7 @@ mod tests {
         assert_eq!(items.take_out(0), Some(rect(2)));
         assert_eq!(items.place_of_line(&rect(1)), Some(2));
         assert_eq!(items.take_out(0), None);
-        assert_eq!(items.take(), [rect(0), rect(1)]);
+        assert_eq!(items.take().0, [rect(0), rect(1)]);
         assert!(items.is_empty());
         items.push(rect(1));
         assert!(!items.holds_line(&rect(1)));
@@ -721,6 +724,6 @@ mod tests {
         items.put_page_fill(rect(8));
         items.put_page_fill(rect(9));
         assert_eq!(items.count(), 7);
-        assert_eq!(items.take(), [9, 8, 3, 4, 0, 5, 1].map(rect));
+        assert_eq!(items.take().0, [9, 8, 3, 4, 0, 5, 1].map(rect));
     }
 }

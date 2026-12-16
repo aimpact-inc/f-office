@@ -209,7 +209,7 @@ impl OutputMark {
             // Changed only when a page starts, as `Layout::mark` says, or when the body's
             // layout ends.
             page_infos: _,
-            page_body_prefixes: _,
+            page_body_places: _,
             page_numbers: _,
             body_areas: _,
             // A record that the end of the pass compares with the footnotes of each page; an

@@ -12,6 +12,7 @@ use f_office_units::{Edges, Length};
 use super::borders::{CellSide, LineEdge, RowTop};
 use super::merges::Open;
 use super::{Shape, Slot};
+use crate::layout::page_items::ItemPlaces;
 use crate::layout::{Layout, decisions};
 
 /// The clip of the rectangle `rect` of a cell on the page, as a group of the page's items
@@ -336,17 +337,25 @@ impl CellClips {
     /// the open cell groups around it and is wrapped in a `GroupPlaces::Page` clip equal to the
     /// intersection of the open cells' device-snapped picture rectangles (without the writer's
     /// cell-clip page offset). The list names places of entries, and `starts` gives the index in
-    /// `items` of the first item of each entry, and last the count of the items.
-    pub(in crate::layout) fn apply(&mut self, items: Vec<Item>, starts: &[usize]) -> Vec<Item> {
+    /// `items` of the first item of each entry, and last the count of the items. Gives the
+    /// page's items with the **item places** of `items`.
+    pub(in crate::layout) fn apply(
+        &mut self,
+        items: Vec<Item>,
+        starts: &[usize],
+    ) -> (Vec<Item>, ItemPlaces) {
         let (cells, drawings) = self.walk_order(starts);
+        let count = items.len();
         let mut walk = Walk {
-            out: Vec::with_capacity(items.len()),
+            out: Vec::with_capacity(count),
             open: Vec::new(),
             cells: cells.into_iter().peekable(),
             drawings: drawings.into_iter().peekable(),
             alone_to: 0,
             lifted: false,
             front: Vec::new(),
+            places: ItemPlaces::default(),
+            taken_alone: false,
         };
         for (at, item) in items.into_iter().enumerate() {
             walk.reach(at);
@@ -355,8 +364,9 @@ impl CellClips {
         while !walk.open.is_empty() {
             walk.close();
         }
+        walk.note_place(count);
         walk.out.append(&mut walk.front);
-        walk.out
+        (walk.out, walk.places)
     }
 
     /// Empties the list, and gives its cells and drawings as ranges of the items that `starts`
@@ -425,8 +435,10 @@ impl OpenCell {
 
 /// The walk of [`CellClips::apply`]: the page's items so far, the cells open where it stands,
 /// the innermost last, the cells and the floating drawings that it has not reached yet, the
-/// end of the drawing whose items stand alone and whether they go in front, and the items of
-/// the drawings in front of the text, which come after all the others.
+/// end of the drawing whose items stand alone and whether they go in front, the items of the
+/// drawings in front of the text, which come after all the others, the **item places** of the
+/// places outside every cell so far, and whether the item last taken joined the page's items
+/// alone, outside every cell.
 struct Walk {
     out: Vec<Item>,
     open: Vec<OpenCell>,
@@ -435,15 +447,19 @@ struct Walk {
     alone_to: usize,
     lifted: bool,
     front: Vec<Item>,
+    places: ItemPlaces,
+    taken_alone: bool,
 }
 
 impl Walk {
-    /// Comes to the item `at`: ends the cells that end before it, opens those that start at
-    /// it, and passes the drawings that start before it.
+    /// Comes to the item `at`: ends the cells that end before it, notes its place when it lies
+    /// outside every cell, opens the cells that start at it, and passes the drawings that start
+    /// before it.
     fn reach(&mut self, at: usize) {
         while self.open.last().is_some_and(|cell| cell.end <= at) {
             self.close();
         }
+        self.note_place(at);
         while let Some(cell) = self.cells.next_if(|cell| cell.items.start <= at) {
             self.open.push(OpenCell {
                 end: cell.items.end,
@@ -466,6 +482,7 @@ impl Walk {
     /// to the intersection of the open cells' picture rectangles; and any other item joins the
     /// innermost open cell with a text/fill clip.
     fn take(&mut self, at: usize, item: Item) {
+        self.taken_alone = false;
         if at >= self.alone_to {
             let innermost_end = self.open.last().map(|cell| cell.end);
             let drawing = self.drawings.next_if(|drawing| {
@@ -480,11 +497,20 @@ impl Walk {
                 self.stand_alone(clipped);
                 return;
             } else {
+                self.taken_alone = self.open.is_empty();
                 self.push(item);
                 return;
             }
         }
         self.stand_alone(item);
+    }
+
+    /// Notes the place `at` among the **item places** when no cell is open there and no
+    /// drawing's items that stand alone reach past it.
+    fn note_place(&mut self, at: usize) {
+        if self.open.is_empty() && at >= self.alone_to {
+            self.places.note(at, self.out.len(), self.taken_alone);
+        }
     }
 
     /// Wraps `item` in a `GroupPlaces::Page` clip equal to the intersection of all open cells'
@@ -609,9 +635,16 @@ mod tests {
         clips.push(1..9, Some(rect(1)), rect(1));
         clips.push(9..10, Some(rect(9)), rect(9));
         let starts: Vec<usize> = (0..=items.len()).collect();
-        let items = clips.apply(items, &starts);
+        let (items, places) = clips.apply(items, &starts);
         assert_eq!(shape(&items), "0 [1 2 [3 4] 5] 6 [7 8] [9]");
         assert_eq!(clips, CellClips::new());
+        // Only the item before the cells keeps a place of its own, and the places before the
+        // first cell and after the last stand before and after their groups.
+        assert_eq!(places.finished(0..1), Some(0..1));
+        assert_eq!(places.finished(1..1), Some(1..1));
+        assert_eq!(places.finished(1..2), None);
+        assert_eq!(places.finished(9..10), None);
+        assert_eq!(places.finished(10..10), Some(5..5));
     }
 
     #[test]
@@ -622,7 +655,7 @@ mod tests {
         clips.push(1..3, Some(rect(1)), rect(1));
         clips.push(0..5, Some(rect(0)), rect(0));
         let starts: Vec<usize> = (0..=items.len()).collect();
-        let items = clips.apply(items, &starts);
+        let (items, _) = clips.apply(items, &starts);
         assert_eq!(shape(&items), "[0 [1]] (p2) [3] (p4)");
         let Item::Group(nested_pic) = &items[1] else {
             panic!("expected page clip group for nested cell picture");
@@ -646,7 +679,7 @@ mod tests {
         clips.push(0..3, None, rect(2));
         clips.drawing(2..3, true);
         let starts: Vec<usize> = (0..=items.len()).collect();
-        let items = clips.apply(items, &starts);
+        let (items, _) = clips.apply(items, &starts);
         assert_eq!(shape(&items), "0 (p1) p2");
     }
 
@@ -677,7 +710,7 @@ mod tests {
         let mut clips = CellClips::new();
         clips.push(1..3, Some(rect(1)), rect(1));
         clips.push(3..4, Some(rect(3)), rect(3));
-        let items = clips.apply(items, &starts);
+        let (items, _) = clips.apply(items, &starts);
         assert_eq!(shape(&items), "0 [1 2] [3]");
     }
 
@@ -690,7 +723,7 @@ mod tests {
         let starts: Vec<usize> = (0..=items.len()).collect();
         let inner = Item::Group(Group::of_cell(items.clone(), group_clip(rect(0))));
         let outer = Item::Group(Group::of_cell(vec![inner], group_clip(rect(5))));
-        assert_eq!(clips.apply(items, &starts), [outer]);
+        assert_eq!(clips.apply(items, &starts).0, [outer]);
     }
 
     #[test]
@@ -700,7 +733,7 @@ mod tests {
         clips.push(1..4, Some(rect(1)), rect(1));
         clips.drawing(1..3, false);
         let starts: Vec<usize> = (0..=items.len()).collect();
-        assert_eq!(shape(&clips.apply(items, &starts)), "0 1 2 [3]");
+        assert_eq!(shape(&clips.apply(items, &starts).0), "0 1 2 [3]");
     }
 
     #[test]
@@ -713,7 +746,7 @@ mod tests {
         clips.drawing(2..4, true);
         clips.push(5..7, Some(rect(5)), rect(5));
         let starts: Vec<usize> = (0..=items.len()).collect();
-        assert_eq!(shape(&clips.apply(items, &starts)), "0 [1 4] [5 6] 2 3");
+        assert_eq!(shape(&clips.apply(items, &starts).0), "0 [1 4] [5 6] 2 3");
     }
 
     #[test]
@@ -725,7 +758,7 @@ mod tests {
         clips.drawing(1..3, true);
         clips.drawing(4..5, false);
         let starts: Vec<usize> = (0..=items.len()).collect();
-        assert_eq!(shape(&clips.apply(items, &starts)), "0 3 4 5 1 2");
+        assert_eq!(shape(&clips.apply(items, &starts).0), "0 3 4 5 1 2");
     }
 
     #[test]
@@ -737,7 +770,7 @@ mod tests {
         clips.push(0..5, Some(rect(0)), rect(0));
         clips.drawing(2..3, false);
         let starts = [0, 1, 2, 2, 3, 4];
-        assert_eq!(shape(&clips.apply(items, &starts)), "[0 1 2 3]");
+        assert_eq!(shape(&clips.apply(items, &starts).0), "[0 1 2 3]");
     }
 
     #[test]

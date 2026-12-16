@@ -14,6 +14,7 @@ use super::cursor::{BodyObserver, Budget, LayoutCursor};
 use super::edit_route::{CheckpointDisabled, ContentKind, FastPathBailout, ReflowReason};
 use super::notes::{NoteNumbers, NumberedNote, PageNotes};
 use super::output::BodyArea;
+use super::page_items::BodyPlaces;
 use super::paragraph::{HeldBorders, NewPageSpace, ParagraphChunkState, Previous};
 use super::sections::SectionIndex;
 use super::shift_list::{Moved, Shift, ShiftList};
@@ -936,6 +937,32 @@ impl ParagraphSlot {
     fn lose_prefix(&mut self) {
         self.fast_bailout.get_or_insert(FastPathBailout::PagePrefix);
     }
+
+    /// Puts the slot's items, a range of the flat items of its page's body entries, at their
+    /// places among the items of the finished page `page`, after the `header` items of its
+    /// header and footer and at the places `body` of its body items. A slot whose page, header
+    /// or places are missing, or whose range reaches past the page's items, loses the fast
+    /// path for the page's prefix; one whose items a cell's group holds, for mixed items.
+    fn place_items(
+        &mut self,
+        header: Option<usize>,
+        body: Option<&BodyPlaces>,
+        page: Option<&Page>,
+    ) {
+        let (Some(header), Some(body), Some(page)) = (header, body, page) else {
+            self.lose_prefix();
+            return;
+        };
+        let Some(range) = body.range(self.items_range.clone()) else {
+            self.fast_bailout.get_or_insert(FastPathBailout::MixedItems);
+            return;
+        };
+        if range.end + header > page.items().len() {
+            self.lose_prefix();
+        } else {
+            self.items_range = range.start + header..range.end + header;
+        }
+    }
 }
 
 fn para_has_page_break(para: &Paragraph) -> bool {
@@ -982,7 +1009,7 @@ impl Layout<'_> {
         let raw_pages_before_finish = self.output.pages.len();
         self.end_body();
         let ended_line_count = self.output.placed.len();
-        let (pass, header_prefixes, body_prefixes, footnotes, endnotes) =
+        let (pass, header_prefixes, body_places, footnotes, endnotes) =
             self.finish_ended_pass_with_meta();
         let final_pages = pass.list.pages();
         let mut slots = match rec.slots {
@@ -992,7 +1019,7 @@ impl Layout<'_> {
         apply_page_prefixes(
             &mut slots,
             &mut rec.checkpoints,
-            (&header_prefixes, &body_prefixes),
+            (&header_prefixes, &body_places),
             final_pages,
         );
         // Wraps leave the checkpoints of the pages before their last page only: the engine asks
@@ -1356,7 +1383,7 @@ impl Layout<'_> {
         let provisional_count = f_office_units::count_factor(new_total_pages);
         let stamped = self.stamp_pages_with_chrome(provisional_count);
         let (stamped_pages, header_prefixes) = (stamped.pages, stamped.prefixes);
-        let body_prefixes = std::mem::take(&mut self.output.page_body_prefixes);
+        let body_places = std::mem::take(&mut self.output.page_body_places);
         let recorded_notes = converged.is_none().then(|| RecordedNotes {
             footnotes: self.output.notes.numbered().to_vec(),
             endnotes: std::mem::take(&mut self.output.endnotes),
@@ -1374,7 +1401,7 @@ impl Layout<'_> {
         let touched_slots = finalize_reflow_slots(
             touched,
             start_page,
-            (&header_prefixes, &body_prefixes),
+            (&header_prefixes, &body_places),
             &stamped_pages,
         );
         for (local_p, ckpt_out) in rec.checkpoints.iter_mut().enumerate() {
@@ -2272,51 +2299,37 @@ fn lines_vertical_bounds_on_page(
 fn apply_page_prefixes(
     slots: &mut [Option<ParagraphSlot>],
     checkpoints: &mut [PageCheckpoint],
-    (header_prefixes, body_prefixes): (&[usize], &[usize]),
+    (header_prefixes, body_places): (&[usize], &[BodyPlaces]),
     final_pages: &[Page],
 ) {
     for (idx, ckpt) in checkpoints.iter_mut().enumerate() {
         ckpt.header_prefix_len = header_prefixes.get(idx).copied().unwrap_or(0);
     }
     for slot in slots.iter_mut().flatten() {
-        let Some(h_prefix) = header_prefixes.get(slot.page).copied() else {
-            slot.lose_prefix();
-            continue;
-        };
-        let Some(b_prefix) = body_prefixes.get(slot.page).copied() else {
-            slot.lose_prefix();
-            continue;
-        };
-        let prefix = h_prefix + b_prefix;
-        let end = slot.items_range.end + prefix;
-        let page_len = final_pages.get(slot.page).map_or(0, |p| p.items().len());
-        if end > page_len {
-            slot.lose_prefix();
-        } else {
-            slot.items_range = (slot.items_range.start + prefix)..end;
-        }
+        let page = slot.page;
+        slot.place_items(
+            header_prefixes.get(page).copied(),
+            body_places.get(page),
+            final_pages.get(page),
+        );
     }
 }
 
 fn finalize_reflow_slots(
     touched: Vec<(usize, ParagraphSlot)>,
     start_page: usize,
-    (header_prefixes, body_prefixes): (&[usize], &[usize]),
+    (header_prefixes, body_places): (&[usize], &[BodyPlaces]),
     stamped_pages: &[Page],
 ) -> Vec<(usize, Option<ParagraphSlot>)> {
     touched
         .into_iter()
         .map(|(idx, mut slot)| {
             let local_p = slot.page.saturating_sub(start_page);
-            let prefix = header_prefixes.get(local_p).copied().unwrap_or(0)
-                + body_prefixes.get(local_p).copied().unwrap_or(0);
-            let end = slot.items_range.end + prefix;
-            let page_len = stamped_pages.get(local_p).map_or(0, |p| p.items().len());
-            if end <= page_len {
-                slot.items_range = (slot.items_range.start + prefix)..end;
-            } else {
-                slot.lose_prefix();
-            }
+            slot.place_items(
+                header_prefixes.get(local_p).copied(),
+                body_places.get(local_p),
+                stamped_pages.get(local_p),
+            );
             (idx, Some(slot))
         })
         .collect()

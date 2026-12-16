@@ -150,8 +150,9 @@ pub enum FastPathBailout {
     StoryText,
     /// The paragraph runs over more than one page.
     MultiPage,
-    /// The paragraph's page does not paint its items in place: a cell clip of a table names
-    /// items of the page by their places, or a page fill goes before them.
+    /// The paragraph's items do not keep their places among the items of the finished page: a
+    /// cell's group holds some of them, or the paragraph laid out alone gave a page fill or a
+    /// cell clip.
     MixedItems,
     /// The notes of the paragraph or of its page cannot be kept as they are.
     Notes,
