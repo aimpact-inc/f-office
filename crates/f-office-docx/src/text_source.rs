@@ -168,6 +168,26 @@ pub(crate) struct Stop<N> {
     pub(crate) node: N,
 }
 
+/// An operation on a range of a paragraph's text where it stands in the paragraph's walk (a
+/// **placed cut**): the range that it replaces (empty for an addition), the indexes of the first
+/// and the last piece that it touches, its order among the cuts at one place, its operation and
+/// its new text.
+pub(crate) struct PlacedCut<'o> {
+    /// The range of the paragraph's text that it replaces, in bytes.
+    pub(crate) range: std::ops::Range<usize>,
+    /// The index of the first piece that it touches.
+    pub(crate) piece: usize,
+    /// The index of the last piece that it touches.
+    pub(crate) last_piece: usize,
+    /// Its order among the cuts at one place: an addition after a range first, then an addition
+    /// before a range, then a change of a range.
+    pub(crate) order: u8,
+    /// The index of its operation in its list, from 0.
+    pub(crate) edit: usize,
+    /// Its new text.
+    pub(crate) with: &'o str,
+}
+
 /// The text of a paragraph as the replaces see it (accepted-text projection).
 pub(crate) struct Walk<N> {
     pub(crate) text: String,

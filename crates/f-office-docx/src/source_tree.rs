@@ -2,13 +2,17 @@
 //! ([`Document`]) and a version of an editable part ([`XmlPart`]), so that one walk serves the
 //! edits of `foffice` on the part as read and the edits of the editor on its current version.
 
+use std::borrow::Cow;
+
 use f_office_xml::{Document, NodeId, NodeKey, XmlPart};
+
+use crate::transaction::lower::tags::slice_str;
 
 /// An XML tree that a walk of a paragraph's source reads: its elements by name, their element
 /// children and attributes, the namespaces of the prefixes in scope, and the text below a node.
 pub(crate) trait SourceTree {
     /// A node of the tree.
-    type Node: Copy + Eq + std::fmt::Debug;
+    type Node: Copy + Ord + std::fmt::Debug;
 
     /// Whether `node` is an element with this namespace URI and local name.
     fn is(&self, node: Self::Node, namespace: &str, local: &str) -> bool;
@@ -88,6 +92,89 @@ impl SourceTree for XmlPart {
             out.push_str(&self.text(text).unwrap_or_default());
         }
         out
+    }
+}
+
+/// A source tree whose nodes have their markup as written (**markup tree**): the current
+/// version of an editable part, or a parsed document with the bytes that it was parsed from,
+/// such as a fragment of new XML, so that one lowering writes its new markup from either.
+pub(crate) trait MarkupTree: SourceTree {
+    /// The markup of `node`, with all that it holds, as written.
+    fn markup(&self, node: Self::Node) -> Cow<'_, str>;
+
+    /// The children of `node`, text and other nodes among them, in order.
+    fn child_nodes(&self, node: Self::Node) -> Vec<Self::Node>;
+
+    /// The prefix of the name of the element `node`; `None` for an unprefixed element or
+    /// another node.
+    fn prefix(&self, node: Self::Node) -> Option<&str>;
+}
+
+impl MarkupTree for XmlPart {
+    fn markup(&self, node: NodeKey) -> Cow<'_, str> {
+        Cow::Owned(String::from_utf8_lossy(&self.node_bytes(node)).into_owned())
+    }
+
+    fn child_nodes(&self, node: NodeKey) -> Vec<NodeKey> {
+        self.children(node).collect()
+    }
+
+    fn prefix(&self, node: NodeKey) -> Option<&str> {
+        self.name(node).and_then(|name| name.prefix)
+    }
+}
+
+/// A parsed document with the bytes that it was parsed from, whose spans give each node's
+/// markup.
+#[derive(Clone, Copy)]
+pub(crate) struct Written<'d> {
+    /// The document.
+    pub(crate) doc: &'d Document,
+    /// The bytes that it was parsed from.
+    pub(crate) bytes: &'d [u8],
+}
+
+impl SourceTree for Written<'_> {
+    type Node = NodeId;
+
+    fn is(&self, node: NodeId, namespace: &str, local: &str) -> bool {
+        self.doc.is(node, namespace, local)
+    }
+
+    fn local_name(&self, node: NodeId) -> Option<&str> {
+        SourceTree::local_name(self.doc, node)
+    }
+
+    fn element_children(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.doc.child_elements(node)
+    }
+
+    fn attribute(&self, node: NodeId, namespace: Option<&str>, local: &str) -> Option<&str> {
+        self.doc.attribute(node, namespace, local)
+    }
+
+    fn prefix_namespace(&self, node: NodeId, prefix: &str) -> Option<&str> {
+        self.doc.prefix_namespace(node, prefix)
+    }
+
+    fn text_content(&self, node: NodeId) -> String {
+        self.doc.text_content(node)
+    }
+}
+
+impl MarkupTree for Written<'_> {
+    fn markup(&self, node: NodeId) -> Cow<'_, str> {
+        Cow::Borrowed(slice_str(self.bytes, self.doc.span(node).unwrap_or(0..0)))
+    }
+
+    fn child_nodes(&self, node: NodeId) -> Vec<NodeId> {
+        self.doc.children(node).to_vec()
+    }
+
+    fn prefix(&self, node: NodeId) -> Option<&str> {
+        self.doc
+            .element(node)
+            .and_then(|element| element.name.prefix)
     }
 }
 

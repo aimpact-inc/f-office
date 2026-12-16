@@ -55,6 +55,7 @@ use crate::reader::PartReader;
 use crate::table::cell_nodes;
 use crate::text_blocks::{Address, PICTURE_MARKER, TextBlock, TextBlockKind};
 use crate::transaction::lower::review::{self, ReviewFault};
+use crate::transaction::lower::revisions::{RevisionStamp, TrackFault, track_attrs};
 use crate::transaction::lower::rewrite::{self, Place, Rewrite, Side};
 use expected::Outcome;
 use image::{Drawing, DrawingNamespaces};
@@ -152,6 +153,14 @@ pub struct TrackChanges {
 }
 
 impl TrackChanges {
+    /// The author and the date that the tracked changes of the list carry.
+    pub(crate) fn stamp(&self) -> RevisionStamp<'_> {
+        RevisionStamp {
+            author: &self.author,
+            date: self.date.as_deref(),
+        }
+    }
+
     /// Creates tracked-change settings for `author` without a date and without modifying
     /// `word/settings.xml`.
     #[must_use]
@@ -882,6 +891,18 @@ impl fmt::Display for PatchFault {
             Self::TrackChangesDepth { limit } => {
                 write!(f, "tracked revision nesting depth exceeds {limit}")
             }
+        }
+    }
+}
+
+impl From<TrackFault> for PatchFault {
+    fn from(fault: TrackFault) -> Self {
+        match fault {
+            TrackFault::Depth { limit } => Self::TrackChangesDepth { limit },
+            TrackFault::NoPrefix => Self::NoPrefix,
+            TrackFault::NotInRun => Self::WrongKind {
+                needs: "a range of text in runs",
+            },
         }
     }
 }
@@ -2134,7 +2155,7 @@ impl<'p, 'o> Planner<'p, 'o> {
         let w = build::prefix(main.doc, node)?;
         let run = if let Some(track) = self.track_changes {
             let id = self.additions.next_w_id(main.doc, None)?;
-            let attrs = revisions::track_attrs(&w, id, track);
+            let attrs = track_attrs(&w, id, track.stamp());
             format!("<{w}:ins {attrs}><{w}:r>{}</{w}:r></{w}:ins>", picture(&w))
         } else {
             format!("<{w}:r>{}</{w}:r>", picture(&w))

@@ -8,7 +8,7 @@ use f_office_xml::{Document, NodeId};
 use super::build::{prefix, text_element};
 use super::tree::Tree;
 use super::{PatchError, PatchFault, TextFault, TextShape};
-use crate::text_source::{Changes, element_name};
+use crate::text_source::{Changes, PlacedCut, element_name};
 use crate::transaction::lower::rewrite::Rewrite;
 
 /// The text of a paragraph of the part as read, as the replaces see it.
@@ -156,25 +156,13 @@ pub(super) struct TextCut<'o> {
     pub(super) change: TextShape<'o>,
 }
 
-/// A cut where it stands in the paragraph's text: the range that it replaces (empty for an
-/// addition), the index of the first and last touched pieces, the tie-breaking order at one point,
-/// its operation index, and its new text.
-pub(super) struct Placed<'o> {
-    pub(super) range: Range<usize>,
-    pub(super) piece: usize,
-    pub(super) last_piece: usize,
-    pub(super) order: u8,
-    pub(super) edit: usize,
-    pub(super) with: &'o str,
-}
-
 /// Validates and places `cuts` against `walk`, checking stops, containers, and overlaps.
 pub(super) fn place_cuts<'o>(
     walk: &Walk,
     doc: &Document,
     cuts: &[TextCut<'o>],
-) -> Result<Vec<Placed<'o>>, PatchError> {
-    let mut placed: Vec<Placed<'o>> = Vec::new();
+) -> Result<Vec<PlacedCut<'o>>, PatchError> {
+    let mut placed: Vec<PlacedCut<'o>> = Vec::new();
     for cut in cuts {
         let range = walk.find(cut.text).map_err(super::at_edit(cut.edit))?;
         walk.check(&range, doc).map_err(super::at_edit(cut.edit))?;
@@ -204,7 +192,7 @@ pub(super) fn place_cuts<'o>(
                 fault: PatchFault::Overlap { other: other.edit },
             });
         }
-        placed.push(Placed {
+        placed.push(PlacedCut {
             range,
             piece,
             last_piece,
@@ -233,7 +221,7 @@ pub(super) fn rewrites(
     let mut rewrites = Vec::new();
     for (index, piece) in walk.pieces.iter().enumerate() {
         let end = piece.start + piece.elem.text.len();
-        let here: Vec<&Placed<'_>> = placed
+        let here: Vec<&PlacedCut<'_>> = placed
             .iter()
             .filter(|cut| {
                 cut.piece == index
