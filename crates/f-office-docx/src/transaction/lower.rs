@@ -17,6 +17,7 @@ pub(super) mod rich;
 pub(crate) mod settings;
 pub(super) mod table;
 pub(crate) mod tags;
+mod tracked;
 
 use std::ops::Range;
 
@@ -66,6 +67,12 @@ pub(super) struct Done {
 /// switch of tracked changes.
 const fn changes_content(edit: &Edit) -> bool {
     !matches!(edit, Edit::AddStyle { .. } | Edit::SetTrackRevisions { .. })
+}
+
+/// Whether the edit `edit` has a tracked form, which it takes while the document tracks its
+/// changes.
+const fn has_tracked_form(edit: &Edit) -> bool {
+    matches!(edit, Edit::ReplaceText { .. })
 }
 
 /// The text of the paragraph `paragraph` of `part` in the markup mode `markup`.
@@ -370,15 +377,17 @@ impl<'d> Work<'d> {
 
     /// Checks that the edit `edit` may change the source as the source tracks its changes or
     /// not: an edit of the content of a version that tracks its changes needs a revision
-    /// author, and a tracked form, which no edit has yet.
+    /// author, and a tracked form.
     fn check_tracking(&self, edit: &Edit) -> Result<(), Refusal> {
         if !self.tracking || !changes_content(edit) {
             return Ok(());
         }
-        if self.author.is_none_or(|author| author.trim().is_empty()) {
-            return Err(Refusal::MissingRevisionAuthor);
+        self.revision_author()?;
+        if has_tracked_form(edit) {
+            Ok(())
+        } else {
+            Err(Refusal::UntrackedEdit)
         }
-        Err(Refusal::UntrackedEdit)
     }
 
     pub(super) fn finish(mut self) -> (XmlPart, SourceParts, Done) {
@@ -412,7 +421,11 @@ impl<'d> Work<'d> {
         match edit {
             Edit::ReplaceText { range, text } => {
                 let range = self.positions.map_range(*range);
-                caret(self.replace(range, text))
+                if self.tracking {
+                    caret(self.replace_tracked(range, text))
+                } else {
+                    caret(self.replace(range, text))
+                }
             }
             Edit::SplitParagraph { at } => {
                 let at = self.positions.map(*at);
@@ -573,13 +586,14 @@ impl<'d> Work<'d> {
         Err(Refusal::NotEditable)
     }
 
-    /// Whether an insertion may go at `place`: in the text of a `w:t` element, beside an
-    /// element or at the end of an empty paragraph, outside locked content.
+    /// Whether an insertion may go at `place`: in the text of a `w:t` element that the
+    /// document shows as it stands, beside an element or at the end of an empty paragraph,
+    /// outside locked content.
     fn editable_place(&self, map: &TextSourceMap, place: SourcePosition) -> Result<bool, Refusal> {
         let node = match place {
             SourcePosition::Text { node, .. } => {
                 let element = piece_of(map, node)?.1.node;
-                if !self.part.is(element, W, "t") {
+                if !self.is_live(element) {
                     return Ok(false);
                 }
                 element
@@ -589,6 +603,22 @@ impl<'d> Work<'d> {
         };
         check_unlocked(&self.part, node)?;
         Ok(true)
+    }
+
+    /// Whether the text element `node` holds text that the document shows as it stands: a
+    /// `w:t` element outside a deletion and outside text that a move took away.
+    fn is_live(&self, node: NodeKey) -> bool {
+        if !self.part.is(node, W, "t") {
+            return false;
+        }
+        let mut at = self.part.parent(node);
+        while let Some(parent) = at.filter(|parent| !self.part.is(*parent, W, "p")) {
+            if self.part.is(parent, W, "del") || self.part.is(parent, W, "moveFrom") {
+                return false;
+            }
+            at = self.part.parent(parent);
+        }
+        true
     }
 
     /// Inserts the part `part` of an edit's text among the children of `parent` at `index`: in

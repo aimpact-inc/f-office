@@ -190,7 +190,7 @@ fn render_plain_run_segments<E: From<TrackFault>>(
             }
             RunSegment::Insert { rpr, text } => {
                 let attrs = track_attrs(w, next_id()?, stamp);
-                let ins_t = text_tag(w, "t", &text);
+                let ins_t = new_text(w, &text);
                 let _ = write!(
                     out,
                     "<{w}:ins {attrs}><{w}:r>{rpr}{ins_t}</{w}:r></{w}:ins>"
@@ -365,7 +365,7 @@ fn rewrite_ins_same_author<T: MarkupTree>(
                 RunSegment::Keep(xml) => inner.push_str(&xml),
                 RunSegment::Delete { .. } => {}
                 RunSegment::Insert { rpr, text } => {
-                    let ins_t = text_tag(w, "t", &text);
+                    let ins_t = new_text(w, &text);
                     let _ = write!(inner, "<{w}:r>{rpr}{ins_t}</{w}:r>");
                 }
             }
@@ -422,7 +422,7 @@ fn rewrite_ins_cross_author<T: MarkupTree, E: From<TrackFault>>(
                 RunSegment::Insert { rpr, text } => {
                     flush_ins_chunk(&mut out, &mut inside, &mut used_original, meta, next_id)?;
                     let attrs = track_attrs(w, next_id()?, stamp);
-                    let ins_t = text_tag(w, "t", &text);
+                    let ins_t = new_text(w, &text);
                     let _ = write!(
                         out,
                         "<{w}:ins {attrs}><{w}:r>{rpr}{ins_t}</{w}:r></{w}:ins>"
@@ -468,6 +468,25 @@ fn flush_ins_chunk<E>(
     out.push_str(close_tag);
     inside.clear();
     Ok(())
+}
+
+/// The content of a run of the new text `text`, as Word writes typed text: its text in `w:t`
+/// elements, each tab as a `w:tab` element and each line feed as a `w:br` element.
+pub(crate) fn new_text(w: &str, text: &str) -> String {
+    let mut out = String::new();
+    let mut start = 0;
+    for (at, ch) in text.match_indices(['\t', '\n']) {
+        if start < at {
+            out.push_str(&text_tag(w, "t", text.get(start..at).unwrap_or_default()));
+        }
+        let local = if ch == "\t" { "tab" } else { "br" };
+        let _ = write!(out, "<{w}:{local}/>");
+        start = at + 1;
+    }
+    if start < text.len() || out.is_empty() {
+        out.push_str(&text_tag(w, "t", text.get(start..).unwrap_or_default()));
+    }
+    out
 }
 
 /// The markup of the `w:rPr` of `run` as written, or none when it has none.

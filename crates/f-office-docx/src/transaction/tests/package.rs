@@ -292,7 +292,18 @@ pub(super) fn apply_checked(
     original: &[u8],
     edits: impl FnOnce(&SourceDocument) -> Vec<Edit>,
 ) -> Applied {
+    apply_checked_by(original, None, edits)
+}
+
+/// Makes and checks the edits that `edits` gives as [`apply_checked`] does, by a source whose
+/// revision author is `author`.
+pub(super) fn apply_checked_by(
+    original: &[u8],
+    author: Option<&str>,
+    edits: impl FnOnce(&SourceDocument) -> Vec<Edit>,
+) -> Applied {
     let mut source = open(original);
+    source.set_revision_author(author.map(str::to_owned));
     let before = source.main().to_bytes();
     let edits = edits(&source);
     let commit = source.apply(&edits, None, HistoryMode::New).unwrap();
