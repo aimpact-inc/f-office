@@ -2104,7 +2104,7 @@ impl Layout<'_> {
             paragraph,
             (base_run, resolved.lead_bases()),
             behind,
-            word_wrap_off_balance,
+            (word_wrap_off_balance, resolved.props.flags().bidi),
             &mut features,
         );
         pieces.extend(measured.pieces);
@@ -2909,7 +2909,7 @@ impl Layout<'_> {
         behind: Option<[u8; 3]>,
         features: &mut RunFeatures,
     ) -> Vec<Piece> {
-        self.measure_with_off_grid(paragraph, (base_run, &[]), behind, false, features)
+        self.measure_with_off_grid(paragraph, (base_run, &[]), behind, (false, false), features)
             .pieces
     }
 
@@ -2934,7 +2934,7 @@ impl Layout<'_> {
         paragraph: &Paragraph,
         (base_run, lead_bases): (&RunProps, &[(usize, RunProps)]),
         behind: Option<[u8; 3]>,
-        word_wrap_off_balance: bool,
+        (word_wrap_off_balance, para_bidi): (bool, bool),
         features: &mut RunFeatures,
     ) -> MeasuredRuns {
         let (mut out, saved_kern_run) = (MeasuredRuns::default(), self.last_kern_run.take());
@@ -3021,7 +3021,7 @@ impl Layout<'_> {
                     }
                     _ => self.measure_other(
                         content,
-                        &props,
+                        (&props, para_bidi),
                         (&mut pending, &mut out.pieces, &mut out.page_fields),
                     ),
                 }
@@ -3371,13 +3371,39 @@ impl Layout<'_> {
         }
     }
 
+    /// Returns the run properties for `content`, overriding `field_rtl` for a computed `PAGE` or
+    /// `NUMPAGES` field inside a header or footer to inherit the preceding text piece's run
+    /// direction (or `para_bidi` when no text piece precedes it).
+    fn page_field_props<'a>(
+        content: &Content,
+        (props, para_bidi): (&'a RunProps, bool),
+        pieces: &[Piece],
+        in_header_or_footer: bool,
+    ) -> std::borrow::Cow<'a, RunProps> {
+        if !in_header_or_footer
+            || !matches!(content, Content::PageNumber | Content::PageCount)
+            || props.field_rtl.is_none()
+        {
+            return std::borrow::Cow::Borrowed(props);
+        }
+        let prev_rtl = pieces
+            .iter()
+            .rev()
+            .find_map(crate::lines::run_rtl)
+            .unwrap_or(para_bidi);
+        std::borrow::Cow::Owned(RunProps {
+            field_rtl: Some(prev_rtl),
+            ..props.clone()
+        })
+    }
+
     /// Ends the text that waits for the next run before a content that is not text, and measures
     /// the content. A bookmark's start ends nothing on a target that measures the text on both
     /// sides of it as one.
     fn measure_other(
         &mut self,
         content: &Content,
-        props: &RunProps,
+        (props, para_bidi): (&RunProps, bool),
         (pending, pieces, page_fields): (
             &mut Option<Pending>,
             &mut Vec<Piece>,
@@ -3388,14 +3414,16 @@ impl Layout<'_> {
             self.measure_pending(pending.take(), pieces);
             self.shaper.reset_sticky_ea_fallback();
         }
-        let before = pieces.len();
-        self.measure_content(content, props, pieces);
         let in_header_or_footer = self.story.as_ref().is_some_and(|story| {
             matches!(
                 story.kind,
                 super::StoryKind::Header { .. } | super::StoryKind::Footer { .. }
             ) || story.numbers.fit_page.is_some()
         });
+        let content_props =
+            Self::page_field_props(content, (props, para_bidi), pieces, in_header_or_footer);
+        let before = pieces.len();
+        self.measure_content(content, &content_props, pieces);
         if matches!(content, Content::PageNumber | Content::PageCount) && pieces.len() > before {
             if let Some(slice) = pieces.get_mut(before..) {
                 for piece in slice {
@@ -5719,6 +5747,28 @@ mod tests {
         );
     }
 
+    fn with_test_layout<R>(
+        block_count: usize,
+        font_side_change: Option<crate::quirks::FontSideChange>,
+        run: impl FnOnce(&mut Layout<'_>) -> R,
+    ) -> R {
+        let (styles, settings) = (Styles::default(), Settings::default());
+        let (theme, table) = (Theme::default(), FontTable::default());
+        let mut context = base_context(&styles, &settings);
+        if let Some(change) = font_side_change {
+            context.device = crate::grid::Device::per_inch_with(600, |p| p.with_variant(change));
+        }
+        let shaper = ShaperSettings::of(&settings, &context.quirks, context.device.dot_size());
+        let stories = context.for_stories();
+        let sections = Sections::one(SectionLayout::plain(&Section::default(), block_count));
+        let mut layout = Layout::new(
+            (&context, &stories),
+            &sections,
+            Shaper::new(&Fake, &theme, &table, &shaper),
+        );
+        run(&mut layout)
+    }
+
     fn measure_test_glyphs(
         runs_xml: &str,
         starts_buffer: bool,
@@ -5734,32 +5784,21 @@ mod tests {
         if starts_buffer && let Some(run) = paragraph.runs.last_mut() {
             run.starts_buffer = true;
         }
-        let (styles, settings) = (Styles::default(), Settings::default());
-        let (theme, table) = (Theme::default(), FontTable::default());
-        let mut context = base_context(&styles, &settings);
-        context.device =
-            crate::grid::Device::per_inch_with(600, |p| p.with_variant(font_side_change));
-        let shaper = ShaperSettings::of(&settings, &context.quirks, context.device.dot_size());
-        let stories = context.for_stories();
-        let sections = Sections::one(SectionLayout::plain(&Section::default(), count));
-        let mut layout = Layout::new(
-            (&context, &stories),
-            &sections,
-            Shaper::new(&Fake, &theme, &table, &shaper),
-        );
-        layout
-            .measure(
-                paragraph,
-                &RunProps::default(),
-                None,
-                &mut super::RunFeatures::default(),
-            )
-            .into_iter()
-            .filter_map(|p| match p {
-                Piece::Glyph(g) => Some(g),
-                _ => None,
-            })
-            .collect()
+        with_test_layout(count, Some(font_side_change), |layout| {
+            layout
+                .measure(
+                    paragraph,
+                    &RunProps::default(),
+                    None,
+                    &mut super::RunFeatures::default(),
+                )
+                .into_iter()
+                .filter_map(|p| match p {
+                    Piece::Glyph(g) => Some(g),
+                    _ => None,
+                })
+                .collect()
+        })
     }
 
     fn measure_run_places(
@@ -6336,5 +6375,65 @@ mod tests {
                 (false, Some(1)),
             ]
         );
+    }
+
+    #[test]
+    fn header_footer_page_field_inherits_preceding_or_paragraph_direction() {
+        let field_rtl_for = |runs_xml: &str, para_bidi: bool| -> Vec<bool> {
+            let xml = format!(r#"<w:hdr xmlns:w="{W}"><w:p>{runs_xml}</w:p></w:hdr>"#);
+            let doc = Document::parse(xml.as_bytes(), &Limits::default()).unwrap();
+            let blocks = crate::body::read_header_story(
+                &mut PartReader::new(&doc),
+                doc.root().unwrap(),
+                crate::reader::settings::ReaderSettings::base(),
+            );
+            let Block::Paragraph(paragraph) = &blocks[0] else {
+                panic!("no paragraph");
+            };
+            with_test_layout(blocks.len(), None, |layout| {
+                layout.story = Some(crate::layout::Story {
+                    kind: crate::layout::StoryKind::Header {
+                        part: std::rc::Rc::from("word/header1.xml"),
+                    },
+                    numbers: crate::layout::StoryNumbers::on_page(1, 1),
+                });
+                layout
+                    .measure_with_off_grid(
+                        paragraph,
+                        (&RunProps::default(), &[]),
+                        None,
+                        (false, para_bidi),
+                        &mut super::RunFeatures::default(),
+                    )
+                    .pieces
+                    .iter()
+                    .filter_map(crate::lines::run_rtl)
+                    .collect()
+            })
+        };
+        let page_rtl_all = concat!(
+            r#"<w:r><w:rPr><w:rtl/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>"#,
+            r#"<w:r><w:rPr><w:rtl/></w:rPr><w:instrText> PAGE </w:instrText></w:r>"#,
+            r#"<w:r><w:rPr><w:rtl/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r>"#,
+            r#"<w:r><w:rPr><w:rtl/></w:rPr><w:t>1</w:t></w:r>"#,
+            r#"<w:r><w:rPr><w:rtl/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>"#,
+        );
+        let page_plain = concat!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+            r#"<w:r><w:instrText> PAGE </w:instrText></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+            r#"<w:r><w:t>1</w:t></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+        );
+        // Alone in LTR paragraph: LTR even when all field runs set w:rtl.
+        assert_eq!(field_rtl_for(page_rtl_all, false), [false]);
+        // Alone in w:bidi paragraph: RTL even when no field run sets w:rtl.
+        assert_eq!(field_rtl_for(page_plain, true), [true]);
+        // Preceded by w:rtl run in LTR paragraph: inherits RTL.
+        let after_rtl = format!(r"<w:r><w:rPr><w:rtl/></w:rPr><w:t>a</w:t></w:r>{page_plain}");
+        assert_eq!(field_rtl_for(&after_rtl, false), [true, true]);
+        // Preceded by non-w:rtl run in w:bidi paragraph: inherits LTR.
+        let after_ltr = format!(r"<w:r><w:t>/</w:t></w:r>{page_plain}");
+        assert_eq!(field_rtl_for(&after_ltr, true), [false, false]);
     }
 }
