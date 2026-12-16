@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use f_office_fonts::{FamilyName, FontDb};
 use f_office_opc::{Limits, Package};
-use f_office_paint::{DisplayList, Page};
+use f_office_paint::{DisplayList, Item, Page};
 use f_office_units::Length;
 
 use crate::body::{Block, Content, Paragraph, ParagraphId, all_paragraphs};
@@ -996,35 +996,10 @@ impl EditableLayoutEngine {
         effective: FontDb,
     ) -> Option<IncrementalEditUpdate> {
         let font_choice = FontChoice::of(&effective, &self.profile);
-
-        let page_ref = self.pages.get(slot.page)?;
-        let (pw, ph, orient) = (page_ref.width(), page_ref.height(), page_ref.orientation());
-        let drawn_items = font_choice
-            .draw_symbol_stand_ins(DisplayList::new(vec![Page::new(
-                pw, ph, orient, fast.items,
-            )]))
-            .into_pages()
-            .pop()?
-            .map_items(|items| items);
-        let new_items = drawn_items.items().to_vec();
-        let new_items_len = new_items.len();
-        let old_items_len = slot.items_range.end.saturating_sub(slot.items_range.start);
-        let items_delta =
-            isize::try_from(new_items_len).ok()? - isize::try_from(old_items_len).ok()?;
-
+        let new_items = font_choice.draw_item_stand_ins(fast.items);
+        let (new_items_len, items_delta) =
+            self.splice_page_items(slot.page, slot.items_range.clone(), new_items)?;
         let old_lines_len = slot.lines_range.end.saturating_sub(slot.lines_range.start);
-
-        // Splice page items in place without cloning unrelated pages.
-        let empty = Page::new(pw, ph, orient, Vec::new());
-        if let Some(page_mut) = self.pages.get_mut(slot.page) {
-            let owned = std::mem::replace(page_mut, empty);
-            *page_mut = owned.map_items(|mut items| {
-                let end = slot.items_range.end.min(items.len());
-                let start = slot.items_range.start.min(end);
-                items.splice(start..end, new_items);
-                items
-            });
-        }
         // Splice TextMap lines in place, preserving any non-body lines (such as footnotes flushed
         // by a leading page break on `slot.start_page`).
         let new_lines_len =
@@ -1036,11 +1011,10 @@ impl EditableLayoutEngine {
         self.ended_line_count = self.ended_line_count.saturating_add_signed(lines_delta);
         self.fonts = effective;
 
-        // Compute dirty vertical strip with 2pt pad for anti-aliased glyph overhangs.
-        let pad = Length::from_points(2).unwrap_or(Length::ZERO);
-        let strip_top = (slot.visual_top.min(fast.visual_top) - pad).max(Length::ZERO);
-        let strip_bottom = (slot.visual_bottom.max(fast.visual_bottom) + pad).min(ph);
-
+        let band = (
+            slot.visual_top.min(fast.visual_top),
+            slot.visual_bottom.max(fast.visual_bottom),
+        );
         // Update cached ranges on the edited slot and downstream slots/checkpoints.
         self.adjust_after_fast_splice(
             block_idx,
@@ -1049,22 +1023,65 @@ impl EditableLayoutEngine {
             (new_lines_len, lines_delta),
             (fast.visual_top, fast.visual_bottom),
         );
+        Some(self.fast_update(slot.page, band, block_idx..block_idx + 1))
+    }
 
-        Some(IncrementalEditUpdate {
+    /// Puts `new_items` in place of the items at the places `places` of page `page`, and gives
+    /// their number and how many more items than before the page holds; `None` when the page
+    /// is missing.
+    fn splice_page_items(
+        &mut self,
+        page: usize,
+        places: Range<usize>,
+        new_items: Vec<Item>,
+    ) -> Option<(usize, isize)> {
+        let new_len = new_items.len();
+        let old_len = places.end.saturating_sub(places.start);
+        let delta = isize::try_from(new_len).ok()? - isize::try_from(old_len).ok()?;
+        let page_mut = self.pages.get_mut(page)?;
+        let empty = Page::new(
+            page_mut.width(),
+            page_mut.height(),
+            page_mut.orientation(),
+            Vec::new(),
+        );
+        // Splice page items in place without cloning unrelated pages.
+        let owned = std::mem::replace(page_mut, empty);
+        *page_mut = owned.map_items(|mut items| {
+            let end = places.end.min(items.len());
+            let start = places.start.min(end);
+            items.splice(start..end, new_items);
+            items
+        });
+        Some((new_len, delta))
+    }
+
+    /// The update of an edit that the fast path laid out: the blocks `blocks`, whose items
+    /// changed on page `page` in the band `(top, bottom)` alone.
+    fn fast_update(
+        &self,
+        page: usize,
+        (top, bottom): (Length, Length),
+        blocks: Range<usize>,
+    ) -> IncrementalEditUpdate {
+        // A pad of 2 pt holds the overhangs of anti-aliased glyphs.
+        let pad = Length::from_points(2).unwrap_or(Length::ZERO);
+        let height = self.pages.get(page).map_or(bottom + pad, Page::height);
+        IncrementalEditUpdate {
             dirty_pages: vec![DirtyPage {
-                page: slot.page,
-                strip: Some((strip_top, strip_bottom)),
+                page,
+                strip: Some(((top - pad).max(Length::ZERO), (bottom + pad).min(height))),
             }],
             fast_path: true,
             reflowed_pages: 0,
             converged_early: false,
             deferred_fields_dirty: self.deferred_fields_dirty,
             total_pages: self.pages.len(),
-            laid_out_blocks: block_idx..block_idx + 1,
+            laid_out_blocks: blocks,
             fast_path_bailout: None,
             reflow_reason: None,
             converged_after_pages: Some(0),
-        })
+        }
     }
 
     fn adjust_after_fast_splice(
@@ -1086,22 +1103,41 @@ impl EditableLayoutEngine {
                 edited.visual_bottom = visual_bottom;
             }
         });
+        self.checkpoints.update(page_idx, |ckpt| {
+            ckpt.shift_cells_after(
+                (old_slot.items_range.end, items_delta),
+                (old_slot.lines_range.end, lines_delta),
+            );
+        });
         if items_delta != 0 {
             self.shift_items_after_fast_splice(block_idx, page_idx, items_delta);
         }
-        if lines_delta != 0 {
-            let lines = SlotMove {
-                pages: 0,
-                lines: lines_delta,
-            };
-            self.slots.shift_from(block_idx + 1, lines);
-            let lines = CheckpointMove {
-                lines: lines_delta,
-                ..CheckpointMove::default()
-            };
-            self.checkpoints.shift_from(page_idx + 1, lines);
-            self.tail.shift_lines_after(page_idx, lines_delta);
+        self.shift_lines_after_fast_splice(block_idx, page_idx, lines_delta);
+    }
+
+    /// Moves the text map lines of the blocks after body block `block_idx`, and of the pages
+    /// after its page `page_idx`, by `lines_delta`, after the fast path changed the number of
+    /// the block's lines.
+    fn shift_lines_after_fast_splice(
+        &mut self,
+        block_idx: usize,
+        page_idx: usize,
+        lines_delta: isize,
+    ) {
+        if lines_delta == 0 {
+            return;
         }
+        let lines = SlotMove {
+            pages: 0,
+            lines: lines_delta,
+        };
+        self.slots.shift_from(block_idx + 1, lines);
+        let lines = CheckpointMove {
+            lines: lines_delta,
+            ..CheckpointMove::default()
+        };
+        self.checkpoints.shift_from(page_idx + 1, lines);
+        self.tail.shift_lines_after(page_idx, lines_delta);
     }
 
     /// Moves the items of the paragraphs after body block `block_idx` on its page `page_idx` by

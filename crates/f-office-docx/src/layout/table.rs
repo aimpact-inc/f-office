@@ -29,7 +29,7 @@ use crate::props::{Anchor, Border, Color};
 use crate::quirks::Quirks;
 use crate::styles::TableStyle;
 use crate::table::{Cell, HeightRule, Row, Table, TableAlignment, TablePlacement, VerticalAlign};
-pub(super) use cell_slots::{CellAlone, CellItems, CellSlot};
+pub(crate) use cell_slots::{CellAlone, CellItems, CellSlot};
 pub(super) use clips::CellClips;
 use keeps::Around;
 use merges::{FirstPart, Merges};

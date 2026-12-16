@@ -459,11 +459,11 @@ fn an_edit_of_a_header_row_lays_out_the_pages_of_a_layout_from_scratch() {
     session.assert_shown();
 }
 
-/// An edit that keeps the lines of a cell of a long table lays out the page of its row and the
-/// page after it at most, and stops on the next page that starts between two rows, or at the
-/// end of the body: the pages before stay, and the layout goes on from the row that starts its
-/// page. Each page keeps the place of its checkpoint, and whether a reflow resumes from it, so
-/// that a second such edit in the row lays out the same pages.
+/// An edit that keeps the lines of a cell of a long table lays out the cell alone in place, or
+/// the page of its row and the page after it at most, and stops on the next page that starts
+/// between two rows, or at the end of the body: the pages before stay, and the layout goes on
+/// from the row that starts its page. Each page keeps the place of its checkpoint, and whether
+/// a reflow resumes from it, so that a second such edit in the row lays out the same pages.
 #[test]
 fn an_edit_that_keeps_the_lines_of_a_cell_lays_out_two_pages_at_most() {
     let rows = Rows {
@@ -483,8 +483,9 @@ fn an_edit_that_keeps_the_lines_of_a_cell_lays_out_two_pages_at_most() {
             let update = session.edit((row, 2), &text);
             let first = update.dirty_pages.iter().map(|d| d.page).min().unwrap();
             let to_end = first + update.reflowed_pages == update.total_pages;
+            let bounded = update.reflowed_pages <= 2 && (update.converged_early || to_end);
             assert!(
-                update.reflowed_pages <= 2 && (update.converged_early || to_end),
+                update.fast_path || bounded,
                 "row {row} on page {page}: {update:?}"
             );
             assert!(first + 1 >= page, "row {row} on page {page}: {update:?}");
@@ -526,10 +527,11 @@ fn an_edit_past_which_the_layout_pauses_goes_on_from_a_row_checkpoint() {
     }
 }
 
-/// An edit of the first row of a table that is the body's first block lays out from the first
-/// page, as the first page starts with the table: an edit that keeps the cell's lines lays out
-/// two pages at most, and one that adds lines pauses past the horizon; steps from there lay out
-/// the rest, and each page that shows the document equals the page of a layout from scratch.
+/// An edit of the first row of a table that is the body's first block: an edit that keeps the
+/// cell's lines lays out the cell alone in place, and one that adds lines lays out from the
+/// first page, as the first page starts with the table, and pauses past the horizon; steps from
+/// there lay out the rest, and each page that shows the document equals the page of a layout
+/// from scratch.
 #[test]
 fn an_edit_of_the_first_row_of_a_table_that_starts_the_body_lays_out_a_few_pages() {
     let rows = Rows {
@@ -541,10 +543,7 @@ fn an_edit_of_the_first_row_of_a_table_that_starts_the_body_lays_out_a_few_pages
     let pages = session.engine.pages().len();
     assert!(pages >= 8, "{pages} pages");
     let update = session.edit((0, 1), &same_lines(0, 1));
-    assert!(
-        update.reflowed_pages <= 2 && update.converged_early,
-        "{update:?}"
-    );
+    assert!(update.fast_path && update.reflowed_pages == 0, "{update:?}");
     session.assert_shown();
     let update = session.edit((0, 1), &more_lines(0));
     assert!(update.reflowed_pages <= 3, "{update:?}");

@@ -302,7 +302,7 @@ pub struct TextLine {
 
 /// Compact per-line entry retained by [`TextMap`]: keeps only the 9 fields required for reading,
 /// selecting, and searching text, dropping layout diagnostics (`steps`, `drawn`, `Fit`, rests).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct CompactLine {
     paragraph: ParagraphId,
     page: usize,
@@ -459,6 +459,15 @@ impl TextMap {
         replacement.extend(new_lines.into_iter().map(CompactLine::from_owned));
         replacement.extend(kept);
         self.replace_lines(start..end, replacement)
+    }
+
+    /// Whether the lines in `range` are the lines `lines`, one for one, as the map keeps them.
+    pub(crate) fn holds_lines(&self, range: Range<usize>, lines: &[PlacedLine]) -> bool {
+        let held = self.lines.get(range).unwrap_or_default();
+        held.len() == lines.len()
+            && counted_lines(held)
+                .zip(lines)
+                .all(|(held, line)| *held == CompactLine::from_ref(line))
     }
 
     /// Whether the body lines among the lines in `range` lie on the pages and have the tops and

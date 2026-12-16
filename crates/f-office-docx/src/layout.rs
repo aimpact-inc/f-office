@@ -51,7 +51,7 @@ pub(crate) use decisions::{break_texts, run_format, take_border_sides};
 pub(crate) use edit_cache::Resume;
 pub(crate) use edit_cache::{
     CheckpointMove, ConvergenceTarget, FastParagraphResult, FlowPlace, PageCheckpoint,
-    ParagraphSlot, RecordedNotes, ReflowStart, SlotMove,
+    ParagraphSlot, RecordedNotes, ReflowStart, SlotMove, cell_bailout, cell_keeps_bailout,
 };
 pub use edit_route::{CheckpointDisabled, ContentKind, FastPathBailout, ReflowReason};
 pub use floating::{LaterAnchors, NoteHeights};
@@ -62,6 +62,7 @@ pub(crate) use measure::{label_space_props, list_label_props, mark_run_props};
 pub(crate) use metafile::metafile_props;
 pub use notes::NotePlaces;
 pub(crate) use shift_list::{Moved, Shift, ShiftList};
+pub(crate) use table::{CellItems, CellSlot};
 
 use std::borrow::Cow;
 use std::rc::Rc;

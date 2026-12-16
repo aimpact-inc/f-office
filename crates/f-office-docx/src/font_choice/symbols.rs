@@ -512,6 +512,15 @@ impl FontChoice<'_> {
         DisplayList::new(pages)
     }
 
+    /// The items `items` of a page with each glyph run of a symbol stand-in face drawn, as
+    /// [`Self::draw_symbol_stand_ins`] draws those of its pages.
+    pub(crate) fn draw_item_stand_ins(&self, items: Vec<Item>) -> Vec<Item> {
+        if self.symbol_drawing.is_none() {
+            return items;
+        }
+        self.drawn_items(items)
+    }
+
     /// The items `items` with the glyph runs of symbol stand-in faces drawn, in groups too.
     fn drawn_items(&self, items: Vec<Item>) -> Vec<Item> {
         items

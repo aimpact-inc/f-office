@@ -143,6 +143,11 @@ impl CellSlot {
     pub(crate) const fn cell(&self) -> usize {
         self.place.cell
     }
+
+    /// The band of the page from the top of the cell's row to its bottom.
+    pub(crate) const fn row_band(&self) -> (Length, Length) {
+        (self.place.top.at, self.place.bottom)
+    }
 }
 
 /// A cell of a row of a table of the body as the row laid it out: the cell, its index among the

@@ -482,6 +482,61 @@ impl PageCheckpoint {
             ..delta
         });
     }
+
+    /// Moves the places of the cell slots of the page, after the page's items from place
+    /// `items_from` on moved by `items_delta` and its text map lines from line `lines_from` on
+    /// by `lines_delta`: the items and the line records of each cell slot that stand at or
+    /// after those places.
+    pub(crate) fn shift_cells_after(
+        &mut self,
+        (items_from, items_delta): (usize, isize),
+        (lines_from, lines_delta): (usize, isize),
+    ) {
+        let lines_from = lines_from.saturating_sub(self.first_line_idx);
+        let moves = |noted: &PageCell| {
+            let items = (items_delta != 0)
+                && (noted.slot.items.places()).is_some_and(|places| places.start >= items_from);
+            let lines = lines_delta != 0 && noted.slot.lines.start >= lines_from;
+            items || lines
+        };
+        if !self.cells.iter().any(moves) {
+            return;
+        }
+        for noted in Rc::make_mut(&mut self.cells) {
+            let slot = &mut noted.slot;
+            if (slot.items.places()).is_some_and(|places| places.start >= items_from) {
+                slot.items = slot.items.moved(items_delta);
+            }
+            if slot.lines.start >= lines_from {
+                slot.lines = slot.lines.start.saturating_add_signed(lines_delta)
+                    ..slot.lines.end.saturating_add_signed(lines_delta);
+            }
+        }
+    }
+
+    /// Puts the places `items` and the line records `lines` in the cell slot of cell `cell` of
+    /// row `row` of the table of body block `block`, after a layout of that cell alone took its
+    /// place on the page.
+    pub(crate) fn put_cell(
+        &mut self,
+        block: usize,
+        (row, cell): (usize, usize),
+        (items, lines): (CellItems, Range<usize>),
+    ) {
+        let first_block = self.first_block_idx;
+        let first_line = self.first_line_idx;
+        let cells = Rc::make_mut(&mut self.cells);
+        let noted = cells.iter_mut().find(|noted| {
+            first_block.checked_add_signed(noted.block) == Some(block)
+                && noted.slot.row() == row
+                && noted.slot.cell() == cell
+        });
+        if let Some(noted) = noted {
+            noted.slot.items = items;
+            noted.slot.lines =
+                lines.start.saturating_sub(first_line)..lines.end.saturating_sub(first_line);
+        }
+    }
 }
 
 impl Moved<'_, PageCheckpoint> {
@@ -971,6 +1026,31 @@ pub(crate) fn cell_bailout(cell: &Cell, has_bookmark_refs: bool) -> Option<FastP
     })
 }
 
+/// Why the edit from the table cell `old` to `new` changes what the rows around the cell read of
+/// its paragraphs, which decides where the table breaks across pages, besides the boxes of their
+/// lines: the number of its paragraphs, or the style, the page keeps or the page break before
+/// of one of them; `None` when it keeps them.
+pub(crate) fn cell_keeps_bailout(old: &Cell, new: &Cell) -> Option<FastPathBailout> {
+    if old.blocks.len() != new.blocks.len() {
+        return Some(FastPathBailout::BlockCount);
+    }
+    let pairs = old.blocks.iter().zip(&new.blocks);
+    pairs.into_iter().find_map(|pair| match pair {
+        (Block::Paragraph(old), Block::Paragraph(new)) => {
+            let (old, new) = (&old.props, &new.props);
+            if old.page_break_before != new.page_break_before {
+                return Some(FastPathBailout::PageBreakBeforeChanged);
+            }
+            let keeps_changed = old.style != new.style
+                || old.keep_next != new.keep_next
+                || old.keep_lines != new.keep_lines
+                || old.widow_control != new.widow_control;
+            keeps_changed.then_some(FastPathBailout::PageKeepsChanged)
+        }
+        _ => Some(FastPathBailout::NotParagraph),
+    })
+}
+
 /// Whether `para` contains exactly one explicit `Content::PageBreak` and zero visible/note
 /// content before that break (so the break flushes the preceding page without adding items to it).
 fn has_leading_page_break_only(para: &Paragraph) -> bool {
@@ -1256,14 +1336,26 @@ impl Layout<'_> {
 
     /// Lays out the content of the cell of `slot` in `table` alone, on the page of `ckpt`, as
     /// [`Self::lay_out_cell_alone`] does, after `columns` asked whether `table` keeps the
-    /// widths of the columns of the slot's table; else why it does not: the table takes other
-    /// columns, has no such cell, or the content ended the page or put floating items on it.
+    /// widths of the columns of the slot's table; else why it does not: a header or footer can
+    /// show the text of one of the cell's paragraphs, the table takes other columns, has no such
+    /// cell, or the content ended the page or put floating items on it.
     pub(crate) fn cell_alone(
         mut self,
         (table, columns): (&Table, bool),
         slot: &CellSlot,
         ckpt: &PageCheckpoint,
     ) -> Result<CellAlone, FastPathBailout> {
+        let cell = (table.rows.get(slot.row()))
+            .and_then(|row| row.cells.get(slot.cell()))
+            .ok_or(FastPathBailout::NoSlot)?;
+        let story_styles = self.story_styles();
+        let shown = cell.blocks.iter().any(|block| match block {
+            Block::Paragraph(paragraph) => story_styles.show(paragraph),
+            Block::Table(_) => false,
+        });
+        if shown {
+            return Err(FastPathBailout::StoryText);
+        }
         self.enter_page_section(ckpt);
         if columns && !self.keeps_cell_columns(table, slot) {
             return Err(FastPathBailout::TableGridChanged);
@@ -2417,32 +2509,30 @@ fn put_cell_slots(
     cells: Vec<(usize, CellSlot)>,
     header_prefixes: &[usize],
 ) {
-    {
-        for (page, mut slot) in cells {
-            let number = slot.table_number();
-            let block = tables.iter().rev().find(|(at, _)| *at == number);
-            let (Some(&(_, block)), Some(ckpt)) = (block, checkpoints.get_mut(page)) else {
-                continue;
-            };
-            let header = header_prefixes.get(page).copied().unwrap_or(0);
-            slot.items = match &slot.items {
-                CellItems::Entries(_) => continue,
-                placed => placed.moved(isize::try_from(header).unwrap_or(0)),
-            };
-            let lines = (line_offset + slot.lines.start).checked_sub(ckpt.first_line_idx);
-            let (Some(first), Ok(block), Ok(first_block)) = (
-                lines,
-                isize::try_from(block),
-                isize::try_from(ckpt.first_block_idx),
-            ) else {
-                continue;
-            };
-            slot.lines = first..first + slot.lines.len();
-            Rc::make_mut(&mut ckpt.cells).push(PageCell {
-                block: block - first_block,
-                slot,
-            });
-        }
+    for (page, mut slot) in cells {
+        let number = slot.table_number();
+        let block = tables.iter().rev().find(|(at, _)| *at == number);
+        let (Some(&(_, block)), Some(ckpt)) = (block, checkpoints.get_mut(page)) else {
+            continue;
+        };
+        let header = header_prefixes.get(page).copied().unwrap_or(0);
+        slot.items = match &slot.items {
+            CellItems::Entries(_) => continue,
+            placed => placed.moved(isize::try_from(header).unwrap_or(0)),
+        };
+        let lines = (line_offset + slot.lines.start).checked_sub(ckpt.first_line_idx);
+        let (Some(first), Ok(block), Ok(first_block)) = (
+            lines,
+            isize::try_from(block),
+            isize::try_from(ckpt.first_block_idx),
+        ) else {
+            continue;
+        };
+        slot.lines = first..first + slot.lines.len();
+        Rc::make_mut(&mut ckpt.cells).push(PageCell {
+            block: block - first_block,
+            slot,
+        });
     }
 }
 

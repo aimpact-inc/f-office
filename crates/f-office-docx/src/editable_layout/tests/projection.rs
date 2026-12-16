@@ -304,6 +304,112 @@ fn the_paragraphs_after_a_table_of_their_page_lay_out_in_place() {
     check_fresh(&mut engine, (&fonts, &art));
 }
 
+/// [`TABLE`] with a fixed layout and width, whose columns do not fit their text.
+fn fixed_table() -> String {
+    TABLE.replace(
+        "<w:tblW w:w=\"0\" w:type=\"auto\"/>",
+        "<w:tblW w:w=\"8000\" w:type=\"dxa\"/><w:tblLayout w:type=\"fixed\"/>",
+    )
+}
+
+/// A letter typed at the start of the paragraph `key`.
+fn typed_at_start(key: NodeKey) -> Edit {
+    Edit::ReplaceText {
+        range: EditRange::caret(at(key, 0)),
+        text: "X".to_owned(),
+    }
+}
+
+/// The first word of the paragraph `key`, of `letters` letters, made bold.
+fn first_word_bold(key: NodeKey, letters: usize) -> Edit {
+    Edit::SetRunProperties {
+        range: EditRange::new(at(key, 0), at(key, letters)),
+        properties: vec![RunProperty::Bold(Some(true))],
+    }
+}
+
+/// An edit of the text of one cell of a table that keeps the height of the cell's row lays out
+/// that cell alone in place: a letter typed in a cell of the second row, the first word of a
+/// cell of the first row made bold, and a letter taken out of the last cell, after a word made
+/// bold in a paragraph before the table on the same page added items before the cells' items.
+#[test]
+fn typing_bold_and_backspace_in_a_table_cell_lay_out_the_cell_in_place() {
+    let body = format!(
+        "{}{}{}",
+        paragraphs_body(4),
+        fixed_table(),
+        paragraphs_body(60)
+    );
+    let (mut engine, fonts, art) = open(&body);
+    let fonts = (&fonts, &art);
+    // The four paragraphs before the table come first, then the five of its cells.
+    let (third, _) = paragraph_of(&mut engine, 7);
+    let block = engine.body_block_of(third).unwrap();
+    let update = edit(&mut engine, &[typed_at_start(third)], fonts);
+    assert!(update.fast_path, "a letter typed in a cell: {update:?}");
+    assert_eq!(update.laid_out_blocks, block..block + 1);
+    assert_eq!(update.fast_path_bailout, None);
+    check_fresh(&mut engine, fonts);
+    let (first, _) = paragraph_of(&mut engine, 4);
+    let update = edit(&mut engine, &[first_word_bold(first, 5)], fonts);
+    assert!(update.fast_path, "a word of a cell made bold: {update:?}");
+    check_fresh(&mut engine, fonts);
+    let (before, _) = paragraph_of(&mut engine, 2);
+    let update = edit(&mut engine, &[first_word_bold(before, 3)], fonts);
+    assert!(
+        update.fast_path,
+        "a word before the table made bold: {update:?}"
+    );
+    check_fresh(&mut engine, fonts);
+    let (fourth, _) = paragraph_of(&mut engine, 8);
+    let backspace = Edit::ReplaceText {
+        range: EditRange::new(at(fourth, 1), at(fourth, 2)),
+        text: String::new(),
+    };
+    let update = edit(&mut engine, &[backspace], fonts);
+    assert!(update.fast_path, "a letter taken out of a cell: {update:?}");
+    assert_eq!(update.laid_out_blocks, block..block + 1);
+    check_fresh(&mut engine, fonts);
+}
+
+/// An edit of the text of a cell that changes what the cell gives the table does not lay out
+/// the cell alone: words typed into a cell of a table of fixed columns until its row grows, and
+/// a letter typed into a cell of a table whose columns fit their text, which widens its column.
+#[test]
+fn a_cell_that_grows_its_row_or_widens_its_column_lays_out_the_rows_again() {
+    let body = format!(
+        "{}{}{}",
+        paragraphs_body(4),
+        fixed_table(),
+        paragraphs_body(60)
+    );
+    let (mut engine, fonts, art) = open(&body);
+    let fonts = (&fonts, &art);
+    let (third, _) = paragraph_of(&mut engine, 7);
+    let words = Edit::ReplaceText {
+        range: EditRange::caret(at(third, 0)),
+        text: "more words ".repeat(12),
+    };
+    let update = edit(&mut engine, &[words], fonts);
+    assert!(!update.fast_path, "{update:?}");
+    assert_eq!(
+        update.fast_path_bailout,
+        Some(FastPathBailout::HeightChanged)
+    );
+    check_fresh(&mut engine, fonts);
+    let body = format!("{}{TABLE}{}", paragraphs_body(4), paragraphs_body(60));
+    let (mut engine, fonts, art) = open(&body);
+    let fonts = (&fonts, &art);
+    let (third, _) = paragraph_of(&mut engine, 7);
+    let update = edit(&mut engine, &[typed_at_start(third)], fonts);
+    assert!(!update.fast_path, "{update:?}");
+    assert_eq!(
+        update.fast_path_bailout,
+        Some(FastPathBailout::TableGridChanged)
+    );
+    check_fresh(&mut engine, fonts);
+}
+
 /// A paragraph of a section that starts on the page after the start of another section, with
 /// a wider left margin, does not lay out alone with the margins of the section in which its
 /// page starts: a typed letter there lays out the page again, as a layout from scratch does.
