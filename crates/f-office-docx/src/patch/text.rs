@@ -7,8 +7,9 @@ use f_office_xml::{Document, NodeId};
 
 use super::build::{prefix, text_element};
 use super::tree::Tree;
-use super::{PatchError, PatchFault, Splice, TextFault, TextShape};
+use super::{PatchError, PatchFault, TextFault, TextShape};
 use crate::text_source::{Changes, element_name};
+use crate::transaction::lower::rewrite::Rewrite;
 
 /// The text of a paragraph of the part as read, as the replaces see it.
 pub(super) type Walk = crate::text_source::Walk<NodeId>;
@@ -216,20 +217,20 @@ pub(super) fn place_cuts<'o>(
     Ok(placed)
 }
 
-/// The splices of the operations `cuts` on ranges of the text of the paragraph `paragraph`:
+/// The rewrites of the operations `cuts` on ranges of the text of the paragraph `paragraph`:
 /// each range's `w:t` elements written again with the new text in the `w:t` where the range
 /// starts, or for an addition after a range, where it ends.
-pub(super) fn splices(
+pub(super) fn rewrites(
     main: &Tree<'_>,
     paragraph: NodeId,
     cuts: &[TextCut<'_>],
-) -> Result<Vec<Splice>, PatchError> {
+) -> Result<Vec<Rewrite>, PatchError> {
     let doc = main.doc;
     let walk = walk(main, paragraph);
     let placed = place_cuts(&walk, doc, cuts)?;
     let first_edit = cuts.first().map_or(0, |cut| cut.edit);
     let w = prefix(doc, paragraph).map_err(super::at_edit(first_edit))?;
-    let mut splices = Vec::new();
+    let mut rewrites = Vec::new();
     for (index, piece) in walk.pieces.iter().enumerate() {
         let end = piece.start + piece.elem.text.len();
         let here: Vec<&Placed<'_>> = placed
@@ -258,13 +259,13 @@ pub(super) fn splices(
         }
         let raw_rest = piece.elem.raw_offset(cursor - piece.start);
         text.push_str(piece.elem.trimmed.get(raw_rest..).unwrap_or_default());
-        splices.push(Splice::new(
+        rewrites.push(Rewrite::node(
             first.edit,
-            doc.span(piece.node).unwrap_or(0..0),
+            main.key(piece.node),
             text_element(&w, &text),
         ));
     }
-    Ok(splices)
+    Ok(rewrites)
 }
 
 /// The text of a block whose text is `original` after the changes `cuts` of its paragraph,

@@ -46,7 +46,7 @@ use std::sync::Arc;
 
 use f_office_opc::{Limits, Package, PartChange};
 use f_office_units::Length;
-use f_office_xml::{Document, Error as XmlError, Limits as XmlLimits, NodeId, XmlPart};
+use f_office_xml::{Document, Error as XmlError, Limits as XmlLimits, NodeId, XmlPart, escaped};
 
 use crate::body::{ParagraphIds, first_column_width};
 use crate::kinds;
@@ -55,6 +55,7 @@ use crate::reader::PartReader;
 use crate::table::cell_nodes;
 use crate::text_blocks::{Address, PICTURE_MARKER, TextBlock, TextBlockKind};
 use crate::transaction::lower::review::{self, ReviewFault};
+use crate::transaction::lower::rewrite::{self, Place, Rewrite, Side};
 use expected::Outcome;
 use image::{Drawing, DrawingNamespaces};
 use parts::{Additions, NewPart};
@@ -912,19 +913,6 @@ struct Splice {
     side: Side,
 }
 
-/// Where an addition stands among the additions at one place of a part: after the node or the
-/// start tag before the place, inside the element, or before the node or the end tag after the
-/// place, and in the order of the list on each side.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Side {
-    /// After the node before the place.
-    After,
-    /// Inside the element whose content holds the place.
-    Inside,
-    /// Before the node after the place.
-    Before,
-}
-
 impl Splice {
     /// New bytes `xml` of the operation `edit` in place of `range`, inside its element.
     const fn new(edit: usize, range: Range<usize>, xml: String) -> Self {
@@ -1319,23 +1307,21 @@ pub fn plan(
             "the package has no part {main_name}"
         )))
     })?;
-    let main_doc = match Document::parse_with_aliases(main_bytes, limits, ns::STRICT_ALIASES) {
-        Ok(doc) => Some(doc),
+    let main_part = match XmlPart::parse(Arc::from(main_bytes), limits, ns::STRICT_ALIASES) {
+        Ok(part) => Some(part),
         Err(error) if needs_main(&shapes) => {
             return Err(whole(PatchFault::MainPart(error.to_string())));
         }
         Err(_) => None,
     };
-    let main = main_doc
-        .as_ref()
-        .map(|doc| Tree::new(main_bytes, doc, blocks));
-    let documents = parse_extra_parts(package, &main_name, &shapes, limits);
-    let trees: BTreeMap<String, Result<Tree<'_>, PatchFault>> = documents
+    let main = main_part.as_ref().map(|part| Tree::new(part, blocks));
+    let parts = parse_extra_parts(package, &main_name, &shapes, limits);
+    let trees: BTreeMap<String, Result<Tree<'_>, PatchFault>> = parts
         .iter()
         .map(|(name, parsed)| {
             let tree = parsed
                 .as_ref()
-                .map(|(bytes, doc)| Tree::new(bytes, doc, &[]))
+                .map(|part| Tree::new(part, &[]))
                 .map_err(Clone::clone);
             (name.clone(), tree)
         })
@@ -1348,13 +1334,14 @@ pub fn plan(
         track_changes,
         main_name: &main_name,
         main: main.as_ref(),
-        reader: main_doc
+        reader: main_part
             .as_ref()
-            .map(|doc| PartReader::of_part(doc, &main_name, &ids)),
+            .map(|part| PartReader::of_part(part.original(), &main_name, &ids)),
         trees: &trees,
         styles: None,
         additions: Additions::new(package, &main_name, limits),
         splices: Vec::new(),
+        rewrites: Vec::new(),
         cuts: Vec::new(),
         whole: Vec::new(),
         outcomes: Vec::new(),
@@ -1417,12 +1404,12 @@ fn parse_shapes(operations: &[Operation]) -> Result<Vec<Shape<'_>>, PatchError> 
         .collect()
 }
 
-fn parse_extra_parts<'p>(
-    package: &'p Package,
+fn parse_extra_parts(
+    package: &Package,
     main_name: &str,
     shapes: &[Shape<'_>],
     limits: &XmlLimits,
-) -> BTreeMap<String, Result<(&'p [u8], Document), PatchFault>> {
+) -> BTreeMap<String, Result<XmlPart, PatchFault>> {
     let mut documents = BTreeMap::new();
     for part in shapes.iter().filter_map(Shape::named_part) {
         let Some(held) = package.part_name(part) else {
@@ -1432,7 +1419,7 @@ fn parse_extra_parts<'p>(
             let parsed = package
                 .part(held)
                 .ok_or_else(|| PatchFault::NoSuchPart(held.to_owned()))
-                .and_then(|bytes| Ok((bytes, parse_part(bytes, limits)?)));
+                .and_then(|bytes| parse_part(bytes, limits));
             documents.insert(held.to_owned(), parsed);
         }
     }
@@ -1490,12 +1477,13 @@ pub fn node_texts(
     let bytes = package
         .part(held)
         .ok_or_else(|| PatchFault::NoSuchPart(part.to_owned()))?;
-    let doc = parse_part(bytes, limits)?;
-    let tree = Tree::new(bytes, &doc, &[]);
+    let part = parse_part(bytes, limits)?;
+    let tree = Tree::new(&part, &[]);
+    let doc = tree.doc;
     let root = doc.root().map_err(PatchFault::PartNotXml)?;
-    let mut paths = ElementPaths::new(&doc, root);
+    let mut paths = ElementPaths::new(doc, root);
     let last = at.last_text();
-    (at.select_all(&doc)?.iter())
+    (at.select_all(doc)?.iter())
         .map(|selected| {
             let span = tree.checked_span(selected.node())?;
             let path = (doc.steps_to(span.start))
@@ -1519,14 +1507,16 @@ pub fn node_texts(
 
 /// The part `bytes`, parsed with the Strict namespaces read as those of Transitional, which
 /// must be in UTF-8 for its nodes to have spans.
-fn parse_part(bytes: &[u8], limits: &XmlLimits) -> Result<Document, PatchFault> {
-    let doc = Document::parse_with_aliases(bytes, limits, ns::STRICT_ALIASES)
-        .map_err(PatchFault::PartNotXml)?;
-    let root = doc.root().map_err(PatchFault::PartNotXml)?;
-    match doc.span(root) {
-        Err(XmlError::NotUtf8(encoding)) => Err(PatchFault::PartNotUtf8(encoding)),
-        _ => Ok(doc),
-    }
+fn parse_part(bytes: &[u8], limits: &XmlLimits) -> Result<XmlPart, PatchFault> {
+    let part =
+        XmlPart::parse(Arc::from(bytes), limits, ns::STRICT_ALIASES).map_err(
+            |error| match error {
+                XmlError::NotUtf8(encoding) => PatchFault::PartNotUtf8(encoding),
+                other => PatchFault::PartNotXml(other),
+            },
+        )?;
+    part.root_element().map_err(PatchFault::PartNotXml)?;
+    Ok(part)
 }
 
 /// A part that a list changes as a whole, with the index of its operation.
@@ -1572,6 +1562,8 @@ struct Planner<'p, 'o> {
     additions: Additions<'p>,
     /// The splices of the parts, each with its part's name as the package holds it.
     splices: Vec<(String, Splice)>,
+    /// The rewrites of the parts, each with its part's name as the package holds it.
+    rewrites: Vec<(String, Rewrite)>,
     cuts: Vec<Cut<'o>>,
     whole: Vec<WholeChange>,
     outcomes: Vec<Outcome>,
@@ -1784,24 +1776,17 @@ impl<'p, 'o> Planner<'p, 'o> {
         accept: bool,
     ) -> Result<(), PatchFault> {
         let name = self.part_of(part)?;
-        let tree = self.tree(&name)?;
-        let xml = XmlPart::parse(Arc::from(tree.bytes), self.limits, ns::STRICT_ALIASES)
-            .map_err(tree::span_fault)?;
+        let xml = self.tree(&name)?.part;
         let rewrites =
-            review::review(&xml, index, target_id, accept).map_err(|fault| match fault {
+            review::review(xml, index, target_id, accept).map_err(|fault| match fault {
                 ReviewFault::NoRoot(error) => PatchFault::PartNotXml(error),
                 ReviewFault::NoRevision(id) => PatchFault::NoRevision(id),
             })?;
         if name == self.main_name {
             self.main_changed = true;
         }
-        for rewrite in rewrites {
-            let range = rewrite
-                .footprint(&xml)
-                .ok_or(PatchFault::PartNotXml(XmlError::NoSuchNode))?;
-            self.splices
-                .push((name.clone(), Splice::new(index, range, rewrite.xml)));
-        }
+        self.rewrites
+            .extend(rewrites.into_iter().map(|rewrite| (name.clone(), rewrite)));
         Ok(())
     }
 
@@ -1850,12 +1835,12 @@ impl<'p, 'o> Planner<'p, 'o> {
             }
         };
         let tree = self.tree(&name)?;
-        let splices = if let Some(track) = self.track_changes {
+        let rewrites = if let Some(track) = self.track_changes {
             let main_doc = self.main()?.doc;
             let extra = (!is_main).then_some(tree.doc);
             let limits = self.limits;
             let mut next_id = self.w_id_source(main_doc, extra);
-            revisions::tracked_node_splices(
+            revisions::tracked_node_rewrites(
                 tree,
                 index,
                 &selected,
@@ -1865,7 +1850,7 @@ impl<'p, 'o> Planner<'p, 'o> {
                 &mut next_id,
             )?
         } else {
-            node::splices(tree, index, &selected, change, self.limits)?
+            node::rewrites(tree, index, &selected, change, self.limits)?
         };
         if is_main {
             self.main_changed = true;
@@ -1877,8 +1862,8 @@ impl<'p, 'o> Planner<'p, 'o> {
                 self.notes_kept |= build::holds_note_reference(tree.doc, *node);
             }
         }
-        self.splices
-            .extend(splices.into_iter().map(|splice| (name.clone(), splice)));
+        self.rewrites
+            .extend(rewrites.into_iter().map(|rewrite| (name.clone(), rewrite)));
         Ok(())
     }
 
@@ -2155,13 +2140,14 @@ impl<'p, 'o> Planner<'p, 'o> {
             format!("<{w}:r>{}</{w}:r>", picture(&w))
         };
         build::check_content(main, node, &run)?;
-        let (range, xml) = if pos == Position::Prepend {
-            build::insert_after_properties(main, node, &run)
-        } else {
-            build::insert_last(main.bytes, main.span(node), &run)
+        // A run put first goes after the paragraph's properties.
+        let place = match main.doc.child(node, W, "pPr") {
+            Some(properties) if pos == Position::Prepend => Place::After(main.key(properties)),
+            None if pos == Position::Prepend => Place::First(main.key(node)),
+            _ => Place::Last(main.key(node)),
         };
-        self.splices
-            .push((self.main_name.to_owned(), Splice::new(index, range, xml)));
+        self.rewrites
+            .push((self.main_name.to_owned(), Rewrite::new(index, place, run)));
         Ok(())
     }
 
@@ -2197,20 +2183,15 @@ impl<'p, 'o> Planner<'p, 'o> {
             built.xml
         };
         build::check_fragment(main, node, &xml)?;
-        let span = main.span(node);
-        let (point, side) = if pos == Position::Before {
-            (span.start, Side::Before)
+        let key = main.key(node);
+        let (place, side) = if pos == Position::Before {
+            (Place::Before(key), Side::Before)
         } else {
-            (span.end, Side::After)
+            (Place::After(key), Side::After)
         };
-        self.splices.push((
+        self.rewrites.push((
             self.main_name.to_owned(),
-            Splice {
-                edit: index,
-                range: point..point,
-                xml,
-                side,
-            },
+            Rewrite::new(index, place, xml).on(side),
         ));
         Ok(built.style)
     }
@@ -2228,6 +2209,14 @@ impl<'p, 'o> Planner<'p, 'o> {
     /// changed part, and the expected blocks.
     fn finish(mut self) -> Result<Plan, PatchError> {
         self.text_cuts()?;
+        for (name, rewrite) in std::mem::take(&mut self.rewrites) {
+            let edit = rewrite.edit;
+            let splice = self
+                .tree(&name)
+                .and_then(|tree| splice_of(tree.part, rewrite))
+                .map_err(at_edit(edit))?;
+            self.splices.push((name, splice));
+        }
         let (related, new_parts) = self.additions.finish()?;
         self.splices.extend(related);
         let changes = part_changes(
@@ -2267,7 +2256,7 @@ impl<'p, 'o> Planner<'p, 'o> {
                 edit: cuts.first().map(|cut| cut.edit),
                 fault,
             })?;
-            let splices = if let Some(track) = self.track_changes {
+            let rewrites = if let Some(track) = self.track_changes {
                 let main_doc = self
                     .main()
                     .map_err(|fault| PatchError {
@@ -2277,12 +2266,12 @@ impl<'p, 'o> Planner<'p, 'o> {
                     .doc;
                 let extra = (name != self.main_name).then_some(tree.doc);
                 let mut next_id = self.w_id_source(main_doc, extra);
-                revisions::tracked_text_splices(tree, paragraph, &cuts, track, &mut next_id)?
+                revisions::tracked_text_rewrites(tree, paragraph, &cuts, track, &mut next_id)?
             } else {
-                text::splices(tree, paragraph, &cuts)?
+                text::rewrites(tree, paragraph, &cuts)?
             };
-            self.splices
-                .extend(splices.into_iter().map(|splice| (name.clone(), splice)));
+            self.rewrites
+                .extend(rewrites.into_iter().map(|rewrite| (name.clone(), rewrite)));
             if let Some(at) = self.block_address(&name, paragraph) {
                 match self.new_paragraph_text(&at, &cuts) {
                     Some((find, with)) => self.outcomes.push(Outcome::Replace { at, find, with }),
@@ -2394,6 +2383,45 @@ fn part_name(name: &str) -> Result<String, PatchFault> {
     } else {
         Err(PatchFault::WholePart(WholePartFault::Name(name.to_owned())))
     }
+}
+
+/// The splice of the bytes of `part` as read that `rewrite` makes: its new XML in place of its
+/// footprint, an attribute's value escaped for either quotation mark or a new attribute written
+/// whole, and an addition inside an element written as one empty tag written as a start tag and
+/// an end tag around the new XML.
+fn splice_of(part: &XmlPart, rewrite: Rewrite) -> Result<Splice, PatchFault> {
+    let range = rewrite
+        .footprint(part)
+        .ok_or(PatchFault::PartNotXml(XmlError::NoSuchNode))?;
+    let mut splice = Splice {
+        edit: rewrite.edit,
+        range,
+        xml: rewrite.xml,
+        side: rewrite.side,
+    };
+    match &rewrite.place {
+        Place::Attribute(element, name) => {
+            let written = part
+                .original_node(*element)
+                .and_then(|id| rewrite::written_attribute(part, id, name));
+            splice.xml = match written {
+                Some(_) => escaped(&splice.xml).replace('\'', "&apos;"),
+                None => format!(r#" {}="{}""#, name.written, escaped(&splice.xml)),
+            };
+        }
+        Place::First(element) | Place::Last(element) | Place::Content(element)
+            if part.source_span(*element).as_ref() == Some(&splice.range) =>
+        {
+            if let Some(wrapped) =
+                build::wrap_empty(part.original_bytes(), &splice.range, &splice.xml)
+            {
+                splice.xml = wrapped;
+                splice.side = Side::Inside;
+            }
+        }
+        _ => {}
+    }
+    Ok(splice)
 }
 
 /// The bytes `bytes` of a part with the splices `splices` in place, which must not overlap

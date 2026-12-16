@@ -1,4 +1,4 @@
-//! Tracked-change authoring for patch operations: revision-aware text splices (including
+//! Tracked-change authoring for patch operations: revision-aware text rewrites (including
 //! same-author in-place edits and cross-author nested deletions/sibling insertions), tracked
 //! paragraph and table-row additions and removals, and property-change history records
 //! (`w:pPrChange`, `w:rPrChange`).
@@ -14,9 +14,10 @@ use super::node;
 use super::path::Selected;
 use super::text::{Placed, TextCut, Walk, place_cuts, walk};
 use super::tree::Tree;
-use super::{NodeShape, PatchError, PatchFault, Position, ShapeFault, Side, Splice, TrackChanges};
+use super::{NodeShape, PatchError, PatchFault, Position, ShapeFault, TrackChanges};
 use crate::ns::W;
 use crate::params::MAX_TRACK_CHANGES_DEPTH as MAX_TRACK_DEPTH;
+use crate::transaction::lower::rewrite::Rewrite;
 use crate::transaction::lower::tags::{
     end_tag_start, open_and_close_tags, rename_element_tags, slice_str, start_tag_end,
 };
@@ -80,14 +81,14 @@ struct TextRewriteCtx<'a> {
     pieces_by_run: &'a BTreeMap<usize, Vec<usize>>,
 }
 
-/// Plans tracked-change splices for text-range operations `cuts` in `paragraph`.
-pub(super) fn tracked_text_splices(
+/// Plans tracked-change rewrites for text-range operations `cuts` in `paragraph`.
+pub(super) fn tracked_text_rewrites(
     main: &Tree<'_>,
     paragraph: NodeId,
     cuts: &[TextCut<'_>],
     track: &TrackChanges,
     next_id: &mut dyn FnMut() -> Result<i64, PatchFault>,
-) -> Result<Vec<Splice>, PatchError> {
+) -> Result<Vec<Rewrite>, PatchError> {
     let doc = main.doc;
     let walk = walk(main, paragraph);
     let placed = place_cuts(&walk, doc, cuts)?;
@@ -103,7 +104,7 @@ pub(super) fn tracked_text_splices(
         pieces_by_run: &touched.pieces_by_run,
     };
 
-    let mut splices = Vec::new();
+    let mut rewrites = Vec::new();
     for (_, (unit, edit)) in touched.units {
         match unit {
             Unit::Run(run) => {
@@ -111,7 +112,7 @@ pub(super) fn tracked_text_splices(
                 let out = render_plain_run_segments(&w, segments, track, next_id)
                     .map_err(super::at_edit(edit))?;
                 check_fragment(main, run, &out).map_err(super::at_edit(edit))?;
-                splices.push(Splice::new(edit, main.span(run), out));
+                rewrites.push(Rewrite::node(edit, main.key(run), out));
             }
             Unit::Ins(ins_node) => {
                 let out =
@@ -119,11 +120,11 @@ pub(super) fn tracked_text_splices(
                 if !out.is_empty() {
                     check_fragment(main, ins_node, &out).map_err(super::at_edit(edit))?;
                 }
-                splices.push(Splice::new(edit, main.span(ins_node), out));
+                rewrites.push(Rewrite::node(edit, main.key(ins_node), out));
             }
         }
     }
-    Ok(splices)
+    Ok(rewrites)
 }
 
 fn collect_touched_units(
@@ -497,10 +498,10 @@ struct NodeTrackCtx<'a> {
     limits: &'a XmlLimits,
 }
 
-/// Plans tracked-change splices for a node operation (`Add`, `Replace`, `Remove`) on a
+/// Plans tracked-change rewrites for a node operation (`Add`, `Replace`, `Remove`) on a
 /// WordprocessingML element, delegating non-tracked targets (attributes, text nodes, styles,
-/// etc.) to [`node::splices`].
-pub(super) fn tracked_node_splices(
+/// etc.) to [`node::rewrites`].
+pub(super) fn tracked_node_rewrites(
     tree: &Tree<'_>,
     edit: usize,
     selected: &Selected,
@@ -508,13 +509,13 @@ pub(super) fn tracked_node_splices(
     track: &TrackChanges,
     limits: &XmlLimits,
     next_id: &mut dyn FnMut() -> Result<i64, PatchFault>,
-) -> Result<Vec<Splice>, PatchFault> {
+) -> Result<Vec<Rewrite>, PatchFault> {
     let Selected::Element {
         node: target,
         parent,
     } = selected
     else {
-        return node::splices(tree, edit, selected, change, limits);
+        return node::rewrites(tree, edit, selected, change, limits);
     };
     let doc = tree.doc;
     let ctx = NodeTrackCtx {
@@ -542,7 +543,7 @@ pub(super) fn tracked_node_splices(
         {
             tracked_node_replace_props(&ctx, value, *expect, next_id)
         }
-        _ => node::splices(tree, edit, selected, change, limits),
+        _ => node::rewrites(tree, edit, selected, change, limits),
     }
 }
 
@@ -551,7 +552,7 @@ fn tracked_node_add(
     pos: Option<Position>,
     value: &str,
     next_id: &mut dyn FnMut() -> Result<i64, PatchFault>,
-) -> Result<Vec<Splice>, PatchFault> {
+) -> Result<Vec<Rewrite>, PatchFault> {
     let doc = ctx.tree.doc;
     let pos = pos.ok_or(PatchFault::Shape(ShapeFault::NoPos))?;
     let scope = match pos {
@@ -568,7 +569,7 @@ fn tracked_node_add(
         .filter(|&n| parsed.element(n).is_some())
         .collect();
     if elements.is_empty() {
-        return node::splices(
+        return node::rewrites(
             ctx.tree,
             ctx.edit,
             ctx.selected,
@@ -593,7 +594,7 @@ fn tracked_node_add(
             next_id,
             0,
         )?;
-        return node::splices(
+        return node::rewrites(
             ctx.tree,
             ctx.edit,
             ctx.selected,
@@ -608,7 +609,7 @@ fn tracked_node_add(
         .iter()
         .all(|&n| parsed.is(n, W, "p") || parsed.is(n, W, "tr") || parsed.is(n, W, "tbl"))
     {
-        return node::splices(
+        return node::rewrites(
             ctx.tree,
             ctx.edit,
             ctx.selected,
@@ -636,70 +637,21 @@ fn tracked_node_add(
             )?);
         }
     }
-    let span = ctx.tree.checked_span(ctx.target)?;
-    Ok(vec![place_added_splice(
-        ctx.tree.bytes,
-        ctx.edit,
-        span,
-        pos,
-        tracked_xml,
-    )])
-}
-
-fn place_added_splice(
-    bytes: &[u8],
-    edit: usize,
-    span: Range<usize>,
-    pos: Position,
-    xml: String,
-) -> Splice {
-    match pos {
-        Position::Before => Splice {
-            edit,
-            range: span.start..span.start,
-            xml,
-            side: Side::Before,
-        },
-        Position::After => Splice {
-            edit,
-            range: span.end..span.end,
-            xml,
-            side: Side::After,
-        },
-        Position::Prepend | Position::Append => match wrap_empty(bytes, &span, &xml) {
-            Some(wrapped) => Splice::new(edit, span, wrapped),
-            None if pos == Position::Prepend => {
-                let at = start_tag_end(bytes, span.start);
-                Splice {
-                    edit,
-                    range: at..at,
-                    xml,
-                    side: Side::After,
-                }
-            }
-            None => {
-                let at = end_tag_start(bytes, &span);
-                Splice {
-                    edit,
-                    range: at..at,
-                    xml,
-                    side: Side::Before,
-                }
-            }
-        },
-    }
+    ctx.tree.checked_span(ctx.target)?;
+    let (place, side) = node::added_at(ctx.tree.key(ctx.target), pos);
+    Ok(vec![Rewrite::new(ctx.edit, place, tracked_xml).on(side)])
 }
 
 fn tracked_node_remove_block(
     ctx: &NodeTrackCtx<'_>,
     expect: Option<&str>,
     next_id: &mut dyn FnMut() -> Result<i64, PatchFault>,
-) -> Result<Vec<Splice>, PatchFault> {
+) -> Result<Vec<Rewrite>, PatchFault> {
     if ctx.parent.is_none() {
         return Err(PatchFault::RootElement);
     }
     node::check_expect_element(ctx.tree.doc, ctx.target, expect, ctx.limits)?;
-    let span = ctx.tree.checked_span(ctx.target)?;
+    ctx.tree.checked_span(ctx.target)?;
     let xml = if ctx.tree.doc.is(ctx.target, W, "p") {
         mark_deleted_paragraph(
             ctx.tree.doc,
@@ -730,7 +682,7 @@ fn tracked_node_remove_block(
             0,
         )?
     };
-    Ok(vec![Splice::new(ctx.edit, span, xml)])
+    Ok(vec![Rewrite::node(ctx.edit, ctx.tree.key(ctx.target), xml)])
 }
 
 fn parse_replacement_element(
@@ -766,9 +718,9 @@ fn tracked_node_replace_paragraph(
     value: &str,
     expect: Option<&str>,
     next_id: &mut dyn FnMut() -> Result<i64, PatchFault>,
-) -> Result<Vec<Splice>, PatchFault> {
+) -> Result<Vec<Rewrite>, PatchFault> {
     let Some((fragment, new_para)) = parse_replacement_element(ctx, value, expect, "p")? else {
-        return node::splices(
+        return node::rewrites(
             ctx.tree,
             ctx.edit,
             ctx.selected,
@@ -786,10 +738,10 @@ fn tracked_node_replace_paragraph(
         next_id,
         0,
     )?;
-    let span = ctx.tree.checked_span(ctx.target)?;
-    Ok(vec![Splice::new(
+    ctx.tree.checked_span(ctx.target)?;
+    Ok(vec![Rewrite::node(
         ctx.edit,
-        span,
+        ctx.tree.key(ctx.target),
         format!("{deleted}{inserted}"),
     )])
 }
@@ -838,13 +790,13 @@ fn tracked_node_replace_props(
     value: &str,
     expect: Option<&str>,
     next_id: &mut dyn FnMut() -> Result<i64, PatchFault>,
-) -> Result<Vec<Splice>, PatchFault> {
+) -> Result<Vec<Rewrite>, PatchFault> {
     let doc = ctx.tree.doc;
     let is_ppr = doc.is(ctx.target, W, "pPr");
     let expected_local = if is_ppr { "pPr" } else { "rPr" };
     let Some((fragment, new_node)) = parse_replacement_element(ctx, value, expect, expected_local)?
     else {
-        return node::splices(
+        return node::rewrites(
             ctx.tree,
             ctx.edit,
             ctx.selected,
@@ -863,9 +815,10 @@ fn tracked_node_replace_props(
     let val_bytes = value.as_bytes();
     let new_span = parsed.span(new_node).unwrap_or(0..val_bytes.len());
     let new_xml = append_inside_element(value, val_bytes, &new_span, &change_xml);
-    Ok(vec![Splice::new(
+    ctx.tree.checked_span(ctx.target)?;
+    Ok(vec![Rewrite::node(
         ctx.edit,
-        ctx.tree.checked_span(ctx.target)?,
+        ctx.tree.key(ctx.target),
         new_xml,
     )])
 }

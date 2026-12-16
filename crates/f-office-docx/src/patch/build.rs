@@ -200,25 +200,6 @@ pub(super) fn holds_note_reference(doc: &Document, node: NodeId) -> bool {
     false
 }
 
-/// The splice that puts `xml` first in the content of the paragraph `node`, after its
-/// properties: after its `w:pPr`, after its start tag, or in place of an empty element, which
-/// becomes a start tag and an end tag around it.
-pub(super) fn insert_after_properties(
-    main: &Tree<'_>,
-    node: NodeId,
-    xml: &str,
-) -> (Range<usize>, String) {
-    let span = main.span(node);
-    if let Some(wrapped) = wrap_empty(main.bytes, &span, xml) {
-        return (span, wrapped);
-    }
-    let point = main.doc.child(node, W, "pPr").map_or_else(
-        || start_tag_end(main.bytes, span.start),
-        |ppr| main.span(ppr).end,
-    );
-    (point..point, xml.to_owned())
-}
-
 /// The splice that puts `xml` last in the content of the element whose span in `bytes` is
 /// `span`: before its end tag, or in place of an empty element, which becomes a start tag and
 /// an end tag around it.

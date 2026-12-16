@@ -1,27 +1,27 @@
-//! The splices of a change of one node of a part: an element added next to or inside an
+//! The rewrites of a change of one node of a part: an element added next to or inside an
 //! element, an element replaced or removed, an attribute added, replaced or removed, and the
 //! text of an element replaced or removed.
 
 use f_office_xml::{
-    AttributeSpan, Document, Equality, Limits as XmlLimits, NodeId, NodeKind, escaped,
+    AttributeSpan, Document, Equality, Limits as XmlLimits, NodeId, NodeKey, NodeKind, escaped,
 };
 
-use super::build::{fragment, wrap_empty};
+use super::build::fragment;
 use super::path::{QualifiedName, Selected};
 use super::text::check_characters;
 use super::tree::Tree;
-use super::{NodeShape, PatchFault, Position, ShapeFault, Side, Splice};
-use crate::transaction::lower::tags::end_tag_start;
+use super::{NodeShape, PatchFault, Position, ShapeFault};
+use crate::transaction::lower::rewrite::{AttributeName, Place, Rewrite, Side, written_attribute};
 
-/// The splices of the change `change`, of the operation `edit`, of the node `selected` of
+/// The rewrites of the change `change`, of the operation `edit`, of the node `selected` of
 /// `tree`.
-pub(super) fn splices(
+pub(super) fn rewrites(
     tree: &Tree<'_>,
     edit: usize,
     selected: &Selected,
     change: &NodeShape<'_>,
     limits: &XmlLimits,
-) -> Result<Vec<Splice>, PatchFault> {
+) -> Result<Vec<Rewrite>, PatchFault> {
     match selected {
         Selected::Element { node, parent } => element(tree, edit, (*node, *parent), change, limits),
         Selected::Attribute {
@@ -33,7 +33,7 @@ pub(super) fn splices(
     }
 }
 
-/// The splices of a change of the element `node`, whose parent element is `parent`, none for
+/// The rewrites of a change of the element `node`, whose parent element is `parent`, none for
 /// the root element: the root element takes only an addition inside it, so that the part keeps
 /// one root element.
 fn element(
@@ -42,9 +42,10 @@ fn element(
     (node, parent): (NodeId, Option<NodeId>),
     change: &NodeShape<'_>,
     limits: &XmlLimits,
-) -> Result<Vec<Splice>, PatchFault> {
+) -> Result<Vec<Rewrite>, PatchFault> {
     let doc = tree.doc;
-    let span = tree.checked_span(node)?;
+    tree.checked_span(node)?;
+    let key = tree.key(node);
     let parent = || parent.ok_or(PatchFault::RootElement);
     match change {
         NodeShape::Add { pos, value } => {
@@ -54,23 +55,10 @@ fn element(
                 Position::Prepend | Position::Append => node,
             };
             parses_at(doc, scope, value, limits)?;
-            let splice = match pos {
-                Position::Before => sided(edit, span.start, value, Side::Before),
-                Position::After => sided(edit, span.end, value, Side::After),
-                Position::Prepend | Position::Append => {
-                    match wrap_empty(tree.bytes, &span, value) {
-                        Some(wrapped) => Splice::new(edit, span, wrapped),
-                        // A prepend stays after the start tag and an append before the end tag, so
-                        // that they come first and last among the additions at their place: new
-                        // properties stay before the marks of a comment.
-                        None if pos == Position::Prepend => {
-                            sided(edit, tree.start_tag(node)?.end, value, Side::After)
-                        }
-                        None => sided(edit, end_tag_start(tree.bytes, &span), value, Side::Before),
-                    }
-                }
-            };
-            Ok(vec![splice])
+            let (place, side) = added_at(key, pos);
+            Ok(vec![
+                Rewrite::new(edit, place, (*value).to_owned()).on(side),
+            ])
         }
         NodeShape::Replace { value, expect } => {
             let parent = parent()?;
@@ -79,23 +67,25 @@ fn element(
             if parsed == 0 {
                 return Err(PatchFault::EmptyValue);
             }
-            Ok(vec![Splice::new(edit, span, (*value).to_owned())])
+            Ok(vec![Rewrite::node(edit, key, (*value).to_owned())])
         }
         NodeShape::Remove { expect } => {
             parent()?;
             expect_element(doc, node, *expect, limits)?;
-            Ok(vec![Splice::new(edit, span, String::new())])
+            Ok(vec![Rewrite::node(edit, key, String::new())])
         }
     }
 }
 
-/// An addition of `xml` at `point`, on the side `side`.
-fn sided(edit: usize, point: usize, xml: &str, side: Side) -> Splice {
-    Splice {
-        edit,
-        range: point..point,
-        xml: xml.to_owned(),
-        side,
+/// The place and the side of an addition at `pos` of the element `key`. A prepend stays after
+/// the start tag and an append before the end tag, so that they come first and last among the
+/// additions at their place: new properties stay before the marks of a comment.
+pub(super) const fn added_at(key: NodeKey, pos: Position) -> (Place, Side) {
+    match pos {
+        Position::Before => (Place::Before(key), Side::Before),
+        Position::After => (Place::After(key), Side::After),
+        Position::Prepend => (Place::First(key), Side::After),
+        Position::Append => (Place::Last(key), Side::Before),
     }
 }
 
@@ -159,31 +149,17 @@ fn expect_element(
     }
 }
 
-/// Where the attribute `name` of the namespace `namespace` of the element `node` stands in the
-/// part, as the part writes it; a namespace declaration is no such attribute.
+/// Where the attribute `name` of the element `node` stands in the part, as the part writes it;
+/// a namespace declaration is no such attribute.
 fn written(
     tree: &Tree<'_>,
     node: NodeId,
-    (name, namespace): (&QualifiedName, Option<&str>),
+    name: &AttributeName,
 ) -> Result<AttributeSpan, PatchFault> {
-    let doc = tree.doc;
-    let element = doc.element(node).ok_or(PatchFault::NoAttribute)?;
-    let index = (element.attributes.into_iter())
-        .position(|attribute| {
-            let declaration = matches!(
-                (attribute.name.prefix, attribute.name.local),
-                (Some("xmlns"), _) | (None, "xmlns")
-            );
-            !declaration
-                && attribute.name.local == name.local
-                && attribute.name.namespace.map(|ns| doc.namespace_uri(ns)) == namespace
-        })
-        .ok_or(PatchFault::NoAttribute)?;
-    doc.attribute_span(node, index)
-        .map_err(|_| PatchFault::NoAttribute)
+    written_attribute(tree.part, node, name).ok_or(PatchFault::NoAttribute)
 }
 
-/// The splices of a change of the attribute `name`, of the namespace `namespace`, of the
+/// The rewrites of a change of the attribute `name`, of the namespace `namespace`, of the
 /// element `node`.
 fn attribute(
     tree: &Tree<'_>,
@@ -191,10 +167,16 @@ fn attribute(
     node: NodeId,
     (name, namespace): (&QualifiedName, Option<&str>),
     change: &NodeShape<'_>,
-) -> Result<Vec<Splice>, PatchFault> {
+) -> Result<Vec<Rewrite>, PatchFault> {
     let doc = tree.doc;
-    let span = tree.checked_span(node)?;
+    tree.checked_span(node)?;
+    let key = tree.key(node);
     let current = doc.attribute(node, namespace, &name.local);
+    let named = AttributeName {
+        namespace: namespace.map(str::to_owned),
+        local: name.local.clone(),
+        written: name.to_string(),
+    };
     match change {
         NodeShape::Add { pos, value } => {
             if pos.is_some() {
@@ -209,14 +191,11 @@ fn attribute(
                 return Err(PatchFault::AttributePrefix(prefix.clone()));
             }
             check_characters(value, false)?;
-            // An empty-element tag ends in `/>`, a start tag in `>`.
-            let tag = tree.start_tag(node)?;
-            let close = if tag.end == span.end { 2 } else { 1 };
-            let point = tag.end.saturating_sub(close);
-            Ok(vec![Splice::new(
+            tree.start_tag(node)?;
+            Ok(vec![Rewrite::new(
                 edit,
-                point..point,
-                format!(r#" {name}="{}""#, escaped(value)),
+                Place::Attribute(key, named),
+                (*value).to_owned(),
             )])
         }
         NodeShape::Replace { value, expect } => {
@@ -225,29 +204,35 @@ fn attribute(
                 return Err(PatchFault::ExpectDiffers);
             }
             check_characters(value, false)?;
-            let written = written(tree, node, (name, namespace))?;
-            // The value may stand in either quotation mark.
-            let value = escaped(value).replace('\'', "&apos;");
-            Ok(vec![Splice::new(edit, written.value, value)])
+            written(tree, node, &named)?;
+            Ok(vec![Rewrite::new(
+                edit,
+                Place::Attribute(key, named),
+                (*value).to_owned(),
+            )])
         }
         NodeShape::Remove { expect } => {
             let current = current.ok_or(PatchFault::NoAttribute)?;
             if expect.is_some_and(|expect| expect != current) {
                 return Err(PatchFault::ExpectDiffers);
             }
-            let written = written(tree, node, (name, namespace))?;
-            Ok(vec![Splice::new(edit, written.whole, String::new())])
+            written(tree, node, &named)?;
+            Ok(vec![Rewrite::new(
+                edit,
+                Place::NoAttribute(key, named),
+                String::new(),
+            )])
         }
     }
 }
 
-/// The splices of a change of the text of the element `node`, which holds no element.
+/// The rewrites of a change of the text of the element `node`, which holds no element.
 fn text(
     tree: &Tree<'_>,
     edit: usize,
     node: NodeId,
     change: &NodeShape<'_>,
-) -> Result<Vec<Splice>, PatchFault> {
+) -> Result<Vec<Rewrite>, PatchFault> {
     let doc = tree.doc;
     if doc.child_elements(node).next().is_some() {
         return Err(PatchFault::NotTextOnly);
@@ -263,15 +248,13 @@ fn text(
         return Err(PatchFault::ExpectDiffers);
     }
     check_characters(value, true)?;
-    let content = escaped(value);
-    if let Some(wrapped) = wrap_empty(tree.bytes, &span, &content) {
-        return Ok(if value.is_empty() {
-            Vec::new()
-        } else {
-            vec![Splice::new(edit, span, wrapped)]
-        });
+    // An element written as one empty tag that stays empty stays as written.
+    if value.is_empty() && tree.start_tag(node)?.end == span.end {
+        return Ok(Vec::new());
     }
-    let open = tree.start_tag(node)?.end;
-    let close = end_tag_start(tree.bytes, &span);
-    Ok(vec![Splice::new(edit, open..close, content)])
+    Ok(vec![Rewrite::new(
+        edit,
+        Place::Content(tree.key(node)),
+        escaped(value),
+    )])
 }

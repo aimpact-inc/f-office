@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use f_office_xml::{Document, Error as XmlError, NodeId};
+use f_office_xml::{Document, Error as XmlError, NodeId, NodeKey, XmlPart};
 
 use super::PatchFault;
 use crate::ns::W;
@@ -13,6 +13,8 @@ use crate::text_blocks::{Address, AddressStep, TextBlock, TextBlockKind};
 
 /// The tree of one part.
 pub(super) struct Tree<'t> {
+    /// The part, whose version as read the tree reads.
+    pub(super) part: &'t XmlPart,
     /// The part's bytes.
     pub(super) bytes: &'t [u8],
     /// The parsed part, with the namespaces of Strict read as those of Transitional.
@@ -40,8 +42,10 @@ pub(super) enum Target {
 }
 
 impl<'t> Tree<'t> {
-    /// The tree of the part `bytes`, parsed as `doc`, whose text blocks are `blocks`.
-    pub(super) fn new(bytes: &'t [u8], doc: &'t Document, blocks: &'t [TextBlock]) -> Self {
+    /// The tree of the part `part` as read, whose text blocks are `blocks`.
+    pub(super) fn new(part: &'t XmlPart, blocks: &'t [TextBlock]) -> Self {
+        let bytes = part.original_bytes();
+        let doc = part.original();
         let mut elements = HashMap::new();
         let mut parents = HashMap::new();
         if let Ok(root) = doc.root() {
@@ -57,12 +61,18 @@ impl<'t> Tree<'t> {
             }
         }
         Self {
+            part,
             bytes,
             doc,
             elements,
             blocks: blocks.iter().map(|block| (&block.address, block)).collect(),
             parents,
         }
+    }
+
+    /// The key in the part of the node `node` of the part as read.
+    pub(super) fn key(&self, node: NodeId) -> NodeKey {
+        self.part.key(node)
     }
 
     /// The parent of the element `node`.
@@ -188,7 +198,7 @@ impl<'t> Tree<'t> {
 }
 
 /// The fault of a span that the parsed part does not give.
-pub(super) fn span_fault(error: XmlError) -> PatchFault {
+fn span_fault(error: XmlError) -> PatchFault {
     match error {
         XmlError::NotUtf8(encoding) => PatchFault::PartNotUtf8(encoding),
         other => PatchFault::PartNotXml(other),
