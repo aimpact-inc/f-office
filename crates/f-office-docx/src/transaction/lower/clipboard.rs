@@ -700,14 +700,18 @@ impl Work<'_> {
         {
             self.part.set_attribute(node, Some(R), "embed", new)?;
         } else if self.part.is(node, WP, "docPr") || self.part.is(node, PIC, "cNvPr") {
-            let id = self.numbers.take_drawing().to_string();
+            let id = (self.numbers.take_drawing())
+                .ok_or(Refusal::NoFreeNumber)?
+                .to_string();
             self.part.set_attribute(node, None, "id", &id)?;
         } else if ANNOTATION_ELEMENTS
             .iter()
             .any(|local| self.part.is(node, W, local))
             && self.part.attribute(node, Some(W), "id").is_some()
         {
-            let id = self.numbers.take_annotation().to_string();
+            let id = (self.numbers.take_annotation())
+                .ok_or(Refusal::NoFreeNumber)?
+                .to_string();
             self.part.set_attribute(node, Some(W), "id", &id)?;
         }
         Ok(())

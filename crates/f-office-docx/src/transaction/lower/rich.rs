@@ -291,7 +291,7 @@ impl Work<'_> {
             .map_err(|_| Refusal::InvalidValue)?;
         let map = self.text_map(at.paragraph)?;
         check_range(&map, &(at.offset..at.offset))?;
-        let id = self.numbers.take_drawing();
+        let id = self.numbers.take_drawing().ok_or(Refusal::NoFreeNumber)?;
         let (extension, content_type) = picture.file.extension_and_type();
         let name = self.add_media(picture.file.data(), extension, content_type)?;
         let relationship = self.parts.add_relationship("image", &name, false)?;

@@ -40,7 +40,7 @@ fn body<T: SourceTree>(tree: &T, root: T::Node) -> T::Node {
 }
 
 /// IDs from 100 up.
-fn ids() -> impl FnMut() -> Result<i64, TrackFault> {
+fn ids() -> impl FnMut() -> Result<u64, TrackFault> {
     let mut next = 100;
     move || {
         next += 1;

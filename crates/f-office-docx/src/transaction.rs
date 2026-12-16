@@ -633,6 +633,9 @@ pub enum Refusal {
     /// A value of the edit lies outside what its property takes, such as a color that is no
     /// color, a table without rows or a picture of no format that Word reads.
     InvalidValue,
+    /// The source holds the largest number of a kind that the edit gives, such as a drawing ID
+    /// or the number of an annotation.
+    NoFreeNumber,
     /// The XML part refused the change.
     Xml(f_office_xml::Error),
 }
@@ -653,6 +656,9 @@ impl fmt::Display for Refusal {
             Self::NoSuchElement => f.write_str("the edit names an element of another kind"),
             Self::NoSuchPart => f.write_str("the source lacks a part that the edit changes"),
             Self::InvalidValue => f.write_str("a value of the edit is outside its property"),
+            Self::NoFreeNumber => {
+                f.write_str("the source holds the largest number of a kind that the edit gives")
+            }
             Self::Xml(error) => write!(f, "the XML part refused the change: {error}"),
         }
     }

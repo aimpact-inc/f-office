@@ -30,7 +30,7 @@ pub(super) fn tracked_text_rewrites(
     paragraph: NodeId,
     cuts: &[TextCut<'_>],
     track: &TrackChanges,
-    next_id: &mut dyn FnMut() -> Result<i64, PatchFault>,
+    next_id: &mut dyn FnMut() -> Result<u64, PatchFault>,
 ) -> Result<Vec<Rewrite>, PatchError> {
     let doc = main.doc;
     let walk = walk(main, paragraph);
@@ -80,7 +80,7 @@ pub(super) fn tracked_node_rewrites(
     change: &NodeShape<'_>,
     track: &TrackChanges,
     limits: &XmlLimits,
-    next_id: &mut dyn FnMut() -> Result<i64, PatchFault>,
+    next_id: &mut dyn FnMut() -> Result<u64, PatchFault>,
 ) -> Result<Vec<Rewrite>, PatchFault> {
     let Selected::Element {
         node: target,
@@ -123,7 +123,7 @@ fn tracked_node_add(
     ctx: &NodeTrackCtx<'_>,
     pos: Option<Position>,
     value: &str,
-    next_id: &mut dyn FnMut() -> Result<i64, PatchFault>,
+    next_id: &mut dyn FnMut() -> Result<u64, PatchFault>,
 ) -> Result<Vec<Rewrite>, PatchFault> {
     let doc = ctx.tree.doc;
     let pos = pos.ok_or(PatchFault::Shape(ShapeFault::NoPos))?;
@@ -218,7 +218,7 @@ fn tracked_node_add(
 fn tracked_node_remove_block(
     ctx: &NodeTrackCtx<'_>,
     expect: Option<&str>,
-    next_id: &mut dyn FnMut() -> Result<i64, PatchFault>,
+    next_id: &mut dyn FnMut() -> Result<u64, PatchFault>,
 ) -> Result<Vec<Rewrite>, PatchFault> {
     if ctx.parent.is_none() {
         return Err(PatchFault::RootElement);
@@ -268,7 +268,7 @@ fn tracked_node_replace_paragraph(
     ctx: &NodeTrackCtx<'_>,
     value: &str,
     expect: Option<&str>,
-    next_id: &mut dyn FnMut() -> Result<i64, PatchFault>,
+    next_id: &mut dyn FnMut() -> Result<u64, PatchFault>,
 ) -> Result<Vec<Rewrite>, PatchFault> {
     let Some((fragment, new_para)) = parse_replacement_element(ctx, value, expect, "p")? else {
         return node::rewrites(
@@ -299,7 +299,7 @@ fn tracked_node_replace_props(
     ctx: &NodeTrackCtx<'_>,
     value: &str,
     expect: Option<&str>,
-    next_id: &mut dyn FnMut() -> Result<i64, PatchFault>,
+    next_id: &mut dyn FnMut() -> Result<u64, PatchFault>,
 ) -> Result<Vec<Rewrite>, PatchFault> {
     let doc = ctx.tree.doc;
     let is_ppr = doc.is(ctx.target, W, "pPr");
@@ -358,7 +358,7 @@ pub(super) fn wrap_inserted_paragraph_xml(
     doc_scope: &[(String, String)],
     track: &TrackChanges,
     limits: &XmlLimits,
-    next_id: &mut dyn FnMut() -> Result<i64, PatchFault>,
+    next_id: &mut dyn FnMut() -> Result<u64, PatchFault>,
 ) -> Result<String, PatchFault> {
     let fragment = build::fragment(xml, doc_scope, limits).map_err(PatchFault::NewXml)?;
     let parsed = fragment.document();

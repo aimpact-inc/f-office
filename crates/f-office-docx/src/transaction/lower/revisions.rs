@@ -39,7 +39,7 @@ pub(crate) enum TrackFault {
 }
 
 /// The source of the `w:id` of each new tracked change.
-pub(crate) type NextId<'n, E> = dyn FnMut() -> Result<i64, E> + 'n;
+pub(crate) type NextId<'n, E> = dyn FnMut() -> Result<u64, E> + 'n;
 
 /// The fault of a change nested deeper than the limit, when `depth` is past it.
 fn check_depth(depth: usize) -> Result<(), TrackFault> {
@@ -52,7 +52,7 @@ fn check_depth(depth: usize) -> Result<(), TrackFault> {
 }
 
 /// The `w:id`, `w:author` and, when there is one, `w:date` attributes of a tracked change.
-pub(crate) fn track_attrs(w: &str, id: i64, stamp: RevisionStamp<'_>) -> String {
+pub(crate) fn track_attrs(w: &str, id: u64, stamp: RevisionStamp<'_>) -> String {
     let mut attrs = format!(r#"{w}:id="{id}" {w}:author="{}""#, escaped(stamp.author));
     if let Some(date) = stamp.date {
         let _ = write!(attrs, r#" {w}:date="{}""#, escaped(date));

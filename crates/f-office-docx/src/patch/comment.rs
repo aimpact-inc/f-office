@@ -30,7 +30,7 @@ enum Fall {
 pub(super) fn marks(
     main: &Tree<'_>,
     paragraph: NodeId,
-    (edit, id): (usize, i64),
+    (edit, id): (usize, u64),
     find: Option<&str>,
 ) -> Result<Vec<Rewrite>, PatchFault> {
     let w = prefix(main.doc, paragraph)?;

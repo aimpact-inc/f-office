@@ -4,7 +4,8 @@
 //! hold when it reads them, so that an edit takes a number without a walk of a part. Each
 //! drawing ID and annotation number that it gives after is one above the last, and each
 //! paragraph ID the lowest that is free, so that no number that the version held is given
-//! again.
+//! again. The source of the patch planner of `foffice` finds them at the first number that a
+//! list takes.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -22,11 +23,12 @@ const PARAGRAPH_IDS: [(&str, &str); 3] = [(W14, "paraId"), (W15, "paraId"), (W15
 /// The next numbers of a source: above those of the parts that it read, and above those that
 /// it gave or reserved since.
 #[derive(Clone, Debug)]
-pub(in crate::transaction) struct NextNumbers {
-    /// The next drawing ID: above those of every part read, or 1 when none holds one.
-    drawing: u64,
-    /// The next annotation number: above those of every part read, or 0 when none holds one.
-    annotation: u64,
+pub(crate) struct NextNumbers {
+    /// The largest drawing ID of every part read and of those given since; none before one.
+    drawing: Option<u64>,
+    /// The largest annotation number of every part read and of those given since; none before
+    /// one.
+    annotation: Option<u64>,
     /// The paragraph IDs that the parts hold, or that the numbers gave or reserved.
     paragraphs: Arc<BTreeSet<u32>>,
     /// The paragraph ID from which the next free one is looked for.
@@ -35,10 +37,10 @@ pub(in crate::transaction) struct NextNumbers {
 
 impl NextNumbers {
     /// The numbers above those of the main part `main`.
-    pub(in crate::transaction) fn of_main(main: &XmlPart) -> Self {
+    pub(crate) fn of_main(main: &XmlPart) -> Self {
         let numbers = Self {
-            drawing: 1,
-            annotation: 0,
+            drawing: None,
+            annotation: None,
             paragraphs: Arc::default(),
             paragraph: 1,
         };
@@ -46,45 +48,42 @@ impl NextNumbers {
     }
 
     /// The numbers above those of the XML part `part` too.
-    pub(in crate::transaction) fn with_part(mut self, part: &XmlPart) -> Self {
+    pub(crate) fn with_part(mut self, part: &XmlPart) -> Self {
         let paragraphs = Arc::make_mut(&mut self.paragraphs);
         for node in elements(part) {
             if let Some(id) = drawing_id(part, node) {
-                self.drawing = self.drawing.max(id.saturating_add(1));
+                self.drawing = self.drawing.max(Some(id));
             }
             if let Some(number) = annotation_number(part, node) {
-                self.annotation = self.annotation.max(number.saturating_add(1));
+                self.annotation = self.annotation.max(Some(number));
             }
             paragraphs.extend(paragraph_ids(part, node));
         }
         self
     }
 
-    /// The next drawing ID, which the numbers then give no more.
-    pub(super) const fn take_drawing(&mut self) -> u64 {
-        let next = self.drawing;
-        self.drawing = next.saturating_add(1);
-        next
+    /// The next drawing ID: one above the largest, or 1; the numbers then give it no more.
+    /// None when the largest is the largest number.
+    pub(crate) fn take_drawing(&mut self) -> Option<u64> {
+        let next = self
+            .drawing
+            .map_or(Some(1), |largest| largest.checked_add(1))?;
+        self.drawing = Some(next);
+        Some(next)
     }
 
-    /// The next annotation number, which the numbers then give no more.
-    pub(super) const fn take_annotation(&mut self) -> u64 {
-        let next = self.annotation;
-        self.annotation = next.saturating_add(1);
-        next
+    /// The next annotation number: one above the largest, or 0; the numbers then give it no
+    /// more. None when the largest is the largest number.
+    pub(crate) fn take_annotation(&mut self) -> Option<u64> {
+        let next = (self.annotation).map_or(Some(0), |largest| largest.checked_add(1))?;
+        self.annotation = Some(next);
+        Some(next)
     }
 
     /// The lowest paragraph ID from 1 that no part holds and the numbers did not give or
     /// reserve, above the last that they gave, as eight hexadecimal digits in upper case; the
     /// numbers then give it no more. None when every ID up to the largest is taken.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the comments of the planner of package changes take their IDs here next"
-        )
-    )]
-    pub(super) fn take_paragraph_id(&mut self) -> Option<String> {
+    pub(crate) fn take_paragraph_id(&mut self) -> Option<String> {
         let free =
             (self.paragraph.max(1)..=MAX_PARA_ID).find(|id| !self.paragraphs.contains(id))?;
         Arc::make_mut(&mut self.paragraphs).insert(free);
@@ -200,15 +199,15 @@ mod tests {
             r#"<w:p><w:bookmarkStart w:id="9 " w:name="b"/></w:p>"#,
             "",
         ));
-        assert_eq!(numbers.take_annotation(), 10);
-        assert_eq!(numbers.take_annotation(), 11);
+        assert_eq!(numbers.take_annotation(), Some(10));
+        assert_eq!(numbers.take_annotation(), Some(11));
     }
 
     #[test]
     fn gives_the_first_annotation_number_0_and_the_first_drawing_id_1() {
         let mut numbers = numbers_of(&source("<w:p/>", "<w:p/>", ""));
-        assert_eq!(numbers.take_annotation(), 0);
-        assert_eq!(numbers.take_drawing(), 1);
+        assert_eq!(numbers.take_annotation(), Some(0));
+        assert_eq!(numbers.take_drawing(), Some(1));
     }
 
     #[test]
@@ -218,8 +217,21 @@ mod tests {
             r#"<w:p><wp:docPr id=" 12" name="b"/></w:p>"#,
             "",
         ));
-        assert_eq!(numbers.take_drawing(), 13);
-        assert_eq!(numbers.take_drawing(), 14);
+        assert_eq!(numbers.take_drawing(), Some(13));
+        assert_eq!(numbers.take_drawing(), Some(14));
+    }
+
+    #[test]
+    fn gives_no_annotation_number_or_drawing_id_after_the_largest_number() {
+        let mut numbers = numbers_of(&source(
+            r#"<w:p><w:bookmarkStart w:id="18446744073709551614" w:name="a"/></w:p>"#,
+            r#"<w:p><wp:docPr id="18446744073709551615" name="b"/></w:p>"#,
+            "",
+        ));
+        assert_eq!(numbers.take_annotation(), Some(u64::MAX));
+        assert_eq!(numbers.take_annotation(), None);
+        assert_eq!(numbers.take_annotation(), None);
+        assert_eq!(numbers.take_drawing(), None);
     }
 
     #[test]
@@ -229,8 +241,8 @@ mod tests {
             r#"<w:p><w:bookmarkStart w:id="40" w:name="b"/></w:p>"#,
             "",
         );
-        assert_eq!(NextNumbers::of_main(&main).take_annotation(), 5);
-        assert_eq!(numbers_of(&(main, parts)).take_annotation(), 41);
+        assert_eq!(NextNumbers::of_main(&main).take_annotation(), Some(5));
+        assert_eq!(numbers_of(&(main, parts)).take_annotation(), Some(41));
     }
 
     #[test]

@@ -1541,12 +1541,14 @@ struct Planner<'p, 'o> {
 }
 
 impl<'p, 'o> Planner<'p, 'o> {
+    /// The source of the annotation numbers of revisions: above those of the main document part
+    /// `main`, of the part `extra` that the operation names, and of the related parts.
     fn w_id_source<'a>(
         &'a mut self,
-        main_doc: &'a Document,
-        extra: Option<&'a Document>,
-    ) -> impl FnMut() -> Result<i64, PatchFault> + 'a {
-        move || self.additions.next_w_id(main_doc, extra)
+        main: &'a XmlPart,
+        extra: Option<&'a XmlPart>,
+    ) -> impl FnMut() -> Result<u64, PatchFault> + 'a {
+        move || self.additions.next_annotation(main, extra)
     }
 
     fn apply_shapes(&mut self, shapes: &'o [Shape<'o>]) -> Result<(), PatchError> {
@@ -1698,7 +1700,7 @@ impl<'p, 'o> Planner<'p, 'o> {
         let main = self.main()?;
         let reply_id = self
             .additions
-            .reply_comment(index, main.doc, parent_id, comment)?;
+            .reply_comment(index, main.part, parent_id, comment)?;
         let rewrites = comments_ops::reply_anchor_rewrites(main, index, parent_id, reply_id)?;
         self.main_rewrites(rewrites);
         Ok(())
@@ -1713,7 +1715,7 @@ impl<'p, 'o> Planner<'p, 'o> {
     ) -> Result<(), PatchFault> {
         let main = self.main()?;
         self.additions
-            .resolve_comment(index, main.doc, id, resolved)
+            .resolve_comment(index, main.part, id, resolved)
     }
 
     /// Plans cascading deletion of existing comment `id` and all its replies.
@@ -1807,10 +1809,10 @@ impl<'p, 'o> Planner<'p, 'o> {
         };
         let tree = self.tree(&name)?;
         let rewrites = if let Some(track) = self.track_changes {
-            let main_doc = self.main()?.doc;
-            let extra = (!is_main).then_some(tree.doc);
+            let main_part = self.main()?.part;
+            let extra = (!is_main).then_some(tree.part);
             let limits = self.limits;
-            let mut next_id = self.w_id_source(main_doc, extra);
+            let mut next_id = self.w_id_source(main_part, extra);
             revisions::tracked_node_rewrites(
                 tree,
                 index,
@@ -1982,7 +1984,7 @@ impl<'p, 'o> Planner<'p, 'o> {
             });
         }
         let main = self.main()?;
-        let id = self.additions.comment(index, main.doc, comment)?;
+        let id = self.additions.comment(index, main.part, comment)?;
         for rewrite in comment::marks(main, paragraph, (index, id), text)? {
             build::check_content(main, paragraph, &rewrite.xml)?;
             self.rewrites.push((name.clone(), rewrite));
@@ -2011,7 +2013,7 @@ impl<'p, 'o> Planner<'p, 'o> {
         });
         let size = image::drawn_size(&inline.file, (inline.cx, inline.cy), column)?;
         let (relationship, svg_relationship, id, file) =
-            self.additions.picture(index, main.doc, &inline.file)?;
+            self.additions.picture(index, main.part, &inline.file)?;
         let namespaces = DrawingNamespaces {
             wp: self.additions.namespace(WP),
             a: self.additions.namespace(A),
@@ -2103,7 +2105,7 @@ impl<'p, 'o> Planner<'p, 'o> {
         let main = self.main()?;
         let w = build::prefix(main.doc, node)?;
         let run = if let Some(track) = self.track_changes {
-            let id = self.additions.next_w_id(main.doc, None)?;
+            let id = self.additions.next_annotation(main.part, None)?;
             let attrs = track_attrs(&w, id, track.stamp());
             format!("<{w}:ins {attrs}><{w}:r>{}</{w}:r></{w}:ins>", picture(&w))
         } else {
@@ -2141,7 +2143,7 @@ impl<'p, 'o> Planner<'p, 'o> {
             let scope = main
                 .parent(node)
                 .map_or_else(Vec::new, |p| main.doc.namespaces_in_scope(p));
-            let mut next_id = || self.additions.next_w_id(main.doc, None);
+            let mut next_id = || self.additions.next_annotation(main.part, None);
             revisions::wrap_inserted_paragraph_xml(
                 &built.xml,
                 &scope,
@@ -2318,15 +2320,15 @@ impl<'p, 'o> Planner<'p, 'o> {
                 fault,
             })?;
             let rewrites = if let Some(track) = self.track_changes {
-                let main_doc = self
+                let main_part = self
                     .main()
                     .map_err(|fault| PatchError {
                         edit: cuts.first().map(|cut| cut.edit),
                         fault,
                     })?
-                    .doc;
-                let extra = (name != self.main_name).then_some(tree.doc);
-                let mut next_id = self.w_id_source(main_doc, extra);
+                    .part;
+                let extra = (name != self.main_name).then_some(tree.part);
+                let mut next_id = self.w_id_source(main_part, extra);
                 revisions::tracked_text_rewrites(tree, paragraph, &cuts, track, &mut next_id)?
             } else {
                 text::rewrites(tree, paragraph, &cuts)?

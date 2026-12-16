@@ -8,7 +8,7 @@ pub(super) mod clipboard;
 pub(super) mod definitions;
 pub(super) mod format;
 pub(super) mod lists;
-pub(super) mod numbers;
+pub(crate) mod numbers;
 mod order;
 pub(crate) mod review;
 pub(crate) mod revisions;
@@ -1145,7 +1145,9 @@ impl<'d> Work<'d> {
             self.part.copy_node(property, true, copy, place)?;
         }
         if self.part.attribute(element, Some(W), "id").is_some() {
-            let number = self.numbers.take_annotation().to_string();
+            let number = (self.numbers.take_annotation())
+                .ok_or(Refusal::NoFreeNumber)?
+                .to_string();
             self.part.set_attribute(copy, Some(W), "id", &number)?;
         }
         let moving: Vec<NodeKey> = self.part.children(element).skip(index).collect();

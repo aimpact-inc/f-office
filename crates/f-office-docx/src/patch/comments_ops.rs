@@ -1,6 +1,6 @@
-//! Threaded comment operations: `w14:paraId` allocation, reply anchoring in `document.xml`,
-//! cascading deletion, and `word/commentsExtended.xml` (`w15:commentsEx`) serialization, each
-//! change of a part as read a rewrite of it.
+//! Threaded comment operations: reply anchoring in `document.xml`, cascading deletion, and
+//! `word/commentsExtended.xml` (`w15:commentsEx`) serialization, each change of a part as read
+//! a rewrite of it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
@@ -12,7 +12,6 @@ use super::tree::Tree;
 use super::{Comment, PatchFault};
 use crate::comments::CommentExEntry;
 use crate::ns::{MC, W, W14, W15};
-use crate::params::{HEX_RADIX, MAX_PARA_ID};
 use crate::transaction::lower::rewrite::{AttributeName, Place, Rewrite, Side};
 use crate::transaction::lower::tags::start_tag_end;
 
@@ -23,68 +22,6 @@ pub(super) struct CommentExSpec {
     pub(super) para_id: String,
     pub(super) parent_para_id: Option<String>,
     pub(super) resolved: bool,
-}
-
-/// Collects all existing 32-bit hex `w14:paraId` and `w15:paraId*` values across `main`,
-/// `comments`, and `extended`.
-pub(super) fn collect_used_para_ids(
-    main: &Document,
-    comments: Option<&Document>,
-    extended: Option<&Document>,
-) -> HashSet<u32> {
-    let mut used = HashSet::new();
-    scan_w14_para_ids(main, &mut used);
-    if let Some(doc) = comments {
-        scan_w14_para_ids(doc, &mut used);
-    }
-    if let Some(doc) = extended {
-        scan_w15_para_ids(doc, &mut used);
-    }
-    used
-}
-
-fn scan_w14_para_ids(doc: &Document, used: &mut HashSet<u32>) {
-    let mut stack: Vec<NodeId> = doc.root().into_iter().collect();
-    while let Some(node) = stack.pop() {
-        if let Some(raw) = doc.attribute(node, Some(W14), "paraId")
-            && let Ok(val) = u32::from_str_radix(raw.trim(), HEX_RADIX)
-        {
-            used.insert(val);
-        }
-        stack.extend(doc.child_elements(node));
-    }
-}
-
-fn scan_w15_para_ids(doc: &Document, used: &mut HashSet<u32>) {
-    let Ok(root) = doc.root() else {
-        return;
-    };
-    for node in doc.child_elements(root) {
-        for attr in ["paraId", "paraIdParent"] {
-            if let Some(raw) = doc.attribute(node, Some(W15), attr)
-                && let Ok(val) = u32::from_str_radix(raw.trim(), HEX_RADIX)
-            {
-                used.insert(val);
-            }
-        }
-    }
-}
-
-/// Allocates the next unused 8-digit uppercase hex `w14:paraId` strictly within
-/// `0x0000_0001..=MAX_PARA_ID`.
-pub(super) fn alloc_para_id(used: &mut HashSet<u32>, next: &mut u32) -> Result<String, PatchFault> {
-    let mut candidate = (*next).max(1);
-    while candidate <= MAX_PARA_ID {
-        if used.insert(candidate) {
-            *next = candidate.saturating_add(1);
-            return Ok(format!("{candidate:08X}"));
-        }
-        if candidate == MAX_PARA_ID {
-            break;
-        }
-        candidate += 1;
-    }
-    Err(PatchFault::NoFreeId("paraId"))
 }
 
 /// Finds the `<w:comment>` child of `root` whose `w:id` equals `id`.
@@ -122,7 +59,7 @@ pub(super) fn root_has_w14_ignorable(doc: &Document, root: NodeId) -> bool {
 /// Renders one `<w:comment>` element carrying `w14:paraId="{para_id}"` on its `<w:p>`.
 pub(super) fn comment_xml(
     w: &str,
-    id: i64,
+    id: u64,
     comment: &Comment,
     para_id: &str,
     declare_w14: bool,
@@ -197,7 +134,7 @@ pub(super) fn reply_anchor_rewrites(
     main: &Tree<'_>,
     edit: usize,
     parent_id: &str,
-    reply_id: i64,
+    reply_id: u64,
 ) -> Result<Vec<Rewrite>, PatchFault> {
     let Ok(root) = main.doc.root() else {
         return Ok(Vec::new());

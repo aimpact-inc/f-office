@@ -19,9 +19,10 @@ use f_office_xml::{Document, Limits as XmlLimits, NodeId, XmlPart};
 use super::comments_ops::{self, CommentExSpec};
 use super::{Comment, ImageFile, NewRelationship, PatchError, PatchFault, WholePartFault};
 use crate::kinds::Kind;
-use crate::ns::{self, MC, W, W14, W15, WP};
+use crate::ns::{self, MC, W, W14, W15};
 use crate::part_names::{first_free, key};
 use crate::transaction::Refusal;
+use crate::transaction::lower::numbers::NextNumbers;
 use crate::transaction::lower::rewrite::{Place, Rewrite};
 use crate::transaction::staged::{StagedPackage, StagedPartChange};
 
@@ -99,7 +100,7 @@ const NOT_HELD: &str = "the package does not hold it";
 /// A new comment: the index of its operation, its ID, its `w14:paraId`, and the comment.
 struct NewComment {
     edit: usize,
-    id: i64,
+    id: u64,
     para_id: String,
     comment: Comment,
 }
@@ -142,10 +143,11 @@ pub(super) struct Additions<'a> {
     deleted_comments: HashMap<String, usize>,
     deleted_para_ids: HashMap<String, usize>,
     touched_comments: HashMap<String, usize>,
-    used_para_ids: Option<HashSet<u32>>,
-    next_para_id: u32,
-    next_w_id: Option<i64>,
-    next_drawing: Option<u64>,
+    /// The annotation numbers, drawing IDs and paragraph IDs that the list gives, found at the
+    /// first that it takes.
+    numbers: Option<NextNumbers>,
+    /// The next annotation number of a bookmark of the TOC refresh, found at its first.
+    toc_w_id: Option<i64>,
     track_revisions: Option<TrackRevisions>,
     /// The names of the parts that the list adds as a whole.
     reserved: Vec<String>,
@@ -179,10 +181,8 @@ impl<'a> Additions<'a> {
             deleted_comments: HashMap::new(),
             deleted_para_ids: HashMap::new(),
             touched_comments: HashMap::new(),
-            used_para_ids: None,
-            next_para_id: 1,
-            next_w_id: None,
-            next_drawing: None,
+            numbers: None,
+            toc_w_id: None,
             track_revisions: None,
             reserved: Vec::new(),
         }
@@ -200,19 +200,77 @@ impl<'a> Additions<'a> {
         self.reserved.push(name.to_owned());
     }
 
-    /// Allocates the next globally unique integer `w:id` across `main`, optional `extra` part,
-    /// the comments part, and related XML parts (headers, footers, footnotes, endnotes).
+    /// The next annotation number (`w:id`) of a bookmark of the TOC refresh: one above the
+    /// largest of the main document part `main`, of the part `extra` and of the XML parts that
+    /// the main document part's relationships name, from a walk of its own.
     pub(super) fn next_w_id(
         &mut self,
         main: &Document,
         extra: Option<&Document>,
     ) -> Result<i64, PatchFault> {
-        let id = match self.next_w_id {
+        let id = match self.toc_w_id {
             Some(id) => id,
             None => self.first_w_id(main, extra)?,
         };
-        self.next_w_id = Some(id.checked_add(1).ok_or(PatchFault::NoFreeId("revision"))?);
+        self.toc_w_id = Some(id.checked_add(1).ok_or(PatchFault::NoFreeId("revision"))?);
         Ok(id)
+    }
+
+    /// One more than the largest `w:id` across `main`, optional `extra`, the comments part, and
+    /// related XML parts (headers, footers, footnotes, endnotes), or 0 when none exists.
+    fn first_w_id(&self, main: &Document, extra: Option<&Document>) -> Result<i64, PatchFault> {
+        let mut largest: Option<i64> = None;
+        let mut scan_doc = |doc: &Document| {
+            for node in elements(doc) {
+                if let Some(id) = doc
+                    .attribute(node, Some(W), "id")
+                    .and_then(|id| id.trim().parse::<i64>().ok())
+                {
+                    largest = Some(largest.map_or(id, |seen| seen.max(id)));
+                }
+            }
+        };
+        scan_doc(main);
+        if let Some(extra) = extra {
+            scan_doc(extra);
+        }
+        if let Some(CommentsPart::Held { name, bytes }) = &self.comments_part {
+            let doc = self.parse(name, bytes)?;
+            scan_doc(&doc);
+        }
+        for name in related_xml_parts(self.package, self.main) {
+            if let Some(bytes) = self.package.part(&name)
+                && let Ok(doc) =
+                    Document::parse_with_aliases(bytes, self.limits, ns::STRICT_ALIASES)
+            {
+                scan_doc(&doc);
+            }
+        }
+        largest.map_or(Ok(0), |id| {
+            id.checked_add(1).ok_or(PatchFault::NoFreeId("comment"))
+        })
+    }
+
+    /// The next annotation number (`w:id`) of a revision: above those of the main document
+    /// part `main`, of the part `extra` that the operation names, and of the XML parts that the
+    /// main document part's relationships name.
+    pub(super) fn next_annotation(
+        &mut self,
+        main: &XmlPart,
+        extra: Option<&XmlPart>,
+    ) -> Result<u64, PatchFault> {
+        let numbers = self.numbers(main, extra);
+        numbers
+            .take_annotation()
+            .ok_or(PatchFault::NoFreeId("revision"))
+    }
+
+    /// The numbers of the list, found at the first number that it takes: above those of the
+    /// main document part `main`, of the part `extra` that the operation names, and of the XML
+    /// parts that the main document part's relationships name.
+    fn numbers(&mut self, main: &XmlPart, extra: Option<&XmlPart>) -> &mut NextNumbers {
+        let (package, source, limits) = (self.package, self.main, self.limits);
+        (self.numbers).get_or_insert_with(|| first_numbers(package, (source, limits), main, extra))
     }
 
     /// Requests that `<w:trackRevisions/>` be present in `word/settings.xml`, creating the
@@ -253,9 +311,9 @@ impl<'a> Additions<'a> {
     pub(super) fn comment(
         &mut self,
         edit: usize,
-        main: &Document,
+        main: &XmlPart,
         comment: &Comment,
-    ) -> Result<i64, PatchFault> {
+    ) -> Result<u64, PatchFault> {
         self.ensure_comments_part(edit)?;
         self.ensure_comments_ex_part(edit)?;
         let id = self.alloc_comment_w_id(main)?;
@@ -279,10 +337,10 @@ impl<'a> Additions<'a> {
     pub(super) fn reply_comment(
         &mut self,
         edit: usize,
-        main: &Document,
+        main: &XmlPart,
         parent_id: &str,
         comment: &Comment,
-    ) -> Result<i64, PatchFault> {
+    ) -> Result<u64, PatchFault> {
         self.check_not_deleted(parent_id)?;
         let parent_para = self.ensure_existing_comment_para_id(edit, main, parent_id)?;
         self.ensure_comments_ex_part(edit)?;
@@ -311,7 +369,7 @@ impl<'a> Additions<'a> {
     pub(super) fn resolve_comment(
         &mut self,
         edit: usize,
-        main: &Document,
+        main: &XmlPart,
         id: &str,
         resolved: bool,
     ) -> Result<(), PatchFault> {
@@ -363,42 +421,26 @@ impl<'a> Additions<'a> {
         Ok(())
     }
 
-    fn alloc_comment_w_id(&mut self, main: &Document) -> Result<i64, PatchFault> {
-        let id = match self.next_w_id {
-            Some(id) => id,
-            None => self.first_w_id(main, None)?,
-        };
-        self.next_w_id = Some(id.checked_add(1).ok_or(PatchFault::NoFreeId("comment"))?);
-        Ok(id)
+    /// The next annotation number (`w:id`) of a comment.
+    fn alloc_comment_w_id(&mut self, main: &XmlPart) -> Result<u64, PatchFault> {
+        let numbers = self.numbers(main, None);
+        numbers
+            .take_annotation()
+            .ok_or(PatchFault::NoFreeId("comment"))
     }
 
-    fn alloc_para_id(&mut self, main: &Document) -> Result<String, PatchFault> {
-        if self.used_para_ids.is_none() {
-            let comments_doc = match &self.comments_part {
-                Some(CommentsPart::Held { name, bytes }) => Some(self.parse(name, bytes)?),
-                _ => None,
-            };
-            let extended_doc = match &self.comments_ex_part {
-                Some(CommentsPart::Held { name, bytes }) => Some(self.parse(name, bytes)?),
-                _ => None,
-            };
-            self.used_para_ids = Some(comments_ops::collect_used_para_ids(
-                main,
-                comments_doc.as_ref(),
-                extended_doc.as_ref(),
-            ));
-        }
-        let used = self
-            .used_para_ids
-            .as_mut()
-            .ok_or(PatchFault::NoFreeId("paraId"))?;
-        comments_ops::alloc_para_id(used, &mut self.next_para_id)
+    /// The next paragraph ID (`w14:paraId`) of a comment's paragraph.
+    fn alloc_para_id(&mut self, main: &XmlPart) -> Result<String, PatchFault> {
+        let numbers = self.numbers(main, None);
+        numbers
+            .take_paragraph_id()
+            .ok_or(PatchFault::NoFreeId("paraId"))
     }
 
     fn ensure_existing_comment_para_id(
         &mut self,
         edit: usize,
-        main: &Document,
+        main: &XmlPart,
         id: &str,
     ) -> Result<String, PatchFault> {
         if let Some(assigned) = self.assigned_para_ids.get(id) {
@@ -486,8 +528,8 @@ impl<'a> Additions<'a> {
 
     fn ensure_comments_ex_part(&mut self, edit: usize) -> Result<(), PatchFault> {
         self.load_held_comments_ex_part()?;
-        if self.comments_ex_part.is_some() {
-            return Ok(());
+        if let Some(part) = &self.comments_ex_part {
+            return self.check_reads(part);
         }
         let name = self.unused_name("commentsExtended", ".xml");
         let main = self.main.to_owned();
@@ -523,6 +565,7 @@ impl<'a> Additions<'a> {
     /// and its content type, for the operation `edit`.
     fn find_comments_part(&mut self, edit: usize) -> Result<CommentsPart, PatchFault> {
         if let Some(held) = self.held_related_part(ns::REL_COMMENTS)? {
+            self.check_reads(&held)?;
             return Ok(held);
         }
         let name = self.unused_name("comments", ".xml");
@@ -532,49 +575,13 @@ impl<'a> Additions<'a> {
         Ok(CommentsPart::New { name })
     }
 
-    /// One more than the largest `w:id` across `main`, optional `extra`, the comments part, and
-    /// related XML parts (headers, footers, footnotes, endnotes), or 0 when none exists.
-    fn first_w_id(&self, main: &Document, extra: Option<&Document>) -> Result<i64, PatchFault> {
-        let mut largest: Option<i64> = None;
-        let mut scan_doc = |doc: &Document| {
-            for node in elements(doc) {
-                if let Some(id) = doc
-                    .attribute(node, Some(W), "id")
-                    .and_then(|id| id.trim().parse::<i64>().ok())
-                {
-                    largest = Some(largest.map_or(id, |seen| seen.max(id)));
-                }
-            }
-        };
-        scan_doc(main);
-        if let Some(extra) = extra {
-            scan_doc(extra);
+    /// Whether the comments or commentsExtended part `part` reads: the fault of a part of the
+    /// package that does not.
+    fn check_reads(&self, part: &CommentsPart) -> Result<(), PatchFault> {
+        match part {
+            CommentsPart::Held { name, bytes } => self.parse(name, bytes).map(drop),
+            CommentsPart::New { .. } => Ok(()),
         }
-        if let Some(CommentsPart::Held { name, bytes }) = &self.comments_part {
-            let doc = self.parse(name, bytes)?;
-            scan_doc(&doc);
-        }
-        let related: Vec<String> = self
-            .package
-            .relationships(self.main)
-            .map_or_default(|part| {
-                part.relationships
-                    .iter()
-                    .filter(|rel| !rel.external && is_xml_name(&rel.target))
-                    .map(|rel| rel.target.clone())
-                    .collect()
-            });
-        for name in related {
-            if let Some(bytes) = self.package.part(&name)
-                && let Ok(doc) =
-                    Document::parse_with_aliases(bytes, self.limits, ns::STRICT_ALIASES)
-            {
-                scan_doc(&doc);
-            }
-        }
-        largest.map_or(Ok(0), |id| {
-            id.checked_add(1).ok_or(PatchFault::NoFreeId("comment"))
-        })
     }
 
     /// Adds the picture file(s) of the operation `edit`, with their relationships and content
@@ -582,7 +589,7 @@ impl<'a> Additions<'a> {
     pub(super) fn picture(
         &mut self,
         edit: usize,
-        main: &Document,
+        main: &XmlPart,
         image: &ImageFile,
     ) -> Result<(String, Option<String>, u64, String), PatchFault> {
         let (extension, content_type) = image.extension_and_type();
@@ -590,15 +597,8 @@ impl<'a> Additions<'a> {
         let source = self.main.to_owned();
         let id = self.relationship(edit, &source, IMAGE, &name, None)?;
         self.part_type(edit, &name, content_type)?;
-        let drawing = match self.next_drawing {
-            Some(id) => id,
-            None => self.first_drawing_id(main),
-        };
-        self.next_drawing = Some(
-            drawing
-                .checked_add(1)
-                .ok_or(PatchFault::NoFreeId("drawing"))?,
-        );
+        let numbers = self.numbers(main, None);
+        let drawing = (numbers.take_drawing()).ok_or(PatchFault::NoFreeId("drawing"))?;
         let file = name.rsplit('/').next().unwrap_or(&name).to_owned();
         self.add_part(edit, &name, image.data());
         let svg_id = if let Some(svg_bytes) = image.svg_data() {
@@ -611,31 +611,6 @@ impl<'a> Additions<'a> {
             None
         };
         Ok((id, svg_id, drawing, file))
-    }
-
-    /// One more than the largest drawing ID (`wp:docPr`) of the main document part `main` and
-    /// of the parts that its relationships name, or 1.
-    fn first_drawing_id(&self, main: &Document) -> u64 {
-        let mut largest = drawing_ids(main).max();
-        let related: Vec<String> = self
-            .package
-            .relationships(self.main)
-            .map_or_default(|part| {
-                part.relationships
-                    .iter()
-                    .filter(|rel| !rel.external && is_xml_name(&rel.target))
-                    .map(|rel| rel.target.clone())
-                    .collect()
-            });
-        for name in related {
-            let parsed = self.package.part(&name).and_then(|bytes| {
-                Document::parse_with_aliases(bytes, self.limits, ns::STRICT_ALIASES).ok()
-            });
-            if let Some(doc) = parsed {
-                largest = largest.max(drawing_ids(&doc).max());
-            }
-        }
-        largest.map_or(1, |id| id.saturating_add(1))
     }
 
     /// Adds the content type of the new part `name` of the kind `kind`, for the operation
@@ -1156,6 +1131,41 @@ fn is_xml_name(name: &str) -> bool {
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("xml"))
 }
 
+/// The numbers above those of `main`, of `extra` and of each XML part that the relationships of
+/// the main document part `source` of `package` name, read with the limits `limits`; a part
+/// that does not read holds none.
+fn first_numbers(
+    package: &Package,
+    (source, limits): (&str, &XmlLimits),
+    main: &XmlPart,
+    extra: Option<&XmlPart>,
+) -> NextNumbers {
+    let mut numbers = NextNumbers::of_main(main);
+    if let Some(extra) = extra {
+        numbers = numbers.with_part(extra);
+    }
+    for name in related_xml_parts(package, source) {
+        let parsed = package
+            .part(&name)
+            .and_then(|bytes| XmlPart::parse(Arc::from(bytes), limits, ns::STRICT_ALIASES).ok());
+        if let Some(part) = parsed {
+            numbers = numbers.with_part(&part);
+        }
+    }
+    numbers
+}
+
+/// The names of the XML parts that the relationships of the part `source` of `package` name.
+fn related_xml_parts(package: &Package, source: &str) -> Vec<String> {
+    package.relationships(source).map_or_default(|part| {
+        part.relationships
+            .iter()
+            .filter(|rel| !rel.external && is_xml_name(&rel.target))
+            .map(|rel| rel.target.clone())
+            .collect()
+    })
+}
+
 /// Every element of `doc`.
 fn elements(doc: &Document) -> Vec<NodeId> {
     let mut found = Vec::new();
@@ -1165,13 +1175,4 @@ fn elements(doc: &Document) -> Vec<NodeId> {
         stack.extend(doc.child_elements(node));
     }
     found
-}
-
-/// The IDs of the drawings (`wp:docPr`) of `doc`.
-fn drawing_ids(doc: &Document) -> impl Iterator<Item = u64> + '_ {
-    elements(doc)
-        .into_iter()
-        .filter(|&node| doc.is(node, WP, "docPr"))
-        .filter_map(|node| doc.attribute(node, None, "id"))
-        .filter_map(|id| id.trim().parse::<u64>().ok())
 }
