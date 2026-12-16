@@ -18,7 +18,7 @@ Windows (`word-win`) and requires matching fonts and markup settings (`--fonts`,
 
 ## Contributing to this repository
 
-Before opening a pull request in `osolmaz/f-office`:
+Before opening a pull request in `f-hq/f-office`:
 
 - Run Rust checks:
   - `cargo fmt --all -- --check`

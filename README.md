@@ -43,7 +43,7 @@ Copy this block into your coding agent to set up or integrate F-Office in your r
 Set up F-Office for this project (CLI, MCP, web viewer, or Rust crate).
 
 Attention agent: start with this file before changing files:
-https://raw.githubusercontent.com/osolmaz/f-office/main/AGENT_ENTRYPOINT.md
+https://raw.githubusercontent.com/f-hq/f-office/main/AGENT_ENTRYPOINT.md
 
 Follow it exactly. Ask before uploading any file to Fidelity Check.
 ```
@@ -62,7 +62,7 @@ curl -LsSf https://f-office.org/install.sh | sh
 irm https://f-office.org/install.ps1 | iex
 ```
 
-Or install with Cargo / `cargo-binstall` (or download from [GitHub Releases](https://github.com/osolmaz/f-office/releases)):
+Or install with Cargo / `cargo-binstall` (or download from [GitHub Releases](https://github.com/f-hq/f-office/releases)):
 
 ```sh
 cargo binstall f-office-cli

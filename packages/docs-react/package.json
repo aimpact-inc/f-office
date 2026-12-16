@@ -11,11 +11,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/osolmaz/f-office.git",
+    "url": "git+https://github.com/f-hq/f-office.git",
     "directory": "packages/docs-react"
   },
   "homepage": "https://f-office.org",
-  "bugs": "https://github.com/osolmaz/f-office/issues",
+  "bugs": "https://github.com/f-hq/f-office/issues",
   "keywords": [
     "docx",
     "docs",

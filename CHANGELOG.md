@@ -403,24 +403,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - CLI commands `foffice convert` (PDF and PNG), `foffice read` (paragraph/table addresses and page spans), `foffice edit` (atomic JSON edit lists), and `foffice diff` (cropped changed regions), bundling metric-compatible open fonts from Compatifont (`OFL-1.1`).
 - Prebuilt binaries for macOS (`aarch64`, `x86_64`), Linux (`x86_64`, `aarch64`), and Windows (`x86_64`) with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/osolmaz/f-office/compare/v0.9.1...HEAD
-[0.9.1]: https://github.com/osolmaz/f-office/compare/v0.9.0...v0.9.1
-[0.9.0]: https://github.com/osolmaz/f-office/compare/v0.8.0...v0.9.0
-[0.8.0]: https://github.com/osolmaz/f-office/compare/v0.7.1...v0.8.0
-[0.7.1]: https://github.com/osolmaz/f-office/compare/v0.7.0...v0.7.1
-[0.7.0]: https://github.com/osolmaz/f-office/compare/v0.6.0...v0.7.0
-[0.6.0]: https://github.com/osolmaz/f-office/compare/v0.5.2...v0.6.0
-[0.5.2]: https://github.com/osolmaz/f-office/compare/v0.5.1...v0.5.2
-[0.5.1]: https://github.com/osolmaz/f-office/compare/v0.5.0...v0.5.1
-[0.5.0]: https://github.com/osolmaz/f-office/compare/v0.4.2...v0.5.0
-[0.4.2]: https://github.com/osolmaz/f-office/compare/v0.4.1...v0.4.2
-[0.4.1]: https://github.com/osolmaz/f-office/compare/v0.4.0...v0.4.1
-[0.4.0]: https://github.com/osolmaz/f-office/compare/v0.3.1...v0.4.0
-[0.3.1]: https://github.com/osolmaz/f-office/compare/v0.3.0...v0.3.1
-[0.3.0]: https://github.com/osolmaz/f-office/compare/v0.2.4...v0.3.0
-[0.2.4]: https://github.com/osolmaz/f-office/compare/v0.2.3...v0.2.4
-[0.2.3]: https://github.com/osolmaz/f-office/compare/v0.2.2...v0.2.3
-[0.2.2]: https://github.com/osolmaz/f-office/compare/v0.2.1...v0.2.2
-[0.2.1]: https://github.com/osolmaz/f-office/compare/v0.2.0...v0.2.1
-[0.2.0]: https://github.com/osolmaz/f-office/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/osolmaz/f-office/releases/tag/v0.1.0
+[Unreleased]: https://github.com/f-hq/f-office/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/f-hq/f-office/compare/v0.9.0...v0.9.1
+[0.9.0]: https://github.com/f-hq/f-office/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/f-hq/f-office/compare/v0.7.1...v0.8.0
+[0.7.1]: https://github.com/f-hq/f-office/compare/v0.7.0...v0.7.1
+[0.7.0]: https://github.com/f-hq/f-office/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/f-hq/f-office/compare/v0.5.2...v0.6.0
+[0.5.2]: https://github.com/f-hq/f-office/compare/v0.5.1...v0.5.2
+[0.5.1]: https://github.com/f-hq/f-office/compare/v0.5.0...v0.5.1
+[0.5.0]: https://github.com/f-hq/f-office/compare/v0.4.2...v0.5.0
+[0.4.2]: https://github.com/f-hq/f-office/compare/v0.4.1...v0.4.2
+[0.4.1]: https://github.com/f-hq/f-office/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/f-hq/f-office/compare/v0.3.1...v0.4.0
+[0.3.1]: https://github.com/f-hq/f-office/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/f-hq/f-office/compare/v0.2.4...v0.3.0
+[0.2.4]: https://github.com/f-hq/f-office/compare/v0.2.3...v0.2.4
+[0.2.3]: https://github.com/f-hq/f-office/compare/v0.2.2...v0.2.3
+[0.2.2]: https://github.com/f-hq/f-office/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/f-hq/f-office/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/f-hq/f-office/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/f-hq/f-office/releases/tag/v0.1.0

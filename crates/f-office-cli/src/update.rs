@@ -30,7 +30,7 @@ use version::Version;
 pub(crate) const CURRENT_GENERATION: u32 = 1;
 
 /// GitHub repository hosting official `foffice` release archives.
-const REPO: &str = "osolmaz/f-office";
+const REPO: &str = "f-hq/f-office";
 
 /// Default hosted manifest URL served by `f-office.org`.
 const DEFAULT_MANIFEST_URL: &str = "https://f-office.org/releases/latest.json";

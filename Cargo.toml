@@ -7,7 +7,7 @@ version = "0.9.1"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
-repository = "https://github.com/osolmaz/f-office"
+repository = "https://github.com/f-hq/f-office"
 homepage = "https://f-office.org"
 publish = true
 

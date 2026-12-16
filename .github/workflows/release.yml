@@ -55,7 +55,7 @@ jobs:
           if not headings or headings[0][0] != ver:
               got = headings[0][0] if headings else "none"
               sys.exit(f"CHANGELOG.md top release is {got}, expected {ver}")
-          if f"[Unreleased]: https://github.com/osolmaz/f-office/compare/v{ver}...HEAD" not in text:
+          if f"[Unreleased]: https://github.com/f-hq/f-office/compare/v{ver}...HEAD" not in text:
               sys.exit(f"CHANGELOG.md is missing [Unreleased] compare link for v{ver}")
           PY
           git fetch origin main
