@@ -656,9 +656,10 @@ pub use dates::DateTime;
 pub(crate) use font_choice::FontChoice;
 pub use grid::{EdgeCheck, FixedPlace, ObjectStart};
 pub use layout::{
-    AlignedParts, BaselineForm, CellEdgeParts, CellPlace, CheckpointDisabled, ContentKind,
-    DrawnGlyph, FastPathBailout, FirstItem, LineArea, LineStory, LineText, LineTextEnd, LineTurn,
-    PlacedLine, ReflowReason, StepsStart, StoryPart, TableColumns, TextCluster,
+    AlignedParts, BaselineForm, CellEdgeParts, CellFrame, CellPlace, CheckpointDisabled,
+    ContentKind, DrawnGlyph, FastPathBailout, FirstItem, LineArea, LineStory, LineText,
+    LineTextEnd, LineTurn, PlacedLine, ReflowReason, StepsStart, StoryPart, TableColumns,
+    TextCluster,
 };
 pub use lines::{EndHyphen, Fit, Step};
 pub use props::{

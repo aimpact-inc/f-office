@@ -791,6 +791,60 @@ pub struct CellPlace {
     pub column: usize,
 }
 
+/// The box on its page of the table cell that a line lies in (**Cell frame**): the grid lines
+/// on the cell's left and right, and the top of its row and the bottom of its last row there. A
+/// cell that starts a merged region spans the region's rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CellFrame {
+    /// The x of the grid line on the cell's left.
+    pub left: Length,
+    /// The x of the grid line on the cell's right.
+    pub right: Length,
+    /// The top of its first row, where that row's top border starts.
+    pub top: Length,
+    /// The bottom of its last row, where the next row starts.
+    pub bottom: Length,
+    /// The number of rows that it spans: 1, or the rows of a merged region.
+    pub rows: usize,
+    /// The part of the height of its last row that the row's height rule (`w:trHeight`) leaves
+    /// out: for a row of an exact height, the cell margin that comes on top of that height; for
+    /// any other row, its top border and its largest pair of top and bottom cell margins, which
+    /// come on top of a least height. A row of one row's frame whose rule sets the height `h`
+    /// ends `h` below `top + outside_rule`, unless its content takes more room.
+    pub outside_rule: Length,
+}
+
+impl CellFrame {
+    /// The frame between the grid lines `sides`, from `top` down to `bottom`, over `rows` rows,
+    /// whose last row's height rule leaves `outside_rule` out of its height. The grid lines go
+    /// from left to right whatever their order in `sides`.
+    #[must_use]
+    pub fn new(
+        sides: (Length, Length),
+        (top, bottom): (Length, Length),
+        rows: usize,
+        outside_rule: Length,
+    ) -> Self {
+        Self {
+            left: sides.0.min(sides.1),
+            right: sides.0.max(sides.1),
+            top,
+            bottom,
+            rows,
+            outside_rule,
+        }
+    }
+
+    /// Moves the frame `dx` right and `dy` down.
+    fn move_by(&mut self, dx: Length, dy: Length) {
+        self.left += dx;
+        self.right += dx;
+        self.top += dy;
+        self.bottom += dy;
+    }
+}
+
 /// Whether the next paragraph in a table cell sits at the true top of the cell or immediately
 /// after a nested table (where `previous` is also `None`).
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -973,6 +1027,10 @@ pub struct PlacedLine {
     pub column_origin: Length,
     /// For a line of an upright table cell, the parts of the cell's text edge.
     pub cell_edge: Option<Box<CellEdgeParts>>,
+    /// For a line of an upright table cell, the cell's frame on the page, once the row that
+    /// ends the cell stands there whole. A cell of a row that splits between pages, and a
+    /// merged region whose content goes on to the next page, give their lines none.
+    pub cell_frame: Option<Box<CellFrame>>,
     /// For a centered or a right-aligned line that starts on a dot, how it found its start.
     pub aligned: Option<Box<AlignedParts>>,
     /// When its page prints with the markup area, the scale of that print as a fraction, its
@@ -985,12 +1043,15 @@ pub struct PlacedLine {
 }
 
 impl PlacedLine {
-    /// Moves the line `dy` down the page: its top, or for a turned line the place of its frame
-    /// on the page, whose own places stay.
+    /// Moves the line `dy` down the page: its top and its cell's frame, or for a turned line
+    /// the place of its frame on the page, whose own places stay.
     pub(crate) fn move_down(&mut self, dy: Length) {
         match &mut self.text.turn {
             Some(turn) => turn.to.1 += dy,
             None => self.top += dy,
+        }
+        if let Some(frame) = &mut self.cell_frame {
+            frame.move_by(Length::ZERO, dy);
         }
     }
 
@@ -1003,6 +1064,9 @@ impl PlacedLine {
         self.edge += dx;
         self.column_left += dx;
         self.column_origin += dx;
+        if let Some(frame) = &mut self.cell_frame {
+            frame.move_by(dx, Length::ZERO);
+        }
         if let Some(turn) = &mut self.text.turn {
             turn.to.0 += dx;
         } else {

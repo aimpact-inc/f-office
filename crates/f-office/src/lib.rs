@@ -58,8 +58,8 @@ pub use f_office_docx::transaction;
 pub use f_office_docx::{
     ART_PICTURES_BYTE_LIMIT, ART_PICTURES_CLIP_DEPTH_LIMIT, ART_PICTURES_COMMAND_LIMIT,
     ART_PICTURES_REACH_LIMIT, ART_PICTURES_SHAPE_LIMIT, ART_PICTURES_SIZE_LIMIT, Address,
-    AddressError, AddressStep, ArtPictures, ArtPicturesError, ArtPicturesFault, CellPlace,
-    CheckpointDisabled, Configuration, ContentKind, DateTime, DirtyPage, EditFailure,
+    AddressError, AddressStep, ArtPictures, ArtPicturesError, ArtPicturesFault, CellFrame,
+    CellPlace, CheckpointDisabled, Configuration, ContentKind, DateTime, DirtyPage, EditFailure,
     EditableLayoutEngine, EndHyphen, FastPathBailout, HyphenationLanguage, HyphenationLoadError,
     HyphenationPatterns, IncrementalEditUpdate, LineTextEnd, LineTurn, LinkTarget,
     NumberSeparators, NumberSeparatorsError, ParagraphHead, ReflowReason, StoryBookmark, StoryLink,

@@ -2,7 +2,8 @@
 //! and columns, a picture, hyperlinks and the page setup, each one step of the history, and a
 //! saved file that the package check finds nothing in.
 
-use f_office::transaction::{PageOrientation, PageSetup};
+use f_office::transaction::{CellBorderSides, PageOrientation, PageSetup};
+use f_office::{BorderLine, BorderStyle, DashStyle, Length, LineStyle};
 
 use super::*;
 
@@ -222,11 +223,264 @@ fn table_commands_change_as_many_rows_and_columns_as_the_selection_spans() {
     assert_eq!(findings(&session), 0);
 }
 
+/// The width in twips of the first column of the grid of the first table of `xml`.
+fn first_column(xml: &str) -> i32 {
+    let after = xml.split(r#"<w:gridCol w:w=""#).nth(1).unwrap();
+    after[..after.find('"').unwrap()].parse().unwrap()
+}
+
+/// A session of a blank document with a table of two rows and two columns.
+fn table_session() -> EditorSession {
+    let mut session = EditorSession::blank().unwrap();
+    run(
+        &mut session,
+        EditorCommand::InsertTable { rows: 2, cols: 2 },
+    );
+    session
+}
+
+#[test]
+fn a_table_s_column_and_row_resize_in_one_step_each_and_keep_the_selection() {
+    let mut session = table_session();
+    let before = main_xml(&session);
+    let caret = session.selection();
+    let first = place(&session, 0, 0);
+    run(
+        &mut session,
+        EditorCommand::ResizeTableColumn {
+            at: first,
+            change_twips: 720,
+        },
+    );
+    assert_eq!(session.selection(), caret, "a resize keeps the selection");
+    let resized = main_xml(&session);
+    assert_eq!(first_column(&resized), first_column(&before) + 720);
+    run(
+        &mut session,
+        EditorCommand::ResizeTableRow {
+            at: first,
+            height_twips: 1_080,
+        },
+    );
+    assert!(main_xml(&session).contains(r#"<w:trHeight w:val="1080"/>"#));
+    assert_eq!(findings(&session), 0);
+    run(&mut session, EditorCommand::Undo);
+    assert_eq!(main_xml(&session), resized, "each command is one undo step");
+    run(&mut session, EditorCommand::Undo);
+    assert_eq!(main_xml(&session), before);
+}
+
+/// The cell size of Word's boxes and Table Properties: a row 900 twips high and a cell an inch
+/// and a half wide.
+const CELL_SIZE: EditorCommand = EditorCommand::SetCellSize {
+    height_twips: Some(900),
+    width_twips: Some(2_160),
+};
+
+/// A session of [`table_session`] with the caret in its first cell.
+fn first_cell_session() -> EditorSession {
+    let mut session = table_session();
+    let first = place(&session, 0, 0);
+    run(
+        &mut session,
+        EditorCommand::SetSelection(Selection::new(first, first)),
+    );
+    session
+}
+
+#[test]
+fn a_cell_size_sets_the_caret_s_row_and_column_in_one_step() {
+    let mut session = first_cell_session();
+    let before = main_xml(&session);
+    let caret = session.selection();
+    run(&mut session, CELL_SIZE);
+    assert_eq!(
+        session.selection(),
+        caret,
+        "a cell size keeps the selection"
+    );
+    let sized = main_xml(&session);
+    assert_eq!(
+        (
+            first_column(&sized),
+            sized.contains(r#"<w:trHeight w:val="900"/>"#)
+        ),
+        (2_160, true)
+    );
+    assert_eq!(findings(&session), 0);
+    run(&mut session, EditorCommand::Undo);
+    assert_eq!(main_xml(&session), before, "one undo step");
+}
+
+#[test]
+fn a_cell_size_opens_again_and_is_refused_outside_a_table() {
+    let mut session = first_cell_session();
+    run(&mut session, CELL_SIZE);
+    let reopened = EditorSession::from_docx_bytes(&session.to_docx_bytes().unwrap()).unwrap();
+    assert_eq!(first_column(&main_xml(&reopened)), 2_160);
+    let mut outside = EditorSession::blank().unwrap();
+    assert_eq!(
+        outside.dispatch(CELL_SIZE),
+        Err(EditRefusal::InvalidPosition)
+    );
+}
+
+#[test]
+fn the_borders_of_the_selected_cells_change_in_one_step_and_reopen() {
+    let mut session = table_session();
+    let before = main_xml(&session);
+    let spanned = Selection::new(place(&session, 0, 0), place(&session, 3, 0));
+    run(&mut session, EditorCommand::SetSelection(spanned));
+    let line = BorderLine::new(
+        BorderStyle::Dashes(DashStyle::Dotted),
+        Length::from_eighth_points(18).unwrap(),
+        Length::ZERO,
+        Some([0x00, 0x80, 0x00]),
+    );
+    run(
+        &mut session,
+        EditorCommand::SetCellBorders {
+            sides: CellBorderSides::All,
+            line: Some(line),
+        },
+    );
+    assert_eq!(
+        session.selection(),
+        spanned,
+        "a change of borders keeps the selection"
+    );
+    let dotted = r#"w:val="dotted" w:sz="18" w:space="0" w:color="008000""#;
+    let count = |session: &EditorSession| main_xml(session).matches(dotted).count();
+    assert_eq!(count(&session), 16, "four sides of four cells");
+    assert_eq!(findings(&session), 0);
+    let reopened = EditorSession::from_docx_bytes(&session.to_docx_bytes().unwrap()).unwrap();
+    assert_eq!(count(&reopened), 16);
+    run(&mut session, EditorCommand::Undo);
+    assert_eq!(main_xml(&session), before);
+}
+
+#[test]
+fn the_pen_of_a_session_starts_as_word_s_and_changes_no_document() {
+    let mut session = table_session();
+    let pen = session.view_state().border_pen;
+    assert_eq!(
+        pen.line(),
+        Some(BorderLine::new(
+            BorderStyle::Lines(LineStyle::Single),
+            Length::from_eighth_points(4).unwrap(),
+            Length::ZERO,
+            None,
+        )),
+        "a single line, half a point wide, of the automatic color"
+    );
+    let revision = session.revision();
+    for command in [
+        EditorCommand::SetBorderPenStyle(Some(BorderStyle::Dashes(DashStyle::Dashed))),
+        EditorCommand::SetBorderPenWidth(12),
+        EditorCommand::SetBorderPenColor(Some([0xC0, 0x00, 0x00])),
+    ] {
+        assert_eq!(run(&mut session, command), CommandOutcome::ViewUpdated);
+    }
+    assert_eq!(session.revision(), revision, "no edit of the document");
+    let pen = session.view_state().border_pen;
+    assert_eq!(
+        (pen.style, pen.width_eighth_points, pen.color),
+        (
+            Some(BorderStyle::Dashes(DashStyle::Dashed)),
+            12,
+            Some([0xC0, 0x00, 0x00])
+        )
+    );
+    run(&mut session, EditorCommand::Undo);
+    assert!(
+        !main_xml(&session).contains("<w:tbl>"),
+        "the last undo step is still the table's insertion"
+    );
+}
+
+#[test]
+fn the_pen_takes_no_weight_outside_word_s_line_weights() {
+    let mut session = table_session();
+    let pen = session.view_state().border_pen;
+    for width in [0, 1, 97, u8::MAX] {
+        assert_eq!(
+            run(&mut session, EditorCommand::SetBorderPenWidth(width)),
+            CommandOutcome::NoOp,
+            "{width} eighths of a point"
+        );
+    }
+    assert_eq!(session.view_state().border_pen, pen);
+}
+
+#[test]
+fn the_pen_draws_the_chosen_sides_of_the_selected_cells_in_one_step() {
+    let mut session = table_session();
+    let before = main_xml(&session);
+    let spanned = Selection::new(place(&session, 0, 0), place(&session, 3, 0));
+    run(&mut session, EditorCommand::SetSelection(spanned));
+    run(
+        &mut session,
+        EditorCommand::SetBorderPenStyle(Some(BorderStyle::Dashes(DashStyle::Dashed))),
+    );
+    run(&mut session, EditorCommand::SetBorderPenWidth(12));
+    run(
+        &mut session,
+        EditorCommand::SetBorderPenColor(Some([0xC0, 0x00, 0x00])),
+    );
+    run(
+        &mut session,
+        EditorCommand::ApplyBorderPen(CellBorderSides::Inside),
+    );
+    assert_eq!(session.selection(), spanned);
+    let dashed = r#"w:val="dashed" w:sz="12" w:space="0" w:color="C00000""#;
+    let count = |session: &EditorSession| main_xml(session).matches(dashed).count();
+    assert_eq!(
+        count(&session),
+        8,
+        "both sides of each line between two cells"
+    );
+    assert_eq!(findings(&session), 0);
+    let reopened = EditorSession::from_docx_bytes(&session.to_docx_bytes().unwrap()).unwrap();
+    assert_eq!(count(&reopened), 8);
+    run(&mut session, EditorCommand::Undo);
+    assert_eq!(main_xml(&session), before, "one undo step");
+    run(&mut session, EditorCommand::SetBorderPenStyle(None));
+    run(
+        &mut session,
+        EditorCommand::ApplyBorderPen(CellBorderSides::All),
+    );
+    let removed = main_xml(&session);
+    assert_eq!(
+        removed.matches(r#"w:val="nil""#).count(),
+        16,
+        "a pen of no line takes the borders away"
+    );
+}
+
 #[test]
 fn table_commands_outside_a_table_are_refused() {
     let mut session = EditorSession::blank().unwrap();
     assert_eq!(
         session.dispatch(EditorCommand::EditTable(TableEdit::DeleteRow)),
+        Err(EditRefusal::InvalidPosition)
+    );
+    let outside = session.selection().focus;
+    assert_eq!(
+        session.dispatch(EditorCommand::ResizeTableColumn {
+            at: outside,
+            change_twips: 100,
+        }),
+        Err(EditRefusal::InvalidPosition)
+    );
+    assert_eq!(
+        session.dispatch(EditorCommand::SetCellBorders {
+            sides: CellBorderSides::Outside,
+            line: None,
+        }),
+        Err(EditRefusal::InvalidPosition)
+    );
+    assert_eq!(
+        session.dispatch(EditorCommand::ApplyBorderPen(CellBorderSides::All)),
         Err(EditRefusal::InvalidPosition)
     );
 }

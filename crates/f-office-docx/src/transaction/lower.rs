@@ -391,6 +391,15 @@ impl<'d> Work<'d> {
             | Edit::DeleteColumns { .. }
             | Edit::DeleteTable { .. }
             | Edit::SetCellProperties { .. } => self.table(edit)?,
+            Edit::ResizeTableColumn { .. }
+            | Edit::ResizeTableRow { .. }
+            | Edit::SetCellSize { .. }
+            | Edit::SetCellBorders { .. } => {
+                // A table's sizes and borders move no text: the selection stays where the edits
+                // before left it.
+                self.table_look(edit)?;
+                return Ok(());
+            }
             Edit::InsertBreak { .. }
             | Edit::SetHyperlink { .. }
             | Edit::RemoveHyperlink { .. }

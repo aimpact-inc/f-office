@@ -1091,6 +1091,7 @@ mod tests {
             story,
             part: StoryPart::Own,
             cell,
+            frame: None,
             top: Length::ZERO,
             height: Length::ZERO,
             baseline: Length::ZERO,

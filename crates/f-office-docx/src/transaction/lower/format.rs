@@ -250,6 +250,20 @@ pub(super) fn color_name(color: Option<[u8; 3]>) -> String {
     )
 }
 
+/// The attributes of the element of a border's side that draws the line `border` (`CT_Border`,
+/// ECMA-376 Part 1, 17.18.2): its style, its width in eighths of a point, its distance from the
+/// text in points and its color.
+pub(super) fn border_attributes(border: &BorderLine) -> [(&'static str, String); 4] {
+    let width = border.width.div_round(Length::UNITS_PER_EIGHTH_POINT);
+    let space = border.space.div_round(Length::UNITS_PER_POINT);
+    [
+        ("val", border.style.name().to_owned()),
+        ("sz", width.units().to_string()),
+        ("space", space.units().to_string()),
+        ("color", color_name(border.color)),
+    ]
+}
+
 /// The length `length` in whole twips, rounded to the nearest.
 const fn twips(length: Length) -> i64 {
     length.div_round(Length::UNITS_PER_TWIP).units()
@@ -734,21 +748,9 @@ impl Work<'_> {
         };
         match border {
             Some(border) => {
-                let width = border.width.div_round(Length::UNITS_PER_EIGHTH_POINT);
-                let space = border.space.div_round(Length::UNITS_PER_POINT);
-                let (width, space) = (width.units().to_string(), space.units().to_string());
-                let color = color_name(border.color);
-                self.set_child(
-                    borders,
-                    PARAGRAPH_BORDERS,
-                    local,
-                    &[
-                        ("val", border.style.name()),
-                        ("sz", &width),
-                        ("space", &space),
-                        ("color", &color),
-                    ],
-                )?;
+                let attributes = border_attributes(border);
+                let attributes = attributes.each_ref().map(|(name, value)| (*name, &**value));
+                self.set_child(borders, PARAGRAPH_BORDERS, local, &attributes)?;
             }
             None => self.remove_children(borders, &[local])?,
         }

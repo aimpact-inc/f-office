@@ -48,13 +48,15 @@ pub(super) struct Open {
 }
 
 /// Where the content of a merged region was laid out: the region's first row, that row's top
-/// below its border, the count of the pages then, the line records pushed for it, the next-page
+/// with its border and below it, the grid lines on the sides of its first cell, the count of the pages then, the line records pushed for it, the next-page
 /// top used when paginating, whether its layout added footnotes on that page, and the rests
 /// that the region's first cell had there, from which its text top takes the rests of its move
 /// for its alignment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RegionStart {
     pub(super) row: usize,
+    pub(super) row_top: Length,
+    pub(super) sides: (Length, Length),
     pub(super) top: Length,
     pub(super) pages: usize,
     pub(super) records: Range<usize>,

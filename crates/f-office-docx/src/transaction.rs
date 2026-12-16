@@ -26,10 +26,10 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::LinkTarget;
 use crate::patch::Inline;
 use crate::revisions::MarkupMode;
 use crate::sources::StoryKey;
+use crate::{BorderLine, LinkTarget};
 
 pub use crate::text_source::{Affinity, TextSourceMap};
 pub use f_office_xml::{NodeKey, XmlPart};
@@ -39,7 +39,7 @@ pub use lower::definitions::BuiltInStyle;
 pub use lower::format::{FirstLine, FontSlot, ParagraphProperty, RunProperty, TabStopKind};
 pub use lower::lists::{LevelDefinition, ListDefinition, ListPlace};
 pub use lower::rich::{BreakKind, PageOrientation, SectionProperty, SectionStart};
-pub use lower::table::{CellAlignment, CellProperty, NewTable};
+pub use lower::table::{CellAlignment, CellBorderSides, CellProperty, NewTable};
 pub use parts::ChangedPart;
 pub use positions::PositionMap;
 
@@ -284,6 +284,61 @@ pub enum Edit {
         cells: Vec<NodeKey>,
         /// The properties to set or remove.
         properties: Vec<CellProperty>,
+    },
+    /// Moves the line of the table's grid on which the right side of the cell `cell` lies by
+    /// `change` twips, to the right for a positive change. The column of the grid on the left
+    /// of the line grows by the change and the column on its right shrinks by as much, so that
+    /// the table keeps its width; at the table's right edge the last column and the table's
+    /// width in twips change. Each cell with a side on the line takes the width of its columns
+    /// (`w:tcW` in twips). A move that leaves a column narrower than its least width or wider
+    /// than its most width, or no move, is refused. The selection stays.
+    ResizeTableColumn {
+        /// A cell whose right side lies on the line, or an element within it.
+        cell: NodeKey,
+        /// The move of the line, in twips.
+        change: i32,
+    },
+    /// Sets the height of the row of the cell `cell` (`w:trHeight`) to `height` twips: its exact
+    /// height when the row has one, else its least height. `None` removes the height, so that
+    /// the row is as high as its content. The selection stays.
+    ResizeTableRow {
+        /// A cell of the row, or an element within it.
+        cell: NodeKey,
+        /// The height in twips.
+        height: Option<u32>,
+    },
+    /// Sets the size of the block of cells from the cell `first` to the cell `last`, as the
+    /// boxes of Word's cell size do. Each row of the block takes the height `height` twips
+    /// (`w:trHeight`): its exact height when the row has one, else its least height. Each cell
+    /// of the block's first row takes the width `width` twips: its last column of the grid
+    /// changes, the other columns keep their widths, and the table's width in twips changes by
+    /// as much. Each cell over a changed column takes the width of its columns (`w:tcW` in
+    /// twips). `None` keeps that size. No size, a height of zero or above the most length, and
+    /// a column narrower than its least width or wider than its most width are refused. The
+    /// selection stays.
+    SetCellSize {
+        /// A cell of a corner of the block, or an element within it.
+        first: NodeKey,
+        /// The cell of the opposite corner, or an element within it.
+        last: NodeKey,
+        /// The height of each row of the block, in twips.
+        height: Option<u32>,
+        /// The width of each cell of the block's first row, in twips.
+        width: Option<u32>,
+    },
+    /// Sets the borders `sides` of the block of cells from the cell `first` to the cell `last`
+    /// to the line `line`, or to no line for `None` (`w:tcBorders`). Each cell beside the block
+    /// takes the same line on its side that faces a side of the block that changes, so that the
+    /// page shows the line whichever of the two cells' borders wins. The selection stays.
+    SetCellBorders {
+        /// A cell of a corner of the block, or an element within it.
+        first: NodeKey,
+        /// The cell of the opposite corner, or an element within it.
+        last: NodeKey,
+        /// The sides of the block's cells that change.
+        sides: CellBorderSides,
+        /// The line of those sides.
+        line: Option<BorderLine>,
     },
     /// Inserts a break of the kind `kind` at `at`: a line break in the run of the place, and
     /// a page or a column break in a run of its own with the properties of the run of the

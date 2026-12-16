@@ -4770,6 +4770,23 @@ pub const MAX_EDIT_TABLE_COLUMNS: usize = 63;
 /// - status: limit
 pub const MAX_EDIT_TABLE_ROWS: usize = 32_767;
 
+/// The least width of a column of a table's grid that a move of a line of the grid leaves: a
+/// tenth of an inch. An edit that would make a column narrower is refused. A bound of the edit,
+/// not a measure of Word: the least width that Word's own resize of a column leaves is not
+/// measured.
+///
+/// - unit: twips
+/// - status: limit
+pub const MIN_EDIT_TABLE_COLUMN_WIDTH: i64 = 144;
+
+/// The most width of a column of a table's grid and the most height of a table's row that an
+/// edit sets: 22 inches. An edit that would set more is refused. A bound of the edit, not a
+/// measure of Word.
+///
+/// - unit: twips
+/// - status: limit
+pub const MAX_EDIT_TABLE_LENGTH: i64 = 31_680;
+
 // The indexes of an editing session.
 
 /// The distance between the numbers of two element children of a body next to each other after

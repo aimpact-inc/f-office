@@ -1369,6 +1369,7 @@ impl Layout<'_> {
             column_left: self.column.left,
             column_origin: self.column.origin,
             cell_edge: self.column.within.cell_edge().map(Box::new),
+            cell_frame: None,
             aligned: self.aligned_parts.take().map(Box::new),
             markup_scale: None,
             text: self.placed_text(line, (origin.x, &drawn.edges), &drawn.order, place.last),
@@ -1376,7 +1377,14 @@ impl Layout<'_> {
         self.line_number(props, line, base);
         let bar_args = ((mark, place.last), (before, size.height));
         self.line_change_bar(line, props, bar_args.0, bar_args.1, paginate);
-        self.advance_line(&size);
+        self.move_past_line(line, &size, &place, paginate);
+    }
+
+    /// Moves the cursor past the body line `line` of the box `size` at `place`: down by its
+    /// height, below its paragraph's last line by the paragraph's fit room, and on to the next
+    /// page or column after a break that the line takes when `paginate` holds.
+    fn move_past_line(&mut self, line: &Line, size: &LineBox, place: &LinePlace, paginate: bool) {
+        self.advance_line(size);
         self.add_fit_room(size.fit_room, (place.index, place.last));
         self.break_after_line(line, (paginate, place.last));
     }

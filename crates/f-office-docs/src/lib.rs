@@ -32,8 +32,8 @@ pub use crate::input::{
 };
 pub use crate::places::{GAP, PIXELS_PER_POINT, Rect};
 pub use crate::text::{
-    CaretMove, DictionaryError, PageBox, PageLink, ReadingParagraph, StoryOffset, TextPlace,
-    TextRange, Unit, Words,
+    CaretMove, DictionaryError, PageBox, PageLink, ReadingParagraph, StoryOffset, TableLine,
+    TableLineKind, TextPlace, TextRange, Unit, Words,
 };
 pub use crate::zoom::{SMALLEST, STEPS, Zoom};
 
@@ -654,6 +654,26 @@ impl Viewer {
     pub fn link_at(&self, at: (f64, f64)) -> Option<&StoryLink> {
         let point = self.page_point(at)?;
         self.texts.link_at(point.page, (point.x, point.y))
+    }
+
+    /// The line of a table's grid in the body nearest to the point `at` of the viewport, within
+    /// `reach` pixels of it, which the pointer can take and drag ([`TableLine`]). None away
+    /// from the tables, and for a table whose row splits between pages on that page.
+    #[must_use]
+    pub fn table_line_at(&self, at: (f64, f64), reach: f64) -> Option<TableLine> {
+        let point = self.page_point(at)?;
+        let scale = self.zoom_factor() * PIXELS_PER_POINT;
+        (self.texts).table_line_at(point.page, (point.x, point.y), reach / scale)
+    }
+
+    /// The width of the cell of the body's tables that holds `place`, and the height of its row
+    /// by the row's height rule (`w:trHeight`), in points: the height that the [`TableLine`]
+    /// below the row sets where it lies, and none for a cell of a merged region over more rows.
+    /// None away from the body's tables, before the shell gave the text map of the cell's page,
+    /// and in a row that splits between pages.
+    #[must_use]
+    pub fn cell_size(&self, place: TextPlace) -> Option<(f64, Option<f64>)> {
+        self.texts.cell_size(place)
     }
 
     /// The hyperlinks of `page` ([`PageLink`]) in the reading order of its text map, with their

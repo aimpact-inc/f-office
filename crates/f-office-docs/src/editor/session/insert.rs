@@ -1,10 +1,11 @@
 //! The commands that insert blocks and change sections: a horizontal line, a table and the
-//! changes of its rows and columns, a picture, hyperlinks, and the page setup.
+//! changes of its rows and columns, sizes and borders, a picture, hyperlinks, and the page
+//! setup.
 
 use f_office::edit::{EditLimits, Inline, image_file};
 use f_office::transaction::{
-    Affinity, BuiltInStyle, Edit, EditPosition, EditRange, HistoryMode, NewTable, PageSetup,
-    ParagraphProperty, SectionProperty,
+    Affinity, BuiltInStyle, CellBorderSides, Edit, EditPosition, EditRange, HistoryMode, NewTable,
+    NodeKey, PageSetup, ParagraphProperty, SectionProperty,
 };
 use f_office::{BorderLine, BorderSide, BorderStyle, Length, LineStyle, LinkTarget};
 
@@ -58,6 +59,11 @@ pub(super) const fn handles(cmd: &EditorCommand) -> bool {
             | EditorCommand::InsertTable { .. }
             | EditorCommand::InsertImage { .. }
             | EditorCommand::EditTable(_)
+            | EditorCommand::ResizeTableColumn { .. }
+            | EditorCommand::ResizeTableRow { .. }
+            | EditorCommand::SetCellSize { .. }
+            | EditorCommand::SetCellBorders { .. }
+            | EditorCommand::ApplyBorderPen(_)
             | EditorCommand::InsertOrEditLink { .. }
             | EditorCommand::ApplyLink { .. }
             | EditorCommand::RemoveLink
@@ -79,6 +85,26 @@ impl<H: SourceHost> EditorSession<H> {
                 self.insert_picture(bytes, filename.as_deref())
             }
             EditorCommand::EditTable(edit) => self.edit_table(edit),
+            EditorCommand::ResizeTableColumn { at, change_twips } => {
+                self.edit_cell_at(at, |cell| Edit::ResizeTableColumn {
+                    cell,
+                    change: change_twips,
+                })
+            }
+            EditorCommand::ResizeTableRow { at, height_twips } => {
+                self.edit_cell_at(at, |cell| Edit::ResizeTableRow {
+                    cell,
+                    height: Some(height_twips),
+                })
+            }
+            EditorCommand::SetCellSize {
+                height_twips,
+                width_twips,
+            } => self.set_cell_size(height_twips, width_twips),
+            EditorCommand::SetCellBorders { sides, line } => self.set_cell_borders(sides, line),
+            EditorCommand::ApplyBorderPen(sides) => {
+                self.set_cell_borders(sides, self.view_state.border_pen.line())
+            }
             EditorCommand::InsertOrEditLink { url, text, tooltip }
             | EditorCommand::ApplyLink { url, text, tooltip } => {
                 self.link(&url, text.as_deref(), tooltip)
@@ -214,16 +240,8 @@ impl<H: SourceHost> EditorSession<H> {
     /// Inserts rows or columns beside the cells of the selection, as many as it spans, or
     /// deletes its rows, its columns or its table. The caret goes where the edit leaves it.
     fn edit_table(&mut self, edit: TableEdit) -> Result<CommandOutcome, EditRefusal> {
-        let range = self.selection_range();
+        let (first, last) = self.selected_cells()?;
         let source = self.source();
-        let first = source
-            .cell_of(range.start.paragraph)
-            .ok_or(EditRefusal::InvalidPosition)?;
-        let table = source.table_of(first);
-        let last = source
-            .cell_of(range.end.paragraph)
-            .filter(|last| source.table_of(*last) == table)
-            .unwrap_or(first);
         let (first_row, first_column) = source
             .cell_index(first)
             .ok_or(EditRefusal::InvalidPosition)?;
@@ -274,6 +292,68 @@ impl<H: SourceHost> EditorSession<H> {
             TableEdit::DeleteTable => Edit::DeleteTable { table: first },
         };
         self.commit_to_caret(&[edit])
+    }
+
+    /// The cells of the corners of the selection's block of table cells: the cell of its start,
+    /// and the cell of its end when that is in the same table, else the cell of its start again.
+    fn selected_cells(&self) -> Result<(NodeKey, NodeKey), EditRefusal> {
+        let range = self.selection_range();
+        let source = self.source();
+        let first = source
+            .cell_of(range.start.paragraph)
+            .ok_or(EditRefusal::InvalidPosition)?;
+        let table = source.table_of(first);
+        let last = source
+            .cell_of(range.end.paragraph)
+            .filter(|last| source.table_of(*last) == table)
+            .unwrap_or(first);
+        Ok((first, last))
+    }
+
+    /// Sets the height of the rows and the width of the cells of the first row of the
+    /// selection's table cells, as one new undo step with the selection where it was.
+    fn set_cell_size(
+        &mut self,
+        height: Option<u32>,
+        width: Option<u32>,
+    ) -> Result<CommandOutcome, EditRefusal> {
+        let (first, last) = self.selected_cells()?;
+        self.commit_here(&[Edit::SetCellSize {
+            first,
+            last,
+            height,
+            width,
+        }])
+    }
+
+    /// Sets the borders `sides` of the table cells of the selection to `line`, or to no line, as
+    /// one new undo step with the selection where it was.
+    fn set_cell_borders(
+        &mut self,
+        sides: CellBorderSides,
+        line: Option<BorderLine>,
+    ) -> Result<CommandOutcome, EditRefusal> {
+        let (first, last) = self.selected_cells()?;
+        self.commit_here(&[Edit::SetCellBorders {
+            first,
+            last,
+            sides,
+            line,
+        }])
+    }
+
+    /// Runs the edit that `edit` makes of the table cell that holds `at` as one new undo step,
+    /// with the selection where it was.
+    fn edit_cell_at(
+        &mut self,
+        at: EditPosition,
+        edit: impl FnOnce(NodeKey) -> Edit,
+    ) -> Result<CommandOutcome, EditRefusal> {
+        let cell = self
+            .source()
+            .cell_of(at.paragraph)
+            .ok_or(EditRefusal::InvalidPosition)?;
+        self.commit_here(&[edit(cell)])
     }
 
     /// Makes text a hyperlink to `url`, or `#` and a bookmark's name: the selection, or at a

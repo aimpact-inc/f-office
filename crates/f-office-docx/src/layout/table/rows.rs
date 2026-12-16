@@ -9,7 +9,8 @@ use super::borders::{OutlineEnd, OutlinePart, RowTop};
 use super::merges::{Carried, Merges, Open, RegionStart, Regions};
 use super::shape::{Above, HeaderRoom, PageEdges};
 use super::{
-    RowVia, Shape, Sides, Slot, align, exact_row_margin, least_row_height, row_height, width,
+    RowVia, Shape, Sides, Slot, align, exact_row_margin, least_row_height, outside_rule,
+    row_height, width,
 };
 use crate::body::Block;
 use crate::layout::decisions;
@@ -223,6 +224,7 @@ impl Layout<'_> {
         self.set_twips(rest);
         merges.open = open;
         merges.lines = lines_above;
+        self.unframe_regions(&merges.open);
         // A region of turned text does not stay open over the page break: its text turns over
         // its part on this page, and its part on the next page holds none.
         merges.cut_turned();
@@ -753,6 +755,7 @@ impl Layout<'_> {
             .collect();
         let rule = shape.grid.table.rows.get(index).and_then(|row| row.height);
         let height = row_height(border, &cells, rule, &self.context.quirks);
+        let outside = outside_rule(border, &cells, rule, &self.context.quirks);
         // The rests at the bottom of each cell's content, and of each region's that ends here.
         let ends: Vec<(Length, CellRests)> = (row_contents.laid.iter())
             .map(|(_, bottom)| *bottom)
@@ -802,6 +805,10 @@ impl Layout<'_> {
             &regions.closed,
             (top + height, end, moved_on),
         );
+        // The lines of each cell that the row holds whole, and of each region that it ends,
+        // stand where they stay: they take their cell's frame.
+        self.frame_cells(&slots, &row_contents.records, (top, top + height, outside));
+        self.frame_regions(&regions.closed, index, (top + height, outside));
         // With cell spacing, the row also holds its cells' bottom lines and the spacing below
         // them; the table's own lines beside the row's top may come before the cells' lines.
         let bottoms = Shape::bottoms(&slots);
@@ -965,6 +972,8 @@ impl Layout<'_> {
                     turned: (!slot.upright()).then_some((index, inner)),
                     start: slot.upright().then_some(RegionStart {
                         row: index,
+                        row_top: row_top.at,
+                        sides: (slot.left, slot.right),
                         top: inner,
                         pages: self.output.pages.len(),
                         records,
@@ -1378,7 +1387,7 @@ impl Layout<'_> {
     }
 
     /// The place of `slot` in the table being laid out, which the records of its lines carry.
-    const fn cell_place(&self, slot: &Slot) -> crate::layout::CellPlace {
+    pub(super) const fn cell_place(&self, slot: &Slot) -> crate::layout::CellPlace {
         crate::layout::CellPlace {
             table: self.table_number,
             row: slot.row + 1,

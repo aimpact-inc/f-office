@@ -9,18 +9,23 @@ mod links;
 mod navigate;
 mod reading;
 mod search;
+mod table_lines;
 mod units;
 
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
-use f_office::{Address, AddressStep, LineTextEnd, LineTurn, StoryParagraph, TextLine, TextStory};
+use f_office::{
+    Address, AddressStep, CellFrame, CellPlace, LineTextEnd, LineTurn, StoryParagraph, TextLine,
+    TextStory,
+};
 use f_office_paint::Turn;
 
 pub use crate::text::links::PageLink;
 pub use crate::text::navigate::CaretMove;
 pub use crate::text::reading::ReadingParagraph;
 pub(crate) use crate::text::search::Found;
+pub use crate::text::table_lines::{TableLine, TableLineKind};
 use crate::text::units::needs_dictionaries;
 pub use crate::text::units::{DictionaryError, Unit, Words};
 
@@ -181,6 +186,31 @@ impl FrameTurn {
     }
 }
 
+/// The frame of a table cell on its page, in points ([`CellFrame`]): the grid lines on its left
+/// and right, the top of its first row and the bottom of its last, and its number of rows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Frame {
+    left: f64,
+    right: f64,
+    top: f64,
+    bottom: f64,
+    rows: usize,
+    outside_rule: f64,
+}
+
+impl Frame {
+    fn new(frame: CellFrame) -> Self {
+        Self {
+            left: frame.left.points_f64(),
+            right: frame.right.points_f64(),
+            top: frame.top.points_f64(),
+            bottom: frame.bottom.points_f64(),
+            rows: frame.rows,
+            outside_rule: frame.outside_rule.points_f64(),
+        }
+    }
+}
+
 /// A line of a page's text map, its box in points: on the page, or for a turned line in its
 /// frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -203,6 +233,11 @@ struct Line {
     /// Its clusters in visual order, without the empty cluster of a break that ends it.
     clusters: Vec<Cluster>,
     ends: LineTextEnd,
+    /// For a line of a table cell, the cell.
+    cell: Option<CellPlace>,
+    /// For a line of an upright table cell whose row stands whole on the page, the cell's
+    /// frame there ([`Frame`]).
+    frame: Option<Frame>,
     /// For a turned line, how its frame lies on the page.
     turn: Option<FrameTurn>,
 }
@@ -240,6 +275,8 @@ impl Line {
             band: (top, bottom),
             clusters,
             ends: line.ends,
+            cell: line.cell,
+            frame: line.cell_frame.map(Frame::new),
             turn: line.turn.as_ref().map(FrameTurn::new),
         }
     }

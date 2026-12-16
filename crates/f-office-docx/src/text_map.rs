@@ -12,8 +12,8 @@ use f_office_units::Length;
 use crate::body::ParagraphId;
 use crate::body::links::LinkTarget;
 use crate::layout::{
-    CellPlace, LineStory, LineText, LineTextEnd, LineTurn, PlacedLine, RunSpan, StoryPart,
-    TextCluster,
+    CellFrame, CellPlace, LineStory, LineText, LineTextEnd, LineTurn, PlacedLine, RunSpan,
+    StoryPart, TextCluster,
 };
 use crate::lines::EndHyphen;
 use crate::source_span::ParagraphSpans;
@@ -286,6 +286,9 @@ pub struct TextLine {
     pub column: (Length, Length),
     /// For a line of a table cell, the cell.
     pub cell: Option<CellPlace>,
+    /// For a line of an upright table cell whose row, or merged region, stands whole on the
+    /// page, the cell's frame there.
+    pub cell_frame: Option<CellFrame>,
     /// How it ends.
     pub ends: LineTextEnd,
     /// The hyphen that it draws at its end where a word breaks, at an automatic hyphenation
@@ -306,6 +309,8 @@ struct CompactLine {
     story: LineStory,
     part: StoryPart,
     cell: Option<CellPlace>,
+    /// The frame of its cell, for a line of an upright table cell that has one.
+    frame: Option<Box<CellFrame>>,
     top: Length,
     height: Length,
     baseline: Length,
@@ -323,6 +328,7 @@ impl CompactLine {
             story: line.story,
             part: line.part,
             cell: line.cell,
+            frame: line.cell_frame.clone(),
             top: line.top,
             height: line.height,
             baseline: line.baseline,
@@ -338,6 +344,7 @@ impl CompactLine {
             story: line.story,
             part: line.part,
             cell: line.cell,
+            frame: line.cell_frame,
             top: line.top,
             height: line.height,
             baseline: line.baseline,
@@ -1518,6 +1525,7 @@ fn text_line(
         left: text.left,
         column: text.column,
         cell: line.cell,
+        cell_frame: line.frame.as_deref().copied(),
         ends: text.end,
         hyphen: text.hyphen,
         turn: text.turn.as_deref().copied(),

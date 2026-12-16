@@ -4,6 +4,7 @@ mod borders;
 mod clips;
 mod columns;
 mod floating;
+mod frames;
 mod keeps;
 mod merges;
 mod nested;
@@ -1352,12 +1353,32 @@ fn exact_row_margin(cells: &[(Length, Sides<Length>)], quirks: &Quirks) -> Lengt
 /// bottom margins.
 fn least_row_height(border: Length, cells: &[(Length, Sides<Length>)], height: Length) -> Length {
     let content = cells.iter().map(|c| c.0).max().unwrap_or(Length::ZERO);
-    let margins = cells
+    border + content.max(height + largest_margins(cells))
+}
+
+/// The largest pair of a top and a bottom margin of the cells `cells`.
+fn largest_margins(cells: &[(Length, Sides<Length>)]) -> Length {
+    cells
         .iter()
         .map(|c| c.1.top + c.1.bottom)
         .max()
-        .unwrap_or(Length::ZERO);
-    border + content.max(height + margins)
+        .unwrap_or(Length::ZERO)
+}
+
+/// The part of the height of a row that its height `rule` leaves out ([`row_height`]): for an
+/// exact height, the cell margin that comes on top of it; for a minimum height or none, the
+/// row's top border `border` and the largest pair of top and bottom cell margins, which come
+/// on top of a minimum height.
+fn outside_rule(
+    border: Length,
+    cells: &[(Length, Sides<Length>)],
+    rule: Option<(Length, HeightRule)>,
+    quirks: &Quirks,
+) -> Length {
+    match rule {
+        Some((_, HeightRule::Exact)) => exact_row_margin(cells, quirks),
+        Some((_, HeightRule::AtLeast | HeightRule::Auto)) | None => border + largest_margins(cells),
+    }
 }
 
 /// The clear horizontal bands within `[col_left, col_right]` left uncovered by `intruding` wrap

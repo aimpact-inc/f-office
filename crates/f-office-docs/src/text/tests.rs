@@ -67,6 +67,7 @@ pub(crate) fn line(
         left: pt(left),
         column: (pt(left), pt(left + 200)),
         cell: None,
+        cell_frame: None,
         clusters: clusters(spans, left),
         ends,
         hyphen: None,

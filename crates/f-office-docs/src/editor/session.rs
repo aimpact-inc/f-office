@@ -23,7 +23,9 @@ use f_office::{
     BlankDocument, BlankError, Limits, Options, PreparedDocument, WriteError, blank_document,
 };
 
-use super::commands::{CommandOutcome, EditorCommand, EditorViewState, ImeComposition, UiDialog};
+use super::commands::{
+    BORDER_PEN_WIDTHS, CommandOutcome, EditorCommand, EditorViewState, ImeComposition, UiDialog,
+};
 use super::{EditRefusal, Selection, SourceHost};
 
 /// Whether `changes` changed the content of its story: its text, or the elements that it added
@@ -451,12 +453,20 @@ impl<H: SourceHost> EditorSession<H> {
             EditorCommand::SetZoom(zoom) => view.zoom = zoom,
             EditorCommand::SetTheme(theme) => view.theme = theme,
             EditorCommand::SetMeasurementUnit(unit) => view.unit = unit,
+            EditorCommand::SetBorderPenStyle(style) => view.border_pen.style = style,
+            EditorCommand::SetBorderPenWidth(width) if BORDER_PEN_WIDTHS.contains(&width) => {
+                view.border_pen.width_eighth_points = width;
+            }
+            EditorCommand::SetBorderPenColor(color) => view.border_pen.color = color,
             EditorCommand::FocusTitle => view.active_dialog = Some(UiDialog::FocusTitle),
             EditorCommand::OpenPageSetup => view.active_dialog = Some(UiDialog::PageSetup),
             EditorCommand::OpenFind => view.active_dialog = Some(UiDialog::Find),
             EditorCommand::OpenReplace => view.active_dialog = Some(UiDialog::FindAndReplace),
             EditorCommand::OpenLinkPopover => view.active_dialog = Some(UiDialog::LinkPopover),
             EditorCommand::OpenInsertTable => view.active_dialog = Some(UiDialog::InsertTable),
+            EditorCommand::OpenTableProperties => {
+                view.active_dialog = Some(UiDialog::TableProperties);
+            }
             EditorCommand::OpenIndentation => view.active_dialog = Some(UiDialog::Indentation),
             EditorCommand::OpenSpacing => view.active_dialog = Some(UiDialog::CustomSpacing),
             EditorCommand::OpenWordCount => view.active_dialog = Some(UiDialog::WordCount),

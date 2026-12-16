@@ -5,15 +5,21 @@
 //! cells that a vertical merge joins (`w:vMerge`). A cell that spans a place where columns go or
 //! go away keeps its place and grows or shrinks, and a vertical merge stays whole: a new row
 //! inside it continues it, and a merge whose first row goes starts in its first row that stays.
-//! The table's grid (`w:tblGrid`) and the widths of its cells and of the table follow.
+//! The table's grid (`w:tblGrid`) and the widths of its cells and of the table follow. The
+//! sizes of columns and rows and the borders of cells change in their own modules.
+
+mod borders;
+mod resize;
 
 use std::fmt::Write as _;
 
 use f_office_xml::{NodeKey, escaped};
 
+pub use borders::CellBorderSides;
+
 use super::super::markup::{check_removable, check_unlocked, index_in_parent, w_child, w_name};
 use super::super::{BlockChange, Edit, EditPosition, EditRange, Refusal};
-use super::order::{CELL, ROW, is_color, w_prefix};
+use super::order::{CELL, ROW, ROW_PROPERTIES, is_color, w_prefix};
 use super::{Work, first_key};
 use crate::ns::{W, W14};
 use crate::params::{MAX_EDIT_TABLE_COLUMNS, MAX_EDIT_TABLE_ROWS};
@@ -145,6 +151,42 @@ impl GridRow {
     }
 }
 
+/// A cell of a table found in its table's grid, with the grid.
+#[derive(Clone, Debug)]
+struct Located {
+    /// The `w:tbl` element.
+    table: NodeKey,
+    grid: Vec<GridRow>,
+    /// The index of the cell's row in the grid.
+    row: usize,
+    cell: GridCell,
+}
+
+/// The index of the row of `grid` that holds the cell `cell`, and the cell.
+fn find_cell(grid: &[GridRow], cell: NodeKey) -> Option<(usize, GridCell)> {
+    grid.iter().enumerate().find_map(|(index, row)| {
+        (row.cells.iter())
+            .find(|known| known.node == cell)
+            .map(|known| (index, *known))
+    })
+}
+
+/// A block of cells of a table: the rows from one cell's row to another's, and the columns of
+/// the grid from those of the one cell to those of the other.
+#[derive(Clone, Debug)]
+struct CellBlock {
+    /// The `w:tbl` element.
+    table: NodeKey,
+    /// The table's grid.
+    grid: Vec<GridRow>,
+    /// The index in the grid of the row of the cell that the block starts from.
+    first_row: usize,
+    /// The indexes of its first and its last row.
+    rows: (usize, usize),
+    /// Its first column and the column after its last.
+    columns: (usize, usize),
+}
+
 /// The children of a cell's properties that a new cell does not copy from its neighbor: the
 /// columns that it spans, its merges and its tracked changes.
 const CELL_NOT_COPIED: [&str; 7] = [
@@ -203,6 +245,27 @@ impl Work<'_> {
             0,
             Affinity::After,
         )))
+    }
+
+    /// Makes one edit of the sizes or the borders of a table, which moves no text.
+    pub(super) fn table_look(&mut self, edit: &Edit) -> Result<(), Refusal> {
+        match edit {
+            Edit::ResizeTableColumn { cell, change } => self.resize_column(*cell, *change),
+            Edit::ResizeTableRow { cell, height } => self.resize_row(*cell, *height),
+            Edit::SetCellSize {
+                first,
+                last,
+                height,
+                width,
+            } => self.set_cell_size((*first, *last), *height, *width),
+            Edit::SetCellBorders {
+                first,
+                last,
+                sides,
+                line,
+            } => self.set_cell_borders((*first, *last), *sides, line.as_ref()),
+            _ => Err(Refusal::NoSuchElement),
+        }
     }
 
     /// The element `w:{local}` that is `node` or holds it.
@@ -347,15 +410,23 @@ impl Work<'_> {
 
     /// The cell that holds `node`, its row's index in the grid of its table, and the table.
     fn cell_place(&self, node: NodeKey) -> Result<(NodeKey, usize, NodeKey), Refusal> {
+        let located = self.locate(node)?;
+        Ok((located.cell.node, located.row, located.table))
+    }
+
+    /// The cell that holds `node` in the grid of its table, which it reads once.
+    fn locate(&self, node: NodeKey) -> Result<Located, Refusal> {
         let cell = self.ancestor(node, "tc").ok_or(Refusal::NoSuchElement)?;
         let row = self.ancestor(cell, "tr").ok_or(Refusal::NoSuchElement)?;
         let table = self.ancestor(row, "tbl").ok_or(Refusal::NoSuchElement)?;
-        let index = self
-            .grid(table)
-            .iter()
-            .position(|known| known.node == row)
-            .ok_or(Refusal::NoSuchElement)?;
-        Ok((cell, index, table))
+        let grid = self.grid(table);
+        let (index, found) = find_cell(&grid, cell).ok_or(Refusal::NoSuchElement)?;
+        Ok(Located {
+            table,
+            grid,
+            row: index,
+            cell: found,
+        })
     }
 
     /// Inserts the new table `table` at `at`, and gives its first paragraph.
@@ -678,7 +749,7 @@ impl Work<'_> {
         }
         let properties = self.row_properties(row)?;
         let value = columns.to_string();
-        self.set_child(properties, &[], local, &[("val", &value)])?;
+        self.set_child(properties, ROW_PROPERTIES, local, &[("val", &value)])?;
         Ok(())
     }
 
@@ -802,39 +873,37 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// The table of the cells of `first` and `last`, the index of the row of `first` in its
-    /// grid, and the columns of the grid from those of the one cell to those of the other.
-    fn column_range(
-        &self,
-        first: NodeKey,
-        last: NodeKey,
-    ) -> Result<(NodeKey, usize, (usize, usize)), Refusal> {
-        let (one, row_index, table) = self.cell_place(first)?;
-        let (other, other_row, other_table) = self.cell_place(last)?;
-        if table != other_table {
-            return Err(Refusal::AcrossContainers);
-        }
-        let grid = self.grid(table);
-        let find = |cell: NodeKey, row: usize| {
-            grid.get(row)
-                .and_then(|row| row.cells.iter().find(|known| known.node == cell))
-                .copied()
-                .ok_or(Refusal::NoSuchElement)
-        };
-        let (a, b) = (find(one, row_index)?, find(other, other_row)?);
-        Ok((
+    /// The block of cells from the cell of `first` to the cell of `last`, of one table, whose
+    /// grid it reads once.
+    fn cell_block(&self, first: NodeKey, last: NodeKey) -> Result<CellBlock, Refusal> {
+        let Located {
             table,
-            row_index,
-            (a.start.min(b.start), a.end().max(b.end())),
-        ))
+            grid,
+            row,
+            cell: one,
+        } = self.locate(first)?;
+        let other = self.ancestor(last, "tc").ok_or(Refusal::NoSuchElement)?;
+        let (other_row, other) = find_cell(&grid, other).ok_or(Refusal::AcrossContainers)?;
+        Ok(CellBlock {
+            table,
+            grid,
+            first_row: row,
+            rows: (row.min(other_row), row.max(other_row)),
+            columns: (one.start.min(other.start), one.end().max(other.end())),
+        })
     }
 
     /// Removes the columns of the grid from those of the cell of `first` to those of the cell
     /// of `last`, or the table when no cell stays, and gives the paragraph of the first cell
     /// that stays, in the row of `first` when one stays there.
     fn delete_columns(&mut self, first: NodeKey, last: NodeKey) -> Result<NodeKey, Refusal> {
-        let (table, row_index, gone) = self.column_range(first, last)?;
-        let grid = self.grid(table);
+        let CellBlock {
+            table,
+            grid,
+            first_row: row_index,
+            columns: gone,
+            ..
+        } = self.cell_block(first, last)?;
         let stays = |cell: &&GridCell| overlap((cell.start, cell.end()), gone) < cell.span;
         let kept = grid
             .get(row_index)

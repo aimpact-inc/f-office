@@ -165,9 +165,37 @@ pub(super) const CELL: &[&str] = &[
     "tcPrChange",
 ];
 
+/// The children of a cell's borders (`w:tcBorders`), in the order of `CT_TcBorders` in the
+/// schemas of ECMA-376 Part 1, where `start` and `end` are the names of `left` and `right` in the
+/// strict schema.
+pub(super) const CELL_BORDERS: &[&str] = &[
+    "top", "start", "left", "bottom", "end", "right", "insideH", "insideV", "tl2br", "tr2bl",
+];
+
 /// The children of a row (`w:tr`) before its cells, in the order of `CT_Row` (ECMA-376 Part 1,
 /// 17.4.79).
 pub(super) const ROW: &[&str] = &["tblPrEx", "trPr"];
+
+/// The children of a row's properties (`w:trPr`), in the order of `CT_TrPr` in the schemas of
+/// ECMA-376 Part 1: the properties, which may come in any order and stay where they are, then the
+/// tracked changes of the row and the record of earlier properties.
+pub(super) const ROW_PROPERTIES: &[&str] = &[
+    "cnfStyle",
+    "divId",
+    "gridBefore",
+    "gridAfter",
+    "wBefore",
+    "wAfter",
+    "cantSplit",
+    "trHeight",
+    "tblHeader",
+    "tblCellSpacing",
+    "jc",
+    "hidden",
+    "ins",
+    "del",
+    "trPrChange",
+];
 
 /// The elements that hold a story, at which the walk of a range's paragraphs stops.
 const STORY_ROOTS: [&str; 7] = [

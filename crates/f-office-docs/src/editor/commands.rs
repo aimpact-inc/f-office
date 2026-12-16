@@ -1,7 +1,12 @@
 //! Unified typed editor commands, view state, and command outcomes.
 
-use f_office::transaction::{BuiltInStyle, EditRange, FindQuery, Fragment, PageSetup, TabStopKind};
-use f_office::{Alignment, HighlightColor, LineSpacing};
+use f_office::transaction::{
+    BuiltInStyle, CellBorderSides, EditPosition, EditRange, FindQuery, Fragment, PageSetup,
+    TabStopKind,
+};
+use f_office::{
+    Alignment, BorderLine, BorderStyle, HighlightColor, Length, LineSpacing, LineStyle,
+};
 
 use super::Selection;
 
@@ -170,6 +175,8 @@ pub enum UiDialog {
     LinkPopover,
     /// Insert table row×column grid picker dialog.
     InsertTable,
+    /// Table properties dialog (the row height and the column width of the cells).
+    TableProperties,
     /// Paragraph indentation options dialog.
     Indentation,
     /// Custom line & paragraph spacing dialog.
@@ -221,6 +228,8 @@ pub struct EditorViewState {
     pub unit: MeasurementUnit,
     /// Currently open dialog or popover, if any.
     pub active_dialog: Option<UiDialog>,
+    /// The line that the table border commands draw.
+    pub border_pen: BorderPen,
 }
 
 impl Default for EditorViewState {
@@ -235,6 +244,48 @@ impl Default for EditorViewState {
             theme: ThemeMode::System,
             unit: MeasurementUnit::Inches,
             active_dialog: None,
+            border_pen: BorderPen::default(),
+        }
+    }
+}
+
+/// The widths that a border pen takes, in eighths of a point (`w:sz`): from a quarter of a point
+/// to 12 points, as Word's borders.
+pub const BORDER_PEN_WIDTHS: std::ops::RangeInclusive<u8> = 2..=96;
+
+/// The width of Word's pen when a session starts, in eighths of a point: half a point.
+const DEFAULT_PEN_WIDTH: u8 = 4;
+
+/// The line that the table border commands draw (**border pen**), as the pen of Word's table
+/// borders: its style, or none to take borders away, its width and its color. A session starts
+/// with Word's pen, a single line half a point wide of the automatic color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BorderPen {
+    /// The style of the line, or `None` for no line.
+    pub style: Option<BorderStyle>,
+    /// The width of the line in eighths of a point (`w:sz`), within [`BORDER_PEN_WIDTHS`].
+    pub width_eighth_points: u8,
+    /// The color of the line, or `None` for automatic.
+    pub color: Option<[u8; 3]>,
+}
+
+impl BorderPen {
+    /// The line that the pen draws, or none when it takes borders away.
+    #[must_use]
+    pub fn line(self) -> Option<BorderLine> {
+        let style = self.style?;
+        let width = Length::from_eighth_points(i64::from(self.width_eighth_points))?;
+        Some(BorderLine::new(style, width, Length::ZERO, self.color))
+    }
+}
+
+impl Default for BorderPen {
+    fn default() -> Self {
+        Self {
+            style: Some(BorderStyle::Lines(LineStyle::Single)),
+            width_eighth_points: DEFAULT_PEN_WIDTH,
+            color: None,
         }
     }
 }
@@ -326,6 +377,50 @@ pub enum EditorCommand {
     },
     /// Insert or delete rows or columns of the table at the selection, or delete the table.
     EditTable(TableEdit),
+    /// Move the right border of the table cell that holds `at`, a line of its table's grid, by
+    /// `change_twips`, to the right for a positive move, as one undo step: the column on the
+    /// left of the line grows and the column on its right shrinks by as much, or at the table's
+    /// right edge the table grows or shrinks. The selection stays.
+    ResizeTableColumn {
+        /// A place in the cell.
+        at: EditPosition,
+        /// The move of the border, in twips.
+        change_twips: i32,
+    },
+    /// Set the height of the row of the table cell that holds `at` to `height_twips`, as one
+    /// undo step: its exact height when the row has one, else its least height. The selection
+    /// stays.
+    ResizeTableRow {
+        /// A place in a cell of the row.
+        at: EditPosition,
+        /// The height of the row, in twips.
+        height_twips: u32,
+    },
+    /// Set the size of the table cells of the selection, from the cell of its start to the cell
+    /// of its end, as one undo step, as the boxes of Word's cell size and Table Properties do:
+    /// each row of the selection takes the height `height_twips`, its exact height when the row
+    /// has one, else its least height; each cell of the selection's first row takes the width
+    /// `width_twips`, and the table grows or shrinks by the change, the other columns keeping
+    /// their widths. `None` keeps that size. The selection stays.
+    SetCellSize {
+        /// The height of each row, in twips.
+        height_twips: Option<u32>,
+        /// The width of each cell of the first row, in twips.
+        width_twips: Option<u32>,
+    },
+    /// Set the borders `sides` of the table cells of the selection, from the cell of its start
+    /// to the cell of its end, to `line`, or to no line for `None`, as one undo step. The cells
+    /// beside the selection take the line on their sides that face it. The selection stays.
+    SetCellBorders {
+        /// The sides of the cells that change.
+        sides: CellBorderSides,
+        /// The line of those sides.
+        line: Option<BorderLine>,
+    },
+    /// Set the borders `sides` of the table cells of the selection to the line of the session's
+    /// border pen ([`EditorViewState::border_pen`]), or to no line when the pen has none, as
+    /// [`EditorCommand::SetCellBorders`] does.
+    ApplyBorderPen(CellBorderSides),
     /// Handle `Tab`: in a table cell, select the next cell's contents, or add a row after the
     /// table's last cell and move into its first cell; elsewhere list demote, first-line indent
     /// at paragraph start, or literal tab.
@@ -549,6 +644,13 @@ pub enum EditorCommand {
     SetTheme(ThemeMode),
     /// Set the unit of the rulers and the dialogs' lengths.
     SetMeasurementUnit(MeasurementUnit),
+    /// Set the style of the border pen, or `None` for a pen that takes borders away.
+    SetBorderPenStyle(Option<BorderStyle>),
+    /// Set the width of the border pen in eighths of a point; a width outside
+    /// [`BORDER_PEN_WIDTHS`] changes nothing.
+    SetBorderPenWidth(u8),
+    /// Set the color of the border pen, or `None` for automatic.
+    SetBorderPenColor(Option<[u8; 3]>),
     /// Focus the document title field.
     FocusTitle,
     /// Open the Page Setup dialog.
@@ -561,6 +663,8 @@ pub enum EditorCommand {
     OpenLinkPopover,
     /// Open the Insert > Table grid picker.
     OpenInsertTable,
+    /// Open the Table Properties dialog of the table cell at the selection.
+    OpenTableProperties,
     /// Open the platform file picker to insert an image (`Insert > Image`). The host carries it
     /// out and inserts the chosen file with [`EditorCommand::InsertImage`]; the edit session
     /// itself has no picker, and changes nothing for it.
@@ -617,21 +721,24 @@ command_kinds! {
     Undo, Redo, SaveNow, InsertText, ReplaceRange, DeleteBackward, DeleteForward,
     DeleteWordBackward, DeleteWordForward, DeleteSelection, SplitParagraph, InsertLineBreak,
     InsertPageBreak, InsertColumnBreak, InsertHorizontalLine, InsertTable, InsertImage, EditTable,
-    InsertTab, OutdentTab, InsertTabCharacter, SelectAll, SetSelection, ImePreedit, ImeCommit,
-    ImeCancel, Copy, Cut, Paste, PasteTextOnly, ToggleBold, ToggleItalic, ToggleUnderline,
-    ToggleStrikethrough, ToggleSuperscript, ToggleSubscript, SetFontFamily, SetFontSize, GrowFont,
-    ShrinkFont, GrowFontOnePoint, ShrinkFontOnePoint, SetTextColor, SetHighlight,
-    ResetCharacterFormatting, ResetParagraphFormatting, ClearFormatting, CopyFormatting,
-    PasteFormatting, TogglePaintFormat, CancelPaintFormat, ApplyStyle, Align, IncreaseIndent,
-    DecreaseIndent, SetIndents, SetLineSpacing, SetCustomSpacing, SetParagraphSpacing,
-    ToggleSpaceBefore, ToggleSpaceAfter, TogglePagination, ToggleBulletedList, ToggleNumberedList,
-    ApplyBullets, ApplyNumbering, AddTabStop, MoveTabStop, RemoveTabStop, InsertOrEditLink,
-    ApplyLink, RemoveLink, CopyLink, SetPageSetup, SetMargins, SetColumns, SetFindQuery, FindNext,
-    FindPrevious, ReplaceCurrent, ReplaceAll, CloseFind, ToggleRuler, ToggleFormattingMarks,
-    ToggleCompactChrome, ToggleWordCountPill, SetZoom, ZoomIn, ZoomOut, GoToPage, SetTheme,
-    SetMeasurementUnit, FocusTitle, OpenPageSetup, OpenFind, OpenReplace, OpenLinkPopover,
-    OpenInsertTable, OpenInsertImage, OpenIndentation, OpenSpacing, OpenWordCount, OpenMenuSearch,
-    OpenShortcuts, CloseDialog,
+    ResizeTableColumn, ResizeTableRow, SetCellSize, SetCellBorders, ApplyBorderPen, InsertTab,
+    OutdentTab, InsertTabCharacter,
+    SelectAll, SetSelection, ImePreedit, ImeCommit, ImeCancel, Copy, Cut, Paste, PasteTextOnly,
+    ToggleBold, ToggleItalic, ToggleUnderline, ToggleStrikethrough, ToggleSuperscript,
+    ToggleSubscript, SetFontFamily, SetFontSize, GrowFont, ShrinkFont, GrowFontOnePoint,
+    ShrinkFontOnePoint, SetTextColor, SetHighlight, ResetCharacterFormatting,
+    ResetParagraphFormatting, ClearFormatting, CopyFormatting, PasteFormatting, TogglePaintFormat,
+    CancelPaintFormat, ApplyStyle, Align, IncreaseIndent, DecreaseIndent, SetIndents,
+    SetLineSpacing, SetCustomSpacing, SetParagraphSpacing, ToggleSpaceBefore, ToggleSpaceAfter,
+    TogglePagination, ToggleBulletedList, ToggleNumberedList, ApplyBullets, ApplyNumbering,
+    AddTabStop, MoveTabStop, RemoveTabStop, InsertOrEditLink, ApplyLink, RemoveLink, CopyLink,
+    SetPageSetup, SetMargins, SetColumns, SetFindQuery, FindNext, FindPrevious, ReplaceCurrent,
+    ReplaceAll, CloseFind, ToggleRuler, ToggleFormattingMarks, ToggleCompactChrome,
+    ToggleWordCountPill, SetZoom, ZoomIn, ZoomOut, GoToPage, SetTheme, SetMeasurementUnit,
+    SetBorderPenStyle, SetBorderPenWidth, SetBorderPenColor,
+    FocusTitle, OpenPageSetup, OpenFind, OpenReplace, OpenLinkPopover, OpenInsertTable,
+    OpenTableProperties, OpenInsertImage, OpenIndentation, OpenSpacing, OpenWordCount, OpenMenuSearch, OpenShortcuts,
+    CloseDialog,
 }
 
 /// A paragraph's property of pagination that a command turns on or off.
