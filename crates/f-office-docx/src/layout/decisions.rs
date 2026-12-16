@@ -110,6 +110,8 @@ pub(in crate::layout) struct CellParts {
     pub(in crate::layout) left_margin_set: bool,
     /// The widths of the lines drawn on the cell's left and right.
     pub(in crate::layout) lines: (Length, Length),
+    /// The width of the cell's own left border before neighbor border collapse.
+    pub(in crate::layout) own_left_line: Length,
     /// In a table with cell spacing, where the cell's own box lies.
     pub(in crate::layout) gaps: Option<CellGaps>,
     /// Whether the cell's text is upright, without a text direction.
@@ -174,7 +176,7 @@ pub(in crate::layout) fn cell_text_room(quirks: &Quirks, cell: &CellParts) -> Ce
     let minimum = cell.gaps.is_none()
         && cell.left_margin_set
         && quirks.cell_text_room == CellTextRoom::CombinedBorderMinimum;
-    let half_left = left_line.div_toward_zero(2);
+    let half_left = cell.own_left_line.div_toward_zero(2);
     let half_room = match quirks.half_line_text {
         // quirk: HalfLineText::DownToTwip (src/quirks.rs)
         HalfLineText::DownToTwip if cell.upright && !cell.edge_aligned => {

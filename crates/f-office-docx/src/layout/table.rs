@@ -287,6 +287,7 @@ impl Slot<'_> {
             margins: (self.margins.left, self.margins.right),
             left_margin_set: self.left_margin_set,
             lines: (width(self.borders.left), width(self.borders.right)),
+            own_left_line: width(self.own_borders.left),
             gaps: self.gaps.map(|gaps| CellGaps {
                 left: gaps.left,
                 right: gaps.right,

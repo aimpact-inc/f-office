@@ -310,3 +310,79 @@ fn align_tables_row_by_row_aligns_centered_and_right_rows_by_own_cells() {
         );
     }
 }
+
+#[test]
+fn cell_left_start_uses_own_left_border_while_width_keeps_collapsed_borders() {
+    use crate::layout::testing::target_at;
+    // Three 2,000-twip cells with zero horizontal margins under `CombinedBorderMinimum` (600 dpi,
+    // mode 15, page margin 1,440 twips). Cell 0 always has own left=right=6pt (120 twips, half=60),
+    // so the table's grid starts at 1,440 + 60 = 1,500 twips and cell 1 spans [3,500, 5,500].
+    // The middle cell's left text start uses half its OWN left border (not the collapsed neighbor
+    // border), while its line width still subtracts half the sum of its collapsed side borders.
+    let cell_with = |borders: &str, jc: &str, ch: char| {
+        format!(
+            r#"<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/>{borders}</w:tcPr><w:p><w:pPr><w:jc w:val="{jc}"/></w:pPr><w:r><w:t>{ch}</w:t></w:r></w:p></w:tc>"#
+        )
+    };
+    let b_lr = |l: &str, r: &str| format!("<w:tcBorders>{l}{r}</w:tcBorders>");
+    let side = |tag: &str, sz: u32| format!(r#"<w:{tag} w:val="single" w:sz="{sz}"/>"#);
+    let own48 = b_lr(&side("left", 48), &side("right", 48));
+    let target = target_at(600, |p| p.with_variant(CellTextRoom::CombinedBorderMinimum));
+
+    // Each case gives (tbl_borders, c1_borders, c2_borders, expected_left_twips, expected_width_twips).
+    // The fake glyph 'm' is 100 twips wide, so right-aligned 'r' sits at left + width - 100.
+    let cases = [
+        // Own left=48, right=48 -> left_start=60, width=2000-120=1880
+        ("", own48.clone(), own48.clone(), 60_i64, 1880_i64),
+        // Neighbor-only left (omitted), own right=48 -> left_start=0, width=2000-120=1880
+        ("", b_lr("", &side("right", 48)), own48.clone(), 0, 1880),
+        // Explicit nil left overriding tblBorders insideV=48 -> left_start=0, width=2000-120=1880
+        (
+            r#"<w:tblBorders><w:left w:val="single" w:sz="48"/><w:insideV w:val="single" w:sz="48"/><w:right w:val="single" w:sz="48"/></w:tblBorders>"#,
+            b_lr(r#"<w:left w:val="nil"/>"#, &side("right", 48)),
+            own48.clone(),
+            0,
+            1880,
+        ),
+        // Thicker neighbor (c0 right=48 vs c1 own left=16=40 twips, half=20), c1 own right=16, c2 left=48
+        // -> left_start=20, collapsed sides=(120,120) so width=2000-120=1880
+        (
+            "",
+            b_lr(&side("left", 16), &side("right", 16)),
+            own48.clone(),
+            20,
+            1880,
+        ),
+        // Neighbor-only right (c1 own left=48, right omitted; c2 left=48) -> left_start=60, width=1880
+        ("", b_lr(&side("left", 48), ""), own48.clone(), 60, 1880),
+    ];
+
+    for (tbl_borders, c1_borders, c2_borders, left_twips, width_twips) in cases {
+        let mut rows = String::new();
+        for (jc, ch) in [("left", 'a'), ("right", 'r')] {
+            rows.push_str("<w:tr>");
+            rows.push_str(&cell_with(&own48, jc, 'x'));
+            rows.push_str(&cell_with(&c1_borders, jc, ch));
+            rows.push_str(&cell_with(&c2_borders, jc, 'z'));
+            rows.push_str("</w:tr>");
+        }
+        let body = format!(
+            concat!(
+                r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/>{tbl_borders}"#,
+                r#"<w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr>"#,
+                r#"<w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>{rows}</w:tbl>"#,
+            ),
+            tbl_borders = tbl_borders,
+            rows = rows,
+        );
+        let pass = pass_with(&body, ("", Some(15)), None, Numbering::default(), target);
+        let left_x = find_all(&pass.list, 'a')[0].1;
+        let right_x = find_all(&pass.list, 'r')[0].1;
+        // 1,500 + 2,000 = 3,500 twips is the left grid line of cell 1.
+        let unit = f_office_units::Length::UNITS_PER_TWIP;
+        // At 600 dpi (2.4 twips/dot), check within 1 dot of exact start and exact width.
+        let expected_left = (3500 + left_twips) * unit;
+        assert!((left_x - expected_left).abs() <= 1524);
+        assert_eq!(right_x - left_x, (width_twips - 100) * unit);
+    }
+}
