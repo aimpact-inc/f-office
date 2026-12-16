@@ -25,22 +25,21 @@ pub fn read(value: &str) -> Option<bool> {
 /// `namespace`, off when the value turns it off, and on for any other value.
 #[must_use]
 pub fn element(doc: &Document, node: NodeId, namespace: &str) -> bool {
-    doc.attribute(node, Some(namespace), "val")
-        .is_none_or(|value| read(value) != Some(false))
+    on_unless_off(doc.attribute(node, Some(namespace), "val"))
+}
+
+/// Whether an on/off element whose `val` is `value` is on, as [`element`] reads it: on without
+/// a value, off when the value turns it off, and on for any other value.
+#[must_use]
+pub(crate) fn on_unless_off(value: Option<&str>) -> bool {
+    value.is_none_or(|value| read(value) != Some(false))
 }
 
 /// Whether the WordprocessingML on/off element `node` is on, treating only `0` and `false` as
 /// off (so `off` reads as on), matching section and settings readers.
 #[must_use]
 pub fn off_only_for_0_or_false(doc: &Document, node: NodeId) -> bool {
-    on_unless_0_or_false(doc.attribute(node, Some(W), "val"))
-}
-
-/// Whether an on/off element whose `val` is `value` is on under [`off_only_for_0_or_false`]: on
-/// without a value, off for `0` and `false`.
-#[must_use]
-pub(crate) fn on_unless_0_or_false(value: Option<&str>) -> bool {
-    !matches!(value, Some("0" | "false"))
+    !matches!(doc.attribute(node, Some(W), "val"), Some("0" | "false"))
 }
 
 /// Whether the WordprocessingML on/off element `node` is on, treating `0`, `false`, `off`, and

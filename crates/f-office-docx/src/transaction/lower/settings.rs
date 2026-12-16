@@ -8,7 +8,7 @@ use super::super::{Refusal, SourceParts};
 use super::Work;
 use crate::kinds;
 use crate::ns::{REL_SETTINGS, W};
-use crate::on_off::on_unless_0_or_false;
+use crate::on_off::on_unless_off;
 
 /// The elements of the settings (`CT_Settings`) that come before `w:trackRevisions` in the
 /// order of the schema of the transitional conformance.
@@ -56,10 +56,9 @@ fn switch(part: &XmlPart) -> Option<(usize, NodeKey)> {
 }
 
 /// Whether the settings part `part` turns tracked changes on: it holds the switch, and the
-/// switch's value does not turn it off, which only `0` and `false` do, as for the other
-/// settings.
+/// switch's value does not turn it off, which `0`, `false` and `off` do (`ST_OnOff`).
 pub(crate) fn tracks_revisions(part: &XmlPart) -> bool {
-    switch(part).is_some_and(|(_, node)| on_unless_0_or_false(part.attribute(node, Some(W), "val")))
+    switch(part).is_some_and(|(_, node)| on_unless_off(part.attribute(node, Some(W), "val")))
 }
 
 /// Turns tracked changes on in the settings part `part`, as the element `<w:trackRevisions/>`

@@ -158,6 +158,23 @@ fn the_switch_goes_in_its_place_among_the_settings_and_leaves_again() {
 }
 
 #[test]
+fn the_switch_is_off_for_each_value_of_st_on_off_that_turns_it_off() {
+    for (value, on) in [
+        ("0", false),
+        ("false", false),
+        ("off", false),
+        ("1", true),
+        ("true", true),
+        ("on", true),
+    ] {
+        let source = open(&with_settings(&format!(
+            r#"<w:trackRevisions w:val="{value}"/>"#
+        )));
+        assert_eq!(source.tracks_revisions(), on, "{value}");
+    }
+}
+
+#[test]
 fn a_switch_that_is_off_is_turned_on_in_its_place() {
     let original = with_settings(r#"<w:zoom w:percent="100"/><w:trackRevisions w:val="0"/>"#);
     let applied = apply_checked(&original, |_| vec![Edit::SetTrackRevisions { on: true }]);
