@@ -189,9 +189,13 @@ impl Work<'_> {
             let slice = map.text().get(local.clone()).ok_or(Refusal::OffText)?;
             // The plain text leaves out the objects in their text lines, such as pictures.
             plain_lines.push(slice.replace(OBJECT_REPLACEMENT, ""));
-            let selected =
-                select_paragraph_children(&self.part, paragraph, &map, &local, is_interior);
-            self.copy_paragraph_into(paragraph, &selected, fo_body)?;
+            let keep_ppr = !(idx == last_idx && range.ends_at_paragraph_start());
+            let selected = if keep_ppr {
+                select_paragraph_children(&self.part, paragraph, &map, &local, is_interior)
+            } else {
+                Vec::new()
+            };
+            self.copy_paragraph_into(paragraph, &selected, fo_body, keep_ppr)?;
         }
         Ok((plain_lines.join("\n"), fo_body))
     }
@@ -222,12 +226,13 @@ impl Work<'_> {
         paragraph: NodeKey,
         selected: &[NodeKey],
         fo_body: NodeKey,
+        keep_ppr: bool,
     ) -> Result<(), Refusal> {
         let at = self.part.child_count(fo_body);
         let copy_p = self.part.copy_node(paragraph, false, fo_body, at)?;
         self.part.remove_attribute(copy_p, Some(W14), "paraId")?;
         self.part.remove_attribute(copy_p, Some(W14), "textId")?;
-        if let Some(ppr) = w_child(&self.part, paragraph, "pPr") {
+        if keep_ppr && let Some(ppr) = w_child(&self.part, paragraph, "pPr") {
             let copy_ppr = self.part.copy_node(ppr, true, copy_p, 0)?;
             self.remove_children(copy_ppr, &["sectPr", "pPrChange"])?;
             self.remove_if_empty(copy_ppr)?;

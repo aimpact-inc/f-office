@@ -117,14 +117,14 @@ impl Work<'_> {
                 if let Some(place) = list {
                     self.check_list(*place)?;
                 }
-                for paragraph in self.range_paragraphs(range)? {
+                for paragraph in self.formatted_paragraphs(range)? {
                     self.set_list(paragraph, *list)?;
                 }
                 Ok(range)
             }
             Edit::ChangeListLevel { range, levels } => {
                 let range = self.positions.map_range(*range);
-                for paragraph in self.range_paragraphs(range)? {
+                for paragraph in self.formatted_paragraphs(range)? {
                     self.change_level(paragraph, *levels)?;
                 }
                 Ok(range)
@@ -132,7 +132,7 @@ impl Work<'_> {
             Edit::NewList { range, list } => {
                 let range = self.positions.map_range(*range);
                 check_definition(list)?;
-                let paragraphs = self.range_paragraphs(range)?;
+                let paragraphs = self.formatted_paragraphs(range)?;
                 let id = self.new_list(list)?;
                 for paragraph in paragraphs {
                     self.set_list(paragraph, Some(ListPlace::new(id, 0)))?;

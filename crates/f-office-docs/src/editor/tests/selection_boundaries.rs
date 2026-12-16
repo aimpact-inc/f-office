@@ -84,8 +84,8 @@ fn over_page0(viewer: &mut Viewer, (x_pt, y_pt): (f64, f64)) -> (f64, f64) {
 
 /// Viewport point over byte `offset` of paragraph `para_idx` (5 pt per ASCII char from x=72).
 fn char_pt(viewer: &mut Viewer, para_idx: usize, offset: usize) -> (f64, f64) {
-    let x_pt = 72.0 + (offset as f64) * 5.0 + 2.5;
-    let y_pt = 105.0 + (para_idx as f64) * 20.0;
+    let x_pt = 72.0 + f64::from(u32::try_from(offset).unwrap()) * 5.0 + 2.5;
+    let y_pt = 105.0 + f64::from(u32::try_from(para_idx).unwrap()) * 20.0;
     over_page0(viewer, (x_pt, y_pt))
 }
 
@@ -381,36 +381,26 @@ fn gesture_matrix_selection_format_readout_excludes_trailing_zero_paragraph() {
         if gesture.includes_p1_for_formatting() {
             // Spans Normal/left/plain p0 AND Heading2/right/bold p1 -> mixed.
             assert_eq!(
-                format.alignment, None,
-                "{gesture:?} must report mixed alignment"
-            );
-            assert_eq!(format.style, None, "{gesture:?} must report mixed style");
-            assert_eq!(
-                format.bold,
-                TriState::Mixed,
-                "{gesture:?} must report mixed bold"
+                (format.alignment, format.style, format.bold),
+                (None, None, TriState::Mixed),
+                "{gesture:?} must report mixed formatting across p0 and p1"
             );
         } else {
             // Ends inside p0 or at (p1, 0): must report p0's exact formatting with zero bleed from p1.
             assert_eq!(
-                format.alignment,
-                Some(Alignment::Start),
-                "{gesture:?} must report p0 alignment"
-            );
-            assert_eq!(
-                format.style,
-                Some(BuiltInStyle::Normal),
-                "{gesture:?} must report p0 style"
-            );
-            assert_eq!(
-                format.indent_start_twips,
-                Some(720),
-                "{gesture:?} must report p0 indent"
-            );
-            assert_eq!(
-                format.bold,
-                TriState::Off,
-                "{gesture:?} must report p0 bold state"
+                (
+                    format.alignment,
+                    format.style,
+                    format.indent_start_twips,
+                    format.bold,
+                ),
+                (
+                    Some(Alignment::Start),
+                    Some(BuiltInStyle::Normal),
+                    Some(720),
+                    TriState::Off,
+                ),
+                "{gesture:?} must report p0 formatting with no bleed from p1"
             );
         }
     }
@@ -470,6 +460,11 @@ fn triple_click_copy_remove_link_and_locked_next_paragraph_respect_boundary() {
     run(&mut session, EditorCommand::SetSelection(sel));
     let copied = session.source().copy(session.selection_range()).unwrap();
     assert_eq!(copied.plain_text, format!("{P0}\n"));
+    assert_eq!(
+        session.word_count().paragraphs,
+        1,
+        "word count of a single triple-clicked paragraph must be 1, not 2"
+    );
     assert!(
         !copied.ooxml.contains("Heading2") && !copied.ooxml.contains(r#"w:val="right""#),
         "copying triple-clicked p0 must not carry p1's Heading2/right pPr: {}",

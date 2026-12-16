@@ -148,7 +148,11 @@ impl SourceDocument {
             pages: 1,
             ..WordCount::default()
         };
-        for text in self.texts(range) {
+        let mut texts = self.texts(range);
+        if range.is_some_and(|range| range.ends_at_paragraph_start()) && texts.len() > 1 {
+            texts.pop();
+        }
+        for text in texts {
             counts.add_paragraph(&text);
         }
         counts

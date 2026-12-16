@@ -403,6 +403,18 @@ impl Work<'_> {
         Ok(found)
     }
 
+    /// The paragraphs that formatting, list, hyperlink-removal, and section edits over `range`
+    /// apply to: [`Self::range_paragraphs`], excluding a trailing `range.end.paragraph` when
+    /// `range` ends at its byte 0 without entering its text
+    /// ([`EditRange::ends_at_paragraph_start`]).
+    pub(super) fn formatted_paragraphs(&self, range: EditRange) -> Result<Vec<NodeKey>, Refusal> {
+        let mut found = self.range_paragraphs(range)?;
+        if range.ends_at_paragraph_start() && found.len() > 1 {
+            found.pop();
+        }
+        Ok(found)
+    }
+
     /// The next paragraph after `paragraph` in the order of its story.
     fn next_paragraph(&self, paragraph: NodeKey) -> Option<NodeKey> {
         let mut node = paragraph;
@@ -553,10 +565,12 @@ impl Work<'_> {
         &mut self,
         range: EditRange,
     ) -> Result<Vec<(NodeKey, Vec<NodeKey>, bool)>, Refusal> {
-        let paragraphs = self.range_paragraphs(range)?;
+        let trailing_zero = range.ends_at_paragraph_start();
+        let paragraphs = self.formatted_paragraphs(range)?;
         let last = paragraphs.len().saturating_sub(1);
-        let caret =
-            range.start.paragraph == range.end.paragraph && range.start.offset == range.end.offset;
+        let caret = !trailing_zero
+            && range.start.paragraph == range.end.paragraph
+            && range.start.offset == range.end.offset;
         let mut found = Vec::new();
         for (index, paragraph) in paragraphs.into_iter().enumerate() {
             let local = self.local_range(range, paragraph)?;
@@ -565,7 +579,11 @@ impl Work<'_> {
             let map = self.text_map(paragraph)?;
             let runs = self.runs_in(&map, &local);
             let empty_caret = caret && map.text().is_empty();
-            found.push((paragraph, runs, index < last || empty_caret));
+            found.push((
+                paragraph,
+                runs,
+                index < last || trailing_zero || empty_caret,
+            ));
         }
         Ok(found)
     }

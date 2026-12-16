@@ -527,7 +527,11 @@ impl<H: SourceHost> EditorSession<H> {
     fn indent(&mut self, steps: i8) -> Result<CommandOutcome, EditRefusal> {
         let range = self.selection_range();
         let mut edits = Vec::new();
-        for paragraph in self.source().paragraphs_of(range).unwrap_or_default() {
+        for paragraph in self
+            .source()
+            .formatted_paragraphs_of(range)
+            .unwrap_or_default()
+        {
             let here = EditRange::caret(EditPosition::typing(paragraph, 0));
             if self.source().own_list(paragraph).is_some() {
                 edits.push(Edit::ChangeListLevel {
@@ -578,7 +582,7 @@ impl<H: SourceHost> EditorSession<H> {
         let range = self.selection_range();
         let shown: Vec<NodeKey> = self
             .source()
-            .paragraphs_of(range)
+            .formatted_paragraphs_of(range)
             .unwrap_or_default()
             .into_iter()
             .filter(|&paragraph| {

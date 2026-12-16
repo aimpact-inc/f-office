@@ -130,6 +130,21 @@ impl SourceDocument {
         Ok(found)
     }
 
+    /// The paragraphs that formatting or format inspection over `range` applies to:
+    /// [`Self::paragraphs_of`], excluding a trailing `range.end.paragraph` when the range ends
+    /// at its byte 0 without entering its text ([`EditRange::ends_at_paragraph_start`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::paragraphs_of`].
+    pub fn formatted_paragraphs_of(&self, range: EditRange) -> Result<Vec<NodeKey>, Refusal> {
+        let mut found = self.paragraphs_of(range)?;
+        if range.ends_at_paragraph_start() && found.len() > 1 {
+            found.pop();
+        }
+        Ok(found)
+    }
+
     /// Whether `node` is one of [`Self::paragraphs`], from `node` and the elements that hold it
     /// alone.
     pub(super) fn is_paragraph(&self, node: NodeKey) -> bool {

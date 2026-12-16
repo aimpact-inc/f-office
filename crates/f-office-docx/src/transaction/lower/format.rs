@@ -404,7 +404,7 @@ impl Work<'_> {
         range: EditRange,
         mut change: impl FnMut(&mut Self, NodeKey) -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
-        for paragraph in self.range_paragraphs(range)? {
+        for paragraph in self.formatted_paragraphs(range)? {
             check_unlocked(&self.part, paragraph)?;
             let properties = self.paragraph_properties(paragraph)?;
             change(self, properties)?;

@@ -343,34 +343,23 @@ impl SourceDocument {
     /// for a source made without its reader, which knows no styles of its target.
     pub fn selection_format(&self, range: EditRange) -> Result<SelectionFormat, Refusal> {
         let context = self.formats.0.as_deref().ok_or(Refusal::NoSuchPart)?;
-        let paragraphs = self.paragraphs_of(range)?;
+        let trailing_zero = range.ends_at_paragraph_start();
+        let paragraphs = self.formatted_paragraphs_of(range)?;
+        if trailing_zero {
+            let _ = self.text(range.end.paragraph)?;
+        }
         let last = paragraphs.len().saturating_sub(1);
-        let caret = last == 0 && range.start.offset == range.end.offset;
+        let caret = !trailing_zero && last == 0 && range.start.offset == range.end.offset;
         let part = self.main();
         let mut texts = Vec::new();
         let mut shown = Vec::new();
         let mut link = None;
         for (at, &paragraph) in paragraphs.iter().enumerate() {
-            let map = self.text(paragraph)?;
-            let text = map.text();
             let from = if at == 0 { range.start.offset } else { 0 };
-            let to = if at == last {
-                range.end.offset
-            } else {
-                text.len()
-            };
-            if from > to || !text.is_char_boundary(from) || !text.is_char_boundary(to) {
-                return Err(Refusal::OffText);
-            }
+            let to = (at == last && !trailing_zero).then_some(range.end.offset);
+            let samples =
+                self.paragraph_samples(paragraph, from, to, caret, at < last || trailing_zero)?;
             let cascaded = context.paragraph(part, paragraph);
-            let mut samples = if caret {
-                vec![caret_sample(part, &map, from)]
-            } else {
-                range_samples(part, &map, from, to)
-            };
-            if !caret && at < last {
-                samples.push(Sample::Mark);
-            }
             for sample in samples {
                 if let (None, Sample::Run(Some(run))) = (&link, sample) {
                     link = self.hyperlink_of(part, run);
@@ -382,6 +371,34 @@ impl SourceDocument {
             );
         }
         Ok(selection_format(&texts, &shown, link))
+    }
+
+    /// Collects the character/run/mark samples of `paragraph` for bytes `from..to` (or to the end
+    /// of the paragraph when `to` is `None`).
+    fn paragraph_samples(
+        &self,
+        paragraph: NodeKey,
+        from: usize,
+        to: Option<usize>,
+        caret: bool,
+        include_mark: bool,
+    ) -> Result<Vec<Sample>, Refusal> {
+        let map = self.text(paragraph)?;
+        let text = map.text();
+        let to = to.unwrap_or(text.len());
+        if from > to || !text.is_char_boundary(from) || !text.is_char_boundary(to) {
+            return Err(Refusal::OffText);
+        }
+        let part = self.main();
+        let mut samples = if caret {
+            vec![caret_sample(part, &map, from)]
+        } else {
+            range_samples(part, &map, from, to)
+        };
+        if !caret && include_mark {
+            samples.push(Sample::Mark);
+        }
+        Ok(samples)
     }
 
     /// The tab stops of the paragraph `paragraph` after the cascade of its style and its own

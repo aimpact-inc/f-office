@@ -117,6 +117,15 @@ impl EditRange {
     pub const fn caret(at: EditPosition) -> Self {
         Self { start: at, end: at }
     }
+
+    /// Whether the range ends right at byte 0 of a later paragraph without entering its text, as
+    /// triple-click, last-sentence selection and `Shift+Down` from column 0 produce: text-span
+    /// edits cross the paragraph break into `end.paragraph`, whereas paragraph formatting and
+    /// format readout stop before it.
+    #[must_use]
+    pub fn ends_at_paragraph_start(&self) -> bool {
+        self.start.paragraph != self.end.paragraph && self.end.offset == 0
+    }
 }
 
 /// One edit of a transaction. The places that it names are places of the version before the

@@ -169,7 +169,7 @@ impl Work<'_> {
             }
             Edit::RemoveHyperlink { range, style } => {
                 let range = self.positions.map_range(*range);
-                for paragraph in self.range_paragraphs(range)? {
+                for paragraph in self.formatted_paragraphs(range)? {
                     let local = self.local_range(range, paragraph)?;
                     self.remove_hyperlinks(paragraph, &local, style.as_deref())?;
                 }
@@ -183,7 +183,7 @@ impl Work<'_> {
                 let range = self.positions.map_range(*range);
                 check_section(properties)?;
                 let mut sections = Vec::new();
-                for paragraph in self.range_paragraphs(range)? {
+                for paragraph in self.formatted_paragraphs(range)? {
                     let section = self.section_of(paragraph)?;
                     if !sections.contains(&section) {
                         sections.push(section);
