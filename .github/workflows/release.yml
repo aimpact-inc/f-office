@@ -99,7 +99,8 @@ jobs:
             "f-office-docx"
             "f-office"
             "f-office-docs"
-            "f-office-cli f-office-wasm"
+            "f-office-cli"
+            "f-office-wasm"
           )
           for layer in "${LAYERS[@]}"; do
             for crate in ${layer}; do
