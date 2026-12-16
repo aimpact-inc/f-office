@@ -360,11 +360,10 @@ fn the_borders_of_the_selected_cells_change_in_one_step_and_reopen() {
 }
 
 #[test]
-fn the_pen_updates_without_edit_outside_table_and_applies_immediately_inside_table() {
+fn the_pen_updates_without_edit_outside_table() {
     let mut session = table_session();
-    let pen = session.view_state().border_pen;
     assert_eq!(
-        pen.line(),
+        session.view_state().border_pen.line(),
         Some(BorderLine::new(
             BorderStyle::Lines(LineStyle::Single),
             Length::from_eighth_points(4).unwrap(),
@@ -373,7 +372,6 @@ fn the_pen_updates_without_edit_outside_table_and_applies_immediately_inside_tab
         )),
         "a single line, half a point wide, of the automatic color"
     );
-    // Outside the table, setting pen style/width/color updates view state without editing.
     let outside = session.source().paragraphs().len() - 1;
     let outside_pos = place(&session, outside, 0);
     run(
@@ -398,19 +396,21 @@ fn the_pen_updates_without_edit_outside_table_and_applies_immediately_inside_tab
             Some([0xC0, 0x00, 0x00])
         )
     );
-    // Inside the table, changing border style/width/color immediately applies to the cell(s).
+}
+
+#[test]
+fn the_pen_applies_immediately_inside_table() {
+    let mut session = table_session();
     let inside_pos = place(&session, 0, 0);
     run(
         &mut session,
         EditorCommand::SetSelection(Selection::caret(inside_pos)),
     );
-    assert!(matches!(
-        run(
-            &mut session,
-            EditorCommand::SetBorderPenColor(Some([0x00, 0x80, 0x00])),
-        ),
-        CommandOutcome::DocumentChanged { .. }
-    ));
+    let outcome = run(
+        &mut session,
+        EditorCommand::SetBorderPenColor(Some([0x00, 0x80, 0x00])),
+    );
+    assert!(matches!(outcome, CommandOutcome::DocumentChanged { .. }));
     assert!(main_xml(&session).contains(r#"w:color="008000""#));
     run(&mut session, EditorCommand::Undo);
     assert!(!main_xml(&session).contains(r#"w:color="008000""#));

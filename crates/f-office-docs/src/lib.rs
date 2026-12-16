@@ -891,25 +891,15 @@ impl Viewer {
             self.selection = Some((target, target));
             return true;
         }
-        let page_tops: Vec<f64> = if matches!(motion, CaretMove::PageUp | CaretMove::PageDown) {
-            let mut y = 0.0;
-            self.sizes
-                .iter()
-                .map(|(_, h)| {
-                    let top = y;
-                    y += *h;
-                    top
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let step_pt = (self.viewport.1 / (self.zoom_factor() * PIXELS_PER_POINT)).max(72.0);
-        let page_jump = matches!(motion, CaretMove::PageUp | CaretMove::PageDown)
-            .then_some((page_tops.as_slice(), step_pt));
-        let next_focus = self
-            .texts
-            .move_place(focus, motion, &mut self.goal_x, page_jump);
+        let page_jump = self.page_jump_metrics(motion);
+        let next_focus = self.texts.move_place(
+            focus,
+            motion,
+            &mut self.goal_x,
+            page_jump
+                .as_ref()
+                .map(|(tops, step)| (tops.as_slice(), *step)),
+        );
         let next = if extend {
             (anchor, next_focus)
         } else {
@@ -918,6 +908,25 @@ impl Viewer {
         let changed = self.selection != Some(next);
         self.selection = Some(next);
         changed
+    }
+
+    /// Cumulative page top coordinates and viewport step in points for `PageUp`/`PageDown`.
+    fn page_jump_metrics(&self, motion: CaretMove) -> Option<(Vec<f64>, f64)> {
+        if !matches!(motion, CaretMove::PageUp | CaretMove::PageDown) {
+            return None;
+        }
+        let mut y = 0.0;
+        let tops = self
+            .sizes
+            .iter()
+            .map(|(_, h)| {
+                let top = y;
+                y += *h;
+                top
+            })
+            .collect();
+        let step_pt = (self.viewport.1 / (self.zoom_factor() * PIXELS_PER_POINT)).max(72.0);
+        Some((tops, step_pt))
     }
 
     /// The selection's anchor and focus, none without a selection.

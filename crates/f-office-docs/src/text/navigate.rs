@@ -258,20 +258,24 @@ impl Texts {
         };
         let candidate = if down {
             let after = idx + 1;
-            if after >= lines.len() {
+            let Some(tail) = lines.get(after..) else {
+                return self.story_edge(place.story, true);
+            };
+            if tail.is_empty() {
                 return self.story_edge(place.story, true);
             }
-            lines[after..]
-                .iter()
+            tail.iter()
                 .enumerate()
                 .find(|(_, v)| line_y(v) >= target_y)
                 .map_or(lines.len() - 1, |(rel, _)| after + rel)
         } else {
-            if idx == 0 {
+            let Some(head) = lines.get(..idx) else {
+                return self.story_edge(place.story, false);
+            };
+            if head.is_empty() {
                 return self.story_edge(place.story, false);
             }
-            lines[..idx]
-                .iter()
+            head.iter()
                 .enumerate()
                 .rev()
                 .find(|(_, v)| line_y(v) <= target_y)
