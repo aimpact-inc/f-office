@@ -12,6 +12,7 @@ use super::*;
 mod clipboard_and_find;
 mod format;
 mod insert;
+mod selection_boundaries;
 mod text;
 
 /// A DOCX file of the blank document with the body `body`, one section of US Letter, and each
