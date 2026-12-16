@@ -45,7 +45,7 @@ const RECORD_ONLY: [&str; 5] = [
 ];
 
 /// Every local name in WordprocessingML that represents a tracked revision element.
-const REVISION_LOCALS: [&str; 24] = [
+pub(super) const REVISION_LOCALS: [&str; 24] = [
     "ins",
     "del",
     "moveFrom",

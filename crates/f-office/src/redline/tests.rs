@@ -1,6 +1,8 @@
 //! Tier 1 & 2 tests for `MarkupMode::{NoMarkup, SimpleMarkup, AllMarkup, Original}` rendering
 //! and deterministic `f_office::redline(v1, v2)` algebraic duality & OOXML invariants.
 
+mod writes;
+
 use f_office_docx::package_check::{PackageCheck, Severity};
 use f_office_docx::testing::{self, WordParts as _};
 use f_office_opc::{Error as PackageError, Limits, Package};
@@ -551,9 +553,10 @@ fn redline_fails_when_the_revised_content_types_break_the_xml_limits() {
     );
 }
 
-#[test]
-fn redline_brings_the_relationships_of_inserted_content_under_ids_of_the_original() {
-    let png = crate::picture_tests::black_png();
+/// A document with one clause and a hyperlink relationship `rId2`, and the same document with
+/// a paragraph of two hyperlinks and a picture after the clause, whose relationships take other
+/// IDs and targets.
+fn inserted_relationships() -> (Vec<u8>, Vec<u8>) {
     let v1 = testing::docx(&p("Clause 1."))
         .word_part("rId1", "styles", "styles.xml", "styles", BALLOON_STYLE)
         .external_relationship(
@@ -585,10 +588,16 @@ fn redline_brings_the_relationships_of_inserted_content_under_ids_of_the_origina
             "hyperlink",
             "https://example.org/old",
         )
-        .part("word/media/image1.png", png.clone())
+        .part("word/media/image1.png", crate::picture_tests::black_png())
         .part("[Content_Types].xml", content_types(true))
         .zip()
         .unwrap();
+    (v1, v2)
+}
+
+#[test]
+fn redline_brings_the_relationships_of_inserted_content_under_ids_of_the_original() {
+    let (v1, v2) = inserted_relationships();
     let track = TrackChanges::new("Reviewer".to_owned());
     let edited = assert_redline_duality(&v1, &v2, &track);
     assert_eq!(
@@ -599,7 +608,10 @@ fn redline_brings_the_relationships_of_inserted_content_under_ids_of_the_origina
         ]
     );
     let drawing = "http://schemas.openxmlformats.org/drawingml/2006/main";
-    assert_eq!(named_targets(&edited, drawing, "blip", "embed"), [png]);
+    assert_eq!(
+        named_targets(&edited, drawing, "blip", "embed"),
+        [crate::picture_tests::black_png()]
+    );
 }
 
 /// The elements of the main namespace named `locals` in the main part of `docx`, in document
@@ -647,30 +659,35 @@ fn authors(docx: &[u8]) -> Vec<String> {
     authors
 }
 
-#[test]
-fn redline_writes_each_hyperlink_that_a_change_touches_as_a_hyperlink_field() {
-    let link = |text: &str| {
-        format!(
-            r#"<w:p><w:r><w:t xml:space="preserve">Read the </w:t></w:r><w:hyperlink r:id="rId2" w:anchor="part" w:tgtFrame="_blank" w:tooltip="Open the guide"><w:r><w:t>{text}</w:t></w:r></w:hyperlink></w:p>"#
-        )
-    };
+/// A document of a paragraph "Read the " and a hyperlink `text` with an anchor, a frame and a
+/// tooltip, and of a paragraph of an unchanged hyperlink "Notes", both to one address.
+fn linked_document(text: &str) -> Vec<u8> {
+    let link = format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">Read the </w:t></w:r><w:hyperlink r:id="rId2" w:anchor="part" w:tgtFrame="_blank" w:tooltip="Open the guide"><w:r><w:t>{text}</w:t></w:r></w:hyperlink></w:p>"#
+    );
     let unchanged =
         r#"<w:p><w:hyperlink r:id="rId2"><w:r><w:t>Notes</w:t></w:r></w:hyperlink></w:p>"#;
-    let document = |text: &str| {
-        testing::docx(&format!("{}{unchanged}", link(text)))
-            .word_part("rId1", "styles", "styles.xml", "styles", BALLOON_STYLE)
-            .external_relationship(
-                "word/document.xml",
-                "rId2",
-                "hyperlink",
-                "https://example.org/guide",
-            )
-            .part("[Content_Types].xml", content_types(false))
-            .zip()
-            .unwrap()
-    };
+    testing::docx(&format!("{link}{unchanged}"))
+        .word_part("rId1", "styles", "styles.xml", "styles", BALLOON_STYLE)
+        .external_relationship(
+            "word/document.xml",
+            "rId2",
+            "hyperlink",
+            "https://example.org/guide",
+        )
+        .part("[Content_Types].xml", content_types(false))
+        .zip()
+        .unwrap()
+}
+
+#[test]
+fn redline_writes_each_hyperlink_that_a_change_touches_as_a_hyperlink_field() {
     let track = TrackChanges::new("Reviewer".to_owned());
-    let edited = assert_redline_duality(&document("guide"), &document("short guide"), &track);
+    let edited = assert_redline_duality(
+        &linked_document("guide"),
+        &linked_document("short guide"),
+        &track,
+    );
     let instruction =
         r#"HYPERLINK "https://example.org/guide" \l "part" \t "_blank" \o "Open the guide" \h"#;
     assert_eq!(field_instructions(&edited), [instruction, instruction]);
@@ -783,15 +800,17 @@ fn redline_puts_a_break_without_a_run_into_a_run_of_its_own() {
     }
 }
 
+/// A paragraph whose run declares the Strict namespace of WordprocessingML.
+const STRICT_PARAGRAPH: &str = r#"<w:p><s:r xmlns:s="http://purl.oclc.org/ooxml/wordprocessingml/main"><s:t>See the plan.</s:t></s:r></w:p>"#;
+
 /// Word reads each Strict namespace as its Transitional twin, also where the two forms mix: a
 /// paragraph that declares a Strict namespace comes into the redline, and goes, as it stands.
 #[test]
 fn redline_adds_and_removes_a_paragraph_that_declares_a_strict_namespace() {
     let monday = p("We meet on Monday.");
-    let strict = r#"<w:p><s:r xmlns:s="http://purl.oclc.org/ooxml/wordprocessingml/main"><s:t>See the plan.</s:t></s:r></w:p>"#;
     let end = p("See you there.");
     let without = format!("{monday}{end}");
-    let with = format!("{monday}{strict}{end}");
+    let with = format!("{monday}{STRICT_PARAGRAPH}{end}");
     let added = redline_main(&without, &with);
     assert!(
         added.contains("purl.oclc.org") && added.contains("<w:ins "),
@@ -928,22 +947,18 @@ fn trim_common_edges_keeps_whole_words() {
 /// When redlining falls back to paragraph-level deletion + insertion on a paragraph carrying a
 /// bookmark, the inserted paragraph's `w:bookmarkStart`/`w:bookmarkEnd` `w:id` values must be
 /// reassigned so the redlined document never contains duplicate bookmark IDs.
+/// A document of one paragraph in the bookmark `bm_1`, numbered 1, of the word `word` and a
+/// column break.
+fn bookmarked(word: &str) -> Vec<u8> {
+    make_docx(&format!(
+        r#"<w:p><w:bookmarkStart w:id="1" w:name="bm_1"/><w:r><w:t>{word}</w:t><w:br w:type="column"/></w:r><w:bookmarkEnd w:id="1"/></w:p>"#
+    ))
+}
+
 #[test]
 fn rekeys_colliding_bookmark_ids_on_paragraph_replacement() {
-    let original = make_docx(concat!(
-        r#"<w:p>"#,
-        r#"<w:bookmarkStart w:id="1" w:name="bm_1"/>"#,
-        r#"<w:r><w:t>anchor</w:t><w:br w:type="column"/></w:r>"#,
-        r#"<w:bookmarkEnd w:id="1"/>"#,
-        r#"</w:p>"#,
-    ));
-    let revised = make_docx(concat!(
-        r#"<w:p>"#,
-        r#"<w:bookmarkStart w:id="1" w:name="bm_1"/>"#,
-        r#"<w:r><w:t>column</w:t><w:br w:type="column"/></w:r>"#,
-        r#"<w:bookmarkEnd w:id="1"/>"#,
-        r#"</w:p>"#,
-    ));
+    let original = bookmarked("anchor");
+    let revised = bookmarked("column");
     let track = TrackChanges::new("Reviewer".to_owned());
     let out = redline(&original, &revised, &track, EditLimits::default())
         .expect("redline must succeed")

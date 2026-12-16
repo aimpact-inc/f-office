@@ -9,13 +9,13 @@ use f_office_xml::{Document, Limits as XmlLimits, NodeId};
 
 use super::comments::assert_package_valid;
 use super::{
-    At, EditOptions, File, Operation, PatchError, PatchFault, Payload, Position, ShapeFault,
-    TrackChanges, Verb, add_text, add_xml, address, blocks_of, has_part, p, part_text, path,
-    remove_node, remove_text, replace_node, replace_text, texts,
+    At, Builder, EditOptions, File, Operation, PatchError, PatchFault, Payload, Position,
+    ShapeFault, TrackChanges, Verb, add_text, add_xml, address, blocks_of, body_xml, has_part, p,
+    part_text, path, remove_node, remove_text, replace_node, replace_text, texts,
 };
 use crate::ns::{self, W};
 use crate::patch::plan;
-use crate::testing::{DOCUMENT, WordParts as _};
+use crate::testing::{DOCUMENT, WordParts as _, assert_frozen};
 
 fn track(author: &str) -> TrackChanges {
     let mut tc = TrackChanges::new(author.to_owned());
@@ -727,5 +727,187 @@ fn reject_all_strips_orphaned_comment_anchor_and_dissolves_inserted_paragraph() 
         out.matches("<w:p>").count() + out.matches("<w:p ").count(),
         1,
         "dissolved inserted paragraph should not remain as an empty ghost paragraph: {out}"
+    );
+}
+
+/// A paragraph "due in 45 business days" whose "45 business" is Alice's insertion 7.
+const ALICE_INSERTED: &str = concat!(
+    r#"<w:p><w:r><w:t xml:space="preserve">due in </w:t></w:r>"#,
+    r#"<w:ins w:id="7" w:author="Alice" w:date="2026-12-01T00:00:00Z"><w:r><w:t>45 business</w:t></w:r></w:ins>"#,
+    r#"<w:r><w:t xml:space="preserve"> days</w:t></w:r></w:p>"#,
+);
+
+/// A paragraph "alpha gamma" of Alice's insertion 10, which holds Bob's deletion 11 of "beta",
+/// and Bob's insertion 12 of "gamma".
+const BOB_IN_ALICE: &str = concat!(
+    r#"<w:p><w:ins w:id="10" w:author="Alice" w:date="2026-12-01T00:00:00Z"><w:r><w:t xml:space="preserve">alpha </w:t></w:r>"#,
+    r#"<w:del w:id="11" w:author="Bob" w:date="2026-12-02T00:00:00Z"><w:r><w:delText>beta</w:delText></w:r></w:del></w:ins>"#,
+    r#"<w:ins w:id="12" w:author="Bob" w:date="2026-12-02T00:00:00Z"><w:r><w:t>gamma</w:t></w:r></w:ins></w:p>"#,
+);
+
+/// Each tracked edit of a revision of another edit: what it does, its body, its author and
+/// its operation.
+fn nested_edits() -> Vec<(&'static str, &'static str, &'static str, Operation)> {
+    vec![
+        (
+            "the author of an insertion replaces a part of it",
+            ALICE_INSERTED,
+            "Alice",
+            replace_text("p1", "45", "60"),
+        ),
+        (
+            "the author of an insertion removes a part of it",
+            ALICE_INSERTED,
+            "Alice",
+            remove_text("p1", "business"),
+        ),
+        (
+            "another author replaces a part of an insertion",
+            ALICE_INSERTED,
+            "Bob",
+            replace_text("p1", "business", "calendar"),
+        ),
+        (
+            "another author removes a whole insertion",
+            ALICE_INSERTED,
+            "Bob",
+            remove_text("p1", "45 business"),
+        ),
+        (
+            "another author adds text inside an insertion",
+            ALICE_INSERTED,
+            "Bob",
+            add_text("p1", "business", Position::Before, "working "),
+        ),
+        (
+            "another author replaces text across an insertion and plain text",
+            ALICE_INSERTED,
+            "Bob",
+            replace_text("p1", "in 45", "within 90"),
+        ),
+        (
+            "a third author replaces text across two authors' insertions and a deletion",
+            BOB_IN_ALICE,
+            "Carol",
+            replace_text("p1", "alpha gamma", "delta"),
+        ),
+        (
+            "the author of a deletion inside an insertion replaces the insertion's text",
+            BOB_IN_ALICE,
+            "Bob",
+            replace_text("p1", "alpha", "omega"),
+        ),
+    ]
+}
+
+#[test]
+fn tracked_edits_of_revisions_write_the_frozen_authors_numbers_and_dates() {
+    let expected: Vec<(&str, &str)> = vec![
+        (
+            "the author of an insertion replaces a part of it",
+            r#"<w:p><w:r><w:t xml:space="preserve">due in </w:t></w:r><w:ins w:id="7" w:author="Alice" w:date="2026-12-01T00:00:00Z"><w:r><w:t>60</w:t></w:r><w:r><w:t xml:space="preserve"> business</w:t></w:r></w:ins><w:r><w:t xml:space="preserve"> days</w:t></w:r></w:p>"#,
+        ),
+        (
+            "the author of an insertion removes a part of it",
+            r#"<w:p><w:r><w:t xml:space="preserve">due in </w:t></w:r><w:ins w:id="7" w:author="Alice" w:date="2026-12-01T00:00:00Z"><w:r><w:t xml:space="preserve">45 </w:t></w:r></w:ins><w:r><w:t xml:space="preserve"> days</w:t></w:r></w:p>"#,
+        ),
+        (
+            "another author replaces a part of an insertion",
+            r#"<w:p><w:r><w:t xml:space="preserve">due in </w:t></w:r><w:ins w:id="7" w:author="Alice" w:date="2026-12-01T00:00:00Z"><w:r><w:t xml:space="preserve">45 </w:t></w:r><w:del w:id="8" w:author="Bob" w:date="2026-12-07T09:00:00Z"><w:r><w:delText>business</w:delText></w:r></w:del></w:ins><w:ins w:id="9" w:author="Bob" w:date="2026-12-07T09:00:00Z"><w:r><w:t>calendar</w:t></w:r></w:ins><w:r><w:t xml:space="preserve"> days</w:t></w:r></w:p>"#,
+        ),
+        (
+            "another author removes a whole insertion",
+            r#"<w:p><w:r><w:t xml:space="preserve">due in </w:t></w:r><w:ins w:id="7" w:author="Alice" w:date="2026-12-01T00:00:00Z"><w:del w:id="8" w:author="Bob" w:date="2026-12-07T09:00:00Z"><w:r><w:delText>45 business</w:delText></w:r></w:del></w:ins><w:r><w:t xml:space="preserve"> days</w:t></w:r></w:p>"#,
+        ),
+        (
+            "another author adds text inside an insertion",
+            r#"<w:p><w:r><w:t xml:space="preserve">due in </w:t></w:r><w:ins w:id="7" w:author="Alice" w:date="2026-12-01T00:00:00Z"><w:r><w:t xml:space="preserve">45 </w:t></w:r></w:ins><w:ins w:id="8" w:author="Bob" w:date="2026-12-07T09:00:00Z"><w:r><w:t xml:space="preserve">working </w:t></w:r></w:ins><w:ins w:id="9" w:author="Alice" w:date="2026-12-01T00:00:00Z"><w:r><w:t>business</w:t></w:r></w:ins><w:r><w:t xml:space="preserve"> days</w:t></w:r></w:p>"#,
+        ),
+        (
+            "another author replaces text across an insertion and plain text",
+            r#"<w:p><w:r><w:t xml:space="preserve">due </w:t></w:r><w:del w:id="8" w:author="Bob" w:date="2026-12-07T09:00:00Z"><w:r><w:delText xml:space="preserve">in </w:delText></w:r></w:del><w:ins w:id="7" w:author="Alice" w:date="2026-12-01T00:00:00Z"><w:del w:id="9" w:author="Bob" w:date="2026-12-07T09:00:00Z"><w:r><w:delText>45</w:delText></w:r></w:del></w:ins><w:ins w:id="10" w:author="Bob" w:date="2026-12-07T09:00:00Z"><w:r><w:t>within 90</w:t></w:r></w:ins><w:ins w:id="11" w:author="Alice" w:date="2026-12-01T00:00:00Z"><w:r><w:t xml:space="preserve"> business</w:t></w:r></w:ins><w:r><w:t xml:space="preserve"> days</w:t></w:r></w:p>"#,
+        ),
+        (
+            "a third author replaces text across two authors' insertions and a deletion",
+            r#"<w:p><w:ins w:id="10" w:author="Alice" w:date="2026-12-01T00:00:00Z"><w:del w:id="13" w:author="Carol" w:date="2026-12-07T09:00:00Z"><w:r><w:delText xml:space="preserve">alpha </w:delText></w:r></w:del><w:del w:id="11" w:author="Bob" w:date="2026-12-02T00:00:00Z"><w:r><w:delText>beta</w:delText></w:r></w:del></w:ins><w:ins w:id="12" w:author="Bob" w:date="2026-12-02T00:00:00Z"><w:del w:id="14" w:author="Carol" w:date="2026-12-07T09:00:00Z"><w:r><w:delText>gamma</w:delText></w:r></w:del></w:ins><w:ins w:id="15" w:author="Carol" w:date="2026-12-07T09:00:00Z"><w:r><w:t>delta</w:t></w:r></w:ins></w:p>"#,
+        ),
+        (
+            "the author of a deletion inside an insertion replaces the insertion's text",
+            r#"<w:p><w:ins w:id="10" w:author="Alice" w:date="2026-12-01T00:00:00Z"><w:del w:id="13" w:author="Bob" w:date="2026-12-07T09:00:00Z"><w:r><w:delText>alpha</w:delText></w:r></w:del></w:ins><w:ins w:id="14" w:author="Bob" w:date="2026-12-07T09:00:00Z"><w:r><w:t>omega</w:t></w:r></w:ins><w:ins w:id="15" w:author="Alice" w:date="2026-12-01T00:00:00Z"><w:r><w:t xml:space="preserve"> </w:t></w:r><w:del w:id="11" w:author="Bob" w:date="2026-12-02T00:00:00Z"><w:r><w:delText>beta</w:delText></w:r></w:del></w:ins><w:ins w:id="12" w:author="Bob" w:date="2026-12-02T00:00:00Z"><w:r><w:t>gamma</w:t></w:r></w:ins></w:p>"#,
+        ),
+    ];
+    let found: Vec<(&str, String)> = nested_edits()
+        .into_iter()
+        .map(|(name, body, author, operation)| {
+            let file = File::new(body);
+            let bytes = apply_tracked(&file.bytes, &[operation], Some(track(author)));
+            (name, body_xml(&bytes))
+        })
+        .collect();
+    assert_frozen(&found, &expected);
+}
+
+/// A header, a footer, footnotes, endnotes and comments whose largest annotation numbers
+/// (`w:id`) are 42, 50, 61, 70 and 80.
+fn numbered_parts(builder: Builder) -> Builder {
+    builder
+        .word_part(
+            "rIdHeader",
+            "header",
+            "header1.xml",
+            "hdr",
+            r#"<w:p><w:bookmarkStart w:id="42" w:name="h"/><w:bookmarkEnd w:id="42"/></w:p>"#,
+        )
+        .word_part(
+            "rIdFooter",
+            "footer",
+            "footer1.xml",
+            "ftr",
+            r#"<w:p><w:ins w:id="50" w:author="X"><w:r><w:t>f</w:t></w:r></w:ins></w:p>"#,
+        )
+        .word_part(
+            "rIdFootnotes",
+            "footnotes",
+            "footnotes.xml",
+            "footnotes",
+            r#"<w:footnote w:id="61"><w:p/></w:footnote>"#,
+        )
+        .word_part(
+            "rIdEndnotes",
+            "endnotes",
+            "endnotes.xml",
+            "endnotes",
+            r#"<w:endnote w:id="70"><w:p/></w:endnote>"#,
+        )
+        .word_part(
+            "rIdComments",
+            "comments",
+            "comments.xml",
+            "comments",
+            r#"<w:comment w:id="80" w:author="X"><w:p/></w:comment>"#,
+        )
+}
+
+#[test]
+fn new_annotation_numbers_are_above_those_of_every_part_that_the_main_part_names() {
+    let file = File::with(
+        &format!("{}{}", p("Clause text"), p("anchor")),
+        numbered_parts,
+    );
+    let mut comment = Operation::new(Verb::Add);
+    comment.at = Some(address("p2"));
+    comment.text = Some("anchor".to_owned());
+    comment.payload = Some(Payload::Comment(crate::patch::Comment::new(
+        "Alice".to_owned(),
+        "Note".to_owned(),
+    )));
+    let bytes = apply_tracked(
+        &file.bytes,
+        &[replace_text("p1", "text", "word"), comment],
+        Some(track("Alice")),
+    );
+    assert_eq!(
+        body_xml(&bytes),
+        r#"<w:p><w:r><w:t xml:space="preserve">Clause </w:t></w:r><w:del w:id="82" w:author="Alice" w:date="2026-12-07T09:00:00Z"><w:r><w:delText>text</w:delText></w:r></w:del><w:ins w:id="83" w:author="Alice" w:date="2026-12-07T09:00:00Z"><w:r><w:t>word</w:t></w:r></w:ins></w:p><w:p><w:commentRangeStart w:id="81"/><w:r><w:t xml:space="preserve">anchor</w:t></w:r><w:commentRangeEnd w:id="81"/><w:r><w:commentReference w:id="81"/></w:r></w:p>"#
     );
 }

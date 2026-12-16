@@ -1,9 +1,13 @@
 //! Small DOCX packages for the tests of the crates that lay out DOCX files, behind the feature
 //! `testing`, on the package builder of `f-office-opc`: the namespace of WordprocessingML, the
 //! root of a part, the main document and the parts that it names, and the main document, a
-//! paragraph and a table as Word 2013 and later write them, written once.
+//! paragraph and a table as Word 2013 and later write them, written once. Beside them, the
+//! parts that an edit of a package changed and an assert of frozen outcomes, for the tests that
+//! freeze what an edit writes.
 
 use std::fmt::Write as _;
+
+use f_office_opc::{Limits, Package};
 
 pub use f_office_opc::CONTENT_TYPES_PART;
 pub use f_office_opc::testing::{Builder, RELATIONSHIPS, zip};
@@ -194,6 +198,60 @@ impl Replaced for str {
         assert!(self.contains(from), "the XML does not hold {from:?}");
         self.replace(from, to)
     }
+}
+
+/// The parts of the DOCX file `after` that differ from those of `before`, in the order of the
+/// package: each added or changed part as its name and its text, or its length in bytes when it
+/// is not text, and then each removed part as its name after a minus sign, one to a line after
+/// the first, each line indented.
+///
+/// # Errors
+///
+/// When `before` or `after` is not a package.
+pub fn changed_parts(before: &[u8], after: &[u8]) -> Result<String, f_office_opc::Error> {
+    let before = Package::open(before, &Limits::default())?;
+    let after = Package::open(after, &Limits::default())?;
+    let changed = after
+        .part_names()
+        .filter(|name| before.part(name) != after.part(name))
+        .map(|name| {
+            let bytes = after.part(name).unwrap_or_default();
+            match std::str::from_utf8(bytes) {
+                Ok(text) => format!("{name} = {text}"),
+                Err(_) => format!("{name} = {} bytes", bytes.len()),
+            }
+        });
+    let removed = before
+        .part_names()
+        .filter(|name| after.part(name).is_none())
+        .map(|name| format!("-{name}"));
+    Ok(changed.chain(removed).collect::<Vec<_>>().join("\n  "))
+}
+
+/// The listing of the named outcomes `found`: each name on a line, and its outcome on the next
+/// line, indented, from which a frozen list is written.
+#[must_use]
+pub fn frozen_listing(found: &[(&str, String)]) -> String {
+    found
+        .iter()
+        .flat_map(|(name, outcome)| ["\n", name, "\n  ", outcome.as_str()])
+        .collect()
+}
+
+/// Asserts that the named outcomes `found` are the frozen outcomes `expected`, and gives their
+/// [`frozen_listing`] when they differ, from which the frozen list is written again.
+///
+/// # Panics
+///
+/// When an outcome differs from its frozen outcome.
+#[track_caller]
+pub fn assert_frozen(found: &[(&str, String)], expected: &[(&str, &str)]) {
+    let listing = frozen_listing(found);
+    let found: Vec<(&str, &str)> = found
+        .iter()
+        .map(|(name, outcome)| (*name, outcome.as_str()))
+        .collect();
+    assert_eq!(found, expected, "{listing}");
 }
 
 #[cfg(test)]

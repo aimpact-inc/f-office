@@ -8,13 +8,17 @@ use f_office_opc::{Limits, Package, write_package};
 use f_office_xml::{Document, Limits as XmlLimits};
 
 use super::super::{
-    At, Comment, EditOptions, Operation, PatchFault, Payload, ShapeFault, TrackChanges, Verb, plan,
+    At, Comment, EditOptions, Operation, PatchFault, Payload, Position, ShapeFault, TrackChanges,
+    Verb, plan,
 };
-use super::{File, address, blocks_of, p, part_text};
+use super::{
+    File, add_text, address, blocks_of, body_xml, p, part_text, remove_text, replace_text,
+};
 use crate::configuration::Target;
 use crate::ns::{W, W14, W15};
 use crate::package_check::{PackageCheck, Severity};
 use crate::params::MAX_PARA_ID;
+use crate::testing::assert_frozen;
 
 fn apply_bytes(bytes: &[u8], ops: &[Operation], options: &EditOptions) -> Vec<u8> {
     let package = Package::open(bytes, &Limits::default()).unwrap();
@@ -366,4 +370,137 @@ fn comment_operation_faults_and_overlaps() {
         fault_bytes(&with_root, &[resolve_op("0", true), remove_comment_op("0")]),
         (Some(1), PatchFault::Overlap { other: 0 })
     );
+}
+
+/// A paragraph of one bold run "one two three four".
+const ONE_RUN: &str = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>one two three four</w:t></w:r></w:p>";
+
+/// A paragraph of a bold run "one two" and a plain run " three four".
+const TWO_RUNS: &str = r#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>one two</w:t></w:r><w:r><w:t xml:space="preserve"> three four</w:t></w:r></w:p>"#;
+
+/// Each list of operations on runs of a paragraph: what it does, the body of the paragraph,
+/// and the list.
+fn partial_run_edits() -> Vec<(&'static str, &'static str, Vec<Operation>)> {
+    let comment = |text| add_root_comment("p1", Some(text), "Ann", "Note");
+    vec![
+        (
+            "a comment on a run, then a replace in another run",
+            TWO_RUNS,
+            vec![comment("one two"), replace_text("p1", "four", "4")],
+        ),
+        (
+            "a comment across two runs, then a replace in one of them",
+            TWO_RUNS,
+            vec![comment("two three"), replace_text("p1", "four", "4")],
+        ),
+        (
+            "a comment on the whole paragraph, then a replace in a run",
+            TWO_RUNS,
+            vec![
+                add_root_comment("p1", None, "Ann", "Note"),
+                replace_text("p1", "four", "4"),
+            ],
+        ),
+        (
+            "a comment, then a replace of other text of the run",
+            ONE_RUN,
+            vec![comment("one two"), replace_text("p1", "four", "4")],
+        ),
+        (
+            "a replace, then a comment on other text of the run",
+            ONE_RUN,
+            vec![replace_text("p1", "four", "4"), comment("one two")],
+        ),
+        (
+            "a comment, then a replace of a part of its range",
+            ONE_RUN,
+            vec![comment("two three"), replace_text("p1", "three", "3")],
+        ),
+        (
+            "a replace, then a comment whose range holds the replaced text",
+            ONE_RUN,
+            vec![replace_text("p1", "three", "3"), comment("two three")],
+        ),
+        (
+            "a comment, then a removal of its whole range",
+            ONE_RUN,
+            vec![comment("two"), remove_text("p1", "two")],
+        ),
+        (
+            "two comments whose ranges overlap",
+            ONE_RUN,
+            vec![comment("one two"), comment("two three")],
+        ),
+        (
+            "a comment, then an add before its range",
+            ONE_RUN,
+            vec![
+                comment("two"),
+                add_text("p1", "two", Position::Before, "and "),
+            ],
+        ),
+    ]
+}
+
+/// The body that the operations `operations` on the body `body` write, or their fault.
+fn partial_run_outcome(body: &str, operations: &[Operation]) -> String {
+    let file = File::new(body);
+    let package = Package::open(&file.bytes, &Limits::default()).unwrap();
+    match plan(&package, &file.blocks, operations, &EditOptions::default()) {
+        Ok(planned) => body_xml(
+            &write_package(&file.bytes, &planned.part_changes(), &Limits::default()).unwrap(),
+        ),
+        Err(error) => format!("fault of {:?}: {:?}", error.edit, error.fault),
+    }
+}
+
+#[test]
+fn comments_and_text_edits_of_parts_of_one_run_write_the_frozen_bodies_or_faults() {
+    let expected: Vec<(&str, &str)> = vec![
+        (
+            "a comment on a run, then a replace in another run",
+            r#"<w:p><w:commentRangeStart w:id="0"/><w:r><w:rPr><w:b/></w:rPr><w:t>one two</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r><w:r><w:t xml:space="preserve"> three 4</w:t></w:r></w:p>"#,
+        ),
+        (
+            "a comment across two runs, then a replace in one of them",
+            "fault of Some(1): Overlap { other: 0 }",
+        ),
+        (
+            "a comment on the whole paragraph, then a replace in a run",
+            r#"<w:p><w:commentRangeStart w:id="0"/><w:r><w:rPr><w:b/></w:rPr><w:t>one two</w:t></w:r><w:r><w:t xml:space="preserve"> three 4</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>"#,
+        ),
+        (
+            "a comment, then a replace of other text of the run",
+            "fault of Some(1): Overlap { other: 0 }",
+        ),
+        (
+            "a replace, then a comment on other text of the run",
+            "fault of Some(1): Overlap { other: 0 }",
+        ),
+        (
+            "a comment, then a replace of a part of its range",
+            "fault of Some(1): Overlap { other: 0 }",
+        ),
+        (
+            "a replace, then a comment whose range holds the replaced text",
+            "fault of Some(1): Overlap { other: 0 }",
+        ),
+        (
+            "a comment, then a removal of its whole range",
+            "fault of Some(1): Overlap { other: 0 }",
+        ),
+        (
+            "two comments whose ranges overlap",
+            "fault of Some(1): Overlap { other: 0 }",
+        ),
+        (
+            "a comment, then an add before its range",
+            "fault of Some(1): Overlap { other: 0 }",
+        ),
+    ];
+    let found: Vec<(&str, String)> = partial_run_edits()
+        .into_iter()
+        .map(|(name, body, operations)| (name, partial_run_outcome(body, &operations)))
+        .collect();
+    assert_frozen(&found, &expected);
 }

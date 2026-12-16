@@ -1,17 +1,19 @@
 //! Tests of the typed payloads, the comment and the picture in line with the text, and of the
 //! operations on whole parts, with the other parts that they change and add.
 
+use f_office_opc::{Limits, write_package};
 use f_office_paint::ImageFormat;
 use f_office_units::Length;
 
 use super::super::{
-    Comment, ImageFile, Inline, NewRelationship, Operation, PatchFault, Payload, Position,
-    TextFault, Verb, WholePartFault,
+    At, Comment, ImageFile, Inline, NewRelationship, Operation, PatchFault, Payload, Position,
+    TextFault, TrackChanges, Verb, WholePartFault,
 };
 use super::{
-    File, add_xml, address, at, has_part, p, part_text, path, replace_node, replace_text, texts,
-    with_value,
+    CONTENT_TYPES, File, add_xml, address, at, has_part, p, part_text, path, remove_node,
+    replace_node, replace_text, texts, with_value,
 };
+use crate::testing::{WordParts as _, assert_frozen, changed_parts};
 
 /// A comment by Ann on the paragraph at `address`, or on its range `text`.
 fn comment(address_text: &str, text: Option<&str>) -> Operation {
@@ -665,4 +667,167 @@ fn an_svg_text_that_cannot_be_placed_warns_in_the_part_that_holds_the_picture() 
     assert_eq!(warnings.count(&warning), 1);
     assert_eq!(warning.kind(), "svg-text-not-placed");
     assert_eq!(warning.omission_class(), Some("drawing-detail-skipped"));
+}
+
+/// A file whose main document part does not parse, with a header that the main part names: a
+/// paragraph "head" and a paragraph that is an insertion. Its body has no blocks.
+fn broken_main() -> File {
+    let document =
+        crate::testing::word("document", "<w:body><w:p><w:r><w:t>x</w:t></w:r></w:body>");
+    let bytes = crate::testing::package(document)
+        .part("[Content_Types].xml", CONTENT_TYPES)
+        .word_part(
+            "rIdHeader",
+            "header",
+            "header1.xml",
+            "hdr",
+            &format!(
+                r#"{}<w:p><w:ins w:id="1" w:author="A"><w:r><w:t>new</w:t></w:r></w:ins></w:p>"#,
+                p("head")
+            ),
+        )
+        .zip()
+        .unwrap();
+    File {
+        bytes,
+        blocks: Vec::new(),
+    }
+}
+
+/// A replace of the text of the header of [`broken_main`].
+fn header_text() -> Operation {
+    let mut operation = replace_node(path("w:hdr/w:p[1]/w:r/w:t/text()"), Some("head"), "top");
+    operation.part = Some("word/header1.xml".to_owned());
+    operation
+}
+
+/// Each list of operations on [`broken_main`]: what it does, whether it tracks its changes,
+/// and the list.
+fn broken_main_edits() -> Vec<(&'static str, bool, Vec<Operation>)> {
+    let mut accept_header = Operation::new(Verb::Accept);
+    accept_header.at = Some(At::AllRevisions);
+    accept_header.part = Some("word/header1.xml".to_owned());
+    vec![
+        (
+            "a replace of the whole main part",
+            false,
+            vec![whole(
+                Verb::Replace,
+                "word/document.xml",
+                Some(Payload::Value(crate::testing::word(
+                    "document",
+                    &format!("<w:body>{}</w:body>", p("fixed")),
+                ))),
+            )],
+        ),
+        (
+            "a replace of a node of the header",
+            false,
+            vec![header_text()],
+        ),
+        (
+            "a tracked replace of a node of the header",
+            true,
+            vec![header_text()],
+        ),
+        (
+            "an accept of every revision of the header",
+            false,
+            vec![accept_header],
+        ),
+        (
+            "an add of a part that the main part names",
+            false,
+            vec![new_part(
+                "word/footer1.xml",
+                &crate::testing::word("ftr", &p("foot")),
+                "rIdFooter",
+            )],
+        ),
+        (
+            "a removal of the header",
+            false,
+            vec![whole(Verb::Remove, "word/header1.xml", None)],
+        ),
+        (
+            "a replace of text of the main part",
+            false,
+            vec![replace_text("p1", "x", "y")],
+        ),
+        (
+            "a removal of a node of the main part by its path",
+            false,
+            vec![remove_node(path("w:document/w:body/w:p"), None)],
+        ),
+    ]
+}
+
+#[test]
+fn edits_the_named_parts_of_a_file_whose_main_part_does_not_parse_as_frozen() {
+    let file = broken_main();
+    let expected: Vec<(&str, &str)> = vec![
+        (
+            "a replace of the whole main part",
+            r#"word/document.xml = <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t xml:space="preserve">fixed</w:t></w:r></w:p></w:body></w:document>"#,
+        ),
+        (
+            "a replace of a node of the header",
+            r#"word/header1.xml = <w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:p><w:r><w:t xml:space="preserve">top</w:t></w:r></w:p><w:p><w:ins w:id="1" w:author="A"><w:r><w:t>new</w:t></w:r></w:ins></w:p></w:hdr>"#,
+        ),
+        (
+            "a tracked replace of a node of the header",
+            r#"fault of Some(0): MainPart("the main document part does not parse")"#,
+        ),
+        (
+            "an accept of every revision of the header",
+            r#"word/header1.xml = <w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:p><w:r><w:t xml:space="preserve">head</w:t></w:r></w:p><w:p><w:r><w:t>new</w:t></w:r></w:p></w:hdr>"#,
+        ),
+        (
+            "an add of a part that the main part names",
+            concat!(
+                r#"[Content_Types].xml = <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>"#,
+                "\n  ",
+                r#"word/_rels/document.xml.rels = <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdHeader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rIdFooter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/></Relationships>"#,
+                "\n  ",
+                r#"word/footer1.xml = <w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:p><w:r><w:t xml:space="preserve">foot</w:t></w:r></w:p></w:ftr>"#,
+            ),
+        ),
+        (
+            "a removal of the header",
+            concat!(
+                r#"word/_rels/document.xml.rels = <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>"#,
+                "\n  ",
+                "-word/header1.xml",
+            ),
+        ),
+        (
+            "a replace of text of the main part",
+            r#"fault of None: MainPart("malformed XML: ill-formed document: expected `</w:p>`, but `</w:body>` was found")"#,
+        ),
+        (
+            "a removal of a node of the main part by its path",
+            r#"fault of None: MainPart("malformed XML: ill-formed document: expected `</w:p>`, but `</w:body>` was found")"#,
+        ),
+    ];
+    let found: Vec<(&str, String)> = broken_main_edits()
+        .into_iter()
+        .map(|(name, tracked, operations)| {
+            let planned = if tracked {
+                file.plan_tracked(&operations, TrackChanges::new("Ann".to_owned()))
+            } else {
+                file.plan(&operations)
+            };
+            let outcome = match planned {
+                Ok(planned) => changed_parts(
+                    &file.bytes,
+                    &write_package(&file.bytes, &planned.part_changes(), &Limits::default())
+                        .unwrap(),
+                )
+                .unwrap(),
+                Err(error) => format!("fault of {:?}: {:?}", error.edit, error.fault),
+            };
+            (name, outcome)
+        })
+        .collect();
+    assert_frozen(&found, &expected);
 }

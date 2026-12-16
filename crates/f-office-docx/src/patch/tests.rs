@@ -4,6 +4,7 @@
 
 mod comments;
 mod parts;
+mod review;
 mod revisions;
 
 use f_office_opc::{Limits, Package, write_package};
@@ -127,6 +128,14 @@ fn has_part(bytes: &[u8], name: &str) -> bool {
 fn part_text(bytes: &[u8], name: &str) -> String {
     let package = Package::open(bytes, &Limits::default()).unwrap();
     String::from_utf8(package.part(name).unwrap().to_vec()).unwrap()
+}
+
+/// The XML that the `w:body` of the main document part of the DOCX file `bytes` holds.
+fn body_xml(bytes: &[u8]) -> String {
+    let main = part_text(bytes, DOCUMENT);
+    let start = main.find("<w:body>").unwrap() + "<w:body>".len();
+    let end = main.rfind("</w:body>").unwrap();
+    main[start..end].to_owned()
 }
 
 /// The text blocks of the body of the DOCX file `bytes`, as the body reader numbers them.
@@ -954,4 +963,123 @@ fn a_new_paragraph_of_xml_keeps_the_style_that_it_names() {
     let quote = r#"<w:p><w:pPr><w:pStyle w:val="Quote"/></w:pPr><w:r><w:t>q</w:t></w:r></w:p>"#;
     let (_, blocks) = file.edited(&[add_xml(address("p1"), Position::After, quote)]);
     assert_eq!(style_at(&blocks, "p2"), Some("Quote"));
+}
+
+/// A paragraph "see" that holds the reference of footnote 1.
+const FOOTNOTE_REFERENCED: &str =
+    r#"<w:p><w:r><w:t>see</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>"#;
+
+/// A paragraph that holds the reference of endnote 2.
+const ENDNOTE_REFERENCED: &str = r#"<w:p><w:r><w:endnoteReference w:id="2"/></w:r></w:p>"#;
+
+/// The paragraph of footnote 1, which holds a reference of its own.
+const NOTE_PARAGRAPH: &str =
+    r#"<w:p><w:r><w:footnoteRef/></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>"#;
+
+/// The paragraphs [`FOOTNOTE_REFERENCED`] and [`ENDNOTE_REFERENCED`], a plain paragraph "end",
+/// and footnotes whose note 1 is [`NOTE_PARAGRAPH`].
+fn noted_file() -> File {
+    let body = format!("{FOOTNOTE_REFERENCED}{ENDNOTE_REFERENCED}{}", p("end"));
+    File::with(&body, |builder| {
+        builder.word_part(
+            "notes",
+            "footnotes",
+            "footnotes.xml",
+            "footnotes",
+            &format!(r#"<w:footnote w:id="1">{NOTE_PARAGRAPH}</w:footnote>"#),
+        )
+    })
+}
+
+/// Each operation on [`noted_file`]: what it does, the operation, and whether its plan says
+/// that a note stays without its reference.
+fn note_reference_edits() -> Vec<(&'static str, Operation, bool)> {
+    let mut in_notes = remove_node(path("w:footnotes/w:footnote/w:p"), Some(NOTE_PARAGRAPH));
+    in_notes.part = Some("word/footnotes.xml".to_owned());
+    vec![
+        (
+            "a removal of the paragraph of a footnote reference",
+            remove_node(address("p1"), Some(FOOTNOTE_REFERENCED)),
+            true,
+        ),
+        (
+            "a replace of the paragraph of an endnote reference",
+            replace_node(address("p2"), Some(ENDNOTE_REFERENCED), &p("plain")),
+            true,
+        ),
+        (
+            "a removal of the run of a reference",
+            remove_node(
+                path("w:document/w:body/w:p[1]/w:r[2]"),
+                Some(r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#),
+            ),
+            true,
+        ),
+        (
+            "a replace of a paragraph by one that holds its reference again",
+            replace_node(
+                address("p1"),
+                Some(FOOTNOTE_REFERENCED),
+                r#"<w:p><w:r><w:footnoteReference w:id="1"/></w:r></w:p>"#,
+            ),
+            true,
+        ),
+        (
+            "a removal of a paragraph without a reference",
+            remove_node(address("p3"), Some(&p("end"))),
+            false,
+        ),
+        (
+            "an add after the paragraph of a reference",
+            add_xml(address("p1"), Position::After, &p("new")),
+            false,
+        ),
+        (
+            "a removal of the text of the paragraph of a reference",
+            remove_text("p1", "see"),
+            false,
+        ),
+        (
+            "a replace of the number that a reference names",
+            replace_node(
+                path("w:document/w:body/w:p[1]/w:r[2]/w:footnoteReference/@w:id"),
+                Some("1"),
+                "3",
+            ),
+            false,
+        ),
+        (
+            "a replace of a text node of the paragraph of a reference",
+            replace_node(
+                path("w:document/w:body/w:p[1]/w:r[1]/w:t/text()"),
+                None,
+                "x",
+            ),
+            false,
+        ),
+        (
+            "a removal of a paragraph that holds a reference in another part",
+            in_notes,
+            false,
+        ),
+    ]
+}
+
+#[test]
+fn says_that_a_note_stays_only_after_a_main_part_element_with_its_reference_goes() {
+    let file = noted_file();
+    for (name, operation, kept) in note_reference_edits() {
+        let plan = file.plan(std::slice::from_ref(&operation));
+        assert_eq!(
+            plan.as_ref().map(|plan| plan.notes_kept),
+            Ok(kept),
+            "{name}"
+        );
+        let tracked = file.plan_tracked(&[operation], TrackChanges::new("Ann".to_owned()));
+        assert_eq!(
+            tracked.as_ref().map(|plan| plan.notes_kept),
+            Ok(kept),
+            "{name}, tracked"
+        );
+    }
 }

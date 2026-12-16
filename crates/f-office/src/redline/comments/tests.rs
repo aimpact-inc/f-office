@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use f_office_docx::testing::{self, MAIN, WordParts as _};
+use f_office_docx::testing::{self, MAIN, WordParts as _, changed_parts, frozen_listing};
 use f_office_opc::{Limits, Package};
 use f_office_xml::{Document as XmlDoc, NodeId};
 
@@ -410,13 +410,19 @@ fn cases() -> Vec<Case> {
     ]
 }
 
+/// The original and the revised document of `case`, and their redline.
+fn redline_of(case: &Case) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let original = document(&case.original.0, &case.original.1, &[]);
+    let revised = document(&case.revised.0, &case.revised.1, &[]);
+    let docx = redlined(&original, &revised);
+    (original, revised, docx)
+}
+
 #[test]
 fn redline_holds_the_comments_of_both_documents_as_word_does() {
     for case in cases() {
         let name = case.name;
-        let original = document(&case.original.0, &case.original.1, &[]);
-        let revised = document(&case.revised.0, &case.revised.1, &[]);
-        let docx = redlined(&original, &revised);
+        let (original, revised, docx) = redline_of(&case);
         assert_eq!(layout(&docx), case.layout, "{name}");
         let texts_of: Vec<String> = comments(&docx).into_iter().map(|(_, text)| text).collect();
         assert_eq!(texts_of, case.comments, "{name}");
@@ -537,4 +543,25 @@ fn redline_brings_a_comments_part_and_the_relationships_of_its_comments() {
         .clone();
     assert!(rel.external);
     assert_eq!(rel.target, "https://example.com/guide");
+}
+
+/// Freezes every part that the redline of each case changes, with the anchors of the comments
+/// in the main part as the redline writes them itself, so that a writer that takes its place
+/// writes the same. No rendering of Word checked these bytes. The frozen listing stands in
+/// `frozen_parts.txt` beside this file, as `frozen_listing` writes it, because the cases share
+/// long runs of markup.
+#[test]
+fn the_redline_writes_the_frozen_parts_of_the_comments_of_both_documents() {
+    let found: Vec<(&str, String)> = cases()
+        .into_iter()
+        .map(|case| {
+            let (original, _, docx) = redline_of(&case);
+            (case.name, changed_parts(&original, &docx).unwrap())
+        })
+        .collect();
+    let listing = frozen_listing(&found);
+    assert!(
+        listing.trim() == include_str!("frozen_parts.txt").trim(),
+        "{listing}"
+    );
 }
