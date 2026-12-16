@@ -5,8 +5,9 @@
 use std::fmt;
 use std::io;
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use sha2::{Digest, Sha256};
 use skrifa::font::{Blob, Font};
 
 /// The bytes of a font file or collection of the database: bytes compiled into the program,
@@ -97,6 +98,8 @@ pub(crate) struct LoadedFile {
     /// The font of each face of the file, in the file's order, which a face makes its scaler
     /// from at its first read ([`crate::face::Face::scaler`]).
     pub(crate) fonts: Box<[Font]>,
+    /// The SHA-256 of the bytes, computed at the first read ([`LoadedFile::sha256`]).
+    sha256: OnceLock<[u8; 32]>,
 }
 
 impl LoadedFile {
@@ -105,7 +108,17 @@ impl LoadedFile {
         Self {
             data,
             fonts: fonts.into(),
+            sha256: OnceLock::new(),
         }
+    }
+
+    /// The SHA-256 of the file's bytes, computed at the first call; every later call, for any
+    /// face of the file and from any copy of the database, gives the same value without
+    /// reading the bytes again.
+    pub(crate) fn sha256(&self) -> [u8; 32] {
+        *self
+            .sha256
+            .get_or_init(|| Sha256::digest(&*self.data).into())
     }
 }
 

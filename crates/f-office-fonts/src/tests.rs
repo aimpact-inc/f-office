@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+use sha2::{Digest, Sha256};
+
 use super::{
     Decoration, FaceOrigin, FamilyName, FontDb, FontError, FontId, FontMetrics, KerningSource,
     LineMetrics, Os2Metrics, OutlineError, PathCommand, ScriptMetrics, version_number,
@@ -184,6 +186,17 @@ fn ids_continue_across_fonts() {
     assert_eq!(db.add_font(data), Ok(vec![FontId::from_index(1)]));
     let ids: Vec<u32> = db.faces().map(|(id, _)| id.index()).collect();
     assert_eq!(ids, [0, 1]);
+}
+
+#[test]
+fn the_sha256_of_a_face_is_that_of_its_file_in_every_copy_of_the_database() {
+    let mut db = FontDb::new();
+    let id = db.add_font(CARLITO.to_vec()).unwrap()[0];
+    let copy = db.clone();
+    let file: [u8; 32] = Sha256::digest(CARLITO).into();
+    assert_eq!(db.file_sha256(id), Some(file));
+    assert_eq!(copy.file_sha256(id), Some(file));
+    assert_eq!(db.file_sha256(FontId::from_index(1)), None);
 }
 
 #[test]

@@ -7,8 +7,9 @@ use f_office_fonts::{
 };
 
 use f_office_fonts::SymbolFont;
+use sha2::{Digest, Sha256};
 
-use super::{FontChoice, line_descent, sha256};
+use super::{FontChoice, line_descent, lowercase_hex};
 use crate::profile::Profile;
 use crate::quirks::HelveticaLine;
 use crate::{Fonts, KerningTable, OutlineCommand, SubstituteLayout};
@@ -21,6 +22,11 @@ const CARLITO: &[u8] = include_bytes!(concat!(
     ),
     "/Carlito-Regular.ttf"
 ));
+
+/// The SHA-256 of `bytes` as a description writes it.
+fn sha256(bytes: &[u8]) -> String {
+    lowercase_hex(&Sha256::digest(bytes))
+}
 
 /// The base target's profile with Helvetica's line `line`.
 fn with_line(line: HelveticaLine) -> Profile {

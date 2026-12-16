@@ -31,8 +31,6 @@ f-office-xml = { version = "0.9.1", path = "../f-office-xml" }
 compatifont = { version = "0.3.0", default-features = false, features = ["known"] }
 # The Base64 text of the pictures that a copied fragment carries.
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
-# The SHA-256 of a face's file, by which a description gives the face exact layout.
-sha2 = { version = "0.11.1", default-features = false }
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
 unicode-normalization = { version = "0.1.26", default-features = false }
 # The configuration, and the JSON of the profiles that the build makes.
@@ -79,3 +77,6 @@ f-office-opc = { path = "../f-office-opc", features = ["testing"] }
 f-office-fonts = { path = "../f-office-fonts", features = ["caladea-cf", "intos-cf", "intos-display-cf", "curunir-cf", "gelasio-cf", "arimo-narrow-cf", "arimo-black-cf", "caladea-math-cf", "sindar-cf", "comic-relief-cf", "noto-symbols-cf", "tulkas-cf", "varda-cf", "plumeria-cf"] }
 # The tests write their descriptions in TOML.
 compatifont = { version = "0.3.0", default-features = false, features = ["known", "toml"] }
+# The tests of the font choice write the SHA-256 of a face's file into its description, from
+# their own hash of its bytes.
+sha2 = { version = "0.11.1", default-features = false }

@@ -323,6 +323,17 @@ impl FontDb {
         Some((face.data()?, face.index))
     }
 
+    /// Returns the SHA-256 of the font file that holds a face: of the bytes that
+    /// [`FontDb::data`] gives, which the faces of a collection share.
+    ///
+    /// The database computes it once for each file, at the first call for one of its faces,
+    /// and every copy of the database shares it. Returns `None` for an unknown face and a face
+    /// whose file did not load ([`FontDb::load`]).
+    #[must_use]
+    pub fn file_sha256(&self, id: FontId) -> Option<[u8; 32]> {
+        self.face(id)?.source.loaded().map(file::LoadedFile::sha256)
+    }
+
     fn indexed(&self) -> impl Iterator<Item = (FontId, &Face)> {
         (0..).map(FontId).zip(self.faces.iter().map(Arc::as_ref))
     }

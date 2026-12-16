@@ -50,6 +50,8 @@ f-office-truetype = { version = "0.9.1", path = "../f-office-truetype" }
 # workspace holds one font reader and the shaper takes the face that the database holds. Raise
 # it only together with skrifa, after a check that both name the same read-fonts version.
 harfrust = { version = "=0.15.0", default-features = false, features = ["std"] }
+# The SHA-256 of a font file, by which a Compatifont description names the files it describes.
+sha2 = { version = "0.11.1", default-features = false }
 skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
 # Pure-Rust WOFF2 decoder behind the optional `woff2` feature (Brotli only; no C++ dependency).
 wuff = { version = "0.2.10", default-features = false, features = ["brotli"], optional = true }

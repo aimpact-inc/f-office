@@ -21,7 +21,6 @@ use f_office_fonts::{
     ShapeFailure, ShapeRequest, ShapedGlyph, version_number,
 };
 use f_office_units::scale::THOUSANDTHS;
-use sha2::{Digest, Sha256};
 
 use crate::character_class::CharacterClass;
 use crate::params::{STRIKEOUT_WITHOUT_OS2, UNDERLINE_WITHOUT_POST};
@@ -921,8 +920,7 @@ impl<'a> FontChoice<'a> {
                 && description.version == version
         })?;
         let file = description.font(&info.subfamily)?;
-        let (bytes, _) = self.db.data(font)?;
-        if sha256(bytes) != file.sha256.as_str() {
+        if lowercase_hex(&self.db.file_sha256(font)?) != file.sha256.as_str() {
             return None;
         }
         let mut metrics = None;
@@ -1339,10 +1337,9 @@ fn line_descent(os2: &Os2Metrics) -> u16 {
     }
 }
 
-/// The SHA-256 of `bytes`, in lowercase hexadecimal, as Compatifont writes it.
-fn sha256(bytes: &[u8]) -> String {
+/// `digest` in lowercase hexadecimal, as Compatifont writes a file's SHA-256.
+fn lowercase_hex(digest: &[u8]) -> String {
     use std::fmt::Write as _;
-    let digest = Sha256::digest(bytes);
     digest
         .iter()
         .fold(String::with_capacity(digest.len() * 2), |mut hex, byte| {
