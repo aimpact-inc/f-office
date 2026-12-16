@@ -9,9 +9,7 @@ use std::ops::Range;
 
 use f_office_xml::{Document, Limits as XmlLimits, NodeId, NodeKind, escaped};
 
-use super::build::{
-    self, check_fragment, copy_children, end_tag_start, prefix, start_tag_end, wrap_empty,
-};
+use super::build::{self, check_fragment, copy_children, prefix, wrap_empty};
 use super::node;
 use super::path::Selected;
 use super::text::{Placed, TextCut, Walk, place_cuts, walk};
@@ -19,6 +17,9 @@ use super::tree::Tree;
 use super::{NodeShape, PatchError, PatchFault, Position, ShapeFault, Side, Splice, TrackChanges};
 use crate::ns::W;
 use crate::params::MAX_TRACK_CHANGES_DEPTH as MAX_TRACK_DEPTH;
+use crate::transaction::lower::tags::{
+    end_tag_start, open_and_close_tags, rename_element_tags, slice_str, start_tag_end,
+};
 
 /// A top-level XML unit spliced when applying tracked text cuts in a paragraph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1343,47 +1344,6 @@ fn convert_run_to_deleted(doc: &Document, bytes: &[u8], run: NodeId, w: &str) ->
     format!("{open_tag}{inner}{close_tag}")
 }
 
-/// Renames an element's start and end tag local name from `from` to `to` while preserving its
-/// namespace prefix, attributes, and inner bytes verbatim.
-pub(super) fn rename_element_tags(
-    bytes: &[u8],
-    span: &Range<usize>,
-    from: &str,
-    to: &str,
-) -> String {
-    let raw = slice_str(bytes, span.clone());
-    let open_end = start_tag_end(bytes, span.start).saturating_sub(span.start);
-    let open_part = raw.get(..open_end).unwrap_or_default();
-    let rest = raw.get(open_end..).unwrap_or_default();
-    let renamed_open = replace_tag_local(open_part, from, to);
-    if rest.is_empty() {
-        return renamed_open;
-    }
-    let close_start = end_tag_start(bytes, span).saturating_sub(span.start);
-    let body = raw.get(open_end..close_start).unwrap_or_default();
-    let close_part = raw.get(close_start..).unwrap_or_default();
-    let renamed_close = replace_tag_local(close_part, from, to);
-    format!("{renamed_open}{body}{renamed_close}")
-}
-
-/// Replaces the local name `from` with `to` in an opening or closing XML tag.
-fn replace_tag_local(tag: &str, from: &str, to: &str) -> String {
-    let prefix_len = if tag.starts_with("</") { 2 } else { 1 };
-    let after = tag.get(prefix_len..).unwrap_or_default();
-    let name_end = after
-        .find(|c: char| c.is_whitespace() || matches!(c, '/' | '>'))
-        .unwrap_or(after.len());
-    let qname = after.get(..name_end).unwrap_or_default();
-    let tail = after.get(name_end..).unwrap_or_default();
-    let new_qname = match qname.split_once(':') {
-        Some((pfx, local)) if local == from => format!("{pfx}:{to}"),
-        None if qname == from => to.to_owned(),
-        _ => qname.to_owned(),
-    };
-    let lead = tag.get(..prefix_len).unwrap_or("<");
-    format!("{lead}{new_qname}{tail}")
-}
-
 /// Injects `<w:ins .../>` or `<w:del .../>` into `<w:pPr><w:rPr>` in exact ECMA-376 `CT_PPr`
 /// and `CT_ParaRPr` sequence order.
 fn inject_para_rpr_mark(
@@ -1459,30 +1419,6 @@ fn inject_ordered_child(
     out
 }
 
-/// Returns the opening tag (expanded if self-closing) and closing tag for the element at `span`.
-pub(super) fn open_and_close_tags(
-    bytes: &[u8],
-    span: &Range<usize>,
-    w: &str,
-    local: &str,
-) -> (String, String) {
-    let open_end = start_tag_end(bytes, span.start);
-    if open_end == span.end && bytes.get(open_end.saturating_sub(2)) == Some(&b'/') {
-        let open_no_slash = slice_str(bytes, span.start..open_end.saturating_sub(2)).trim_end();
-        let name = open_no_slash
-            .trim_start_matches('<')
-            .split(|c: char| c.is_whitespace())
-            .next()
-            .filter(|s| !s.is_empty())
-            .map_or_else(|| format!("{w}:{local}"), str::to_owned);
-        return (format!("{open_no_slash}>"), format!("</{name}>"));
-    }
-    let open_tag = slice_str(bytes, span.start..open_end).to_owned();
-    let close_start = end_tag_start(bytes, span);
-    let close_tag = slice_str(bytes, close_start..span.end).to_owned();
-    (open_tag, close_tag)
-}
-
 /// Wraps an inserted picture paragraph (from `build::paragraph`) with tracked paragraph-mark and
 /// run insertions.
 pub(super) fn wrap_inserted_paragraph_xml(
@@ -1498,11 +1434,4 @@ pub(super) fn wrap_inserted_paragraph_xml(
         return Ok(xml.to_owned());
     };
     mark_inserted_paragraph(parsed, xml.as_bytes(), para, track, next_id, 0)
-}
-
-fn slice_str(bytes: &[u8], range: Range<usize>) -> &str {
-    bytes
-        .get(range)
-        .and_then(|s| std::str::from_utf8(s).ok())
-        .unwrap_or_default()
 }

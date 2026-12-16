@@ -188,7 +188,7 @@ impl<'t> Tree<'t> {
 }
 
 /// The fault of a span that the parsed part does not give.
-fn span_fault(error: XmlError) -> PatchFault {
+pub(super) fn span_fault(error: XmlError) -> PatchFault {
     match error {
         XmlError::NotUtf8(encoding) => PatchFault::PartNotUtf8(encoding),
         other => PatchFault::PartNotXml(other),

@@ -15,7 +15,6 @@ use f_office_units::scale::THOUSANDTHS;
 use f_office_xml::{Document, Limits as XmlLimits, NodeId, escaped};
 
 use super::PatchFault;
-use super::build::{end_tag_start, start_tag_end};
 use super::fields::{
     ByteSplice, FldCharKind, apply_byte_splices, collect_direct_text, fld_char_kind,
     open_main_part, read_styles, w_prefix_with_colon,
@@ -32,6 +31,7 @@ use crate::on_off;
 use crate::params::{DEFAULT_MARGIN, DEFAULT_PAGE_SIZE};
 use crate::styles::Styles;
 use crate::text_blocks::{TextBlock, TextBlockKind};
+use crate::transaction::lower::tags::{end_tag_start, start_tag_end};
 
 /// Base numeric offset for synthesized `_Toc` bookmark names (`1_000_000`).
 const TOC_BOOKMARK_BASE: u64 = (THOUSANDTHS as u64) * (THOUSANDTHS as u64);

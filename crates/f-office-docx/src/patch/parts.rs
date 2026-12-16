@@ -17,12 +17,13 @@ use f_office_opc::{
 };
 use f_office_xml::{Document, Limits as XmlLimits, NodeId, empty_element, qualified};
 
-use super::build::{insert_last, start_tag_end, wrap_empty};
+use super::build::{insert_last, wrap_empty};
 use super::comments_ops::{self, CommentExSpec};
 use super::{Comment, ImageFile, NewRelationship, PatchError, PatchFault, Splice, WholePartFault};
 use crate::kinds::Kind;
 use crate::ns::{self, MC, W, W14, W15, WP};
 use crate::part_names::{first_free, source_of_relationships};
+use crate::transaction::lower::tags::start_tag_end;
 
 /// The content type of a relationships part (ECMA-376 Part 2, 9.3).
 const RELATIONSHIPS_TYPE: &str = "application/vnd.openxmlformats-package.relationships+xml";

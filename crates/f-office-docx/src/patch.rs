@@ -24,7 +24,6 @@ mod names;
 mod node;
 mod parts;
 mod path;
-mod review;
 mod revisions;
 mod styles;
 #[cfg(test)]
@@ -43,10 +42,11 @@ pub use toc::{TocLayout, TocRefreshPlan, has_unlocked_toc, plan_toc_refresh};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 use f_office_opc::{Limits, Package, PartChange};
 use f_office_units::Length;
-use f_office_xml::{Document, Error as XmlError, Limits as XmlLimits, NodeId};
+use f_office_xml::{Document, Error as XmlError, Limits as XmlLimits, NodeId, XmlPart};
 
 use crate::body::{ParagraphIds, first_column_width};
 use crate::kinds;
@@ -54,6 +54,7 @@ use crate::ns::{self, A, PIC, R, W, WP};
 use crate::reader::PartReader;
 use crate::table::cell_nodes;
 use crate::text_blocks::{Address, PICTURE_MARKER, TextBlock, TextBlockKind};
+use crate::transaction::lower::review::{self, ReviewFault};
 use expected::Outcome;
 use image::{Drawing, DrawingNamespaces};
 use parts::{Additions, NewPart};
@@ -1784,12 +1785,23 @@ impl<'p, 'o> Planner<'p, 'o> {
     ) -> Result<(), PatchFault> {
         let name = self.part_of(part)?;
         let tree = self.tree(&name)?;
-        let splices = review::review_splices(tree, index, target_id, accept)?;
+        let xml = XmlPart::parse(Arc::from(tree.bytes), self.limits, ns::STRICT_ALIASES)
+            .map_err(tree::span_fault)?;
+        let rewrites =
+            review::review(&xml, index, target_id, accept).map_err(|fault| match fault {
+                ReviewFault::NoRoot(error) => PatchFault::PartNotXml(error),
+                ReviewFault::NoRevision(id) => PatchFault::NoRevision(id),
+            })?;
         if name == self.main_name {
             self.main_changed = true;
         }
-        self.splices
-            .extend(splices.into_iter().map(|splice| (name.clone(), splice)));
+        for rewrite in rewrites {
+            let range = rewrite
+                .footprint(&xml)
+                .ok_or(PatchFault::PartNotXml(XmlError::NoSuchNode))?;
+            self.splices
+                .push((name.clone(), Splice::new(index, range, rewrite.xml)));
+        }
         Ok(())
     }
 

@@ -12,7 +12,7 @@
 //! only rises: a worker's result for an older revision never replaces a newer one.
 
 mod history;
-mod lower;
+pub(crate) mod lower;
 mod markup;
 mod navigation;
 mod parts;

@@ -10,8 +10,11 @@ pub(super) mod format;
 pub(super) mod lists;
 pub(super) mod numbers;
 mod order;
+pub(crate) mod review;
+pub(crate) mod rewrite;
 pub(super) mod rich;
 pub(super) mod table;
+pub(crate) mod tags;
 
 use std::ops::Range;
 

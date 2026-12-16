@@ -9,8 +9,8 @@ use std::fmt::Write as _;
 
 use f_office_opc::{Limits, write_package};
 
-use super::super::review::REVISION_LOCALS;
 use super::{At, File, Operation, Verb, body_xml};
+use crate::transaction::lower::review::REVISION_LOCALS;
 
 /// A table of one row of one cell, with the table, row and cell properties `table`, `row` and
 /// `cell`, the grid `grid`, and the row exceptions `exceptions`.

@@ -10,6 +10,7 @@ use super::styles::Styles;
 use super::tree::Tree;
 use crate::ns::{self, W};
 use crate::text_source::is_other_story;
+use crate::transaction::lower::tags::{end_tag_start, start_tag_end};
 
 /// A new paragraph and the style that it names, if any.
 pub(super) struct Built {
@@ -260,28 +261,4 @@ pub(super) fn wrap_empty(bytes: &[u8], span: &Range<usize>, xml: &str) -> Option
         .unwrap_or_default()
         .to_owned();
     Some(format!("{}>{xml}</{name}>", open.trim_end()))
-}
-
-/// The index of the `<` that starts the end tag of the element whose span in `bytes` is
-/// `span`, which has one: the last `</` of the span, since no text holds a bare `<`.
-pub(super) fn end_tag_start(bytes: &[u8], span: &Range<usize>) -> usize {
-    bytes
-        .get(span.clone())
-        .and_then(|element| element.windows(2).rposition(|pair| pair == b"</"))
-        .map_or(span.end, |at| span.start + at)
-}
-
-/// The index after the `>` that ends the start tag at `start`, outside quoted attribute
-/// values.
-pub(super) fn start_tag_end(bytes: &[u8], start: usize) -> usize {
-    let mut quote = None;
-    for (index, &byte) in bytes.iter().enumerate().skip(start) {
-        match (quote, byte) {
-            (None, b'"' | b'\'') => quote = Some(byte),
-            (Some(open), _) if byte == open => quote = None,
-            (None, b'>') => return index + 1,
-            _ => {}
-        }
-    }
-    bytes.len()
 }

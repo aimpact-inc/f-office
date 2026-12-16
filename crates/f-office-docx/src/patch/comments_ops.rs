@@ -8,12 +8,13 @@ use std::ops::Range;
 
 use f_office_xml::{Document, NodeId, escaped};
 
-use super::build::{prefix, run_text, start_tag_end};
+use super::build::{prefix, run_text};
 use super::tree::Tree;
 use super::{Comment, PatchFault, Side, Splice};
 use crate::comments::CommentExEntry;
 use crate::ns::{MC, W, W14, W15};
 use crate::params::{HEX_RADIX, MAX_PARA_ID};
+use crate::transaction::lower::tags::start_tag_end;
 
 /// Extended comment entry queued for creation in `word/commentsExtended.xml`.
 #[derive(Clone, Debug)]

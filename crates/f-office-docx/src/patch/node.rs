@@ -6,11 +6,12 @@ use f_office_xml::{
     AttributeSpan, Document, Equality, Limits as XmlLimits, NodeId, NodeKind, escaped,
 };
 
-use super::build::{end_tag_start, fragment, wrap_empty};
+use super::build::{fragment, wrap_empty};
 use super::path::{QualifiedName, Selected};
 use super::text::check_characters;
 use super::tree::Tree;
 use super::{NodeShape, PatchFault, Position, ShapeFault, Side, Splice};
+use crate::transaction::lower::tags::end_tag_start;
 
 /// The splices of the change `change`, of the operation `edit`, of the node `selected` of
 /// `tree`.
