@@ -918,7 +918,7 @@ impl<'a> Additions<'a> {
     }
 
     /// The splices of the other parts, and the new parts.
-    pub(super) fn finish(self) -> Result<Changes, PatchError> {
+    pub(super) fn finish(&mut self) -> Result<Changes, PatchError> {
         let mut splices = self.removals.clone();
         let mut parts = Vec::new();
         self.finish_comments(&mut splices, &mut parts)?;
@@ -926,7 +926,7 @@ impl<'a> Additions<'a> {
         self.finish_settings(&mut splices, &mut parts)?;
         let new_relationships = self.finish_relationships(&mut splices, &mut parts)?;
         self.finish_content_types(&mut splices, new_relationships)?;
-        parts.extend(self.pictures);
+        parts.append(&mut self.pictures);
         Ok((splices, parts))
     }
 

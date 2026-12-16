@@ -2230,23 +2230,15 @@ impl<'p, 'o> Planner<'p, 'o> {
     /// changed part, and the expected blocks.
     fn finish(mut self) -> Result<Plan, PatchError> {
         self.text_cuts()?;
+        let mut writes: BTreeMap<String, PartWrites> = BTreeMap::new();
         for (name, rewrite) in std::mem::take(&mut self.rewrites) {
-            let edit = rewrite.edit;
-            let splice = self
-                .tree(&name)
-                .and_then(|tree| splice_of(tree.part, rewrite))
-                .map_err(at_edit(edit))?;
-            self.splices.push((name, splice));
+            writes.entry(name).or_default().rewrites.push(rewrite);
         }
         let (related, new_parts) = self.additions.finish()?;
-        self.splices.extend(related);
-        let changes = part_changes(
-            self.package,
-            self.splices,
-            self.whole,
-            new_parts,
-            self.limits,
-        )?;
+        for (name, splice) in std::mem::take(&mut self.splices).into_iter().chain(related) {
+            writes.entry(name).or_default().splices.push(splice);
+        }
+        let changes = self.part_changes(writes, new_parts)?;
         let expected = (!self.main_changed && !self.outcomes.is_empty())
             .then(|| ExpectedBlocks::new(self.blocks, &self.outcomes));
         Ok(Plan {
@@ -2254,6 +2246,88 @@ impl<'p, 'o> Planner<'p, 'o> {
             expected,
             notes_kept: self.notes_kept,
         })
+    }
+
+    /// The changes of the parts: the new bytes of each part that `writes` change, the new parts
+    /// `new_parts` that typed payloads add, and the whole parts of the list. Two operations on
+    /// one whole part, or on a whole part and a node of it, overlap.
+    fn part_changes(
+        &mut self,
+        writes: BTreeMap<String, PartWrites>,
+        new_parts: Vec<NewPart>,
+    ) -> Result<Vec<PartEdit>, PatchError> {
+        let whole = std::mem::take(&mut self.whole);
+        let mut whole_names: BTreeMap<String, usize> = BTreeMap::new();
+        for change in &whole {
+            if let Some(other) = whole_names.insert(change.name.to_ascii_lowercase(), change.edit) {
+                return Err(overlap(change.edit, other));
+            }
+        }
+        let mut changes = Vec::new();
+        for (name, part_writes) in writes {
+            if let Some(&other) = whole_names.get(&name.to_ascii_lowercase()) {
+                return Err(overlap(part_writes.first_edit().unwrap_or(other), other));
+            }
+            let data = self.written_part(&name, part_writes)?;
+            changes.push(PartEdit::Replace { name, data });
+        }
+        for part in new_parts {
+            if whole_names.contains_key(&part.name.to_ascii_lowercase()) {
+                return Err(PatchError {
+                    edit: Some(part.edit),
+                    fault: PatchFault::WholePart(WholePartFault::Exists(part.name)),
+                });
+            }
+            changes.push(PartEdit::Add {
+                name: part.name,
+                data: part.data,
+            });
+        }
+        changes.extend(whole.into_iter().map(|change| match change.change {
+            WholeKind::Add(data) => PartEdit::Add {
+                name: change.name,
+                data,
+            },
+            WholeKind::Replace(data) => PartEdit::Replace {
+                name: change.name,
+                data,
+            },
+            WholeKind::Remove => PartEdit::Remove { name: change.name },
+        }));
+        Ok(changes)
+    }
+
+    /// The new bytes of the part `name` with `writes` in place: its rewrites written into the
+    /// editable part, or, while the comments, the fields or the TOC give splices of it, every
+    /// change as a splice of its bytes.
+    fn written_part(&self, name: &str, writes: PartWrites) -> Result<Vec<u8>, PatchError> {
+        let PartWrites {
+            rewrites,
+            mut splices,
+        } = writes;
+        if splices.is_empty() {
+            let part = self
+                .tree(name)
+                .map_err(|fault| PatchError {
+                    edit: rewrites.iter().map(|rewrite| rewrite.edit).min(),
+                    fault,
+                })?
+                .part;
+            return written(part, rewrites, self.limits);
+        }
+        for rewrite in rewrites {
+            let edit = rewrite.edit;
+            let splice = self
+                .tree(name)
+                .and_then(|tree| splice_of(tree.part, rewrite))
+                .map_err(at_edit(edit))?;
+            splices.push(splice);
+        }
+        let bytes = self.package.part(name).ok_or_else(|| PatchError {
+            edit: splices.iter().map(|splice| splice.edit).min(),
+            fault: PatchFault::NoSuchPart(name.to_owned()),
+        })?;
+        spliced(bytes, splices, self.limits)
     }
 
     /// Plans the ranges of text of each paragraph together: their splices, and the new text of
@@ -2331,63 +2405,75 @@ fn overlap(edit: usize, other: usize) -> PatchError {
     }
 }
 
-/// The changes of the parts of `package`: the bytes of each part that `splices` change, the
-/// new parts `new_parts` that typed payloads add, and the whole parts `whole`. Two operations
-/// on one whole part, or on a whole part and a node of it, overlap.
-fn part_changes(
-    package: &Package,
-    splices: Vec<(String, Splice)>,
-    whole: Vec<WholeChange>,
-    new_parts: Vec<NewPart>,
+/// What a list changes in one part: the rewrites of its nodes, and the splices of its bytes that
+/// the comments, the fields, the TOC and the related parts give.
+#[derive(Default)]
+struct PartWrites {
+    rewrites: Vec<Rewrite>,
+    splices: Vec<Splice>,
+}
+
+impl PartWrites {
+    /// The index of the first operation that changes the part.
+    fn first_edit(&self) -> Option<usize> {
+        let rewrites = self.rewrites.iter().map(|rewrite| rewrite.edit);
+        rewrites
+            .chain(self.splices.iter().map(|splice| splice.edit))
+            .min()
+    }
+}
+
+/// The bytes of the editable part `part` with `rewrites` written into it: the rewrites must not
+/// overlap where one of them replaces bytes, and the part must parse after them.
+fn written(
+    part: &XmlPart,
+    rewrites: Vec<Rewrite>,
     limits: &XmlLimits,
-) -> Result<Vec<PartEdit>, PatchError> {
-    let mut whole_names: BTreeMap<String, usize> = BTreeMap::new();
-    for change in &whole {
-        if let Some(other) = whole_names.insert(change.name.to_ascii_lowercase(), change.edit) {
-            return Err(overlap(change.edit, other));
-        }
+) -> Result<Vec<u8>, PatchError> {
+    let mut reaches = Vec::with_capacity(rewrites.len());
+    for rewrite in &rewrites {
+        let range = rewrite
+            .footprint(part)
+            .ok_or_else(|| at_edit(rewrite.edit)(PatchFault::PartNotXml(XmlError::NoSuchNode)))?;
+        reaches.push((range, rewrite.side, rewrite.edit));
     }
-    let mut by_part: BTreeMap<String, Vec<Splice>> = BTreeMap::new();
-    for (name, splice) in splices {
-        by_part.entry(name).or_default().push(splice);
-    }
-    let mut changes = Vec::new();
-    for (name, splices) in by_part {
-        if let Some(&other) = whole_names.get(&name.to_ascii_lowercase()) {
-            let edit = splices.iter().map(|splice| splice.edit).min();
-            return Err(overlap(edit.unwrap_or(other), other));
-        }
-        let bytes = package.part(&name).ok_or_else(|| PatchError {
-            edit: splices.first().map(|splice| splice.edit),
-            fault: PatchFault::NoSuchPart(name.clone()),
-        })?;
-        let data = spliced(bytes, splices, limits)?;
-        changes.push(PartEdit::Replace { name, data });
-    }
-    for part in new_parts {
-        if whole_names.contains_key(&part.name.to_ascii_lowercase()) {
+    reaches.sort_by_key(|(range, side, edit)| (range.start, !range.is_empty(), *side, *edit));
+    check_reach(reaches.iter().map(|(range, _, edit)| (range, *edit)))?;
+    let first = rewrites.iter().map(|rewrite| rewrite.edit).min();
+    let broken = |error| PatchError {
+        edit: first,
+        fault: PatchFault::PartBroken(error),
+    };
+    let mut part = part.clone();
+    rewrite::apply(&mut part, rewrites).map_err(|fault| broken(fault.fault))?;
+    let bytes = part.to_bytes();
+    Document::parse(&bytes, limits).map_err(broken)?;
+    Ok(bytes)
+}
+
+/// Whether the changes of one part, each a range of the part's bytes as read with its
+/// operation, in the order of their starts, leave every range that one of them replaces to it
+/// alone: else the overlap of the later operation with the earlier one.
+fn check_reach<'r>(
+    sorted: impl Iterator<Item = (&'r Range<usize>, usize)>,
+) -> Result<(), PatchError> {
+    let mut reach: Option<(usize, usize)> = None;
+    for (range, edit) in sorted {
+        if let Some((end, other)) = reach
+            && range.start < end
+        {
             return Err(PatchError {
-                edit: Some(part.edit),
-                fault: PatchFault::WholePart(WholePartFault::Exists(part.name)),
+                edit: Some(edit.max(other)),
+                fault: PatchFault::Overlap {
+                    other: edit.min(other),
+                },
             });
         }
-        changes.push(PartEdit::Add {
-            name: part.name,
-            data: part.data,
-        });
+        if !range.is_empty() && reach.is_none_or(|(end, _)| range.end > end) {
+            reach = Some((range.end, edit));
+        }
     }
-    changes.extend(whole.into_iter().map(|change| match change.change {
-        WholeKind::Add(data) => PartEdit::Add {
-            name: change.name,
-            data,
-        },
-        WholeKind::Replace(data) => PartEdit::Replace {
-            name: change.name,
-            data,
-        },
-        WholeKind::Remove => PartEdit::Remove { name: change.name },
-    }));
-    Ok(changes)
+    Ok(())
 }
 
 /// The part name `name` of a new part: without a leading `/`, and with segments that are
@@ -2463,22 +2549,7 @@ fn spliced(
             splice.edit,
         )
     });
-    let mut reach: Option<(usize, usize)> = None;
-    for splice in &splices {
-        if let Some((end, edit)) = reach
-            && splice.range.start < end
-        {
-            return Err(PatchError {
-                edit: Some(splice.edit.max(edit)),
-                fault: PatchFault::Overlap {
-                    other: splice.edit.min(edit),
-                },
-            });
-        }
-        if !splice.range.is_empty() && reach.is_none_or(|(end, _)| splice.range.end > end) {
-            reach = Some((splice.range.end, splice.edit));
-        }
-    }
+    check_reach(splices.iter().map(|splice| (&splice.range, splice.edit)))?;
     let mut out = Vec::with_capacity(bytes.len());
     let mut cursor = 0;
     for splice in &splices {

@@ -188,13 +188,6 @@ pub(crate) fn written_attribute(
 
 /// Why the rewrites of a part could not be written: the operation of the first rewrite that
 /// failed, and the fault of the part.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the patch planner writes rewrites as splices until every producer gives them"
-    )
-)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RewriteFault {
     /// The index of the operation in its list, from 0.
@@ -205,13 +198,6 @@ pub(crate) struct RewriteFault {
 
 /// One rewrite at the children of an element: the range of its children that it replaces, in
 /// the version that the rewrites were made for.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the patch planner writes rewrites as splices until every producer gives them"
-    )
-)]
 struct Normal {
     parent: NodeKey,
     children: Range<usize>,
@@ -223,13 +209,6 @@ struct Normal {
 /// Writes `rewrites`, made for the current version of `part`, into it. The rewrites must not
 /// overlap where one of them replaces nodes; additions at one place go in by their side and
 /// then by their operation.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the patch planner writes rewrites as splices until every producer gives them"
-    )
-)]
 pub(crate) fn apply(part: &mut XmlPart, rewrites: Vec<Rewrite>) -> Result<(), RewriteFault> {
     let mut by_parent: BTreeMap<NodeKey, Vec<Normal>> = BTreeMap::new();
     for rewrite in rewrites {
@@ -271,13 +250,6 @@ pub(crate) fn apply(part: &mut XmlPart, rewrites: Vec<Rewrite>) -> Result<(), Re
 
 /// Writes the changes `changes` of the children of `parent`, in the order of their places,
 /// from the last to the first; additions at one place go in as one.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the patch planner writes rewrites as splices until every producer gives them"
-    )
-)]
 fn write_children(
     part: &mut XmlPart,
     parent: NodeKey,
@@ -307,13 +279,6 @@ fn write_children(
 }
 
 /// The rewrite `rewrite` as a change of the children of one element.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the patch planner writes rewrites as splices until every producer gives them"
-    )
-)]
 fn normal(part: &XmlPart, rewrite: Rewrite) -> Result<Normal, RewriteFault> {
     let fault = |fault| RewriteFault {
         edit: rewrite.edit,

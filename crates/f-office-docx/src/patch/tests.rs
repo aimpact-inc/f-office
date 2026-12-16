@@ -572,7 +572,7 @@ fn changes_an_attribute_where_and_as_the_part_writes_it() {
         "1",
     )]);
     assert!(
-        xml.contains(r#"<w:jc w:val = 'a>/b'   w:rsid="1"/>"#),
+        xml.contains(r#"<w:jc w:val = 'a>/b' w:rsid="1"  />"#),
         "{xml}"
     );
 }
