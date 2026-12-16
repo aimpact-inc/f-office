@@ -1,5 +1,6 @@
 //! Tests of the part: bytes as read without edits, edits that change only their own bytes,
-//! text as written, namespaces at each place, versions and limits.
+//! text as written, namespaces at each place, versions and limits, and the comments, processing
+//! instructions, preserved space, strict namespaces and outer declarations that edits keep.
 
 use std::sync::Arc;
 
@@ -8,6 +9,7 @@ use crate::{Document, Equality, Error, Limits, NodeId, NodeKind};
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const W_STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+const XML: &str = "http://www.w3.org/XML/1998/namespace";
 
 /// A main document part as Word writes one: a declaration, many namespaces, markup
 /// compatibility, a drawing in alternate content, preserved space and a section.
@@ -827,13 +829,8 @@ fn names_an_element_of_a_namespace_with_the_prefix_that_binds_it() {
 fn adds_an_attribute_of_the_xml_namespace_with_its_own_prefix() {
     let mut part = read("<a><t>x</t></a>");
     let t = nth(&part, "t", 0);
-    part.set_attribute(
-        t,
-        Some("http://www.w3.org/XML/1998/namespace"),
-        "space",
-        "preserve",
-    )
-    .unwrap();
+    part.set_attribute(t, Some(XML), "space", "preserve")
+        .unwrap();
     assert_eq!(written(&part), "<a><t xml:space=\"preserve\">x</t></a>");
 }
 
@@ -851,4 +848,115 @@ fn writes_one_node_as_the_whole_part_writes_it() {
     let whole = written(&part);
     assert_eq!(&whole[..span.start], &MAIN[..span.start]);
     assert!(whole[span.start..].starts_with(&edited));
+}
+
+#[test]
+fn writes_a_strict_part_in_its_own_namespaces_after_edits() {
+    let aliases = [(W_STRICT, W)];
+    let mut part =
+        XmlPart::parse(Arc::from(STRICT.as_bytes()), &Limits::default(), &aliases).unwrap();
+    let body = nth(&part, "body", 0);
+    let name = part.qualified_name(body, W, "p").unwrap();
+    assert_eq!(name, "s:p");
+    let [paragraph] = part
+        .replace_children(body, 0..0, &format!("<{name}/>"))
+        .unwrap()[..]
+    else {
+        panic!()
+    };
+    part.set_attribute(paragraph, Some(W), "rsidR", "00AB12CD")
+        .unwrap();
+    let out = written(&part);
+    holds(
+        &out,
+        &format!("<s:document xmlns:s=\"{W_STRICT}\"><s:body>"),
+    );
+    holds(&out, "<s:body><s:p s:rsidR=\"00AB12CD\"/><s:p><s:r>");
+    assert!(!out.contains(W), "{out}");
+    let made = part.document_of(body).unwrap();
+    let top = made.root().unwrap();
+    assert!(made.is(top, W, "body"));
+    assert_eq!(made.prefix_namespace(top, "s"), Some(W));
+}
+
+#[test]
+fn keeps_comments_and_processing_instructions_beside_edits() {
+    let mut part = read(MAIN);
+    let body = nth(&part, "body", 0);
+    let count = part.child_count(body);
+    part.replace_children(body, count - 1..count - 1, "<w:p/>")
+        .unwrap();
+    let first = nth(&part, "p", 0);
+    part.replace_children(first, 0..0, "<!-- new -->").unwrap();
+    let out = written(&part);
+    holds(&out, "<!-- a comment --><?pi data?><w:p/><w:sectPr>");
+    holds(
+        &out,
+        "<w:p w14:paraId=\"1A2B3C4D\" w:rsidR=\"00AB12CD\"><!-- new --><w:pPr>",
+    );
+    let made = part.document_of(body).unwrap();
+    let others: Vec<&str> = made
+        .children(made.root().unwrap())
+        .iter()
+        .filter_map(|&id| match made.kind(id) {
+            Some(NodeKind::Other(text)) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(others, ["<!-- a comment -->", ""]);
+}
+
+#[test]
+fn keeps_preserved_space_on_text_edits() {
+    let mut part = read(MAIN);
+    let preserved = nth(&part, "t", 0);
+    let text = first_text(&part, preserved);
+    part.replace_text(text, 0..0, "  ").unwrap();
+    let out = written(&part);
+    holds(
+        &out,
+        "<w:t xml:space=\"preserve\">  Fish &amp; chips </w:t>",
+    );
+    assert_eq!(
+        part.attribute(preserved, Some(XML), "space"),
+        Some("preserve")
+    );
+    let made = part.document_of(preserved).unwrap();
+    let top = made.root().unwrap();
+    assert_eq!(made.attribute(top, Some(XML), "space"), Some("preserve"));
+    assert_eq!(made.text_content(top), "  Fish & chips ");
+}
+
+#[test]
+fn writes_markup_in_text_and_values_as_characters_and_keeps_outer_declarations() {
+    let mut part = read(MAIN);
+    let text = first_text(&part, nth(&part, "t", 0));
+    let injected = "</w:t><w:t xmlns:w=\"urn:evil\">x";
+    part.replace_text(text, 0..0, injected).unwrap();
+    let jc = nth(&part, "jc", 0);
+    part.set_attribute(jc, Some(W), "val", "\"/><w:evil xmlns:w=\"urn:evil\"")
+        .unwrap();
+    let body = nth(&part, "body", 0);
+    part.replace_children(body, 0..0, "<w:p xmlns:w=\"urn:other\"><w:r/></w:p><w:p/>")
+        .unwrap();
+    let out = written(&part);
+    let reread = Document::parse(out.as_bytes(), &Limits::default()).unwrap();
+    let root = reread.root().unwrap();
+    let body = reread.child(root, W, "body").unwrap();
+    let blocks = reread.child_elements(body).collect::<Vec<_>>();
+    assert!(reread.is(blocks[0], "urn:other", "p"));
+    assert!(reread.is(blocks[1], W, "p"));
+    assert!(reread.is(blocks[2], W, "p"));
+    let t = reread
+        .child(reread.child(blocks[2], W, "r").unwrap(), W, "t")
+        .unwrap();
+    assert_eq!(reread.text_content(t), format!("{injected}Fish & chips "));
+    let jc = reread
+        .child(reread.child(blocks[2], W, "pPr").unwrap(), W, "jc")
+        .unwrap();
+    assert_eq!(
+        reread.attribute(jc, Some(W), "val"),
+        Some("\"/><w:evil xmlns:w=\"urn:evil\"")
+    );
+    assert_eq!(reread.prefix_namespace(root, "w"), Some(W));
 }

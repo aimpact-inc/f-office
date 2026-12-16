@@ -16,6 +16,7 @@
 //! crate can warn of it. The tables of the enumerations ([`enumeration`]) are the names that
 //! the format crates read the values of such a type through.
 
+mod arena;
 mod compare;
 pub mod enumeration;
 mod escape;
@@ -37,13 +38,15 @@ pub use stream::{CROSS_BLOCK_ELEMENTS, StreamedBody, scan_body_children};
 pub use work::{XmlWork, xml_work};
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesDecl, BytesRef, BytesStart, Event};
 use quick_xml::name::{QName, ResolveResult};
 use quick_xml::reader::NsReader;
+
+use arena::Arena;
 
 /// Limits that protect the reader against hostile input. Start from [`Limits::default`] and set
 /// the limits that differ, so that a new limit breaks no caller.
@@ -960,24 +963,14 @@ fn push_str_arena(strings: &mut String, text: &str) -> StrSpan {
 
 struct Builder {
     limits: Limits,
-    nodes: Vec<Node>,
-    children_pool: Vec<NodeId>,
+    arena: Arena,
     /// Open parent child lists (one per nesting level, reused across sibling subtrees).
     pending_children: Vec<Vec<NodeId>>,
-    attrs: Vec<ArenaAttr>,
-    strings: String,
-    /// Interned XML tag/attribute prefixes and local names stored once in `strings`.
-    interned_names: HashMap<String, StrSpan>,
     top: Vec<NodeId>,
     stack: Vec<NodeId>,
     /// The scope of each open element, in the order of `stack`.
     scope_stack: Vec<Option<ScopeId>>,
-    scopes: Vec<Scope>,
-    namespaces: Vec<String>,
-    namespace_ids: HashMap<String, NamespaceId>,
     aliases: HashMap<String, String>,
-    undeclared_prefixes: Vec<String>,
-    undeclared_seen: HashSet<String>,
     /// The number of bytes before the bytes whose offsets the spans count: those of the
     /// container of a fragment ([`Document::parse_fragment`]), else 0.
     offset: u64,
@@ -994,41 +987,20 @@ impl Builder {
     fn new(limits: Limits, aliases: &[(&str, &str)]) -> Self {
         Self {
             limits,
-            nodes: Vec::new(),
-            children_pool: Vec::new(),
+            arena: Arena::new(&limits),
             pending_children: Vec::new(),
-            attrs: Vec::new(),
-            strings: String::new(),
-            interned_names: HashMap::new(),
             top: Vec::new(),
             stack: Vec::new(),
             scope_stack: Vec::new(),
-            scopes: Vec::new(),
-            namespaces: Vec::new(),
-            namespace_ids: HashMap::new(),
             aliases: aliases
                 .iter()
                 .map(|(from, to)| ((*from).to_owned(), (*to).to_owned()))
                 .collect(),
-            undeclared_prefixes: Vec::new(),
-            undeclared_seen: HashSet::new(),
             offset: 0,
             base_offset: 0,
             skipped: 0,
             encoding: None,
         }
-    }
-
-    fn intern_name(&mut self, name: &str) -> StrSpan {
-        if name.is_empty() {
-            return StrSpan::EMPTY;
-        }
-        if let Some(&span) = self.interned_names.get(name) {
-            return span;
-        }
-        let span = push_str_arena(&mut self.strings, name);
-        self.interned_names.insert(name.to_owned(), span);
-        span
     }
 
     fn run(mut self, bytes: &[u8]) -> Result<Document, Error> {
@@ -1049,10 +1021,10 @@ impl Builder {
         let mut reader = NsReader::from_reader(bytes);
         reader.config_mut().check_end_names = true;
         let est_nodes = (bytes.len() / 64).min(self.limits.max_nodes);
-        self.nodes.reserve(est_nodes);
-        self.children_pool.reserve(est_nodes);
-        self.attrs.reserve(est_nodes);
-        self.strings.reserve(bytes.len() / 2);
+        self.arena.nodes.reserve(est_nodes);
+        self.arena.children_pool.reserve(est_nodes);
+        self.arena.attrs.reserve(est_nodes);
+        self.arena.strings.reserve(bytes.len() / 2);
         let mut buf = Vec::new();
         loop {
             buf.clear();
@@ -1081,18 +1053,7 @@ impl Builder {
             }
         }
         if self.stack.is_empty() {
-            Ok(Document {
-                nodes: self.nodes,
-                children_pool: self.children_pool,
-                attrs: self.attrs,
-                strings: self.strings,
-                top: self.top,
-                namespaces: self.namespaces,
-                scopes: self.scopes,
-                undeclared_prefixes: self.undeclared_prefixes,
-                encoding: self.encoding,
-                keys: None,
-            })
+            Ok(self.arena.finish(self.top, self.encoding, None))
         } else {
             Err(Error::Syntax("unclosed element".to_owned()))
         }
@@ -1115,11 +1076,11 @@ impl Builder {
             Event::DocType(_) => Err(Error::DocType),
             Event::Comment(comment) => {
                 let raw = comment.into_inner();
-                let start = u32::try_from(self.strings.len()).unwrap_or(u32::MAX);
-                self.strings.push_str("<!--");
-                self.strings.push_str(&raw);
-                self.strings.push_str("-->");
-                let len = u32::try_from(self.strings.len()).unwrap_or(u32::MAX) - start;
+                let start = u32::try_from(self.arena.strings.len()).unwrap_or(u32::MAX);
+                self.arena.strings.push_str("<!--");
+                self.arena.strings.push_str(&raw);
+                self.arena.strings.push_str("-->");
+                let len = u32::try_from(self.arena.strings.len()).unwrap_or(u32::MAX) - start;
                 self.add(ArenaKind::Other(StrSpan { start, len }), span)
                     .map(|_| ())
             }
@@ -1139,9 +1100,7 @@ impl Builder {
             ResolveResult::Bound(namespace) => Some(self.intern(namespace.as_ref())),
             ResolveResult::Unbound => None,
             ResolveResult::Unknown(prefix) => {
-                if self.undeclared_seen.insert(prefix.clone()) {
-                    self.undeclared_prefixes.push(prefix.clone());
-                }
+                self.arena.undeclared(prefix);
                 None
             }
         }
@@ -1149,14 +1108,7 @@ impl Builder {
 
     fn intern(&mut self, uri: &str) -> NamespaceId {
         let uri = self.aliases.get(uri).map_or(uri, String::as_str);
-        if let Some(id) = self.namespace_ids.get(uri) {
-            return *id;
-        }
-        let id = NamespaceId(u32::try_from(self.namespaces.len()).unwrap_or(u32::MAX));
-        let owned = uri.to_owned();
-        self.namespaces.push(owned.clone());
-        self.namespace_ids.insert(owned, id);
-        id
+        self.arena.namespace(uri)
     }
 
     fn start_element(
@@ -1167,7 +1119,7 @@ impl Builder {
         span: Span,
     ) -> Result<NodeId, Error> {
         let (prefix, local) = self.split_name(start.name());
-        let attr_start = u32::try_from(self.attrs.len()).unwrap_or(u32::MAX);
+        let attr_start = u32::try_from(self.arena.attrs.len()).unwrap_or(u32::MAX);
         for attribute in start.attributes() {
             let attribute = attribute.map_err(|error| Error::Syntax(error.to_string()))?;
             let (resolved, _) = reader.resolver().resolve_attribute(attribute.key);
@@ -1177,8 +1129,8 @@ impl Builder {
             let value = attribute
                 .normalized_value(XmlVersion::Implicit1_0)
                 .map_err(|error| Error::Syntax(error.to_string()))?;
-            let value_span = push_str_arena(&mut self.strings, &value);
-            self.attrs.push(ArenaAttr {
+            let value_span = push_str_arena(&mut self.arena.strings, &value);
+            self.arena.attrs.push(ArenaAttr {
                 prefix: attr_prefix,
                 local: attr_local,
                 namespace: attr_ns,
@@ -1186,7 +1138,7 @@ impl Builder {
                 place,
             });
         }
-        let attr_len = u32::try_from(self.attrs.len())
+        let attr_len = u32::try_from(self.arena.attrs.len())
             .unwrap_or(u32::MAX)
             .saturating_sub(attr_start);
         let attrs = SliceRange {
@@ -1203,17 +1155,15 @@ impl Builder {
             },
             span,
         )?;
-        if let Some(node) = self.nodes.get_mut(id.0 as usize) {
+        if let Some(node) = self.arena.nodes.get_mut(id.0 as usize) {
             node.scope = scope;
         }
         Ok(id)
     }
 
     fn split_name(&mut self, name: QName<'_>) -> (Option<StrSpan>, StrSpan) {
-        let local = self.intern_name(name.local_name().as_ref());
-        let prefix = name
-            .prefix()
-            .map(|prefix| self.intern_name(prefix.as_ref()));
+        let local = self.arena.name(name.local_name().as_ref());
+        let prefix = name.prefix().map(|prefix| self.arena.name(prefix.as_ref()));
         (prefix, local)
     }
 
@@ -1222,13 +1172,14 @@ impl Builder {
     fn scope_of(&mut self, attrs: SliceRange) -> Result<Option<ScopeId>, Error> {
         let outer = self.scope_stack.last().copied().flatten();
         let declared: Vec<(String, String)> = self
+            .arena
             .attrs
             .get(attrs.bounds())
             .unwrap_or(&[])
             .iter()
             .filter_map(|attribute| {
-                let prefix_str = attribute.prefix.map(|span| span.slice(&self.strings));
-                let local_str = attribute.local.slice(&self.strings);
+                let prefix_str = attribute.prefix.map(|span| span.slice(&self.arena.strings));
+                let local_str = attribute.local.slice(&self.arena.strings);
                 let binding_prefix = match prefix_str {
                     Some("xmlns") => local_str.to_owned(),
                     None if local_str == "xmlns" => String::new(),
@@ -1236,20 +1187,15 @@ impl Builder {
                 };
                 Some((
                     binding_prefix,
-                    attribute.value.slice(&self.strings).to_owned(),
+                    attribute.value.slice(&self.arena.strings).to_owned(),
                 ))
             })
             .collect();
-        if declared.is_empty() {
-            return Ok(outer);
-        }
         let bindings = declared
             .into_iter()
-            .map(|(prefix, uri)| (prefix, self.intern(&uri)))
+            .map(|(prefix, uri): (String, String)| (prefix, self.intern(&uri)))
             .collect();
-        let id = ScopeId(u32::try_from(self.scopes.len()).map_err(|_| Error::TooManyNodes)?);
-        self.scopes.push(Scope { outer, bindings });
-        Ok(Some(id))
+        self.arena.scope(outer, bindings)
     }
 
     /// Adds text, joined to a text node just before it, whose span then reaches to the end of
@@ -1260,11 +1206,11 @@ impl Builder {
             && let Some(Node {
                 kind: ArenaKind::Text(prev_span),
                 ..
-            }) = self.nodes.get(last_id.0 as usize).copied()
+            }) = self.arena.nodes.get(last_id.0 as usize).copied()
         {
             let prev_end = (prev_span.start as usize).saturating_add(prev_span.len as usize);
-            let new_span = if prev_end == self.strings.len() {
-                self.strings.push_str(text);
+            let new_span = if prev_end == self.arena.strings.len() {
+                self.arena.strings.push_str(text);
                 StrSpan {
                     start: prev_span.start,
                     len: prev_span
@@ -1272,20 +1218,20 @@ impl Builder {
                         .saturating_add(u32::try_from(text.len()).unwrap_or(u32::MAX)),
                 }
             } else {
-                let prev_text = prev_span.slice(&self.strings).to_owned();
-                let start = u32::try_from(self.strings.len()).unwrap_or(u32::MAX);
-                self.strings.push_str(&prev_text);
-                self.strings.push_str(text);
-                let len = u32::try_from(self.strings.len()).unwrap_or(u32::MAX) - start;
+                let prev_text = prev_span.slice(&self.arena.strings).to_owned();
+                let start = u32::try_from(self.arena.strings.len()).unwrap_or(u32::MAX);
+                self.arena.strings.push_str(&prev_text);
+                self.arena.strings.push_str(text);
+                let len = u32::try_from(self.arena.strings.len()).unwrap_or(u32::MAX) - start;
                 StrSpan { start, len }
             };
-            if let Some(node) = self.nodes.get_mut(last_id.0 as usize) {
+            if let Some(node) = self.arena.nodes.get_mut(last_id.0 as usize) {
                 node.kind = ArenaKind::Text(new_span);
                 node.span.end = span.end;
             }
             return Ok(());
         }
-        let text_span = push_str_arena(&mut self.strings, text);
+        let text_span = push_str_arena(&mut self.arena.strings, text);
         self.add(ArenaKind::Text(text_span), span).map(|_| ())
     }
 
@@ -1301,17 +1247,13 @@ impl Builder {
     }
 
     fn add(&mut self, kind: ArenaKind, span: Span) -> Result<NodeId, Error> {
-        if self.nodes.len() >= self.limits.max_nodes {
-            return Err(Error::TooManyNodes);
-        }
-        let id = NodeId(u32::try_from(self.nodes.len()).map_err(|_| Error::TooManyNodes)?);
-        self.nodes.push(Node {
+        let id = self.arena.node(Node {
             kind,
             children: SliceRange::EMPTY,
             scope: None,
             span,
             start_tag_end: span.end,
-        });
+        })?;
         let depth = self.stack.len();
         if depth == 0 {
             self.top.push(id);
@@ -1332,7 +1274,11 @@ impl Builder {
             slot.clear();
         }
         self.stack.push(id);
-        let scope = self.nodes.get(id.0 as usize).and_then(|node| node.scope);
+        let scope = self
+            .arena
+            .nodes
+            .get(id.0 as usize)
+            .and_then(|node| node.scope);
         self.scope_stack.push(scope);
         Ok(())
     }
@@ -1342,22 +1288,12 @@ impl Builder {
             return;
         };
         let depth = self.stack.len();
-        let range = if let Some(slot) = self.pending_children.get_mut(depth) {
-            if slot.is_empty() {
-                SliceRange::EMPTY
-            } else {
-                let start = u32::try_from(self.children_pool.len()).unwrap_or(u32::MAX);
-                let len = u32::try_from(slot.len()).unwrap_or(u32::MAX);
-                self.children_pool.extend_from_slice(slot);
-                slot.clear();
-                SliceRange { start, len }
-            }
-        } else {
-            SliceRange::EMPTY
-        };
-        if let Some(node) = self.nodes.get_mut(parent_id.0 as usize) {
+        if let Some(slot) = self.pending_children.get_mut(depth) {
+            self.arena.set_children(parent_id, slot);
+            slot.clear();
+        }
+        if let Some(node) = self.arena.nodes.get_mut(parent_id.0 as usize) {
             node.span.end = end;
-            node.children = range;
         }
         self.scope_stack.pop();
     }

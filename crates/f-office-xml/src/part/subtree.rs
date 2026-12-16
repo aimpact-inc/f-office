@@ -3,14 +3,14 @@
 //! writing the node's bytes and parsing them again. Each node of the document knows its key in
 //! the part ([`Document::key`]), so that what a reader reads from it names the part's nodes.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::names::{declared_prefix, find_change, source_attributes, source_has};
 use super::{NodeKey, NodeView, XmlPart};
+use crate::arena::Arena;
 use crate::{
-    ArenaAttr, ArenaKind, Document, Error, NamespaceId, Node, NodeId, Scope, ScopeId, SliceRange,
-    Span, StrSpan, push_str_arena,
+    ArenaAttr, ArenaKind, Document, Error, NamespaceId, Node, NodeId, ScopeId, SliceRange, Span,
+    push_str_arena,
 };
 
 /// The namespace that the reader gives to the attributes that declare namespaces (Namespaces in
@@ -29,15 +29,18 @@ impl XmlPart {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NoSuchNode`] for a key of no node of the current version's tree.
+    /// Returns [`Error::NoSuchNode`] for a key of no node of the current version's tree, and
+    /// [`Error::TooManyNodes`] when the node holds more nodes, or more scopes of namespace
+    /// declarations, than the part's limits allow.
     pub fn document_of(&self, key: NodeKey) -> Result<Document, Error> {
         if !self.attached(key) {
             return Err(Error::NoSuchNode);
         }
         let mut assembly = Assembly::new(self);
-        let outer = self
-            .parent(key)
-            .and_then(|parent| assembly.scope_at(parent));
+        let outer = match self.parent(key) {
+            Some(parent) => assembly.scope_at(parent)?,
+            None => None,
+        };
         let top = assembly.node(key, outer)?.ok_or(Error::NoSuchNode)?;
         Ok(assembly.finish(top))
     }
@@ -54,7 +57,8 @@ impl XmlPart {
     /// # Errors
     ///
     /// Returns [`Error::NoSuchNode`] when `parent` or one of `children` is no node of the
-    /// current version's tree, or `parent` is no element.
+    /// current version's tree, or `parent` is no element, and [`Error::TooManyNodes`] as
+    /// [`Self::document_of`] does.
     pub fn document_of_children(
         &self,
         parent: NodeKey,
@@ -64,21 +68,22 @@ impl XmlPart {
             return Err(Error::NoSuchNode);
         }
         let mut assembly = Assembly::new(self);
-        let outer = self
-            .parent(parent)
-            .and_then(|above| assembly.scope_at(above));
+        let outer = match self.parent(parent) {
+            Some(above) => assembly.scope_at(above)?,
+            None => None,
+        };
         let view = self.view(parent).ok_or(Error::NoSuchNode)?;
         let (top, scope) = assembly.open_element(parent, &view, outer)?;
         let mut nodes = Vec::with_capacity(children.len());
         for &child in children {
             let at = match self.parent(child) {
                 Some(above) if above == parent => scope,
-                Some(above) => assembly.scope_at(above),
+                Some(above) => assembly.scope_at(above)?,
                 None => None,
             };
             nodes.extend(assembly.node(child, at)?);
         }
-        assembly.close_element(top, nodes);
+        assembly.arena.set_children(top, &nodes);
         Ok(assembly.finish(top))
     }
 
@@ -96,55 +101,30 @@ impl XmlPart {
     }
 }
 
-/// The arenas of the document that [`XmlPart::document_of`] makes.
+/// The document that [`XmlPart::document_of`] makes, as it fills: its arenas, and the key in
+/// the part of each of its nodes.
 struct Assembly<'p> {
     part: &'p XmlPart,
-    nodes: Vec<Node>,
+    arena: Arena,
     keys: Vec<NodeKey>,
-    children_pool: Vec<NodeId>,
-    attrs: Vec<ArenaAttr>,
-    strings: String,
-    names: HashMap<String, StrSpan>,
-    namespaces: Vec<String>,
-    namespace_ids: HashMap<String, NamespaceId>,
-    scopes: Vec<Scope>,
-    undeclared_prefixes: Vec<String>,
 }
 
 impl<'p> Assembly<'p> {
     fn new(part: &'p XmlPart) -> Self {
         Self {
             part,
-            nodes: Vec::new(),
+            arena: Arena::new(&part.shared.limits),
             keys: Vec::new(),
-            children_pool: Vec::new(),
-            attrs: Vec::new(),
-            strings: String::new(),
-            names: HashMap::new(),
-            namespaces: Vec::new(),
-            namespace_ids: HashMap::new(),
-            scopes: Vec::new(),
-            undeclared_prefixes: Vec::new(),
         }
     }
 
     fn finish(self, top: NodeId) -> Document {
-        Document {
-            nodes: self.nodes,
-            children_pool: self.children_pool,
-            attrs: self.attrs,
-            strings: self.strings,
-            top: vec![top],
-            namespaces: self.namespaces,
-            scopes: self.scopes,
-            undeclared_prefixes: self.undeclared_prefixes,
-            encoding: None,
-            keys: Some(Arc::from(self.keys)),
-        }
+        self.arena
+            .finish(vec![top], None, Some(Arc::from(self.keys)))
     }
 
     /// The scope of every namespace declaration in scope at the element `key` of the version.
-    fn scope_at(&mut self, key: NodeKey) -> Option<ScopeId> {
+    fn scope_at(&mut self, key: NodeKey) -> Result<Option<ScopeId>, Error> {
         let bindings: Vec<(String, String)> = self.part.namespaces_in_scope(key);
         self.add_scope(None, bindings)
     }
@@ -155,20 +135,15 @@ impl<'p> Assembly<'p> {
         &mut self,
         outer: Option<ScopeId>,
         bindings: Vec<(String, String)>,
-    ) -> Option<ScopeId> {
-        if bindings.is_empty() {
-            return outer;
-        }
+    ) -> Result<Option<ScopeId>, Error> {
         let bindings = bindings
             .into_iter()
             .map(|(prefix, uri)| {
-                let uri = self.part.shared.alias(&uri).to_owned();
-                (prefix, self.namespace(&uri))
+                let uri = self.part.shared.alias(&uri);
+                (prefix, self.arena.namespace(uri))
             })
             .collect();
-        let id = ScopeId(u32::try_from(self.scopes.len()).unwrap_or(u32::MAX));
-        self.scopes.push(Scope { outer, bindings });
-        Some(id)
+        self.arena.scope(outer, bindings)
     }
 
     /// Adds the node `key` and all that it holds, in the scope `scope`; `None` for empty text.
@@ -183,15 +158,15 @@ impl<'p> Assembly<'p> {
                 if text.is_empty() {
                     return Ok(None);
                 }
-                ArenaKind::Text(push_str_arena(&mut self.strings, &text))
+                ArenaKind::Text(push_str_arena(&mut self.arena.strings, &text))
             }
             Some(ArenaKind::Other(span)) => ArenaKind::Other(push_str_arena(
-                &mut self.strings,
+                &mut self.arena.strings,
                 span.slice(&document.strings),
             )),
             None => return Err(Error::NoSuchNode),
         };
-        Ok(Some(self.push(kind, key, None)))
+        self.push(kind, key, None).map(Some)
     }
 
     /// Adds the element `key`, whose node of the version is `view`, and its children.
@@ -206,7 +181,7 @@ impl<'p> Assembly<'p> {
         for child in self.part.children(key) {
             children.extend(self.node(child, scope)?);
         }
-        self.close_element(id, children);
+        self.arena.set_children(id, &children);
         Ok(id)
     }
 
@@ -220,37 +195,25 @@ impl<'p> Assembly<'p> {
     ) -> Result<(NodeId, Option<ScopeId>), Error> {
         let part = self.part;
         let name = part.name(key).ok_or(Error::NoSuchNode)?;
-        let start = self.attrs.len();
+        let start = self.arena.attrs.len();
         self.attributes(view);
         let attrs = SliceRange {
             start: u32::try_from(start).unwrap_or(u32::MAX),
-            len: u32::try_from(self.attrs.len() - start).unwrap_or(u32::MAX),
+            len: u32::try_from(self.arena.attrs.len() - start).unwrap_or(u32::MAX),
         };
         let declared = part
             .declarations(key)
             .into_iter()
             .map(|(prefix, uri)| (prefix.to_owned(), uri.to_owned()))
             .collect();
-        let scope = self.add_scope(outer, declared);
+        let scope = self.add_scope(outer, declared)?;
         let kind = ArenaKind::Element {
-            prefix: name.prefix.map(|prefix| self.name(prefix)),
-            local: self.name(name.local),
+            prefix: name.prefix.map(|prefix| self.arena.name(prefix)),
+            local: self.arena.name(name.local),
             namespace: self.name_namespace(name.prefix, name.namespace),
             attrs,
         };
-        Ok((self.push(kind, key, scope), scope))
-    }
-
-    /// Gives the element `id` the nodes `children`.
-    fn close_element(&mut self, id: NodeId, children: Vec<NodeId>) {
-        let range = SliceRange {
-            start: u32::try_from(self.children_pool.len()).unwrap_or(u32::MAX),
-            len: u32::try_from(children.len()).unwrap_or(u32::MAX),
-        };
-        self.children_pool.extend(children);
-        if let Some(node) = self.nodes.get_mut(id.0 as usize) {
-            node.children = range;
-        }
+        Ok((self.push(kind, key, scope)?, scope))
     }
 
     /// Adds the attributes of the element of the version `view`, in their order as written,
@@ -301,13 +264,13 @@ impl<'p> Assembly<'p> {
         value: &str,
     ) {
         let entry = ArenaAttr {
-            prefix: prefix.map(|prefix| self.name(prefix)),
-            local: self.name(local),
+            prefix: prefix.map(|prefix| self.arena.name(prefix)),
+            local: self.arena.name(local),
             namespace: self.name_namespace(prefix, namespace),
-            value: push_str_arena(&mut self.strings, value),
+            value: push_str_arena(&mut self.arena.strings, value),
             place: None,
         };
-        self.attrs.push(entry);
+        self.arena.attrs.push(entry);
     }
 
     /// Adds the declaration of `prefix` (`""` for the default namespace) as `uri`, named as the
@@ -315,62 +278,50 @@ impl<'p> Assembly<'p> {
     /// default namespace in none.
     fn declaration(&mut self, prefix: &str, uri: &str) {
         let (prefix, local, namespace) = if prefix.is_empty() {
-            (None, self.name("xmlns"), None)
+            (None, self.arena.name("xmlns"), None)
         } else {
-            let namespace = self.namespace(XMLNS_NAMESPACE);
-            (Some(self.name("xmlns")), self.name(prefix), Some(namespace))
+            let namespace = self.arena.namespace(XMLNS_NAMESPACE);
+            (
+                Some(self.arena.name("xmlns")),
+                self.arena.name(prefix),
+                Some(namespace),
+            )
         };
         let entry = ArenaAttr {
             prefix,
             local,
             namespace,
-            value: push_str_arena(&mut self.strings, uri),
+            value: push_str_arena(&mut self.arena.strings, uri),
             place: None,
         };
-        self.attrs.push(entry);
+        self.arena.attrs.push(entry);
     }
 
-    fn push(&mut self, kind: ArenaKind, key: NodeKey, scope: Option<ScopeId>) -> NodeId {
-        let id = NodeId(u32::try_from(self.nodes.len()).unwrap_or(u32::MAX));
-        self.nodes.push(Node {
+    /// Adds the node of the kind `kind`, whose key in the part is `key`, in the scope `scope`.
+    fn push(
+        &mut self,
+        kind: ArenaKind,
+        key: NodeKey,
+        scope: Option<ScopeId>,
+    ) -> Result<NodeId, Error> {
+        let id = self.arena.node(Node {
             kind,
             children: SliceRange::EMPTY,
             scope,
             span: Span::default(),
             start_tag_end: 0,
-        });
+        })?;
         self.keys.push(key);
-        id
-    }
-
-    fn name(&mut self, name: &str) -> StrSpan {
-        if let Some(span) = self.names.get(name) {
-            return *span;
-        }
-        let span = push_str_arena(&mut self.strings, name);
-        self.names.insert(name.to_owned(), span);
-        span
+        Ok(id)
     }
 
     /// The namespace of a name with `prefix` whose namespace is `uri`, noting a prefix that no
-    /// declaration binds as the parser notes it.
+    /// declaration binds as the parser notes it. The aliases of the part already resolved
+    /// `uri`.
     fn name_namespace(&mut self, prefix: Option<&str>, uri: Option<&str>) -> Option<NamespaceId> {
-        if let (Some(prefix), None) = (prefix, uri)
-            && !self.undeclared_prefixes.iter().any(|known| known == prefix)
-        {
-            self.undeclared_prefixes.push(prefix.to_owned());
+        if let (Some(prefix), None) = (prefix, uri) {
+            self.arena.undeclared(prefix);
         }
-        uri.map(|uri| self.namespace(uri))
-    }
-
-    /// The namespace `uri`, which the aliases of the part already resolved.
-    fn namespace(&mut self, uri: &str) -> NamespaceId {
-        if let Some(id) = self.namespace_ids.get(uri) {
-            return *id;
-        }
-        let id = NamespaceId(u32::try_from(self.namespaces.len()).unwrap_or(u32::MAX));
-        self.namespaces.push(uri.to_owned());
-        self.namespace_ids.insert(uri.to_owned(), id);
-        id
+        uri.map(|uri| self.arena.namespace(uri))
     }
 }
