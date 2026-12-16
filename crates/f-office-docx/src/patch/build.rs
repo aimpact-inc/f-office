@@ -200,17 +200,6 @@ pub(super) fn holds_note_reference(doc: &Document, node: NodeId) -> bool {
     false
 }
 
-/// The splice that puts `xml` last in the content of the element whose span in `bytes` is
-/// `span`: before its end tag, or in place of an empty element, which becomes a start tag and
-/// an end tag around it.
-pub(super) fn insert_last(bytes: &[u8], span: Range<usize>, xml: &str) -> (Range<usize>, String) {
-    if let Some(wrapped) = wrap_empty(bytes, &span, xml) {
-        return (span, wrapped);
-    }
-    let end = end_tag_start(bytes, &span);
-    (end..end, xml.to_owned())
-}
-
 /// The content of the element whose span in `bytes` is `span`, after its child `after` when it
 /// has one: from the end of that child, or of the start tag, to the start of the end tag; none
 /// for an empty element, which has no end tag.

@@ -16,13 +16,13 @@ use std::sync::Arc;
 use f_office_opc::{CONTENT_TYPES_PART, Package, Relationship, relationships_part};
 use f_office_xml::{Document, Limits as XmlLimits, NodeId, XmlPart};
 
-use super::build::insert_last;
 use super::comments_ops::{self, CommentExSpec};
-use super::{Comment, ImageFile, NewRelationship, PatchError, PatchFault, Splice, WholePartFault};
+use super::{Comment, ImageFile, NewRelationship, PatchError, PatchFault, WholePartFault};
 use crate::kinds::Kind;
 use crate::ns::{self, MC, W, W14, W15, WP};
 use crate::part_names::{first_free, key};
 use crate::transaction::Refusal;
+use crate::transaction::lower::rewrite::{Place, Rewrite};
 use crate::transaction::staged::{StagedPackage, StagedPartChange};
 
 /// The content type of a comments part (ECMA-376 Part 1, 11.3.2).
@@ -324,7 +324,7 @@ impl<'a> Additions<'a> {
     }
 
     /// Queues deletion of existing comment `id` and all its transitive replies, returning the
-    /// deleted comment IDs so `main` marks can be spliced out.
+    /// deleted comment IDs so that their marks in `main` go too.
     pub(super) fn delete_comment(
         &mut self,
         edit: usize,
@@ -848,6 +848,12 @@ impl<'a> Additions<'a> {
         first_free((&format!("{folder}{stem}"), extension), names, taken).unwrap_or(plain)
     }
 
+    /// The part `name` of the bytes `bytes` as an editable part, read as written, as
+    /// [`Additions::parse`] reads it.
+    fn editable(&self, name: &str, bytes: &[u8]) -> Result<XmlPart, PatchFault> {
+        XmlPart::parse(Arc::from(bytes), self.limits, &[]).map_err(|error| part_fault(name, &error))
+    }
+
     /// The part `name`, parsed.
     fn parse(&self, name: &str, bytes: &[u8]) -> Result<Document, PatchFault> {
         Document::parse(bytes, self.limits).map_err(|error| PatchFault::Part {
@@ -856,14 +862,14 @@ impl<'a> Additions<'a> {
         })
     }
 
-    /// Writes what the list adds to the related parts into the stage, and gives the splices of
-    /// the comments parts that the package holds.
-    pub(super) fn finish(&mut self) -> Result<Vec<(String, Splice)>, PatchError> {
-        let mut splices = Vec::new();
-        self.finish_comments(&mut splices)?;
-        self.finish_comments_extended(&mut splices)?;
+    /// Writes what the list adds to the related parts into the stage, and gives the rewrites of
+    /// the comments parts that the package holds, each with its part's name.
+    pub(super) fn finish(&mut self) -> Result<Vec<(String, Rewrite)>, PatchError> {
+        let mut rewrites = Vec::new();
+        self.finish_comments(&mut rewrites)?;
+        self.finish_comments_extended(&mut rewrites)?;
         self.finish_settings()?;
-        Ok(splices)
+        Ok(rewrites)
     }
 
     /// Puts `<w:trackRevisions/>` into the settings part when the list asks for it: a new
@@ -920,7 +926,7 @@ impl<'a> Additions<'a> {
         Ok(())
     }
 
-    fn finish_comments(&mut self, splices: &mut Vec<(String, Splice)>) -> Result<(), PatchError> {
+    fn finish_comments(&mut self, rewrites: &mut Vec<(String, Rewrite)>) -> Result<(), PatchError> {
         let first = self
             .comments
             .iter()
@@ -934,7 +940,7 @@ impl<'a> Additions<'a> {
         let at = super::at_edit(first);
         match &self.comments_part {
             Some(CommentsPart::Held { name, bytes }) => {
-                self.finish_held_comments(name, bytes, first, splices)
+                self.finish_held_comments(name, bytes, first, rewrites)
                     .map_err(at)?;
             }
             Some(CommentsPart::New { name }) => {
@@ -956,35 +962,39 @@ impl<'a> Additions<'a> {
         Ok(())
     }
 
+    /// The rewrites of the comments part `name` that the package holds, whose bytes are
+    /// `bytes`: the deleted comments go, an existing comment that a reply or a resolve names
+    /// takes its `w14:paraId`, and the new comments go last.
     fn finish_held_comments(
         &self,
         name: &str,
         bytes: &[u8],
         first: usize,
-        splices: &mut Vec<(String, Splice)>,
+        rewrites: &mut Vec<(String, Rewrite)>,
     ) -> Result<(), PatchFault> {
-        let doc = self.parse(name, bytes)?;
-        let (root, w) = root_and_prefix(&doc, name)?;
+        let part = self.editable(name, bytes)?;
+        let doc = part.original();
+        let (root, w) = root_and_prefix(doc, name)?;
         let w = w.ok_or(PatchFault::NoPrefix)?;
-        let declare_w14 = !comments_ops::root_has_w14_ignorable(&doc, root);
+        let declare_w14 = !comments_ops::root_has_w14_ignorable(doc, root);
+        let mut add = |rewrite| rewrites.push((name.to_owned(), rewrite));
         if !self.deleted_comments.is_empty() {
             let ids: HashSet<String> = self.deleted_comments.keys().cloned().collect();
-            for splice in comments_ops::delete_comments_splices(&doc, root, first, &ids) {
-                splices.push((name.to_owned(), splice));
+            for rewrite in comments_ops::delete_comments_rewrites(&part, root, first, &ids) {
+                add(rewrite);
             }
         }
         for (edit, id, para_id) in &self.para_id_injections {
             if self.deleted_comments.contains_key(id) {
                 continue;
             }
-            if let Some(comment_node) = comments_ops::find_comment_node(&doc, root, id)
+            if let Some(comment_node) = comments_ops::find_comment_node(doc, root, id)
                 && let Some((para_node, None)) =
-                    comments_ops::last_para_of_comment(&doc, comment_node)
-                && let Ok(span) = doc.span(para_node)
+                    comments_ops::last_para_of_comment(doc, comment_node)
+                && let Some(rewrite) =
+                    comments_ops::para_id_rewrite(&part, (*edit, para_node), para_id, declare_w14)
             {
-                let (range, xml) =
-                    comments_ops::inject_para_id_splice(bytes, &span, para_id, declare_w14);
-                splices.push((name.to_owned(), Splice::new(*edit, range, xml)));
+                add(rewrite);
             }
         }
         if !self.comments.is_empty() {
@@ -993,16 +1003,14 @@ impl<'a> Additions<'a> {
                 .iter()
                 .map(|c| comments_ops::comment_xml(&w, c.id, &c.comment, &c.para_id, declare_w14))
                 .collect();
-            let span = doc.span(root).map_err(|error| part_fault(name, &error))?;
-            let (range, xml) = insert_last(bytes, span, &xml);
-            splices.push((name.to_owned(), Splice::new(first, range, xml)));
+            add(Rewrite::new(first, Place::Last(part.key(root)), xml));
         }
         Ok(())
     }
 
     fn finish_comments_extended(
         &mut self,
-        splices: &mut Vec<(String, Splice)>,
+        rewrites: &mut Vec<(String, Rewrite)>,
     ) -> Result<(), PatchError> {
         let first = self
             .comment_ex_adds
@@ -1017,7 +1025,7 @@ impl<'a> Additions<'a> {
         let at = super::at_edit(first);
         match &self.comments_ex_part {
             Some(CommentsPart::Held { name, bytes }) => {
-                self.finish_held_comments_ex(name, bytes, first, splices)
+                self.finish_held_comments_ex(name, bytes, first, rewrites)
                     .map_err(at)?;
             }
             Some(CommentsPart::New { name }) => {
@@ -1034,15 +1042,19 @@ impl<'a> Additions<'a> {
         Ok(())
     }
 
+    /// The rewrites of the commentsExtended part `name` that the package holds, whose bytes are
+    /// `bytes`: the entries of deleted comments go, a resolved or reopened entry is written
+    /// again, and the new entries go last.
     fn finish_held_comments_ex(
         &self,
         name: &str,
         bytes: &[u8],
         first: usize,
-        splices: &mut Vec<(String, Splice)>,
+        rewrites: &mut Vec<(String, Rewrite)>,
     ) -> Result<(), PatchFault> {
-        let doc = self.parse(name, bytes)?;
-        let (root, w15_opt) = root_and_prefix(&doc, name)?;
+        let part = self.editable(name, bytes)?;
+        let doc = part.original();
+        let (root, w15_opt) = root_and_prefix(doc, name)?;
         let w15 = w15_opt.as_deref().unwrap_or("w15");
         let mut seen_held: HashSet<String> = HashSet::new();
         for node in doc
@@ -1053,22 +1065,18 @@ impl<'a> Additions<'a> {
                 continue;
             };
             seen_held.insert(pid.clone());
+            let key = part.key(node);
             if let Some(&edit) = self.deleted_para_ids.get(&pid) {
-                if let Ok(span) = doc.span(node) {
-                    splices.push((name.to_owned(), Splice::new(edit, span, String::new())));
-                }
-            } else if let Some(&(edit, resolved)) = self.comment_resolves.get(&pid)
-                && let Some((span, xml)) =
-                    comments_ops::rewrite_comment_ex_done(&doc, node, w15, &pid, resolved)
-            {
-                splices.push((name.to_owned(), Splice::new(edit, span, xml)));
+                rewrites.push((name.to_owned(), Rewrite::node(edit, key, String::new())));
+            } else if let Some(&(edit, resolved)) = self.comment_resolves.get(&pid) {
+                let xml = comments_ops::rewrite_comment_ex_done(doc, node, w15, &pid, resolved);
+                rewrites.push((name.to_owned(), Rewrite::node(edit, key, xml)));
             }
         }
         let xml = self.new_comments_ex_entries(&seen_held, w15);
         if !xml.is_empty() {
-            let span = doc.span(root).map_err(|error| part_fault(name, &error))?;
-            let (range, xml) = insert_last(bytes, span, &xml);
-            splices.push((name.to_owned(), Splice::new(first, range, xml)));
+            let last = Rewrite::new(first, Place::Last(part.key(root)), xml);
+            rewrites.push((name.to_owned(), last));
         }
         Ok(())
     }

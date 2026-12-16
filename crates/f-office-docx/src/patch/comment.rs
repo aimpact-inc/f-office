@@ -4,15 +4,15 @@
 //! each part with the run's properties.
 
 use std::fmt::Write as _;
-use std::ops::Range;
 
 use f_office_xml::NodeId;
 
 use super::PatchFault;
-use super::build::{check_fragment, content_after, insert_last, prefix, text_element};
+use super::build::{check_fragment, content_after, prefix, text_element};
 use super::text::{MatchEnd, match_ends};
 use super::tree::Tree;
 use crate::ns::W;
+use crate::transaction::lower::rewrite::{Place, Rewrite};
 
 /// Where a mark falls in its run.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -25,21 +25,21 @@ enum Fall {
     Inside,
 }
 
-/// The splices of the marks of the comment `id` on the paragraph `paragraph`: around its
-/// content, or around the one range of its text that equals `find`.
+/// The rewrites of the marks of the comment `id` of the operation `edit` on the paragraph
+/// `paragraph`: around its content, or around the one range of its text that equals `find`.
 pub(super) fn marks(
     main: &Tree<'_>,
     paragraph: NodeId,
-    id: i64,
+    (edit, id): (usize, i64),
     find: Option<&str>,
-) -> Result<Vec<(Range<usize>, String)>, PatchFault> {
+) -> Result<Vec<Rewrite>, PatchFault> {
     let w = prefix(main.doc, paragraph)?;
     let start = format!(r#"<{w}:commentRangeStart {w}:id="{id}"/>"#);
     let end = format!(
         r#"<{w}:commentRangeEnd {w}:id="{id}"/><{w}:r><{w}:commentReference {w}:id="{id}"/></{w}:r>"#
     );
     let Some(find) = find else {
-        return Ok(around_content(main, paragraph, &start, &end));
+        return Ok(around_content(main, paragraph, edit, (start, end)));
     };
     let (first, last) = match_ends(main, paragraph, find)?;
     let run_of = |end: &MatchEnd| {
@@ -51,44 +51,49 @@ pub(super) fn marks(
     };
     let (start_run, end_run) = (run_of(&first)?, run_of(&last)?);
     if start_run == end_run {
-        return in_run(main, start_run, &[(first, &start), (last, &end)]);
+        return in_run(main, (edit, start_run), &[(first, &start), (last, &end)]);
     }
-    let mut splices = in_run(main, start_run, &[(first, &start)])?;
-    splices.extend(in_run(main, end_run, &[(last, &end)])?);
-    Ok(splices)
+    let mut rewrites = in_run(main, (edit, start_run), &[(first, &start)])?;
+    rewrites.extend(in_run(main, (edit, end_run), &[(last, &end)])?);
+    Ok(rewrites)
 }
 
-/// The marks around the content of `paragraph`, after its properties.
+/// The marks `start` and `end` of the operation `edit` around the content of `paragraph`,
+/// after its properties: together when the paragraph has no content there.
 fn around_content(
     main: &Tree<'_>,
     paragraph: NodeId,
-    start: &str,
-    end: &str,
-) -> Vec<(Range<usize>, String)> {
+    edit: usize,
+    (start, end): (String, String),
+) -> Vec<Rewrite> {
     let span = main.span(paragraph);
-    let properties = main
-        .doc
-        .child(paragraph, W, "pPr")
-        .map(|ppr| main.span(ppr));
-    match content_after(main.bytes, &span, properties) {
+    let key = main.key(paragraph);
+    let properties = main.doc.child(paragraph, W, "pPr");
+    let first = properties.map_or(Place::First(key), |ppr| Place::After(main.key(ppr)));
+    match content_after(main.bytes, &span, properties.map(|ppr| main.span(ppr))) {
         Some(content) if content.is_empty() => {
-            vec![(content.start..content.start, format!("{start}{end}"))]
+            vec![Rewrite::new(edit, first, format!("{start}{end}"))]
         }
-        Some(content) => vec![
-            (content.start..content.start, start.to_owned()),
-            (content.end..content.end, end.to_owned()),
+        Some(_) => vec![
+            Rewrite::new(edit, first, start),
+            Rewrite::new(edit, Place::Last(key), end),
         ],
-        None => vec![insert_last(main.bytes, span, &format!("{start}{end}"))],
+        None => vec![Rewrite::new(
+            edit,
+            Place::Last(key),
+            format!("{start}{end}"),
+        )],
     }
 }
 
-/// The splices of the marks `cuts` in the run `run`, each at its end of the match: next to the
-/// run when each falls before or after its content, else the run written again in parts.
+/// The rewrites of the marks `cuts` of the operation `edit` in the run `run`, each at its end
+/// of the match: next to the run when each falls before or after its content, else the run
+/// written again in parts.
 fn in_run(
     main: &Tree<'_>,
-    run: NodeId,
+    (edit, run): (usize, NodeId),
     cuts: &[(MatchEnd, &str)],
-) -> Result<Vec<(Range<usize>, String)>, PatchFault> {
+) -> Result<Vec<Rewrite>, PatchFault> {
     let doc = main.doc;
     let content: Vec<NodeId> = doc
         .child_elements(run)
@@ -103,17 +108,17 @@ fn in_run(
             Fall::Inside
         }
     };
-    let span = main.span(run);
+    let key = main.key(run);
     if cuts.iter().all(|(end, _)| fall(end) != Fall::Inside) {
         return Ok(cuts
             .iter()
             .map(|(end, xml)| {
-                let point = if fall(end) == Fall::Before {
-                    span.start
+                let place = if fall(end) == Fall::Before {
+                    Place::Before(key)
                 } else {
-                    span.end
+                    Place::After(key)
                 };
-                (point..point, (*xml).to_owned())
+                Rewrite::new(edit, place, (*xml).to_owned())
             })
             .collect());
     }
@@ -155,5 +160,5 @@ fn in_run(
     }
     flush(&mut out, &mut current);
     check_fragment(main, run, &out)?;
-    Ok(vec![(span, out)])
+    Ok(vec![Rewrite::node(edit, key, out)])
 }

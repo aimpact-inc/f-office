@@ -46,7 +46,7 @@ use std::sync::Arc;
 
 use f_office_opc::{Limits, Package, PartChange};
 use f_office_units::Length;
-use f_office_xml::{Document, Error as XmlError, Limits as XmlLimits, NodeId, XmlPart, escaped};
+use f_office_xml::{Document, Error as XmlError, Limits as XmlLimits, NodeId, XmlPart};
 
 use crate::body::{ParagraphIds, first_column_width};
 use crate::kinds;
@@ -895,31 +895,6 @@ impl std::error::Error for PatchFault {
     }
 }
 
-/// New bytes in place of a range of a part's bytes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Splice {
-    /// The index of the operation in its list, from 0.
-    edit: usize,
-    /// The range of the part's bytes that the new bytes replace; empty for an addition.
-    range: Range<usize>,
-    /// The new bytes.
-    xml: String,
-    /// Where an addition stands among the additions at its place.
-    side: Side,
-}
-
-impl Splice {
-    /// New bytes `xml` of the operation `edit` in place of `range`, inside its element.
-    const fn new(edit: usize, range: Range<usize>, xml: String) -> Self {
-        Self {
-            edit,
-            range,
-            xml,
-            side: Side::Inside,
-        }
-    }
-}
-
 /// An operation in the form that the planner makes: its fields checked against its verb and
 /// its target.
 enum Shape<'o> {
@@ -1335,7 +1310,6 @@ pub fn plan(
         trees: &trees,
         styles: None,
         additions: Additions::new(package, &main_name, limits),
-        splices: Vec::new(),
         rewrites: Vec::new(),
         cuts: Vec::new(),
         whole: Vec::new(),
@@ -1555,8 +1529,6 @@ struct Planner<'p, 'o> {
     styles: Option<Styles>,
     /// What comments, pictures and new parts add to other parts.
     additions: Additions<'p>,
-    /// The splices of the parts, each with its part's name as the package holds it.
-    splices: Vec<(String, Splice)>,
     /// The rewrites of the parts, each with its part's name as the package holds it.
     rewrites: Vec<(String, Rewrite)>,
     cuts: Vec<Cut<'o>>,
@@ -1727,12 +1699,8 @@ impl<'p, 'o> Planner<'p, 'o> {
         let reply_id = self
             .additions
             .reply_comment(index, main.doc, parent_id, comment)?;
-        let splices = comments_ops::reply_anchor_splices(main, index, parent_id, reply_id)?;
-        if !splices.is_empty() {
-            self.main_changed = true;
-            self.splices
-                .extend(splices.into_iter().map(|s| (self.main_name.to_owned(), s)));
-        }
+        let rewrites = comments_ops::reply_anchor_rewrites(main, index, parent_id, reply_id)?;
+        self.main_rewrites(rewrites);
         Ok(())
     }
 
@@ -1752,13 +1720,22 @@ impl<'p, 'o> Planner<'p, 'o> {
     fn remove_comment(&mut self, index: usize, id: &str) -> Result<(), PatchFault> {
         let deleted_ids = self.additions.delete_comment(index, id)?;
         let main = self.main()?;
-        let splices = comments_ops::delete_main_splices(main, index, &deleted_ids);
-        if !splices.is_empty() {
-            self.main_changed = true;
-            self.splices
-                .extend(splices.into_iter().map(|s| (self.main_name.to_owned(), s)));
-        }
+        let rewrites = comments_ops::delete_main_rewrites(main, index, &deleted_ids);
+        self.main_rewrites(rewrites);
         Ok(())
+    }
+
+    /// Adds the rewrites `rewrites` of the main document part, which the outcomes do not say.
+    fn main_rewrites(&mut self, rewrites: Vec<Rewrite>) {
+        if !rewrites.is_empty() {
+            self.main_changed = true;
+            let name = self.main_name;
+            self.rewrites.extend(
+                rewrites
+                    .into_iter()
+                    .map(|rewrite| (name.to_owned(), rewrite)),
+            );
+        }
     }
 
     /// Plans an accept or reject review action on one revision or all revisions of `part`.
@@ -2006,10 +1983,9 @@ impl<'p, 'o> Planner<'p, 'o> {
         }
         let main = self.main()?;
         let id = self.additions.comment(index, main.doc, comment)?;
-        for (range, xml) in comment::marks(main, paragraph, id, text)? {
-            build::check_content(main, paragraph, &xml)?;
-            self.splices
-                .push((name.clone(), Splice::new(index, range, xml)));
+        for rewrite in comment::marks(main, paragraph, (index, id), text)? {
+            build::check_content(main, paragraph, &rewrite.xml)?;
+            self.rewrites.push((name.clone(), rewrite));
         }
         Ok(())
     }
@@ -2199,17 +2175,17 @@ impl<'p, 'o> Planner<'p, 'o> {
         }
     }
 
-    /// The plan: the splices of the ranges of text and of the other parts, the bytes of each
+    /// The plan: the rewrites of the ranges of text and of the other parts, the bytes of each
     /// changed part, and the expected blocks.
     fn finish(mut self) -> Result<Plan, PatchError> {
         self.text_cuts()?;
-        let mut writes: BTreeMap<String, PartWrites> = BTreeMap::new();
-        for (name, rewrite) in std::mem::take(&mut self.rewrites) {
-            writes.entry(name).or_default().rewrites.push(rewrite);
-        }
         let related = self.additions.finish()?;
-        for (name, splice) in std::mem::take(&mut self.splices).into_iter().chain(related) {
-            writes.entry(name).or_default().splices.push(splice);
+        let mut writes: BTreeMap<String, Vec<Rewrite>> = BTreeMap::new();
+        for (name, rewrite) in std::mem::take(&mut self.rewrites)
+            .into_iter()
+            .chain(related)
+        {
+            writes.entry(name).or_default().push(rewrite);
         }
         let changes = self.part_changes(writes)?;
         let expected = (!self.main_changed && !self.outcomes.is_empty())
@@ -2227,7 +2203,7 @@ impl<'p, 'o> Planner<'p, 'o> {
     /// overlap.
     fn part_changes(
         &mut self,
-        writes: BTreeMap<String, PartWrites>,
+        writes: BTreeMap<String, Vec<Rewrite>>,
     ) -> Result<Vec<StagedPartChange>, PatchError> {
         let whole = std::mem::take(&mut self.whole);
         let whole_names = self.whole_names(&whole, &writes)?;
@@ -2236,8 +2212,8 @@ impl<'p, 'o> Planner<'p, 'o> {
                 self.remove_part(change, &whole_names)?;
             }
         }
-        for (name, part_writes) in writes {
-            self.write_part(&name, part_writes)?;
+        for (name, rewrites) in writes {
+            self.write_part(&name, rewrites)?;
         }
         for change in whole {
             if let WholeKind::Add(data) | WholeKind::Replace(data) = change.change {
@@ -2271,7 +2247,7 @@ impl<'p, 'o> Planner<'p, 'o> {
     fn whole_names(
         &self,
         whole: &[WholeChange],
-        writes: &BTreeMap<String, PartWrites>,
+        writes: &BTreeMap<String, Vec<Rewrite>>,
     ) -> Result<BTreeMap<String, usize>, PatchError> {
         let mut names: BTreeMap<String, usize> = BTreeMap::new();
         for change in whole {
@@ -2284,54 +2260,43 @@ impl<'p, 'o> Planner<'p, 'o> {
                 return Err(overlap(other, change.edit));
             }
         }
-        for (name, part_writes) in writes {
+        for (name, rewrites) in writes {
             if let Some(&other) = names.get(&key(name)) {
-                return Err(overlap(part_writes.first_edit().unwrap_or(other), other));
+                let first = rewrites.iter().map(|rewrite| rewrite.edit).min();
+                return Err(overlap(first.unwrap_or(other), other));
             }
         }
         Ok(names)
     }
 
-    /// Writes `writes` into the part `name`: its rewrites into the related part that the list
-    /// changes there, or into a copy of its editable part, or, while the comments give splices
-    /// of it, every change as a splice of its bytes.
-    fn write_part(&mut self, name: &str, writes: PartWrites) -> Result<(), PatchError> {
-        let PartWrites {
-            rewrites,
-            mut splices,
-        } = writes;
-        if splices.is_empty() {
-            let first = rewrites.iter().map(|rewrite| rewrite.edit).min();
-            if let Some(part) = self.additions.staged_part(name) {
-                write_rewrites(part, rewrites, self.limits)?;
-                return Ok(());
-            }
-            let tree = self
-                .tree(name)
-                .map_err(|fault| PatchError { edit: first, fault })?;
-            let mut part = tree.part.clone();
-            let bytes = write_rewrites(&mut part, rewrites, self.limits)?;
-            self.additions.put_part(name, bytes);
+    /// Writes `rewrites` into the part `name`: into the related part that the list changes
+    /// there, or into a copy of its editable part.
+    fn write_part(&mut self, name: &str, rewrites: Vec<Rewrite>) -> Result<(), PatchError> {
+        if let Some(part) = self.additions.staged_part(name) {
+            write_rewrites(part, rewrites, self.limits)?;
             return Ok(());
         }
-        for rewrite in rewrites {
-            let edit = rewrite.edit;
-            let splice = self
-                .tree(name)
-                .and_then(|tree| splice_of(tree.part, rewrite))
-                .map_err(at_edit(edit))?;
-            splices.push(splice);
-        }
-        let bytes = self.package.part(name).ok_or_else(|| PatchError {
-            edit: splices.iter().map(|splice| splice.edit).min(),
-            fault: PatchFault::NoSuchPart(name.to_owned()),
-        })?;
-        let bytes = spliced(bytes, splices, self.limits)?;
+        let first = rewrites.iter().map(|rewrite| rewrite.edit).min();
+        let mut part = self
+            .editable(name)
+            .map_err(|fault| PatchError { edit: first, fault })?;
+        let bytes = write_rewrites(&mut part, rewrites, self.limits)?;
         self.additions.put_part(name, bytes);
         Ok(())
     }
 
-    /// Plans the ranges of text of each paragraph together: their splices, and the new text of
+    /// The editable part `name` as read: that of its tree, or, for a related part that no
+    /// operation names, such as a comments part, the package's part.
+    fn editable(&self, name: &str) -> Result<XmlPart, PatchFault> {
+        if name == self.main_name || self.trees.contains_key(name) {
+            return self.tree(name).map(|tree| tree.part.clone());
+        }
+        let bytes =
+            (self.package.part(name)).ok_or_else(|| PatchFault::NoSuchPart(name.to_owned()))?;
+        parse_part(bytes, self.limits)
+    }
+
+    /// Plans the ranges of text of each paragraph together: their rewrites, and the new text of
     /// the paragraph's block.
     fn text_cuts(&mut self) -> Result<(), PatchError> {
         let mut by_paragraph: Vec<((String, NodeId), Vec<text::TextCut<'o>>)> = Vec::new();
@@ -2406,24 +2371,6 @@ fn overlap(edit: usize, other: usize) -> PatchError {
     }
 }
 
-/// What a list changes in one part: the rewrites of its nodes, and the splices of its bytes that
-/// the comments, the fields, the TOC and the related parts give.
-#[derive(Default)]
-struct PartWrites {
-    rewrites: Vec<Rewrite>,
-    splices: Vec<Splice>,
-}
-
-impl PartWrites {
-    /// The index of the first operation that changes the part.
-    fn first_edit(&self) -> Option<usize> {
-        let rewrites = self.rewrites.iter().map(|rewrite| rewrite.edit);
-        rewrites
-            .chain(self.splices.iter().map(|splice| splice.edit))
-            .min()
-    }
-}
-
 /// Writes `rewrites` into the editable part `part`, and gives its new bytes: the rewrites must
 /// not overlap where one of them replaces bytes, and the part must parse after them.
 fn write_rewrites(
@@ -2490,79 +2437,4 @@ fn part_name(name: &str) -> Result<String, PatchFault> {
     } else {
         Err(PatchFault::WholePart(WholePartFault::Name(name.to_owned())))
     }
-}
-
-/// The splice of the bytes of `part` as read that `rewrite` makes: its new XML in place of its
-/// footprint, an attribute's value escaped for either quotation mark or a new attribute written
-/// whole, and an addition inside an element written as one empty tag written as a start tag and
-/// an end tag around the new XML.
-fn splice_of(part: &XmlPart, rewrite: Rewrite) -> Result<Splice, PatchFault> {
-    let range = rewrite
-        .footprint(part)
-        .ok_or(PatchFault::PartNotXml(XmlError::NoSuchNode))?;
-    let mut splice = Splice {
-        edit: rewrite.edit,
-        range,
-        xml: rewrite.xml,
-        side: rewrite.side,
-    };
-    match &rewrite.place {
-        Place::Attribute(element, name) => {
-            let written = part
-                .original_node(*element)
-                .and_then(|id| rewrite::written_attribute(part, id, name));
-            splice.xml = match written {
-                Some(_) => escaped(&splice.xml).replace('\'', "&apos;"),
-                None => format!(r#" {}="{}""#, name.written, escaped(&splice.xml)),
-            };
-        }
-        Place::First(element) | Place::Last(element) | Place::Content(element)
-            if part.source_span(*element).as_ref() == Some(&splice.range) =>
-        {
-            if let Some(wrapped) =
-                build::wrap_empty(part.original_bytes(), &splice.range, &splice.xml)
-            {
-                splice.xml = wrapped;
-                splice.side = Side::Inside;
-            }
-        }
-        _ => {}
-    }
-    Ok(splice)
-}
-
-/// The bytes `bytes` of a part with the splices `splices` in place, which must not overlap
-/// where one of them changes bytes, and which must parse.
-fn spliced(
-    bytes: &[u8],
-    mut splices: Vec<Splice>,
-    limits: &XmlLimits,
-) -> Result<Vec<u8>, PatchError> {
-    // An addition sorts before a change that starts at its place, so that new XML before an
-    // element stays before that element's new XML; additions at one place sort by their side
-    // and then by the list.
-    splices.sort_by_key(|splice| {
-        (
-            splice.range.start,
-            !splice.range.is_empty(),
-            splice.side,
-            splice.edit,
-        )
-    });
-    check_reach(splices.iter().map(|splice| (&splice.range, splice.edit)))?;
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut cursor = 0;
-    for splice in &splices {
-        out.extend_from_slice(bytes.get(cursor..splice.range.start).unwrap_or_default());
-        out.extend_from_slice(splice.xml.as_bytes());
-        cursor = cursor.max(splice.range.end);
-    }
-    out.extend_from_slice(bytes.get(cursor..).unwrap_or_default());
-    if let Err(error) = Document::parse(&out, limits) {
-        return Err(PatchError {
-            edit: splices.iter().map(|splice| splice.edit).min(),
-            fault: PatchFault::PartBroken(error),
-        });
-    }
-    Ok(out)
 }

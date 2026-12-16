@@ -1,19 +1,19 @@
 //! Threaded comment operations: `w14:paraId` allocation, reply anchoring in `document.xml`,
-//! cascading deletion, and `word/commentsExtended.xml` (`w15:commentsEx`) serialization and
-//! surgical splicing.
+//! cascading deletion, and `word/commentsExtended.xml` (`w15:commentsEx`) serialization, each
+//! change of a part as read a rewrite of it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
-use std::ops::Range;
 
-use f_office_xml::{Document, NodeId, escaped};
+use f_office_xml::{Document, NodeId, XmlPart, escaped};
 
 use super::build::{prefix, run_text};
 use super::tree::Tree;
-use super::{Comment, PatchFault, Side, Splice};
+use super::{Comment, PatchFault};
 use crate::comments::CommentExEntry;
 use crate::ns::{MC, W, W14, W15};
 use crate::params::{HEX_RADIX, MAX_PARA_ID};
+use crate::transaction::lower::rewrite::{AttributeName, Place, Rewrite, Side};
 use crate::transaction::lower::tags::start_tag_end;
 
 /// Extended comment entry queued for creation in `word/commentsExtended.xml`.
@@ -149,91 +149,98 @@ pub(super) fn comment_xml(
     )
 }
 
-/// Injects `w14:paraId="{para_id}"` onto an existing `<w:p>` start tag (declaring `w14`/`mc`
-/// locally when `declare_w14` is true).
-pub(super) fn inject_para_id_splice(
-    bytes: &[u8],
-    span: &Range<usize>,
+/// The rewrite of the operation `edit` that gives the paragraph `paragraph` of the editable part
+/// `part` the attribute `w14:paraId="{para_id}"`: with `declare_w14`, the paragraph written
+/// again with the declarations of `w14` and `mc` and `mc:Ignorable="w14"` before it, after
+/// its last attribute.
+pub(super) fn para_id_rewrite(
+    part: &XmlPart,
+    (edit, paragraph): (usize, NodeId),
     para_id: &str,
     declare_w14: bool,
-) -> (Range<usize>, String) {
+) -> Option<Rewrite> {
+    let key = part.key(paragraph);
+    if !declare_w14 {
+        let name = AttributeName {
+            namespace: Some(W14.to_owned()),
+            local: "paraId".to_owned(),
+            written: "w14:paraId".to_owned(),
+        };
+        return Some(Rewrite::new(
+            edit,
+            Place::Attribute(key, name),
+            para_id.to_owned(),
+        ));
+    }
+    let bytes = part.original_bytes();
+    let span = part.source_span(key)?;
     let tag_end = start_tag_end(bytes, span.start);
-    let insert_at = if tag_end >= 2 && bytes.get(tag_end - 2) == Some(&b'/') {
-        tag_end - 2
+    // An empty-element tag ends in `/>`, a start tag in `>`.
+    let at = if bytes.get(tag_end.saturating_sub(2)) == Some(&b'/') {
+        tag_end.saturating_sub(2)
     } else {
         tag_end.saturating_sub(1)
     };
-    let xml = if declare_w14 {
-        format!(r#" xmlns:w14="{W14}" xmlns:mc="{MC}" mc:Ignorable="w14" w14:paraId="{para_id}""#)
-    } else {
-        format!(r#" w14:paraId="{para_id}""#)
-    };
-    (insert_at..insert_at, xml)
+    let text = |range| String::from_utf8_lossy(bytes.get(range).unwrap_or_default()).into_owned();
+    let xml = format!(
+        r#"{} xmlns:w14="{W14}" xmlns:mc="{MC}" mc:Ignorable="w14" w14:paraId="{para_id}"{}"#,
+        text(span.start..at),
+        text(at..span.end)
+    );
+    Some(Rewrite::node(edit, key, xml))
 }
 
 /// Anchors a reply comment `reply_id` to `parent_id`'s existing comment range and reference run
-/// inside `main` (`word/document.xml`), matching Word's threaded comment convention.
-pub(super) fn reply_anchor_splices(
+/// inside `main` (`word/document.xml`), matching Word's threaded comment convention: each mark
+/// right after the parent's.
+pub(super) fn reply_anchor_rewrites(
     main: &Tree<'_>,
     edit: usize,
     parent_id: &str,
     reply_id: i64,
-) -> Result<Vec<Splice>, PatchFault> {
+) -> Result<Vec<Rewrite>, PatchFault> {
     let Ok(root) = main.doc.root() else {
         return Ok(Vec::new());
     };
     let w = prefix(main.doc, root)?;
     let (start_node, end_node, ref_node) = find_parent_marks(main.doc, root, parent_id);
-    let mut splices = Vec::new();
+    let after = |node: NodeId, xml: String| {
+        Rewrite::new(edit, Place::After(main.key(node)), xml).on(Side::After)
+    };
+    let mut rewrites = Vec::new();
     if let (Some(start), Some(end)) = (start_node, end_node) {
-        let s_end = main.span(start).end;
-        let e_end = main.span(end).end;
-        splices.push(after_splice(
-            edit,
-            s_end,
+        rewrites.push(after(
+            start,
             format!(r#"<{w}:commentRangeStart {w}:id="{reply_id}"/>"#),
         ));
-        splices.push(after_splice(
-            edit,
-            e_end,
+        rewrites.push(after(
+            end,
             format!(r#"<{w}:commentRangeEnd {w}:id="{reply_id}"/>"#),
         ));
         if let Some(ref_n) = ref_node {
-            let anchor = ref_anchor_span(main, ref_n).end;
-            splices.push(after_splice(
-                edit,
-                anchor,
+            rewrites.push(after(
+                ref_anchor(main, ref_n),
                 format!(r#"<{w}:r><{w}:commentReference {w}:id="{reply_id}"/></{w}:r>"#),
             ));
         }
-        return Ok(splices);
+        return Ok(rewrites);
     }
     if let Some(ref_n) = ref_node {
-        let anchor = ref_anchor_span(main, ref_n).end;
-        splices.push(after_splice(
-            edit,
-            anchor,
+        rewrites.push(after(
+            ref_anchor(main, ref_n),
             format!(
                 r#"<{w}:commentRangeStart {w}:id="{reply_id}"/><{w}:commentRangeEnd {w}:id="{reply_id}"/><{w}:r><{w}:commentReference {w}:id="{reply_id}"/></{w}:r>"#
             ),
         ));
     }
-    Ok(splices)
+    Ok(rewrites)
 }
 
-fn after_splice(edit: usize, point: usize, xml: String) -> Splice {
-    Splice {
-        edit,
-        range: point..point,
-        xml,
-        side: Side::After,
-    }
-}
-
-fn ref_anchor_span(main: &Tree<'_>, ref_node: NodeId) -> Range<usize> {
+/// The run of the comment reference `ref_node`, or the reference itself outside a run.
+fn ref_anchor(main: &Tree<'_>, ref_node: NodeId) -> NodeId {
     main.parent(ref_node)
         .filter(|&p| main.doc.is(p, W, "r"))
-        .map_or_else(|| main.span(ref_node), |run| main.span(run))
+        .unwrap_or(ref_node)
 }
 
 fn find_parent_marks(
@@ -328,36 +335,35 @@ fn build_children_map(
     map
 }
 
-/// Builds removal splices for all `commentRangeStart`, `commentRangeEnd`, and `commentReference`
-/// marks in `main` whose `w:id` is in `target_ids`.
-pub(super) fn delete_main_splices(
+/// Builds the removals of all `commentRangeStart`, `commentRangeEnd`, and `commentReference`
+/// marks in `main` whose `w:id` is in `target_ids`: a reference with its run when the run holds
+/// only deleted references.
+pub(super) fn delete_main_rewrites(
     main: &Tree<'_>,
     edit: usize,
     target_ids: &HashSet<String>,
-) -> Vec<Splice> {
+) -> Vec<Rewrite> {
     let Ok(root) = main.doc.root() else {
         return Vec::new();
     };
-    let mut splices = Vec::new();
-    let mut removed_runs: HashSet<NodeId> = HashSet::new();
+    let mut rewrites = Vec::new();
+    let mut removed: HashSet<NodeId> = HashSet::new();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
-        if let Some(splice) = delete_mark_splice(main, edit, node, target_ids, &mut removed_runs) {
-            splices.push(splice);
+        if let Some(gone) = deleted_mark(main, node, target_ids) {
+            if removed.insert(gone) {
+                rewrites.push(Rewrite::node(edit, main.key(gone), String::new()));
+            }
             continue;
         }
         stack.extend(main.doc.child_elements(node));
     }
-    splices
+    rewrites
 }
 
-fn delete_mark_splice(
-    main: &Tree<'_>,
-    edit: usize,
-    node: NodeId,
-    target_ids: &HashSet<String>,
-    removed_runs: &mut HashSet<NodeId>,
-) -> Option<Splice> {
+/// The node that goes for the mark `node` of a deleted comment: the run of a reference that
+/// holds only deleted references, else the mark; none for another node.
+fn deleted_mark(main: &Tree<'_>, node: NodeId, target_ids: &HashSet<String>) -> Option<NodeId> {
     let doc = main.doc;
     let is_range = doc.is(node, W, "commentRangeStart") || doc.is(node, W, "commentRangeEnd");
     let is_ref = doc.is(node, W, "commentReference");
@@ -372,11 +378,9 @@ fn delete_mark_splice(
         && let Some(run) = main.parent(node).filter(|&p| doc.is(p, W, "r"))
         && run_only_deleted_refs(doc, run, target_ids)
     {
-        return removed_runs
-            .insert(run)
-            .then(|| Splice::new(edit, main.span(run), String::new()));
+        return Some(run);
     }
-    Some(Splice::new(edit, main.span(node), String::new()))
+    Some(node)
 }
 
 fn run_only_deleted_refs(doc: &Document, run: NodeId, target_ids: &HashSet<String>) -> bool {
@@ -389,14 +393,15 @@ fn run_only_deleted_refs(doc: &Document, run: NodeId, target_ids: &HashSet<Strin
     })
 }
 
-/// Builds removal splices for `<w:comment>` elements in `comments.xml` whose `w:id` is in
-/// `target_ids`.
-pub(super) fn delete_comments_splices(
-    comments_doc: &Document,
+/// Builds the removals of the `<w:comment>` elements of the comments part `part` whose `w:id`
+/// is in `target_ids`.
+pub(super) fn delete_comments_rewrites(
+    part: &XmlPart,
     comments_root: NodeId,
     edit: usize,
     target_ids: &HashSet<String>,
-) -> Vec<Splice> {
+) -> Vec<Rewrite> {
+    let comments_doc = part.original();
     comments_doc
         .child_elements(comments_root)
         .filter(|&n| {
@@ -405,8 +410,7 @@ pub(super) fn delete_comments_splices(
                     .attribute(n, Some(W), "id")
                     .is_some_and(|id| target_ids.contains(id))
         })
-        .filter_map(|n| comments_doc.span(n).ok())
-        .map(|span| Splice::new(edit, span, String::new()))
+        .map(|n| Rewrite::node(edit, part.key(n), String::new()))
         .collect()
 }
 
@@ -431,8 +435,7 @@ pub(super) fn rewrite_comment_ex_done(
     w15: &str,
     para_id: &str,
     resolved: bool,
-) -> Option<(Range<usize>, String)> {
-    let span = doc.span(node).ok()?;
+) -> String {
     let parent_para_id = doc
         .attribute(node, Some(W15), "paraIdParent")
         .map(str::to_owned);
@@ -442,5 +445,5 @@ pub(super) fn rewrite_comment_ex_done(
         parent_para_id,
         resolved,
     };
-    Some((span, comment_ex_xml(w15, &spec)))
+    comment_ex_xml(w15, &spec)
 }
