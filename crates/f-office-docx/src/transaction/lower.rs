@@ -10,7 +10,7 @@ pub(crate) mod fields;
 pub(super) mod format;
 pub(super) mod lists;
 pub(crate) mod numbers;
-mod order;
+pub(crate) mod order;
 pub(crate) mod review;
 pub(crate) mod revisions;
 pub(crate) mod rewrite;

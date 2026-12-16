@@ -10,6 +10,7 @@ use super::styles::Styles;
 use super::tree::Tree;
 use crate::ns::{self, W};
 use crate::text_source::is_other_story;
+use crate::transaction::lower::order::RUN;
 use crate::transaction::lower::tags::{end_tag_start, start_tag_end};
 
 /// A new paragraph and the style that it names, if any.
@@ -22,8 +23,8 @@ pub(super) struct Built {
 
 /// The new paragraph of a picture next to `node`, a paragraph when `paragraph` holds, else a
 /// table, with the style that follows the paragraph's style, as Word's Enter gives it, and one
-/// run whose content `content` makes with the prefix of WordprocessingML: no run when it is
-/// empty.
+/// run of the picture, whose content `content` makes with the prefix of WordprocessingML and
+/// whose properties are those of a picture's run: no run when the content is empty.
 pub(super) fn paragraph(
     main: &Tree<'_>,
     styles: &Styles,
@@ -74,10 +75,8 @@ pub(super) fn paragraph(
     let run = if inner.is_empty() {
         String::new()
     } else {
-        let formatting = kept
-            .then(|| first_run_properties(main, node))
-            .flatten()
-            .unwrap_or_default();
+        let copied = kept.then(|| first_run_properties(main, node)).flatten();
+        let formatting = picture_run_properties(main, copied, &w);
         format!("<{w}:r>{formatting}{inner}</{w}:r>")
     };
     Ok(Built {
@@ -117,15 +116,13 @@ pub(super) fn text_element(w: &str, text: &str) -> String {
     format!("<{w}:t{space}>{}</{w}:t>", escaped(text))
 }
 
-/// The bytes of the run properties of the first run of the paragraph `node`, if it has them.
-pub(super) fn first_run_properties(main: &Tree<'_>, node: NodeId) -> Option<String> {
+/// The run properties (`w:rPr`) of the first run of the paragraph `node`, if it has them.
+fn first_run_properties(main: &Tree<'_>, node: NodeId) -> Option<NodeId> {
     let doc = main.doc;
     let mut stack = vec![node];
     while let Some(current) = stack.pop() {
         if doc.is(current, W, "r") {
-            return doc
-                .child(current, W, "rPr")
-                .map(|rpr| main.text(main.span(rpr)));
+            return doc.child(current, W, "rPr");
         }
         if current != node && is_other_story(doc, current) {
             continue;
@@ -134,6 +131,32 @@ pub(super) fn first_run_properties(main: &Tree<'_>, node: NodeId) -> Option<Stri
         stack.extend(children.into_iter().rev());
     }
     None
+}
+
+/// The run properties of a picture's run, which Word's proofing leaves out: the children of
+/// `copied` as written, if it is given, with `w:noProof` at its place in the order of the run
+/// properties in place of a `w:noProof` of their own.
+fn picture_run_properties(main: &Tree<'_>, copied: Option<NodeId>, w: &str) -> String {
+    let doc = main.doc;
+    let rank = |child: NodeId| RUN.iter().position(|local| doc.is(child, W, local));
+    let own = RUN.iter().position(|local| *local == "noProof");
+    let children = copied.map_or(&[][..], |properties| doc.children(properties));
+    let at = children
+        .iter()
+        .position(|&child| rank(child) > own)
+        .unwrap_or(children.len());
+    let written = |part: &[NodeId]| -> String {
+        part.iter()
+            .filter(|&&child| !doc.is(child, W, "noProof"))
+            .map(|&child| main.text(main.span(child)))
+            .collect()
+    };
+    let (before, after) = children.split_at(at);
+    format!(
+        "<{w}:rPr>{}<{w}:noProof/>{}</{w}:rPr>",
+        written(before),
+        written(after)
+    )
 }
 
 /// The bytes of the child nodes of `node` as written, without the child elements for which

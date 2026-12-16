@@ -2093,7 +2093,8 @@ impl<'p, 'o> Planner<'p, 'o> {
     }
 
     /// Plans a run with the picture that `picture` draws at the start or at the end (`pos`) of
-    /// the paragraph `node` of the main document part.
+    /// the paragraph `node` of the main document part, which Word's proofing leaves out
+    /// (`w:noProof`).
     fn picture_run(
         &mut self,
         index: usize,
@@ -2103,12 +2104,16 @@ impl<'p, 'o> Planner<'p, 'o> {
     ) -> Result<(), PatchFault> {
         let main = self.main()?;
         let w = build::prefix(main.doc, node)?;
+        let run = format!(
+            "<{w}:r><{w}:rPr><{w}:noProof/></{w}:rPr>{}</{w}:r>",
+            picture(&w)
+        );
         let run = if let Some(track) = self.track_changes {
             let id = self.additions.next_annotation(main.part, None)?;
             let attrs = track_attrs(&w, id, track.stamp());
-            format!("<{w}:ins {attrs}><{w}:r>{}</{w}:r></{w}:ins>", picture(&w))
+            format!("<{w}:ins {attrs}>{run}</{w}:ins>")
         } else {
-            format!("<{w}:r>{}</{w}:r>", picture(&w))
+            run
         };
         build::check_content(main, node, &run)?;
         // A run put first goes after the paragraph's properties.

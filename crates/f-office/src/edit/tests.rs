@@ -15,6 +15,7 @@ use crate::{Document, Options, Target, TextBlock, TextBlockKind, Warned, Warning
 
 #[cfg(feature = "json")]
 mod comments;
+mod equivalence;
 #[cfg(feature = "json")]
 mod revisions;
 

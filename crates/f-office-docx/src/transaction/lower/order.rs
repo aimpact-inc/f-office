@@ -17,7 +17,7 @@ use crate::text_source::{Affinity, SourcePosition, TextSourceMap, is_other_story
 /// The children of a run's properties and of a paragraph mark's properties (`w:rPr`), in the
 /// order of `CT_ParaRPr` (ECMA-376 Part 1, 17.3.1.29): the tracked changes of a mark, the
 /// properties of `EG_RPrBase`, then the record of earlier properties.
-pub(super) const RUN: &[&str] = &[
+pub(crate) const RUN: &[&str] = &[
     "ins",
     "del",
     "moveFrom",
