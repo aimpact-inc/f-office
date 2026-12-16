@@ -785,14 +785,15 @@ impl SourceDocument {
     }
 
     /// The source with the parts `parts` beside its main part, before any transaction: the
-    /// drawing IDs that its edits give are above those of the XML parts among them too.
+    /// numbers that its edits give are above those of the XML parts among them too.
     #[must_use]
-    pub(crate) fn with_parts(mut self, parts: SourceParts) -> Self {
-        self.numbers = parts
-            .xml_parts()
-            .fold(self.numbers, NextNumbers::with_drawings_of);
-        self.parts = parts;
-        self
+    pub(crate) fn with_parts(self, parts: SourceParts) -> Self {
+        let numbers = parts.xml_parts().fold(self.numbers, NextNumbers::with_part);
+        Self {
+            parts,
+            numbers,
+            ..self
+        }
     }
 
     /// The parts beside the main part that the transactions of the current version changed or
@@ -943,7 +944,7 @@ impl SourceDocument {
         let mut work = Work::new(
             self.committed(),
             (self.markup_mode, &self.definitions),
-            self.numbers,
+            self.numbers.clone(),
         );
         for edit in edits {
             work.edit(edit)?;
@@ -1006,7 +1007,7 @@ impl SourceDocument {
         let mut work = Work::new(
             self.committed(),
             (self.markup_mode, &self.definitions),
-            self.numbers,
+            self.numbers.clone(),
         );
         for edit in edits {
             work.edit(edit)?;
@@ -1138,7 +1139,7 @@ impl SourceDocument {
             version: self.version,
             next_version: self.next_version,
             revision: self.revision,
-            numbers: self.numbers,
+            numbers: self.numbers.clone(),
             composed: self.composed.clone(),
         }
     }

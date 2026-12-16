@@ -115,7 +115,7 @@ impl SourceDocument {
         let mut work = Work::new(
             (self.main.clone(), self.parts.clone()),
             (self.markup_mode, &self.definitions),
-            self.numbers,
+            self.numbers.clone(),
         );
         let paragraphs = work.range_paragraphs(range)?;
         validate_endpoints(&work, range)?;

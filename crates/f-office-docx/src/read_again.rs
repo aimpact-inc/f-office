@@ -144,7 +144,7 @@ impl ParsedDocx {
     /// conformance of its relationship types.
     fn source_parts(&self, package: &Package) -> SourceParts {
         /// The relationship types, after their last `/`, of the parts that the edits read.
-        const READ: [&str; 7] = [
+        const READ: [&str; 8] = [
             "/styles",
             "/numbering",
             "/header",
@@ -152,6 +152,7 @@ impl ParsedDocx {
             "/footnotes",
             "/endnotes",
             "/comments",
+            "/commentsExtended",
         ];
         let types = package
             .relationships("")

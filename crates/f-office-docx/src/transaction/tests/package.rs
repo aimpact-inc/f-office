@@ -313,3 +313,33 @@ pub(super) fn apply_checked(
         commit,
     }
 }
+
+#[test]
+fn a_split_tracked_change_takes_a_number_above_those_of_every_part() {
+    let original = word_package(
+        r#"<w:p><w:ins w:id="1" w:author="a"><w:r><w:t>abcd</w:t></w:r></w:ins></w:p>"#,
+        |builder| {
+            builder.word_part(
+                "rIdHeader",
+                "header",
+                "header1.xml",
+                "hdr",
+                r#"<w:p><w:bookmarkStart w:id="9" w:name="h"/><w:bookmarkEnd w:id="9"/></w:p>"#,
+            )
+        },
+    );
+    let mut source = open(&original);
+    let paragraph = super::paragraphs(source.main())[0];
+    source
+        .apply(
+            &[Edit::SplitParagraph {
+                at: EditPosition::new(paragraph, 2, Affinity::Before),
+            }],
+            None,
+            HistoryMode::New,
+        )
+        .unwrap();
+    let body = super::body(&source);
+    assert!(body.contains(r#"<w:ins w:id="1" w:author="a">"#), "{body}");
+    assert!(body.contains(r#"<w:ins w:id="10" w:author="a">"#), "{body}");
+}
