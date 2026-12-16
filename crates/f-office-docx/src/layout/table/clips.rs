@@ -458,8 +458,8 @@ impl OpenCell {
 /// the innermost last, the cells and the floating drawings that it has not reached yet, the
 /// end of the drawing whose items stand alone and whether they go in front, the items of the
 /// drawings in front of the text, which come after all the others, the **item places** of the
-/// places outside every cell so far, and whether the item last taken joined the page's items
-/// alone, outside every cell.
+/// places outside every cell group so far, and whether the item last taken joined the page's
+/// items alone, outside every cell group.
 struct Walk {
     out: Vec<Item>,
     open: Vec<OpenCell>,
@@ -474,7 +474,7 @@ struct Walk {
 
 impl Walk {
     /// Comes to the item `at`: ends the cells that end before it, notes its place when it lies
-    /// outside every cell, opens the cells that start at it, and passes the drawings that start
+    /// outside every cell group, opens the cells that start at it, and passes the drawings that start
     /// before it.
     fn reach(&mut self, at: usize) {
         while self.open.last().is_some_and(|cell| cell.end <= at) {
@@ -520,7 +520,7 @@ impl Walk {
                 self.stand_alone(clipped);
                 return;
             } else {
-                self.taken_alone = self.open.is_empty();
+                self.taken_alone = self.outside_cell_groups();
                 self.push(item);
                 return;
             }
@@ -528,10 +528,10 @@ impl Walk {
         self.stand_alone(item);
     }
 
-    /// Notes the place `at` among the **item places** when no cell is open there and no
-    /// drawing's items that stand alone reach past it.
+    /// Notes the place `at` among the **item places** when it lies outside every cell group
+    /// and no drawing's items that stand alone reach past it.
     fn note_place(&mut self, at: usize) {
-        if self.open.is_empty() && at >= self.alone_to {
+        if self.outside_cell_groups() && at >= self.alone_to {
             self.places.note(at, self.out.len(), self.taken_alone);
         }
     }
@@ -580,11 +580,18 @@ impl Walk {
         };
         let whole = cell.whole();
         if let Some(group) = cell.group() {
-            if whole && self.open.is_empty() {
+            if whole && self.outside_cell_groups() {
                 self.places.note_cell(cell.start..cell.end, self.out.len());
             }
             self.push(group);
         }
+    }
+
+    /// Whether the walk stands outside every cell group: no open cell has a text/fill clip,
+    /// whose group would take the next item. A cell of a table with cell spacing has none, so
+    /// its items, other than its inline pictures, join the page's items one by one.
+    fn outside_cell_groups(&self) -> bool {
+        self.open.iter().all(|cell| cell.rect.is_none())
     }
 
     /// Closes the groups of all the open cells, the innermost first, each into the group of
@@ -728,6 +735,33 @@ mod tests {
         let starts: Vec<usize> = (0..=items.len()).collect();
         let (items, _) = clips.apply(items, &starts);
         assert_eq!(shape(&items), "0 (p1) p2");
+    }
+
+    /// Three cells of a table with cell spacing, of two items, a picture and two items, between
+    /// two items outside the table: the items of the cells join the page one by one at their
+    /// places, and only the picture's clip group ends a stretch of places.
+    #[test]
+    fn the_items_of_a_spaced_cell_keep_their_places_on_the_page() {
+        let items: Vec<Item> = vec![
+            fill(0),
+            fill(1),
+            fill(2),
+            picture(3),
+            fill(4),
+            fill(5),
+            fill(6),
+        ];
+        let mut clips = CellClips::new();
+        clips.push(1..3, None, rect(1));
+        clips.push(3..4, None, rect(3));
+        clips.push(4..6, None, rect(4));
+        let starts: Vec<usize> = (0..=items.len()).collect();
+        let (items, places) = clips.apply(items, &starts);
+        assert_eq!(shape(&items), "0 1 2 (p3) 4 5 6");
+        assert_eq!(places.finished(1..3), Some(1..3));
+        assert_eq!(places.finished(4..6), Some(4..6));
+        assert_eq!(places.finished(3..4), None);
+        assert_eq!(places.cell_group(&(1..3)), None);
     }
 
     /// Two cells, the second with a floating drawing at its start.

@@ -1,9 +1,9 @@
 //! The item places of a finished page: where the items that no cell group holds stand among
-//! the page's items, once the items of each cell went into groups under the cell's clip.
+//! the page's items, once the items of each cell with a clip went into groups under it.
 
 use std::ops::Range;
 
-/// A stretch of places among the flat items of a page, each outside every cell, whose items
+/// A stretch of places among the flat items of a page, each outside every cell group, whose items
 /// between them joined the finished page one by one, and how many items fewer the finished
 /// page holds before each of them than the flat items do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,11 +25,13 @@ struct CellGroup {
 }
 
 /// **Item places**: the places among the flat items of a page's entries, the fills of a fills
-/// entry each at its own place, that lie outside every cell, each with how many items fewer the
-/// finished page holds before it, where the items of each cell before it went into groups. A
-/// place outside every cell is one at which the walk that makes the cells' groups has no cell
-/// open. Flat items stand at their finished places when the walk took each of them alone,
-/// outside every cell, between two places of one stretch. They also give the place of the
+/// entry each at its own place, that lie outside every cell group, each with how many items
+/// fewer the finished page holds before it, where the items of each cell before it went into
+/// groups. A place outside every cell group is one at which the walk that makes the cells'
+/// groups has no cell with a text/fill clip open; a cell of a table with cell spacing has no
+/// such clip, and its items join the page one by one. Flat items stand at their finished places
+/// when the walk took each of them alone, outside every cell group, between two places of one
+/// stretch. They also give the place of the
 /// group of each cell that holds each of the cell's items, alone among the page's items.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::layout) struct ItemPlaces {
@@ -38,9 +40,9 @@ pub(in crate::layout) struct ItemPlaces {
 }
 
 impl ItemPlaces {
-    /// Notes that the place `at` lies outside every cell, with `before` items of the finished
-    /// page before it, and whether the item before it joined the finished page alone, outside
-    /// every cell (`alone`). The places come in their order.
+    /// Notes that the place `at` lies outside every cell group, with `before` items of the
+    /// finished page before it, and whether the item before it joined the finished page alone,
+    /// outside every cell group (`alone`). The places come in their order.
     pub(in crate::layout) fn note(&mut self, at: usize, before: usize, alone: bool) {
         let Some(fewer) = at.checked_sub(before) else {
             return;
@@ -103,7 +105,8 @@ impl ItemPlaces {
     }
 
     /// The range among the finished page's items of the flat items `range`, when each of its
-    /// places and its end lie in one stretch outside every cell; `None` when a cell holds any.
+    /// places and its end lie in one stretch outside every cell group; `None` when a cell's
+    /// group holds any.
     pub(in crate::layout) fn finished(&self, range: Range<usize>) -> Option<Range<usize>> {
         let at = self
             .stretches
@@ -130,7 +133,7 @@ impl BodyPlaces {
     }
 
     /// The range among the finished page's items, before its header's, of the flat items
-    /// `range` of its body entries; `None` when a cell holds any of them.
+    /// `range` of its body entries; `None` when a cell's group holds any of them.
     pub(in crate::layout) fn range(&self, range: Range<usize>) -> Option<Range<usize>> {
         let finished = self.items.finished(range)?;
         Some(finished.start + self.prefix..finished.end + self.prefix)

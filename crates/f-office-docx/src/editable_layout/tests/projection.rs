@@ -372,6 +372,30 @@ fn typing_bold_and_backspace_in_a_table_cell_lay_out_the_cell_in_place() {
     check_fresh(&mut engine, fonts);
 }
 
+/// A letter typed in a cell of a table with cell spacing, zero spacing too, whose cells have no
+/// text clip and whose items join the page one by one, lays out that cell alone in place.
+#[test]
+fn typing_in_a_cell_of_a_table_with_cell_spacing_lays_out_the_cell_in_place() {
+    for spacing in ["0", "40"] {
+        let table = fixed_table().replace(
+            "<w:tblLayout w:type=\"fixed\"/>",
+            &format!(
+                "<w:tblLayout w:type=\"fixed\"/>\
+                 <w:tblCellSpacing w:w=\"{spacing}\" w:type=\"dxa\"/>"
+            ),
+        );
+        let body = format!("{}{table}{}", paragraphs_body(4), paragraphs_body(60));
+        let (mut engine, fonts, art) = open(&body);
+        let fonts = (&fonts, &art);
+        let (third, _) = paragraph_of(&mut engine, 7);
+        let block = engine.body_block_of(third).unwrap();
+        let update = edit(&mut engine, &[typed_at_start(third)], fonts);
+        assert!(update.fast_path, "spacing {spacing}: {update:?}");
+        assert_eq!(update.laid_out_blocks, block..block + 1);
+        check_fresh(&mut engine, fonts);
+    }
+}
+
 /// An edit of the text of a cell that changes what the cell gives the table does not lay out
 /// the cell alone: words typed into a cell of a table of fixed columns until its row grows, and
 /// a letter typed into a cell of a table whose columns fit their text, which widens its column.
