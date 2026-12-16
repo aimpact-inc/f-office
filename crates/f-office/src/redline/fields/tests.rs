@@ -1,7 +1,9 @@
 //! The hyperlinks that a change touches, written as HYPERLINK fields: each way that a change
 //! touches a hyperlink, the instruction's parts and their order, and the hyperlinks that stay.
 
-use f_office_xml::{Document as XmlDoc, Limits};
+use std::sync::Arc;
+
+use f_office_xml::{Document as XmlDoc, Limits, XmlPart};
 
 use super::touched_hyperlinks_as_fields;
 use crate::redline::XML_ALIASES;
@@ -14,13 +16,17 @@ fn rewritten(content: &str) -> Option<String> {
     let xml = format!(
         r#"<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body><w:p>{content}</w:p></w:body></w:document>"#
     );
-    let doc = XmlDoc::parse_with_aliases(xml.as_bytes(), &Limits::default(), XML_ALIASES).unwrap();
+    let mut part =
+        XmlPart::parse(Arc::from(xml.into_bytes()), &Limits::default(), XML_ALIASES).unwrap();
     let target = |id: &str| (id == "rId1").then(|| "https://example.com/guide".to_owned());
-    touched_hyperlinks_as_fields(&doc, &xml, &target).map(|out| {
-        let start = out.find("<w:p>").unwrap() + "<w:p>".len();
-        let end = out.rfind("</w:p>").unwrap();
-        out[start..end].to_owned()
-    })
+    touched_hyperlinks_as_fields(&mut part, &target)
+        .unwrap()
+        .then(|| {
+            let out = String::from_utf8(part.to_bytes()).unwrap();
+            let start = out.find("<w:p>").unwrap() + "<w:p>".len();
+            let end = out.rfind("</w:p>").unwrap();
+            out[start..end].to_owned()
+        })
 }
 
 fn field(instruction_element: &str, instruction: &str, result: &str) -> String {
@@ -136,9 +142,11 @@ fn a_part_whose_main_namespace_has_no_prefix_declares_one_for_the_field_attribut
     let xml = format!(
         r#"<document xmlns="{W}" xmlns:r="{R}"><body><p><hyperlink r:id="rId1"><ins w:id="1" xmlns:w="{W}" w:author="A"><r><t>guide</t></r></ins></hyperlink></p></body></document>"#
     );
-    let doc = XmlDoc::parse_with_aliases(xml.as_bytes(), &Limits::default(), XML_ALIASES).unwrap();
+    let mut part =
+        XmlPart::parse(Arc::from(xml.into_bytes()), &Limits::default(), XML_ALIASES).unwrap();
     let target = |_: &str| Some("https://example.com/guide".to_owned());
-    let out = touched_hyperlinks_as_fields(&doc, &xml, &target).unwrap();
+    assert!(touched_hyperlinks_as_fields(&mut part, &target).unwrap());
+    let out = String::from_utf8(part.to_bytes()).unwrap();
     assert!(out.contains(&format!(
         r#"<fldChar xmlns:w="{W}" w:fldCharType="begin"/>"#
     )));

@@ -23,15 +23,16 @@ use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
-use f_office_opc::{Package, PartChange, write_package};
-use f_office_xml::Document as XmlDoc;
+use f_office_opc::Package;
+use f_office_xml::{Document as XmlDoc, XmlPart};
 
 use self::anchors::{Anchor, Key, Kind, Layout, Point, View};
 use super::import::{Import, Packages};
 use super::markup::Names;
-use super::{XML_ALIASES, package_error};
+use super::stage::Stage;
+use super::{editable, package_error, part_error};
 use crate::Warned;
-use crate::edit::{EditError, EditFault, EditLimits, Edited, PatchFault};
+use crate::edit::{EditError, EditLimits, Edited};
 
 mod anchors;
 mod parts;
@@ -67,20 +68,16 @@ pub(super) fn take<'a>(docx: &'a [u8], limits: &EditLimits) -> Result<Taken<'a>,
     };
     let package = Package::open(docx, &limits.package).map_err(package_error)?;
     let main = package.main_document().map_err(package_error)?;
-    let Some(xml) = (package.part(&main)).and_then(|bytes| std::str::from_utf8(bytes).ok()) else {
+    let Some(part) = editable(package.part(&main), &limits.package.xml)? else {
         return Ok(unchanged());
     };
-    let doc = parsed(xml, limits)?;
-    let Some((without, anchors)) = anchors::take_out(&doc, xml) else {
+    let Some((without, anchors)) = anchors::take_out(&part).map_err(part_error)? else {
         return Ok(unchanged());
     };
-    let change = PartChange::Replace {
-        name: &main,
-        data: without.as_bytes(),
-    };
-    let docx = write_package(docx, &[change], &limits.package).map_err(write_error)?;
+    let mut stage = Stage::new(docx, &package);
+    stage.edited(&main, without);
     Ok(Taken {
-        docx: Cow::Owned(docx),
+        docx: stage.written()?.map_or(Cow::Borrowed(docx), Cow::Owned),
         anchors,
     })
 }
@@ -140,7 +137,7 @@ pub(super) fn with_comments(
     let docx = &edited.value.docx;
     let package = Package::open(docx, &limits.package).map_err(package_error)?;
     let main = package.main_document().map_err(package_error)?;
-    let Some(xml) = (package.part(&main)).and_then(|bytes| std::str::from_utf8(bytes).ok()) else {
+    let Some(part) = editable(package.part(&main), &limits.package.xml)? else {
         return Ok(edited);
     };
     let revised_package = Package::open(&revised.docx, &limits.package).map_err(package_error)?;
@@ -152,7 +149,7 @@ pub(super) fn with_comments(
         revised: &revised_package,
         revised_main: &revised_main,
     };
-    let Some(docx) = commented(&packages, xml, original, revised, limits)? else {
+    let Some(docx) = commented(&packages, &part, original, revised, limits)? else {
         return Ok(edited);
     };
     Ok(Warned::new(
@@ -164,37 +161,34 @@ pub(super) fn with_comments(
     ))
 }
 
-/// The redline of `packages`, whose main part is `xml`, with the comments of `original` and
-/// `revised`; `None` when its main part has no paragraph.
+/// The redline of `packages`, whose main part is `main`, with the comments of `original` and
+/// `revised`; `None` when its main part has no paragraph or nothing changes.
 fn commented(
     packages: &Packages<'_>,
-    xml: &str,
+    main: &XmlPart,
     original: &Taken<'_>,
     revised: &Taken<'_>,
     limits: &EditLimits,
 ) -> Result<Option<Vec<u8>>, EditError> {
-    let doc = parsed(xml, limits)?;
+    let doc = main.original();
     let anchored: Vec<&str> = revised.anchors.iter().map(|one| one.id.as_str()).collect();
-    let merge = parts::Merge::plan(packages, &anchored, &doc, limits)?;
-    let Some(placed) = placed(&doc, original, revised, &merge) else {
+    let merge = parts::Merge::plan(packages, &anchored, doc, limits)?;
+    let Some(placed) = placed(doc, original, revised, &merge) else {
         return Ok(None);
     };
-    let Some(written) = anchors::written(&doc, xml, &placed.anchors) else {
-        return Ok(None);
-    };
+    let written = anchors::written(main, &placed.anchors).map_err(part_error)?;
+    let mut stage = Stage::new(packages.original_docx, packages.original);
     let mut import = Import::new(packages)?;
-    let comments = merge.changes(packages, &mut import, &placed.references, limits)?;
-    let changes = import.changes()?;
-    let mut parts: Vec<PartChange<'_>> = (changes.iter().chain(&comments))
-        .map(|change| change.part())
-        .collect();
-    parts.push(PartChange::Replace {
-        name: packages.original_main,
-        data: written.as_bytes(),
-    });
-    write_package(packages.original_docx, &parts, &limits.package)
-        .map(Some)
-        .map_err(write_error)
+    merge.stage(
+        packages,
+        &mut import,
+        &mut stage,
+        &placed.references,
+        limits,
+    )?;
+    import.stage(&mut stage)?;
+    stage.edited(packages.original_main, written);
+    stage.written()
 }
 
 /// The anchors of both documents placed in a redline: the markup of each at its point, in the
@@ -306,21 +300,5 @@ fn order(one: &Pending<'_>, at: Key, partners: &Partners<'_>) -> Order {
         source,
         comment: one.order,
         reference: one.anchor.kind == Kind::Reference,
-    }
-}
-
-fn parsed(xml: &str, limits: &EditLimits) -> Result<XmlDoc, EditError> {
-    XmlDoc::parse_with_aliases(xml.as_bytes(), &limits.package.xml, XML_ALIASES).map_err(|err| {
-        EditError {
-            edit: None,
-            fault: EditFault::Patch(PatchFault::PartNotXml(err)),
-        }
-    })
-}
-
-fn write_error(err: f_office_opc::WriteError) -> EditError {
-    EditError {
-        edit: None,
-        fault: EditFault::Write(err),
     }
 }

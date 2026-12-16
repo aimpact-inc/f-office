@@ -10,13 +10,14 @@
 //! joins its paragraph to the next one, and with every change rejected, where an inserted one
 //! does.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::ops::Range;
 
-use f_office_xml::{Document as XmlDoc, NodeId, escaped};
+use f_office_xml::{Document as XmlDoc, Error as XmlError, NodeId, NodeKey, XmlPart, escaped};
 
-use super::super::markup::{Names, slice, start_tag};
+use super::super::markup::{Names, place, replace_node, slice, start_tag};
 use super::super::{M_NS, W_NS};
 
 /// The namespace of markup compatibility, whose `mc:AlternateContent` holds a choice and a
@@ -363,20 +364,27 @@ impl<'d> Walk<'d> {
     }
 }
 
-/// The comment anchors of the main part `xml`, read as `doc`, in document order, and the part
+/// The comment anchors of the main part `part` as read, in document order, and the part
 /// without them; `None` when it holds none. An anchor between paragraphs goes to the next
 /// paragraph's start when it starts a range, else to the previous paragraph's end. A reference
 /// run that holds nothing but its properties and the reference goes with it.
-pub(super) fn take_out(doc: &XmlDoc, xml: &str) -> Option<(String, Vec<Anchor>)> {
-    let walk = Walk::of(doc, View::Accepted)?;
+///
+/// # Errors
+///
+/// Returns [`XmlError`] when an anchor cannot be taken out of the part.
+pub(super) fn take_out(part: &XmlPart) -> Result<Option<(XmlPart, Vec<Anchor>)>, XmlError> {
+    let doc = part.original();
+    let Some(walk) = Walk::of(doc, View::Accepted) else {
+        return Ok(None);
+    };
     if walk.found.is_empty() {
-        return None;
+        return Ok(None);
     }
     let lengths: Vec<usize> = (walk.paragraphs.iter())
         .map(|paragraph| paragraph.units.len())
         .collect();
     let mut anchors = Vec::with_capacity(walk.found.len());
-    let mut removed: Vec<Range<usize>> = Vec::with_capacity(walk.found.len());
+    let mut removed: Vec<(Range<usize>, NodeId)> = Vec::with_capacity(walk.found.len());
     for found in &walk.found {
         let run = found.run.filter(|&run| {
             let mut content =
@@ -385,14 +393,15 @@ pub(super) fn take_out(doc: &XmlDoc, xml: &str) -> Option<(String, Vec<Anchor>)>
                 && content.next() == Some(found.node)
                 && content.next().is_none()
         });
-        removed.push(doc.span(run.unwrap_or(found.node)).ok()?);
+        let node = run.unwrap_or(found.node);
+        removed.push((doc.span(node)?, node));
         let Some(id) = doc.attribute(found.node, Some(W_NS), "id") else {
             continue;
         };
         let properties = (found.kind == Kind::Reference)
             .then(|| found.run.and_then(|run| doc.child(run, W_NS, "rPr")))
             .flatten()
-            .and_then(|properties| slice(doc, xml, properties));
+            .and_then(|properties| slice(part, properties));
         anchors.push(Anchor {
             kind: found.kind,
             id: id.to_owned(),
@@ -400,18 +409,17 @@ pub(super) fn take_out(doc: &XmlDoc, xml: &str) -> Option<(String, Vec<Anchor>)>
             properties,
         });
     }
-    removed.sort_by_key(|span| span.start);
-    let mut out = String::with_capacity(xml.len());
+    removed.sort_by_key(|(span, _)| (span.start, Reverse(span.end)));
+    let mut without = part.clone();
     let mut at = 0;
-    for span in removed {
+    for (span, node) in removed {
         if span.start < at {
             continue;
         }
-        out.push_str(xml.get(at..span.start)?);
+        replace_node(&mut without, part.key(node), "")?;
         at = span.end;
     }
-    out.push_str(xml.get(at..)?);
-    Some((out, anchors))
+    Ok(Some((without, anchors)))
 }
 
 /// The place of the anchor `found` among paragraphs of the unit counts `lengths`.
@@ -440,8 +448,10 @@ fn place_of(found: &Found, lengths: &[usize]) -> Place {
 /// A point of a part where anchors go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Point {
-    /// A byte offset of the part, between two nodes.
-    Between(usize),
+    /// Before the node.
+    Before(NodeId),
+    /// After the node.
+    After(NodeId),
     /// Inside the run `run`, before the character `char` of its content element `child`,
     /// counted without the run's properties.
     InRun {
@@ -454,8 +464,8 @@ pub(super) enum Point {
     InEmpty(NodeId),
 }
 
-/// The order of points in a part: the byte offset of a point between nodes, else of the start
-/// of the run or paragraph that holds it, then its place inside that run.
+/// The order of points in a part: the byte offset of a point before or after a node, else of
+/// the start of the run or paragraph that holds it, then its place inside that run.
 pub(super) type Key = (usize, usize, usize, usize);
 
 /// The paragraphs of a redline's main part in one view, to place anchors in.
@@ -489,7 +499,7 @@ impl<'d> Layout<'d> {
             (Kind::Start, Some(unit), _) => self.before(unit, true),
             (_, _, Some(unit)) => self.after(unit),
             (_, Some(unit), None) => self.before(unit, false),
-            (_, None, None) => self.inside(paragraph.node)?,
+            (_, None, None) => self.inside(paragraph.node),
         })
     }
 
@@ -504,7 +514,7 @@ impl<'d> Layout<'d> {
     fn before(&self, unit: &Unit, hoist: bool) -> Point {
         let doc = self.doc;
         let Some((run, holder)) = unit.run else {
-            return Point::Between(doc.span(unit.node).map_or(0, |span| span.start));
+            return Point::Before(unit.node);
         };
         let content = self.content(run);
         match content.iter().position(|&child| child == unit.node) {
@@ -518,8 +528,7 @@ impl<'d> Layout<'d> {
                     .iter()
                     .any(|local| doc.is(holder, W_NS, local));
                 let first = doc.child_elements(holder).next() == Some(run);
-                let node = if hoist && mark && first { holder } else { run };
-                Point::Between(doc.span(node).map_or(0, |span| span.start))
+                Point::Before(if hoist && mark && first { holder } else { run })
             }
         }
     }
@@ -528,7 +537,7 @@ impl<'d> Layout<'d> {
     fn after(&self, unit: &Unit) -> Point {
         let doc = self.doc;
         let Some((run, _)) = unit.run else {
-            return Point::Between(doc.span(unit.node).map_or(0, |span| span.end));
+            return Point::After(unit.node);
         };
         let content = self.content(run);
         let chars = if doc.is(unit.node, W_NS, "t") || doc.is(unit.node, W_NS, "delText") {
@@ -548,81 +557,113 @@ impl<'d> Layout<'d> {
                 child: child + 1,
                 char: 0,
             },
-            _ => Point::Between(doc.span(run).map_or(0, |span| span.end)),
+            _ => Point::After(run),
         }
     }
 
     /// The point at the start of the content of the paragraph `paragraph`, which has no text.
-    fn inside(&self, paragraph: NodeId) -> Option<Point> {
+    fn inside(&self, paragraph: NodeId) -> Point {
         let doc = self.doc;
         if let Some(properties) = doc.child(paragraph, W_NS, "pPr") {
-            return Some(Point::Between(doc.span(properties).ok()?.end));
+            return Point::After(properties);
         }
-        Some(match doc.children(paragraph).first() {
-            Some(&first) => Point::Between(doc.span(first).ok()?.start),
+        match doc.children(paragraph).first() {
+            Some(&first) => Point::Before(first),
             None => Point::InEmpty(paragraph),
-        })
+        }
     }
 
     /// The order of `point` in the part.
     pub(super) fn key(&self, point: Point) -> Key {
         let start = |node| self.doc.span(node).map_or(0, |span| span.start);
+        let end = |node| self.doc.span(node).map_or(0, |span| span.end);
         match point {
-            Point::Between(at) => (at, 0, 0, 0),
+            Point::Before(node) => (start(node), 0, 0, 0),
+            Point::After(node) => (end(node), 0, 0, 0),
             Point::InRun { run, child, char } => (start(run), 1, child, char),
             Point::InEmpty(paragraph) => (start(paragraph), 1, 0, 0),
         }
     }
 }
 
-/// `xml`, the main part read as `doc`, with the markup of each point of `placed` written at
-/// it, in the order of `placed`.
-pub(super) fn written(doc: &XmlDoc, xml: &str, placed: &[(Point, String)]) -> Option<String> {
-    let mut between: Vec<(Range<usize>, String)> = Vec::new();
-    let mut runs: HashMap<NodeId, Vec<(usize, usize, &str)>> = HashMap::new();
-    for (point, markup) in placed {
-        match *point {
-            Point::Between(at) => between.push((at..at, markup.clone())),
-            Point::InRun { run, child, char } => {
-                runs.entry(run).or_default().push((child, char, markup));
-            }
-            Point::InEmpty(paragraph) => {
-                let span = doc.span(paragraph).ok()?;
-                let tag = xml.get(span.clone())?.trim_end_matches("/>").trim_end();
-                let names = Names::of(doc, paragraph);
-                between.push((span, format!("{tag}>{markup}</{}p>", names.prefix)));
-            }
-        }
-    }
-    for (run, cuts) in runs {
-        between.push((doc.span(run).ok()?, split_run(doc, xml, run, &cuts)?));
-    }
-    between.sort_by_key(|(span, _)| (span.start, span.end));
-    let mut out = String::with_capacity(xml.len() + placed.len() * 64);
-    let mut at = 0;
-    for (span, markup) in between {
-        out.push_str(xml.get(at..span.start)?);
-        out.push_str(&markup);
-        at = at.max(span.end);
-    }
-    out.push_str(xml.get(at..)?);
-    Some(out)
+/// One edit of the children of an element of a part, which holds anchors.
+enum Edit<'m> {
+    /// The run at the place splits at its cuts (content element, character, markup), with the
+    /// markup of each cut between the pieces.
+    Split(NodeId, Vec<(usize, usize, &'m str)>),
+    /// The markup goes in at the place.
+    Insert(String),
 }
 
-/// The run `run` split at the cuts `cuts` (content element, character, markup), with the
-/// markup of each cut between the pieces. Each piece keeps the run's start tag and
-/// properties.
-fn split_run(
-    doc: &XmlDoc,
-    xml: &str,
-    run: NodeId,
-    cuts: &[(usize, usize, &str)],
-) -> Option<String> {
+/// `part`, the main part, with the markup of each point of `placed` written at it, in the order
+/// of `placed`.
+///
+/// Each point names an element and a place among its children in the part as read, and the
+/// markups of one place go in together, in the order of `placed`. The edits run from the last
+/// element of the part as read to the first, and from the last place of an element to the
+/// first, so that an edit changes no place of an edit after it; at one place the run splits
+/// before the markup goes in before it. A run that splits is read as the edits before left
+/// it, with the anchors in the text boxes inside it.
+///
+/// # Errors
+///
+/// Returns [`XmlError`] when a point has no place in the part, or when an edit cannot be made.
+pub(super) fn written(part: &XmlPart, placed: &[(Point, String)]) -> Result<XmlPart, XmlError> {
+    let mut inserted: HashMap<(NodeKey, usize), String> = HashMap::new();
+    let mut runs: HashMap<NodeId, Vec<(usize, usize, &str)>> = HashMap::new();
+    for (point, markup) in placed {
+        let at = match *point {
+            Point::Before(node) => place(part, part.key(node))?,
+            Point::After(node) => {
+                let (parent, index) = place(part, part.key(node))?;
+                (parent, index + 1)
+            }
+            Point::InEmpty(paragraph) => (part.key(paragraph), 0),
+            Point::InRun { run, child, char } => {
+                runs.entry(run).or_default().push((child, char, markup));
+                continue;
+            }
+        };
+        inserted.entry(at).or_default().push_str(markup);
+    }
+    let mut edits: Vec<((NodeKey, usize), Edit<'_>)> = (inserted.into_iter())
+        .map(|(at, markup)| (at, Edit::Insert(markup)))
+        .collect();
+    for (run, cuts) in runs {
+        edits.push((place(part, part.key(run))?, Edit::Split(run, cuts)));
+    }
+    let start = |key: NodeKey| part.source_span(key).map_or(0, |span| span.start);
+    edits.sort_by_key(|((parent, index), edit)| {
+        (
+            Reverse(start(*parent)),
+            Reverse(*index),
+            matches!(edit, Edit::Insert(_)),
+        )
+    });
+    let mut out = part.clone();
+    for ((parent, index), edit) in edits {
+        let (range, markup) = match edit {
+            Edit::Insert(markup) => (index..index, markup),
+            Edit::Split(run, cuts) => (
+                index..index + 1,
+                split_run(&out, run, &cuts).ok_or(XmlError::NoSuchNode)?,
+            ),
+        };
+        out.replace_children(parent, range, &markup)?;
+    }
+    Ok(out)
+}
+
+/// The run `run` of the part as read, as `part` now writes it, split at the cuts `cuts`
+/// (content element, character, markup), with the markup of each cut between the pieces. Each
+/// piece keeps the run's start tag and properties.
+fn split_run(part: &XmlPart, run: NodeId, cuts: &[(usize, usize, &str)]) -> Option<String> {
+    let doc = part.original();
     let names = Names::of(doc, run);
     let prefix = &names.prefix;
-    let open = start_tag(doc, xml, run)?;
+    let open = start_tag(part, run)?;
     let properties = (doc.child(run, W_NS, "rPr"))
-        .and_then(|properties| slice(doc, xml, properties))
+        .and_then(|properties| slice(part, properties))
         .unwrap_or_default();
     let content: Vec<NodeId> = (doc.child_elements(run))
         .filter(|&child| !doc.is(child, W_NS, "rPr"))
@@ -641,7 +682,7 @@ fn split_run(
             for (_, markup) in here {
                 let _ = write!(out, "</{prefix}r>{markup}{open}{properties}");
             }
-            out.push_str(&slice(doc, xml, child)?);
+            out.push_str(&slice(part, child)?);
             continue;
         };
         let text: Vec<char> = doc.text_content(child).chars().collect();

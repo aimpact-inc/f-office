@@ -17,9 +17,10 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use f_office_xml::{Document as XmlDoc, Error as XmlError, NodeId};
+use f_office_xml::{Document as XmlDoc, Error as XmlError, NodeId, NodeKey, XmlPart};
 
-use super::{W_NS, attach_missing_namespaces};
+use super::W_NS;
+use super::markup::{place, replace_node};
 
 /// The elements of a paragraph that hold none of its text.
 const NO_TEXT: [&str; 4] = ["pPr", "rPr", "sdtPr", "sdtEndPr"];
@@ -192,41 +193,36 @@ pub(super) fn segments(
     Some(segments)
 }
 
-/// The main part `xml`, read as `doc`, with each content control of `dropped` replaced by the
-/// elements of its content, which keep the namespace declarations of their ancestors that
-/// `scope` lacks. A content control inside another one of `dropped` stays in the content, for
-/// the next comparison to take out.
+/// Takes each content control of `part` whose markup the part as read holds at a span of
+/// `dropped` out of the part, and leaves the elements of its content in its place, each with a
+/// declaration of a prefix that it uses and that binds another namespace there, or none
+/// ([`XmlPart::move_node`]). A content control inside another one of `dropped` stays in the
+/// content, for the next comparison to take out.
 ///
 /// # Errors
 ///
-/// Returns [`XmlError`] when `doc` gives no span of a node, or a span that `xml` lacks.
-pub(super) fn unwrapped(
-    doc: &XmlDoc,
-    xml: &str,
-    dropped: &[NodeId],
-    scope: &[(String, String)],
-) -> Result<String, XmlError> {
-    let markup = |span: Range<usize>| xml.get(span).ok_or(XmlError::NoSuchNode);
-    let mut spans = (dropped.iter())
-        .map(|&node| Ok((doc.span(node)?, node)))
-        .collect::<Result<Vec<_>, XmlError>>()?;
-    spans.sort_by_key(|(span, _)| (span.start, Reverse(span.end)));
-    let mut out = String::with_capacity(xml.len());
+/// Returns [`XmlError`] when the part as read holds no element at a span of `dropped`, or when
+/// an edit cannot be made ([`XmlPart::move_node`], [`XmlPart::replace_children`]).
+pub(super) fn unwrap(part: &mut XmlPart, mut dropped: Vec<Range<usize>>) -> Result<(), XmlError> {
+    dropped.sort_by_key(|span| (span.start, Reverse(span.end)));
     let mut at = 0;
-    for (span, node) in spans {
+    for span in dropped {
         if span.start < at {
             continue;
         }
-        out.push_str(markup(at..span.start)?);
-        if let Some(content) = doc.child(node, W_NS, "sdtContent") {
-            for child in doc.child_elements(content) {
-                let raw = markup(doc.span(child)?)?;
-                let copied = attach_missing_namespaces(doc, child, raw, scope);
-                out.push_str(&copied.ok_or(XmlError::NoSuchNode)?);
-            }
-        }
         at = span.end;
+        let control = part.key_at(span.start).ok_or(XmlError::NoSuchNode)?;
+        let content = (part.children(control)).find(|&child| part.is(child, W_NS, "sdtContent"));
+        let elements: Vec<NodeKey> = content.map_or_else(Vec::new, |content| {
+            (part.children(content))
+                .filter(|&child| part.name(child).is_some())
+                .collect()
+        });
+        let (parent, index) = place(part, control)?;
+        for (offset, element) in elements.into_iter().enumerate() {
+            part.move_node(element, parent, index + offset)?;
+        }
+        replace_node(part, control, "")?;
     }
-    out.push_str(markup(at..xml.len())?);
-    Ok(out)
+    Ok(())
 }

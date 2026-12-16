@@ -4,8 +4,14 @@ const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
 fn taken(body: &str) -> (String, Vec<Anchor>) {
     let xml = format!(r#"<w:document xmlns:w="{W}"><w:body>{body}</w:body></w:document>"#);
-    let doc = XmlDoc::parse(xml.as_bytes(), &f_office_xml::Limits::default()).unwrap();
-    let (without, anchors) = take_out(&doc, &xml).unwrap();
+    let part = XmlPart::parse(
+        std::sync::Arc::from(xml.into_bytes()),
+        &f_office_xml::Limits::default(),
+        &[],
+    )
+    .unwrap();
+    let (without, anchors) = take_out(&part).unwrap().unwrap();
+    let without = String::from_utf8(without.to_bytes()).unwrap();
     let start = without.find("<w:body>").unwrap() + "<w:body>".len();
     let end = without.find("</w:body>").unwrap();
     (without[start..end].to_owned(), anchors)
@@ -57,4 +63,40 @@ fn an_anchor_between_paragraphs_goes_to_the_next_start_or_the_previous_end() {
             },
         ]
     );
+}
+
+#[test]
+fn the_anchors_of_an_empty_paragraph_go_inside_it_in_their_order() {
+    let markups = [
+        r#"<w:commentRangeStart w:id="1"/>"#,
+        r#"<w:commentRangeEnd w:id="1"/>"#,
+        r#"<w:r><w:commentReference w:id="1"/></w:r>"#,
+    ];
+    for paragraph in ["<w:p/>", "<w:p></w:p>"] {
+        let xml = format!(r#"<w:document xmlns:w="{W}"><w:body>{paragraph}</w:body></w:document>"#);
+        let part = XmlPart::parse(
+            std::sync::Arc::from(xml.into_bytes()),
+            &f_office_xml::Limits::default(),
+            &[],
+        )
+        .unwrap();
+        let layout = Layout::of(part.original(), View::Accepted).unwrap();
+        let place = Place {
+            paragraph: 0,
+            offset: 0,
+        };
+        let placed: Vec<(Point, String)> = [Kind::Start, Kind::End, Kind::Reference]
+            .into_iter()
+            .zip(markups)
+            .map(|(kind, markup)| {
+                let point = layout.point(place, kind).unwrap();
+                assert!(matches!(point, Point::InEmpty(_)));
+                (point, markup.to_owned())
+            })
+            .collect();
+        let out = String::from_utf8(written(&part, &placed).unwrap().to_bytes()).unwrap();
+        let start = out.find("<w:body>").unwrap() + "<w:body>".len();
+        let end = out.find("</w:body>").unwrap();
+        assert_eq!(&out[start..end], format!("<w:p>{}</w:p>", markups.concat()));
+    }
 }

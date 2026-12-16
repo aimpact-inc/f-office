@@ -9,11 +9,12 @@
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::ops::Range;
+use std::sync::Arc;
 
 use f_office_docx::package_check::PackageCheck;
 use f_office_docx::{Options as DocxOptions, PreparedDocx};
-use f_office_opc::{Package, PartChange, write_package};
-use f_office_xml::{Document as XmlDoc, NodeId};
+use f_office_opc::Package;
+use f_office_xml::{Document as XmlDoc, NodeId, XmlPart};
 
 const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const W_STRICT_NS: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
@@ -33,6 +34,7 @@ mod controls;
 mod fields;
 mod import;
 mod markup;
+mod stage;
 
 /// Maximum DP table cells (`len_a * len_b`) for exact LCS before falling back to linear pairing.
 const MAX_DP_CELLS: usize = 250_000;
@@ -179,19 +181,11 @@ fn compare(
     if !changes.dropped.is_empty() {
         let without = v1_xml
             .without_controls(&changes.dropped)
-            .map_err(|err| EditError {
-                edit: None,
-                fault: EditFault::Patch(PatchFault::PartNotXml(err)),
-            })?;
-        let change = PartChange::Replace {
-            name: &v1_main_name,
-            data: without.as_bytes(),
-        };
-        let package =
-            write_package(original_docx, &[change], &limits.package).map_err(|err| EditError {
-                edit: None,
-                fault: EditFault::Write(err),
-            })?;
+            .map_err(part_error)?;
+        let mut stage = stage::Stage::new(original_docx, &v1_pkg);
+        stage.edited(&v1_main_name, without);
+        // Each dropped content control leaves the part, so the part changes.
+        let package = stage.written()?.ok_or_else(import::unplaced)?;
         return Ok(Compared::WithoutControls(package));
     }
     let mut ops = changes.ops;
@@ -242,6 +236,35 @@ fn package_error(err: f_office_opc::Error) -> EditError {
     }
 }
 
+/// The fault of an XML part that does not read, or of an edit that cannot be made in it.
+fn part_error(err: f_office_xml::Error) -> EditError {
+    EditError {
+        edit: None,
+        fault: EditFault::Patch(PatchFault::PartNotXml(err)),
+    }
+}
+
+/// The XML part `bytes` read for editing within `limits`, each Strict namespace read as its
+/// Transitional one; none for a missing part and for a part that is not in UTF-8, whose nodes
+/// have no places in its bytes for a pass to write at, so that the pass leaves it as it is.
+///
+/// # Errors
+///
+/// Returns [`EditError`] when the part does not read as XML within `limits`.
+fn editable(
+    bytes: Option<&[u8]>,
+    limits: &f_office_xml::Limits,
+) -> Result<Option<XmlPart>, EditError> {
+    let Some(bytes) = bytes.filter(|bytes| std::str::from_utf8(bytes).is_ok()) else {
+        return Ok(None);
+    };
+    match XmlPart::parse(Arc::from(bytes), limits, XML_ALIASES) {
+        Ok(part) => Ok(Some(part)),
+        Err(f_office_xml::Error::NotUtf8(_)) => Ok(None),
+        Err(error) => Err(part_error(error)),
+    }
+}
+
 fn docx_as_edit_error(err: f_office_docx::Error) -> EditError {
     let fault = match err {
         f_office_docx::Error::Package(e) => EditFault::Package(e),
@@ -257,6 +280,7 @@ struct MainXml<'a> {
     doc: XmlDoc,
     by_start: HashMap<usize, NodeId>,
     body_namespaces: Vec<(String, String)>,
+    limits: f_office_xml::Limits,
 }
 
 #[derive(Clone, Copy)]
@@ -267,15 +291,8 @@ struct DiffDocs<'a> {
 
 impl<'a> MainXml<'a> {
     fn parse(bytes: &'a [u8], limits: &f_office_xml::Limits) -> Result<Self, EditError> {
-        let doc =
-            XmlDoc::parse_with_aliases(bytes, limits, XML_ALIASES).map_err(|err| EditError {
-                edit: None,
-                fault: EditFault::Patch(PatchFault::PartNotXml(err)),
-            })?;
-        let root = doc.root().map_err(|err| EditError {
-            edit: None,
-            fault: EditFault::Patch(PatchFault::PartNotXml(err)),
-        })?;
+        let doc = XmlDoc::parse_with_aliases(bytes, limits, XML_ALIASES).map_err(part_error)?;
+        let root = doc.root().map_err(part_error)?;
         let body = doc.child(root, W_NS, "body").unwrap_or(root);
         let body_namespaces = doc.namespaces_in_scope(body);
         let mut by_start = HashMap::new();
@@ -285,6 +302,7 @@ impl<'a> MainXml<'a> {
             doc,
             by_start,
             body_namespaces,
+            limits: *limits,
         })
     }
 
@@ -305,12 +323,15 @@ impl<'a> MainXml<'a> {
         controls::Controls::of(&self.doc, self.node_for(item.source.as_ref())?, &item.text)
     }
 
-    /// The part without the content controls `dropped`, their content kept
-    /// ([`controls::unwrapped`]).
-    fn without_controls(&self, dropped: &[NodeId]) -> Result<String, f_office_xml::Error> {
-        let xml = std::str::from_utf8(self.bytes)
-            .map_err(|err| f_office_xml::Error::Syntax(err.to_string()))?;
-        controls::unwrapped(&self.doc, xml, dropped, &self.body_namespaces)
+    /// The part, read for editing, without the content controls `dropped`, their content
+    /// kept ([`controls::unwrap`]).
+    fn without_controls(&self, dropped: &[NodeId]) -> Result<XmlPart, f_office_xml::Error> {
+        let mut part = XmlPart::parse(Arc::from(self.bytes), &self.limits, XML_ALIASES)?;
+        let spans = (dropped.iter())
+            .map(|&node| self.doc.span(node))
+            .collect::<Result<Vec<_>, _>>()?;
+        controls::unwrap(&mut part, spans)?;
+        Ok(part)
     }
 
     /// Slices the element at `span` from `self.bytes` verbatim, injecting only namespace
@@ -322,7 +343,7 @@ impl<'a> MainXml<'a> {
     ) -> Option<String> {
         let raw = self.slice(span)?;
         let node = self.node_for(span)?;
-        attach_missing_namespaces(&self.doc, node, raw, target_ns)
+        attach_missing_namespaces(&self.doc, node, raw, target_ns, &self.limits)
     }
 
     /// Copies every non-`w:pPr` child element of the paragraph at `span` from `self.bytes`.
@@ -341,7 +362,11 @@ impl<'a> MainXml<'a> {
                 && let Some(raw) = self.slice(Some(&child_span))
             {
                 out.push_str(&attach_missing_namespaces(
-                    &self.doc, child, raw, target_ns,
+                    &self.doc,
+                    child,
+                    raw,
+                    target_ns,
+                    &self.limits,
                 )?);
             }
         }
@@ -400,22 +425,25 @@ fn is_non_text_boundary_node(doc: &XmlDoc, node: NodeId) -> bool {
 
 /// The markup `raw` of the element `node`, with a declaration at the end of its start tag of
 /// each namespace in scope at it that a prefix of it or of an element inside it names, that it
-/// does not declare itself and that `target_ns` lacks; none when `doc` gives no place of its
-/// start tag in `raw`.
+/// does not declare itself and that `target_ns` lacks; none when `raw` does not read as one
+/// element within `limits` ([`markup::with_declarations`]).
 fn attach_missing_namespaces(
     doc: &XmlDoc,
     node: NodeId,
     raw: &str,
     target_ns: &[(String, String)],
+    limits: &f_office_xml::Limits,
 ) -> Option<String> {
     let used = collect_used_prefixes(doc, node);
     let missing: Vec<(String, String)> = (markup::undeclared(doc, node, target_ns).into_iter())
         .filter(|(prefix, _)| used.contains(prefix.as_str()))
         .collect();
-    if missing.is_empty() {
-        return Some(raw.to_owned());
-    }
-    markup::rewritten(doc, node, raw, &[], &missing)
+    markup::with_declarations(
+        raw.to_owned(),
+        &doc.namespaces_in_scope(node),
+        &missing,
+        limits,
+    )
 }
 
 fn collect_used_prefixes(doc: &XmlDoc, root: NodeId) -> HashSet<String> {

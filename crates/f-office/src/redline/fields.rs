@@ -12,16 +12,15 @@
 //! `w:history` is off or absent.
 //! The runs of the field's characters and instruction carry no properties.
 
-use std::ops::Range;
-
-use f_office_opc::{Package, PartChange, write_package};
-use f_office_xml::{Document as XmlDoc, NodeId, escaped};
+use f_office_opc::Package;
+use f_office_xml::{Document as XmlDoc, Error as XmlError, NodeId, XmlPart, escaped};
 
 use super::import::RELATIONSHIP_ATTRIBUTES;
-use super::markup::{Names, inner, slice, start_tag};
-use super::{W_NS, XML_ALIASES, package_error};
+use super::markup::{Names, place, replace_node, start_tag};
+use super::stage::Stage;
+use super::{W_NS, editable, package_error, part_error};
 use crate::Warned;
-use crate::edit::{EditError, EditFault, EditLimits, Edited, PatchFault};
+use crate::edit::{EditError, EditLimits, Edited};
 
 /// The redline `edited` with each hyperlink of its main part that a change touches written as
 /// a HYPERLINK field. Its expected text blocks are none when a hyperlink changed, as for any
@@ -38,17 +37,9 @@ pub(super) fn with_touched_hyperlinks_as_fields(
     let docx = &edited.value.docx;
     let package = Package::open(docx, &limits.package).map_err(package_error)?;
     let main = package.main_document().map_err(package_error)?;
-    let Some(xml) = package
-        .part(&main)
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-    else {
+    let Some(mut part) = editable(package.part(&main), &limits.package.xml)? else {
         return Ok(edited);
     };
-    let doc = XmlDoc::parse_with_aliases(xml.as_bytes(), &limits.package.xml, XML_ALIASES)
-        .map_err(|err| EditError {
-            edit: None,
-            fault: EditFault::Patch(PatchFault::PartNotXml(err)),
-        })?;
     let relationships = &package
         .relationships(&main)
         .map_err(package_error)?
@@ -59,17 +50,14 @@ pub(super) fn with_touched_hyperlinks_as_fields(
             .find(|relationship| relationship.id == id && relationship.external)
             .map(|relationship| relationship.target.clone())
     };
-    let Some(rewritten) = touched_hyperlinks_as_fields(&doc, xml, &target) else {
+    if !touched_hyperlinks_as_fields(&mut part, &target).map_err(part_error)? {
+        return Ok(edited);
+    }
+    let mut stage = Stage::new(docx, &package);
+    stage.edited(&main, part);
+    let Some(docx) = stage.written()? else {
         return Ok(edited);
     };
-    let change = PartChange::Replace {
-        name: &main,
-        data: rewritten.as_bytes(),
-    };
-    let docx = write_package(docx, &[change], &limits.package).map_err(|err| EditError {
-        edit: None,
-        fault: EditFault::Write(err),
-    })?;
     Ok(Warned::new(
         Edited {
             docx,
@@ -127,60 +115,83 @@ enum Touch {
     Inside,
 }
 
-/// One rewrite of the part: the span of a hyperlink and the field that replaces it.
-struct Rewrite {
-    span: Range<usize>,
-    field: String,
+/// A hyperlink that a change touches, and the HYPERLINK field that takes its place.
+struct Field {
+    link: NodeId,
+    /// The start and end tags of the mark around the whole field, when one goes around it.
+    mark: Option<(String, String)>,
+    /// The runs of the field's begin character, its instruction and its separator.
+    before: String,
+    /// The run of the field's end character.
+    end: String,
+    /// The nodes of the hyperlink's content that make the field's result, in order.
+    result: Vec<NodeId>,
 }
 
-/// Returns `xml`, the main part of a redline, with each hyperlink that a change touches
-/// written as a HYPERLINK field, or `None` when no change touches a hyperlink. `target` gives
-/// the target of a relationship of the part by its ID.
+impl Field {
+    /// Puts the field in place of its hyperlink in `part`: its runs, with the nodes of its
+    /// result moved between the separator and the end character, inside the mark around the
+    /// whole field when one goes around it.
+    fn write(&self, part: &mut XmlPart) -> Result<(), XmlError> {
+        let link = part.key(self.link);
+        let (parent, index) = place(part, link)?;
+        let runs = format!("{}{}", self.before, self.end);
+        let frame = match &self.mark {
+            Some((open, close)) => format!("{open}{runs}{close}"),
+            None => runs,
+        };
+        let added = part.replace_children(parent, index..index, &frame)?;
+        let (holder, mut at) = match (&self.mark, added.first()) {
+            (Some(_), Some(&mark)) => (mark, part.child_count(mark).saturating_sub(1)),
+            (Some(_), None) => return Err(XmlError::NoSuchNode),
+            (None, _) => (parent, (index + added.len()).saturating_sub(1)),
+        };
+        for &node in &self.result {
+            part.move_node(part.key(node), holder, at)?;
+            at += 1;
+        }
+        replace_node(part, link, "")
+    }
+}
+
+/// Writes each hyperlink of `part`, the main part of a redline, that a change touches as a
+/// HYPERLINK field; whether a change touched one. `target` gives the target of a relationship
+/// of the part by its ID.
+///
+/// # Errors
+///
+/// Returns [`XmlError`] when a field cannot be put in place of its hyperlink.
 fn touched_hyperlinks_as_fields(
-    doc: &XmlDoc,
-    xml: &str,
+    part: &mut XmlPart,
     target: &dyn Fn(&str) -> Option<String>,
-) -> Option<String> {
-    let root = doc.root().ok()?;
-    let mut rewrites = Vec::new();
-    visit(doc, xml, root, None, target, &mut rewrites);
-    if rewrites.is_empty() {
-        return None;
+) -> Result<bool, XmlError> {
+    let Ok(root) = part.original().root() else {
+        return Ok(false);
+    };
+    let mut fields = Vec::new();
+    visit(part, root, None, target, &mut fields);
+    for field in &fields {
+        field.write(part)?;
     }
-    let mut out = String::with_capacity(xml.len());
-    let mut at = 0;
-    for rewrite in rewrites {
-        out.push_str(xml.get(at..rewrite.span.start)?);
-        out.push_str(&rewrite.field);
-        at = rewrite.span.end;
-    }
-    out.push_str(xml.get(at..)?);
-    Some(out)
+    Ok(!fields.is_empty())
 }
 
 fn visit(
-    doc: &XmlDoc,
-    xml: &str,
+    part: &XmlPart,
     node: NodeId,
     outer: Option<Mark>,
     target: &dyn Fn(&str) -> Option<String>,
-    rewrites: &mut Vec<Rewrite>,
+    fields: &mut Vec<Field>,
 ) {
+    let doc = part.original();
     for child in doc.child_elements(node) {
         if doc.is(child, W_NS, "hyperlink") {
-            if let Some(rewrite) = field_of(doc, xml, child, outer, target) {
-                rewrites.push(rewrite);
+            if let Some(field) = field_of(part, child, outer, target) {
+                fields.push(field);
             }
             continue;
         }
-        visit(
-            doc,
-            xml,
-            child,
-            Mark::of(doc, child).or(outer),
-            target,
-            rewrites,
-        );
+        visit(part, child, Mark::of(doc, child).or(outer), target, fields);
     }
 }
 
@@ -210,45 +221,59 @@ fn has_mark(doc: &XmlDoc, node: NodeId) -> bool {
 }
 
 fn field_of(
-    doc: &XmlDoc,
-    xml: &str,
+    part: &XmlPart,
     link: NodeId,
     outer: Option<Mark>,
     target: &dyn Fn(&str) -> Option<String>,
-) -> Option<Rewrite> {
+) -> Option<Field> {
+    let doc = part.original();
     let touch = touch(doc, link, outer)?;
     let instruction = instruction(doc, link, target)?;
-    let span = doc.span(link).ok()?;
     let names = Names::of(doc, link);
-    let content = match touch {
+    let result = match touch {
         Touch::Whole(_) => doc
             .child_elements(link)
             .map(|child| {
                 if Mark::of(doc, child).is_some() {
-                    inner(doc, xml, child)
+                    inner(doc, child)
                 } else {
-                    slice(doc, xml, child)
+                    Some(vec![child])
                 }
             })
-            .collect::<Option<String>>()?,
-        Touch::Within(_) | Touch::Inside => inner(doc, xml, link)?,
+            .collect::<Option<Vec<_>>>()?
+            .concat(),
+        Touch::Within(_) | Touch::Inside => inner(doc, link)?,
     };
     let deleted = matches!(
         touch,
         Touch::Within(Mark::Deleted) | Touch::Whole(Mark::Deleted)
     );
-    let field = names.field(&instruction, deleted, &content);
-    let field = match touch {
+    let mark = match touch {
         Touch::Whole(mark) => {
             let first = doc
                 .child_elements(link)
                 .find(|child| Mark::of(doc, *child) == Some(mark))?;
-            let open = start_tag(doc, xml, first)?;
-            format!("{open}{field}</{}{}>", names.prefix, local(mark))
+            let close = format!("</{}{}>", names.prefix, local(mark));
+            Some((start_tag(part, first)?, close))
         }
-        Touch::Within(_) | Touch::Inside => field,
+        Touch::Within(_) | Touch::Inside => None,
     };
-    Some(Rewrite { span, field })
+    Some(Field {
+        link,
+        mark,
+        before: names.before_result(&instruction, deleted),
+        end: names.character("end"),
+        result,
+    })
+}
+
+/// The children of `node` from its first child element to its last one; none for an element
+/// without child elements.
+fn inner(doc: &XmlDoc, node: NodeId) -> Option<Vec<NodeId>> {
+    let children = doc.children(node);
+    let first = (children.iter()).position(|&child| doc.element(child).is_some())?;
+    let last = (children.iter()).rposition(|&child| doc.element(child).is_some())?;
+    children.get(first..=last).map(<[NodeId]>::to_vec)
 }
 
 const fn local(mark: Mark) -> &'static str {
@@ -323,15 +348,16 @@ impl Names {
         )
     }
 
-    fn field(&self, instruction: &str, deleted: bool, content: &str) -> String {
+    /// The runs of a field before its result: its begin character, its instruction
+    /// `instruction`, in a deleted instruction when `deleted`, and its separator.
+    fn before_result(&self, instruction: &str, deleted: bool) -> String {
         let prefix = &self.prefix;
         let element = if deleted { "delInstrText" } else { "instrText" };
         format!(
-            "{}<{prefix}r><{prefix}{element}>{}</{prefix}{element}></{prefix}r>{}{content}{}",
+            "{}<{prefix}r><{prefix}{element}>{}</{prefix}{element}></{prefix}r>{}",
             self.character("begin"),
             escaped(instruction),
             self.character("separate"),
-            self.character("end"),
         )
     }
 }

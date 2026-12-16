@@ -11,19 +11,17 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ops::Range;
 
 use f_office_opc::{
-    CONTENT_TYPES_PART, ContentTypes, Package, PartChange, RELATIONSHIPS_NAMESPACE, Relationship,
-    relationships_part, write_package,
+    CONTENT_TYPES_PART, ContentTypes, Package, RELATIONSHIPS_NAMESPACE, Relationship,
+    relationships_part,
 };
 use f_office_xml::{Document as XmlDoc, empty_element, qualified};
 
-use super::markup::{
-    PlacedAttribute, fragment_attributes, placed_attributes, with_last_children, with_values,
-};
-use super::{W_NS, W_STRICT_NS, package_error};
-use crate::edit::{EditError, EditFault, EditLimits, Operation, PatchFault, Payload};
+use super::markup::{ElementAttribute, PayloadXml, attributes, with_last_children};
+use super::stage::Stage;
+use super::{W_NS, W_STRICT_NS, package_error, part_error};
+use crate::edit::{EditError, EditLimits, Operation, Payload};
 
 /// `WordprocessingDrawing` namespaces (transitional and strict) for `wp:docPr/@id`.
 const WP_NAMESPACES: [&str; 2] = [
@@ -67,12 +65,13 @@ pub(super) fn relationships(
     namespaces: &[(String, String)],
     limits: &EditLimits,
 ) -> Result<Option<Vec<u8>>, EditError> {
-    let named: Vec<Vec<Named>> = ops
-        .iter()
+    let payloads: Vec<Option<PayloadXml>> = (ops.iter())
         .map(|op| {
-            xml_payload(op)
-                .map_or_default(|xml| named_relationships(xml, namespaces, &limits.package.xml))
+            xml_payload(op).and_then(|xml| PayloadXml::read(xml, namespaces, &limits.package.xml))
         })
+        .collect();
+    let named: Vec<Vec<ElementAttribute>> = (payloads.iter())
+        .map(|payload| payload.as_ref().map_or_default(named_relationships))
         .collect();
     if named.iter().all(Vec::is_empty) {
         return Ok(None);
@@ -85,33 +84,31 @@ pub(super) fn relationships(
     let mut import = Import::new(packages)?;
     let mut new_ids = HashMap::new();
     for one in named.iter().flatten() {
-        if new_ids.contains_key(&one.id) {
+        if new_ids.contains_key(&one.value) {
             continue;
         }
-        if let Some(rel) = revised.iter().find(|rel| rel.id == one.id) {
-            new_ids.insert(one.id.clone(), import.main_relationship(rel)?);
+        if let Some(rel) = revised.iter().find(|rel| rel.id == one.value) {
+            new_ids.insert(one.value.clone(), import.main_relationship(rel)?);
         }
     }
-    for (op, named) in ops.iter_mut().zip(&named) {
-        if let Some(Payload::Value(xml)) = &mut op.payload
+    for ((op, payload), named) in ops.iter_mut().zip(&payloads).zip(&named) {
+        if let (Some(Payload::Value(xml)), Some(payload)) = (&mut op.payload, payload)
             && named
                 .iter()
-                .any(|one| new_ids.get(&one.id).is_some_and(|new| new != &one.id))
+                .any(|one| new_ids.get(&one.value).is_some_and(|new| new != &one.value))
         {
-            *xml = renamed(xml, named, &new_ids).ok_or_else(unplaced)?;
+            let values: Vec<(&ElementAttribute, String)> = (named.iter())
+                .filter_map(|one| Some((one, new_ids.get(&one.value)?.clone())))
+                .collect();
+            *xml = payload.with_values(&values).map_err(part_error)?;
         }
     }
     if import.adds_nothing() {
         return Ok(None);
     }
-    let changes = import.changes()?;
-    let parts: Vec<PartChange<'_>> = changes.iter().map(Change::part).collect();
-    write_package(packages.original_docx, &parts, &limits.package)
-        .map(Some)
-        .map_err(|error| EditError {
-            edit: None,
-            fault: EditFault::Write(error),
-        })
+    let mut stage = Stage::new(packages.original_docx, packages.original);
+    import.stage(&mut stage)?;
+    stage.written()
 }
 
 /// Reassigns colliding document-wide unique IDs (`w:bookmarkStart`/`w:bookmarkEnd` `w:id`, and
@@ -120,7 +117,7 @@ pub(super) fn relationships(
 ///
 /// # Errors
 ///
-/// Returns [`EditError`] when a rewritten attribute span cannot be spliced back into its XML.
+/// Returns [`EditError`] when a new ID cannot be set in its payload.
 pub(super) fn rekey_ids(
     original_doc: &XmlDoc,
     ops: &mut [Operation],
@@ -130,7 +127,7 @@ pub(super) fn rekey_ids(
     let mut bookmarks = IdPool::default();
     let mut drawings = IdPool::default();
     if let Ok(root) = original_doc.root() {
-        for attr in placed_attributes(original_doc, root) {
+        for attr in attributes(original_doc, root) {
             if is_bookmark_id(&attr) {
                 bookmarks.record(&attr.value);
             } else if is_drawing_id(&attr) {
@@ -139,15 +136,17 @@ pub(super) fn rekey_ids(
         }
     }
     for op in ops.iter_mut() {
-        let Some(xml) = xml_payload(op) else {
+        let Some(payload) =
+            xml_payload(op).and_then(|xml| PayloadXml::read(xml, namespaces, &limits.package.xml))
+        else {
             continue;
         };
-        let attrs = fragment_attributes(xml, namespaces, &limits.package.xml);
+        let attrs = payload.attributes();
         let replacements = collect_id_replacements(&attrs, &mut bookmarks, &mut drawings);
         if !replacements.is_empty()
             && let Some(Payload::Value(slot)) = &mut op.payload
         {
-            *slot = with_values(slot, &replacements).ok_or_else(unplaced)?;
+            *slot = payload.with_values(&replacements).map_err(part_error)?;
         }
     }
     Ok(())
@@ -185,14 +184,14 @@ fn is_w_namespace(ns: Option<&str>) -> bool {
     matches!(ns, Some(W_NS | W_STRICT_NS))
 }
 
-fn is_bookmark_id(attr: &PlacedAttribute) -> bool {
+fn is_bookmark_id(attr: &ElementAttribute) -> bool {
     is_w_namespace(attr.element_namespace.as_deref())
         && matches!(attr.element_local.as_str(), "bookmarkStart" | "bookmarkEnd")
         && is_w_namespace(attr.namespace.as_deref())
         && attr.local == "id"
 }
 
-fn is_drawing_id(attr: &PlacedAttribute) -> bool {
+fn is_drawing_id(attr: &ElementAttribute) -> bool {
     attr.element_namespace
         .as_deref()
         .is_some_and(|ns| WP_NAMESPACES.contains(&ns))
@@ -201,11 +200,11 @@ fn is_drawing_id(attr: &PlacedAttribute) -> bool {
         && attr.local == "id"
 }
 
-fn collect_id_replacements(
-    attrs: &[PlacedAttribute],
+fn collect_id_replacements<'a>(
+    attrs: &'a [ElementAttribute],
     bookmarks: &mut IdPool,
     drawings: &mut IdPool,
-) -> Vec<(Range<usize>, String)> {
+) -> Vec<(&'a ElementAttribute, String)> {
     let mut bookmark_map: HashMap<String, String> = HashMap::new();
     let mut replacements = Vec::new();
     for attr in attrs {
@@ -222,11 +221,11 @@ fn collect_id_replacements(
                 })
                 .clone();
             if mapped != attr.value {
-                replacements.push((attr.place.clone(), mapped));
+                replacements.push((attr, mapped));
             }
         } else if is_drawing_id(attr) {
             if drawings.used.contains(&attr.value) {
-                replacements.push((attr.place.clone(), drawings.alloc()));
+                replacements.push((attr, drawings.alloc()));
             } else {
                 drawings.record(&attr.value);
             }
@@ -235,19 +234,9 @@ fn collect_id_replacements(
     replacements
 }
 
-/// The fault of markup of which its parse gives no place that the redline writes at.
+/// The fault of an edit that found no node to write at.
 pub(super) fn unplaced() -> EditError {
-    EditError {
-        edit: None,
-        fault: EditFault::Patch(PatchFault::PartNotXml(f_office_xml::Error::NoSuchNode)),
-    }
-}
-
-/// An attribute of a payload that names a relationship: the place of its value in the payload,
-/// and the ID that it names.
-struct Named {
-    place: Range<usize>,
-    id: String,
+    part_error(f_office_xml::Error::NoSuchNode)
 }
 
 /// The XML of an operation's payload: an element or a paragraph's content, not the text of an
@@ -261,33 +250,13 @@ fn xml_payload(op: &Operation) -> Option<&str> {
     }
 }
 
-/// The attributes of the XML fragment `xml` that name a relationship; none when the fragment
-/// does not read with the declarations `namespaces` within `limits`.
-fn named_relationships(
-    xml: &str,
-    namespaces: &[(String, String)],
-    limits: &f_office_xml::Limits,
-) -> Vec<Named> {
-    fragment_attributes(xml, namespaces, limits)
-        .into_iter()
+/// The attributes of the payload `payload` that name a relationship, each by its ID.
+fn named_relationships(payload: &PayloadXml) -> Vec<ElementAttribute> {
+    (payload.attributes().into_iter())
         .filter(|attribute| {
             (attribute.namespace.as_deref()).is_some_and(|ns| RELATIONSHIP_ATTRIBUTES.contains(&ns))
         })
-        .map(|attribute| Named {
-            place: attribute.place,
-            id: attribute.value,
-        })
         .collect()
-}
-
-/// `xml` with the value of each attribute of `named` replaced by the new ID of the ID that it
-/// names; none when a place of `named` is not in `xml`.
-fn renamed(xml: &str, named: &[Named], new_ids: &HashMap<String, String>) -> Option<String> {
-    let values: Vec<(Range<usize>, String)> = named
-        .iter()
-        .filter_map(|one| Some((one.place.clone(), new_ids.get(&one.id)?.clone())))
-        .collect();
-    with_values(xml, &values)
 }
 
 /// What the relationships of parts of the revised package add to the original package.
@@ -369,21 +338,6 @@ struct CopiedPart {
     name: String,
     data: Vec<u8>,
     relationships: Vec<NewRelationship>,
-}
-
-/// One change of the original package, with its bytes.
-pub(super) enum Change {
-    Replace(String, Vec<u8>),
-    Add(String, Vec<u8>),
-}
-
-impl Change {
-    pub(super) fn part(&self) -> PartChange<'_> {
-        match self {
-            Self::Replace(name, data) => PartChange::Replace { name, data },
-            Self::Add(name, data) => PartChange::Add { name, data },
-        }
-    }
 }
 
 impl<'a> Import<'a> {
@@ -600,12 +554,15 @@ impl<'a> Import<'a> {
         }
     }
 
-    /// The changes of the original package: the relationships of its parts that gain some,
-    /// its content types, and the copies with their relationships parts.
-    pub(super) fn changes(self) -> Result<Vec<Change>, EditError> {
-        let original = self.packages.original;
-        let limits = &original.limits().xml;
-        let mut changes = Vec::new();
+    /// Stages the changes of the original package in `stage`: the relationships of its parts
+    /// that gain some, its content types, and the copies with their relationships parts, the
+    /// new parts in that order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditError`] when a relationships part or the content types part does not
+    /// read, or when its new entries cannot be put in it.
+    pub(super) fn stage(self, stage: &mut Stage<'_>) -> Result<(), EditError> {
         for (part, relations) in &self.relations {
             if relations.added.is_empty() {
                 continue;
@@ -613,15 +570,13 @@ impl<'a> Import<'a> {
             let name = relationships_part(part);
             let entries =
                 |prefix: Option<&str>| relationship_elements(prefix, part, &relations.added);
-            changes.push(match original.read_part(&name).map_err(package_error)? {
-                Some(bytes) => Change::Replace(name, with_entries(&bytes, entries, limits)?),
-                None => Change::Add(name, relationships_xml(&entries(None))),
-            });
+            match stage.xml(&name, &[])? {
+                Some(held) => with_last_children(held, entries).map_err(part_error)?,
+                None => stage.add(&name, relationships_xml(&entries(None))),
+            }
         }
         if !(self.defaults.is_empty() && self.overrides.is_empty())
-            && let Some(bytes) = original
-                .read_part(CONTENT_TYPES_PART)
-                .map_err(package_error)?
+            && let Some(held) = stage.xml(CONTENT_TYPES_PART, &[])?
         {
             let types = |prefix: Option<&str>| {
                 let default = qualified(prefix, "Default");
@@ -642,22 +597,16 @@ impl<'a> Import<'a> {
                     }))
                     .collect()
             };
-            changes.push(Change::Replace(
-                CONTENT_TYPES_PART.to_owned(),
-                with_entries(&bytes, types, limits)?,
-            ));
+            with_last_children(held, types).map_err(part_error)?;
         }
         for part in self.parts {
             if !part.relationships.is_empty() {
                 let entries = relationship_elements(None, &part.name, &part.relationships);
-                changes.push(Change::Add(
-                    relationships_part(&part.name),
-                    relationships_xml(&entries),
-                ));
+                stage.add(&relationships_part(&part.name), relationships_xml(&entries));
             }
-            changes.push(Change::Add(part.name, part.data));
+            stage.add(&part.name, part.data);
         }
-        Ok(changes)
+        Ok(())
     }
 }
 
@@ -705,22 +654,4 @@ fn relationships_xml(entries: &str) -> Vec<u8> {
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{RELATIONSHIPS_NAMESPACE}">{entries}</Relationships>"#
     )
     .into_bytes()
-}
-
-/// The XML part `bytes` with the entries that `entries` writes for the prefix of its root as
-/// the root's last children ([`with_last_children`]).
-fn with_entries(
-    bytes: &[u8],
-    entries: impl FnOnce(Option<&str>) -> String,
-    limits: &f_office_xml::Limits,
-) -> Result<Vec<u8>, EditError> {
-    let part_error = |error| EditError {
-        edit: None,
-        fault: EditFault::Patch(PatchFault::PartNotXml(error)),
-    };
-    let xml = std::str::from_utf8(bytes)
-        .map_err(|error| part_error(f_office_xml::Error::Syntax(error.to_string())))?;
-    let doc = XmlDoc::parse(bytes, limits).map_err(part_error)?;
-    let written = with_last_children(&doc, xml, entries).ok_or_else(unplaced)?;
-    Ok(written.into_bytes())
 }
