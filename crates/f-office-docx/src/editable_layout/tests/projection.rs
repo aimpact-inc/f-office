@@ -1938,3 +1938,155 @@ fn lower_first_lines_after_a_kept_heading_lay_out_the_chain_again() {
     check_fresh(&mut engine, (&fonts, &art));
     assert_eq!(page_of_paragraph(&engine, 1), Some(0));
 }
+
+/// A paragraph with `<w:pageBreakBefore/>` and 24 pt space before in a pre-Mode-15 document keeps
+/// its space before when an incremental reflow resumes from that page's checkpoint.
+#[test]
+fn page_break_before_heading_keeps_space_before_on_incremental_reflow() {
+    use crate::testing::WordParts;
+    let body = concat!(
+        r#"<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t>Lead paragraph.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="BreakHeading"/></w:pPr><w:r><w:t>Heading One</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>First body paragraph on page two.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>Second body paragraph on page two.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:spacing w:after="160"/></w:pPr><w:r><w:t>Preceding with after space.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="BreakHeading"/></w:pPr><w:r><w:t>Heading Two</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>First body paragraph on page three.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>Second body paragraph on page three.</w:t></w:r></w:p>"#,
+    );
+    let styles = concat!(
+        r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>"#,
+        r#"<w:rPr><w:rFonts w:ascii="Carlito" w:hAnsi="Carlito"/><w:sz w:val="22"/></w:rPr></w:style>"#,
+        r#"<w:style w:type="paragraph" w:styleId="BreakHeading"><w:name w:val="BreakHeading"/>"#,
+        r#"<w:basedOn w:val="Normal"/><w:pPr><w:pageBreakBefore/><w:spacing w:before="480" w:after="120"/></w:pPr></w:style>"#,
+    );
+    let settings = concat!(
+        r#"<w:compat><w:compatSetting w:name="compatibilityMode" "#,
+        r#"w:uri="http://schemas.microsoft.com/office/word" w:val="12"/></w:compat>"#,
+    );
+    let bytes = crate::testing::docx(body)
+        .word_part("rStyles", "styles", "styles.xml", "styles", styles)
+        .word_part(
+            "rSettings",
+            "settings",
+            "settings.xml",
+            "settings",
+            settings,
+        )
+        .zip()
+        .unwrap();
+    let fonts = test_fonts();
+    let art = ArtPictures::default();
+    let mut engine =
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art)).unwrap();
+    assert_eq!(engine.pages().len(), 3);
+    // Delete across the two body paragraphs on page 2 (forcing checkpoint reflow from page 2),
+    // then again on page 3 (where the paragraph before the page break had 8 pt space-after).
+    for (p_a, p_b) in [(2, 3), (5, 6)] {
+        let (key_a, text_a) = paragraph_of(&mut engine, p_a);
+        let (key_b, _) = paragraph_of(&mut engine, p_b);
+        let update = edit(
+            &mut engine,
+            &[Edit::ReplaceText {
+                range: EditRange::new(at(key_a, text_a.len() / 2), at(key_b, 5)),
+                text: String::new(),
+            }],
+            (&fonts, &art),
+        );
+        assert!(!update.fast_path, "{update:?}");
+        check_fresh_written(&mut engine, (&fonts, &art), &bytes);
+    }
+}
+
+/// Paragraph-anchored floating wrap drawings clear at `new_page()`, so subsequent pages whose
+/// first paragraph moved wholly there remain resumable and converge locally instead of walking
+/// back to page 0.
+#[test]
+fn floating_picture_pages_record_resumable_checkpoints_and_converge_locally() {
+    let mut body = String::new();
+    let sentence = "A sentence of plain words wraps beside the anchored box on its right side. ";
+    for n in 0..100 {
+        let id = n + 1;
+        let _ = std::fmt::Write::write_fmt(
+            &mut body,
+            format_args!(
+                concat!(
+                    r#"<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="114300" distR="114300" "#,
+                    r#"simplePos="0" relativeHeight="{id}" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">"#,
+                    r#"<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:align>right</wp:align></wp:positionH>"#,
+                    r#"<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>"#,
+                    r#"<wp:extent cx="914400" cy="457200"/><wp:effectExtent l="0" t="0" r="0" b="0"/>"#,
+                    r#"<wp:wrapSquare wrapText="bothSides"/><wp:docPr id="{id}" name="Box {id}"/><wp:cNvGraphicFramePr/>"#,
+                    r#"<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">"#,
+                    r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"/>"#,
+                    r#"</a:graphic></wp:anchor></w:drawing></w:r>"#,
+                    r#"<w:r><w:t xml:space="preserve">Para {n:03} {s}{s}{s}</w:t></w:r></w:p>"#,
+                ),
+                id = id,
+                n = n,
+                s = sentence,
+            ),
+        );
+    }
+    let (mut engine, fonts, art) = open(&body);
+    let pages = engine.pages().len();
+    assert!(pages >= 8, "expected >= 8 pages, got {pages}");
+    let (key, text) = paragraph_of(&mut engine, 50);
+    let update = edit(
+        &mut engine,
+        &[Edit::ReplaceText {
+            range: EditRange::caret(at(key, text.len() / 2)),
+            text: "x".to_owned(),
+        }],
+        (&fonts, &art),
+    );
+    assert!(
+        update.laid_out_blocks.start > 0 && update.reflowed_pages < pages,
+        "floating-picture edit should resume locally and converge early: {update:?}"
+    );
+    check_fresh(&mut engine, (&fonts, &art));
+}
+
+/// Typing inside a multi-page single paragraph updates only the changed page(s) instead of
+/// reflowing and invalidating every page of the paragraph.
+#[test]
+fn long_single_paragraph_edit_updates_only_changed_pages() {
+    let mut text = String::new();
+    for n in 0..420 {
+        if n == 210 {
+            text.push_str("Midanchor ");
+        }
+        let _ = std::fmt::Write::write_fmt(
+            &mut text,
+            format_args!(
+                "Sentence {n:04} fills out a long paragraph spanning many consecutive pages of text. "
+            ),
+        );
+    }
+    let body = format!(
+        "<w:p><w:r><w:t>Before.</w:t></w:r></w:p>\
+         <w:p><w:r><w:t>{}</w:t></w:r></w:p>\
+         <w:p><w:r><w:t>After.</w:t></w:r></w:p>",
+        text.trim_end(),
+    );
+    let (mut engine, fonts, art) = open(&body);
+    let pages = engine.pages().len();
+    assert!(pages >= 8, "expected >= 8 pages, got {pages}");
+    engine.set_viewport_horizon(Some(pages / 2 + 1));
+    let (key, para_text) = paragraph_of(&mut engine, 1);
+    let pos = para_text.find("Midanchor").unwrap() + "Midanchor".len();
+    let update = edit(
+        &mut engine,
+        &[Edit::ReplaceText {
+            range: EditRange::caret(at(key, pos)),
+            text: "x".to_owned(),
+        }],
+        (&fonts, &art),
+    );
+    assert!(
+        update.reflowed_pages <= 4 && update.dirty_pages.len() <= 4,
+        "long-paragraph edit should stay local (pages={pages}): {update:?}"
+    );
+    engine.finish_pending_reflow((&fonts, &art));
+    check_fresh(&mut engine, (&fonts, &art));
+}
