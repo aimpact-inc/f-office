@@ -50,8 +50,9 @@ pub(crate) use decisions::{break_texts, run_format, take_border_sides};
 #[cfg(test)]
 pub(crate) use edit_cache::Resume;
 pub(crate) use edit_cache::{
-    CheckpointMove, ConvergenceTarget, FastParagraphResult, FlowPlace, PageCheckpoint,
-    ParagraphSlot, RecordedNotes, ReflowStart, SlotMove, cell_bailout, cell_keeps_bailout,
+    CheckpointMove, ConvergenceTarget, FastMultiPageResult, FastPagePatch, FastParagraphResult,
+    FlowPlace, PageCheckpoint, ParagraphSlot, RecordedNotes, ReflowStart, SlotMove, cell_bailout,
+    cell_keeps_bailout,
 };
 pub use edit_route::{CheckpointDisabled, ContentKind, FastPathBailout, ReflowReason};
 pub use floating::{LaterAnchors, NoteHeights};

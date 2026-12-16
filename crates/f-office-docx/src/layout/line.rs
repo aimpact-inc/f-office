@@ -401,7 +401,7 @@ impl Layout<'_> {
 
     /// The text-piece length for a paragraph with `props`, or `None` when pre-mode-15 paragraph
     /// shading (`w:shd`) or a non-zero paragraph border descriptor (`w:pBdr`) omit piece splits.
-    fn piece_length(&self, props: &ParaProps) -> Option<usize> {
+    pub(super) fn piece_length(&self, props: &ParaProps) -> Option<usize> {
         let shaded_or_bordered = props.shading.is_some() || props.has_border_descriptor();
         self.settings
             .mode_rules

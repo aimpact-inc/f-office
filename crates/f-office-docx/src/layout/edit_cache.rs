@@ -8,12 +8,17 @@ use f_office_paint::{Item, Page};
 use f_office_units::Length;
 
 use crate::body::{Block, Body, Content, LineNumberRestart, PageAlign, Paragraph, Section};
+use crate::lines::{Line, Piece, Placed};
 use crate::note_setup::NoteRestart;
 use crate::numbering::{ListCounters, Numbering};
+use crate::props::{EastAsianScript, LineSpacing, ParaProps};
 use crate::table::{Cell, Table};
+use crate::text::{FaceIndex, Glyph};
 
 use super::cursor::{BodyObserver, Budget, LayoutCursor};
 use super::edit_route::{CheckpointDisabled, ContentKind, FastPathBailout, ReflowReason};
+use super::line::height::REST_PARTS;
+use super::line::{LinePlace, first_text_place};
 use super::notes::{NoteNumbers, NumberedNote, PageNotes};
 use super::output::BodyArea;
 use super::page_items::BodyPlaces;
@@ -22,8 +27,8 @@ use super::sections::SectionIndex;
 use super::shift_list::{Moved, Shift, ShiftList};
 use super::table::{CellAlone, CellItems, CellSlot, RowStart};
 use super::{
-    BodyEastAsian, BodyTop, HeaderStyles, Layout, Pass, PlacedLine, Resolved, Rest, TableChain,
-    TwipsRest,
+    BodyEastAsian, BodyTop, HeaderStyles, Layout, LineStory, Pass, PlacedLine, Resolved, Rest,
+    StoryPart, TableChain, TwipsRest,
 };
 
 /// Where a page starts in the flow of the body, or how far an edit changed the layout (**flow
@@ -127,12 +132,61 @@ struct SlotPlacement {
     page_break_before: bool,
 }
 
+/// Starting vertical cursor state entering one page slice of a plain multi-page paragraph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PageCursor {
+    y: Length,
+    y_rest: i64,
+    y_twips: Option<TwipsRest>,
+    own_space_before: Length,
+    first_space_before: Length,
+    after_break: bool,
+    started: bool,
+}
+
+/// Cached per-page placement for one page spanned by a plain multi-page paragraph.
+#[derive(Clone, Debug)]
+struct MultiPageSpan {
+    /// Exact item index range inside `pages[page].items()` (including header/page-color prefix).
+    items_range: Range<usize>,
+    /// Exact line index range inside `TextMap` body lines.
+    lines_range: Range<usize>,
+    /// Visual vertical span of this paragraph on this page (for dirty-strip rasterization).
+    visual_top: Length,
+    visual_bottom: Length,
+    /// Exact body top (with twips rest) and bottom of this page.
+    body_top: BodyTop,
+    body_bottom: Length,
+    /// Cursor state entering this page's first line of the paragraph.
+    entry: PageCursor,
+    /// Index of this page's first line within the paragraph (`0` on the first page).
+    first_line: usize,
+    /// `(page_from, part_from)` text-piece origin used when drawing this page (`(0, 0)` on the
+    /// first page, `(first_text_place, first_text_place)` on continuation pages).
+    text_from: (u32, u32),
+    /// Prepared lines belonging to this page (exact equality skips redrawing unchanged pages).
+    lines: Vec<Line>,
+    /// First prepared line of the following page (if any), since `written_end_spaces` reads `next`.
+    next_line: Option<Line>,
+}
+
+/// Cached multi-page placement state for a plain single-column body paragraph spanning multiple pages.
+#[derive(Clone, Debug)]
+pub(crate) struct MultiPageSlot {
+    props: ParaProps,
+    para_mark_face: Option<FaceIndex>,
+    run_script: Option<EastAsianScript>,
+    total_lines: usize,
+    spans: Vec<MultiPageSpan>,
+}
+
 /// Cached placement record for one body paragraph, enabling same-height fast-path splicing.
 #[derive(Clone, Debug)]
 pub(crate) struct ParagraphSlot {
-    /// Zero-based page index where the paragraph starts (equals `page` unless `breaks_before_items`).
+    /// Zero-based page index where the paragraph starts (equals `page` unless `breaks_before_items`
+    /// or `multipage.is_some()`).
     pub(crate) start_page: usize,
-    /// Zero-based page index where this paragraph's drawn items live.
+    /// Zero-based page index where this paragraph's drawn items end.
     pub(crate) page: usize,
     /// Page-top and page-break placement flags.
     placement: SlotPlacement,
@@ -147,6 +201,9 @@ pub(crate) struct ParagraphSlot {
     numbering: Option<Box<(ListCounters, ListCounters)>>,
     /// Footnote/endnote state when the paragraph or its page involves notes.
     notes: Option<Box<SlotNotesState>>,
+    /// Per-page spans when this paragraph spans multiple pages and qualifies for per-page fast
+    /// updates; `None` for single-page paragraphs or ineligible multi-page paragraphs.
+    multipage: Option<Box<MultiPageSlot>>,
     /// Exact item index range inside `pages[page].items()` (including header/page-color prefix).
     pub(crate) items_range: Range<usize>,
     /// Exact line index range inside `TextMap` body lines.
@@ -169,6 +226,100 @@ impl ParagraphSlot {
     #[must_use]
     pub(crate) fn kept_with_next(&self) -> Option<bool> {
         self.keeps.map(|keeps| keeps.keep_next)
+    }
+
+    /// Whether this slot caches per-page spans for a multi-page single-paragraph fast path.
+    #[must_use]
+    pub(crate) const fn has_multipage(&self) -> bool {
+        self.multipage.is_some()
+    }
+
+    /// Item range, line range, and visual vertical bounds of cached multi-page span `span_index`.
+    #[must_use]
+    pub(crate) fn multipage_span_bounds(
+        &self,
+        span_index: usize,
+    ) -> Option<(Range<usize>, Range<usize>, Length, Length)> {
+        let span = self.multipage.as_ref()?.spans.get(span_index)?;
+        Some((
+            span.items_range.clone(),
+            span.lines_range.clone(),
+            span.visual_top,
+            span.visual_bottom,
+        ))
+    }
+
+    /// End of this multi-page paragraph's item range on its final page (`slot.page`).
+    #[must_use]
+    pub(crate) fn multipage_last_items_end(&self) -> Option<usize> {
+        self.multipage
+            .as_ref()?
+            .spans
+            .last()
+            .map(|span| span.items_range.end)
+    }
+
+    /// Shifts this multi-page slot's first-page item range when an earlier block on `start_page`
+    /// changes item count.
+    pub(crate) fn shift_multipage_first_items(&mut self, items_delta: isize) {
+        if let Some(mp) = &mut self.multipage
+            && let Some(first) = mp.spans.first_mut()
+        {
+            first.items_range = first.items_range.start.saturating_add_signed(items_delta)
+                ..first.items_range.end.saturating_add_signed(items_delta);
+        }
+    }
+
+    /// Applies one spliced multi-page patch to this slot's cached spans, shifting later spans'
+    /// `lines_range` by `lines_delta`.
+    pub(crate) fn apply_multipage_patch(
+        &mut self,
+        patch: FastPagePatchMeta,
+        new_items_len: usize,
+        new_lines_len: usize,
+        lines_delta: isize,
+    ) {
+        let Some(mp) = &mut self.multipage else {
+            return;
+        };
+        if let Some(span) = mp.spans.get_mut(patch.span_index) {
+            span.items_range = span.items_range.start..(span.items_range.start + new_items_len);
+            span.lines_range = span.lines_range.start..(span.lines_range.start + new_lines_len);
+            span.visual_top = patch.visual_top;
+            span.visual_bottom = patch.visual_bottom;
+            span.entry = patch.entry;
+            span.first_line = patch.first_line;
+            span.text_from = patch.text_from;
+            span.lines = patch.prepared;
+            span.next_line = patch.next_line;
+        }
+        if lines_delta != 0 {
+            for later in mp.spans.iter_mut().skip(patch.span_index + 1) {
+                later.lines_range = later.lines_range.start.saturating_add_signed(lines_delta)
+                    ..later.lines_range.end.saturating_add_signed(lines_delta);
+            }
+        }
+        if let Some(last) = mp.spans.last() {
+            self.items_range = last.items_range.clone();
+        }
+    }
+
+    /// Updates this multi-page slot's total prepared line count (when the final page is no longer
+    /// deferred) and full body `lines_range` after all patches have been applied.
+    pub(crate) fn finish_multipage_patches(
+        &mut self,
+        total_lines: usize,
+        total_lines_delta: isize,
+        complete: bool,
+    ) {
+        if complete && let Some(mp) = &mut self.multipage {
+            mp.total_lines = total_lines;
+        }
+        self.lines_range = self.lines_range.start
+            ..self
+                .lines_range
+                .end
+                .saturating_add_signed(total_lines_delta);
     }
 }
 
@@ -212,6 +363,12 @@ impl Shift for ParagraphSlot {
         self.page = self.page.wrapping_add_signed(delta.pages);
         self.lines_range = self.lines_range.start.wrapping_add_signed(delta.lines)
             ..self.lines_range.end.wrapping_add_signed(delta.lines);
+        if let Some(mp) = &mut self.multipage {
+            for span in &mut mp.spans {
+                span.lines_range = span.lines_range.start.wrapping_add_signed(delta.lines)
+                    ..span.lines_range.end.wrapping_add_signed(delta.lines);
+            }
+        }
     }
 }
 
@@ -644,6 +801,35 @@ pub(crate) struct FastParagraphResult {
     pub(crate) visual_bottom: Length,
 }
 
+/// Slot-update metadata for one page changed by a multi-page single-paragraph fast update.
+pub(crate) struct FastPagePatchMeta {
+    pub(crate) span_index: usize,
+    pub(crate) visual_top: Length,
+    pub(crate) visual_bottom: Length,
+    entry: PageCursor,
+    first_line: usize,
+    text_from: (u32, u32),
+    prepared: Vec<Line>,
+    next_line: Option<Line>,
+}
+
+/// One page changed by a multi-page single-paragraph fast update.
+pub(crate) struct FastPagePatch {
+    pub(crate) span_index: usize,
+    pub(crate) page: usize,
+    pub(crate) items: Vec<Item>,
+    pub(crate) lines: Vec<PlacedLine>,
+    pub(crate) meta: FastPagePatchMeta,
+}
+
+/// Output of a fast multi-page single-paragraph relayout when page count and ending cursor match.
+pub(crate) struct FastMultiPageResult {
+    pub(crate) patches: Vec<FastPagePatch>,
+    pub(crate) total_lines: usize,
+    /// First global page index of a changed page skipped past `pause_after_page`, if any.
+    pub(crate) deferred_first_page: Option<usize>,
+}
+
 /// Output of a checkpoint-resumed reflow pass, optionally stopping early upon convergence.
 pub(crate) struct ReflowResult {
     /// Reflowed pages starting at `start_page`, with headers/footers and page color stamped.
@@ -682,6 +868,8 @@ pub(crate) struct ReflowResult {
 struct PreParagraphSnap {
     page: usize,
     items_start: usize,
+    items_flat_start: Option<usize>,
+    context_ok: bool,
     lines_start: usize,
     y_start: Length,
     y_rest_start: i64,
@@ -709,7 +897,6 @@ struct PreParagraphSnap {
     line_count: (i64, usize),
     chapter_number: Option<i64>,
     tables: usize,
-    resumable_context: bool,
 }
 
 /// Where a reflow of the body starts (**reflow start**): at the checkpoint of a page of the
@@ -929,12 +1116,10 @@ impl BodyObserver for Recorder<'_> {
             return true;
         };
         let pages_after = layout.output.pages.len();
-        let kept = state
-            .resolved_at(index)
-            .is_some_and(|r| r.props.flags().keep_next);
+        let resolved = state.resolved_at(index);
         if pages_after > pages_before
             && layout.handle_post_step_page_boundary(
-                (block, kept),
+                (block, resolved),
                 section,
                 (pages_before, pages_after),
                 &snap,
@@ -1123,6 +1308,53 @@ impl ParagraphSlot {
             self.items_range = range.start + header..range.end + header;
         }
     }
+
+    fn place_multipage_items(
+        &mut self,
+        start_page: usize,
+        (header_prefixes, body_places): (&[usize], &[BodyPlaces]),
+        final_pages: &[Page],
+    ) {
+        let Some(mp) = &mut self.multipage else {
+            return;
+        };
+        let last_idx = mp.spans.len().saturating_sub(1);
+        for (idx, span) in mp.spans.iter_mut().enumerate() {
+            let local_p = (self.start_page + idx).saturating_sub(start_page);
+            let (Some(header), Some(page)) = (
+                header_prefixes.get(local_p).copied(),
+                final_pages.get(local_p),
+            ) else {
+                self.multipage = None;
+                self.fast_bailout.get_or_insert(FastPathBailout::MultiPage);
+                return;
+            };
+            let placed = if idx == last_idx {
+                let Some(body) = body_places.get(local_p) else {
+                    self.multipage = None;
+                    self.fast_bailout.get_or_insert(FastPathBailout::MultiPage);
+                    return;
+                };
+                let Some(range) = body.range(span.items_range.clone()) else {
+                    self.multipage = None;
+                    self.fast_bailout.get_or_insert(FastPathBailout::MixedItems);
+                    return;
+                };
+                range
+            } else {
+                span.items_range.clone()
+            };
+            if placed.end + header > page.items().len() {
+                self.multipage = None;
+                self.fast_bailout.get_or_insert(FastPathBailout::MultiPage);
+                return;
+            }
+            span.items_range = placed.start + header..placed.end + header;
+        }
+        if let Some(last) = mp.spans.last() {
+            self.items_range = last.items_range.clone();
+        }
+    }
 }
 
 fn para_has_page_break(para: &Paragraph) -> bool {
@@ -1294,6 +1526,451 @@ impl Layout<'_> {
             visual_top,
             visual_bottom,
         })
+    }
+
+    /// Attempts to update a plain single-column multi-page paragraph in place by re-breaking its
+    /// lines once, paginating without calling `new_page()`, and redrawing only the pages whose
+    /// prepared lines or entry cursor actually changed.
+    ///
+    /// Returns [`FastMultiPageResult`] only when total page count and ending cursor state match
+    /// `slot` exactly, guaranteeing zero downstream repagination and bit-identical cold parity.
+    pub(crate) fn try_fast_multipage_paragraph(
+        mut self,
+        para: &Paragraph,
+        slot: &ParagraphSlot,
+        (ckpts, has_bookmark_refs, pause_after_page): (
+            &ShiftList<PageCheckpoint>,
+            bool,
+            Option<usize>,
+        ),
+    ) -> Result<FastMultiPageResult, FastPathBailout> {
+        let mp = self.init_multipage_fast(slot, ckpts)?;
+        let group = [para];
+        let pstate = self.begin_paragraph_chunk(&group, 0);
+        let resolved = self.validate_multipage_fast(para, slot, mp, &pstate, has_bookmark_refs)?;
+
+        let props = ParaProps::clone(&resolved.props);
+        let run_script = resolved.run.east_asian_script();
+        self.set_body_grid_pitch(&props);
+        let (lines, mark_face, _, dropped_lead) =
+            self.prepare_with(para, resolved, self.drops_leading_break_space());
+        if dropped_lead || lines.is_empty() || self.has_non_plain_multipage_line(&lines) {
+            return Err(FastPathBailout::HeightChanged);
+        }
+        let frame = self.frame_with(resolved, false);
+        let slices = self
+            .dry_run_multipage_slices(&lines, &props, mark_face, slot, mp)
+            .ok_or(FastPathBailout::HeightChanged)?;
+        self.collect_multipage_patches(
+            (para, resolved, slot, mp),
+            (&props, &frame, mark_face, run_script),
+            (&lines, slices, pause_after_page),
+        )
+    }
+
+    fn init_multipage_fast<'s>(
+        &mut self,
+        slot: &'s ParagraphSlot,
+        ckpts: &ShiftList<PageCheckpoint>,
+    ) -> Result<&'s MultiPageSlot, FastPathBailout> {
+        let Some(mp) = slot.multipage.as_deref() else {
+            return Err(FastPathBailout::MultiPage);
+        };
+        if slot.fast_bailout.is_some() || slot.notes.is_some() || mp.spans.len() < 2 {
+            return Err(slot.fast_bailout.unwrap_or(FastPathBailout::MultiPage));
+        }
+        let Some(ckpt_start) = ckpts.get(slot.start_page).map(Moved::stored) else {
+            return Err(FastPathBailout::NoCheckpoint);
+        };
+        if slot.section_index != ckpt_start.section_index
+            || ckpt_start.section.columns.count > 1
+            || ckpt_start.section.vertical != PageAlign::Top
+            || ckpt_start.section.line_numbers.is_some()
+            || self.settings.side_margins != crate::styles::SideMargins::Section
+        {
+            return Err(FastPathBailout::SectionChanged);
+        }
+        self.enter_page_section(ckpt_start);
+        if let Some(nums) = &slot.numbering {
+            self.numbering.restore_counters(&nums.0);
+        }
+        Ok(mp)
+    }
+
+    fn validate_multipage_fast<'p>(
+        &self,
+        para: &Paragraph,
+        slot: &ParagraphSlot,
+        mp: &MultiPageSlot,
+        pstate: &'p ParagraphChunkState,
+        has_bookmark_refs: bool,
+    ) -> Result<&'p Resolved, FastPathBailout> {
+        let resolved = pstate.resolved_at(0).ok_or(FastPathBailout::Unresolved)?;
+        if *resolved.props != mp.props
+            || resolved.props.flags().page_break_before != slot.placement.page_break_before
+            || Some(PageKeeps::of(&resolved.props)) != slot.keeps
+        {
+            return Err(FastPathBailout::HeightChanged);
+        }
+        if para_has_page_break(para) {
+            return Err(FastPathBailout::PageBreak);
+        }
+        if let Some(bailout) = paragraph_bailout(
+            para,
+            resolved,
+            slot.placement.at_page_top,
+            has_bookmark_refs,
+        ) {
+            return Err(bailout);
+        }
+        if self.story_styles().show(para) {
+            return Err(FastPathBailout::StoryText);
+        }
+        if !self.fast_numbering_ok(slot, pstate, para) {
+            return Err(FastPathBailout::NumberingChanged);
+        }
+        Ok(resolved)
+    }
+
+    fn has_non_plain_multipage_line(&self, lines: &[Line]) -> bool {
+        lines.iter().any(|l| {
+            l.display_align.is_some()
+                || !l.anchors.is_empty()
+                || l.breaks_page_or_column()
+                || self.holds_horizontal_rule(l)
+        })
+    }
+
+    fn collect_multipage_patches(
+        &mut self,
+        (para, resolved, slot, mp): (&Paragraph, &Resolved, &ParagraphSlot, &MultiPageSlot),
+        (props, frame, mark_face, run_script): (
+            &ParaProps,
+            &crate::lines::Frame,
+            Option<FaceIndex>,
+            Option<EastAsianScript>,
+        ),
+        (lines, slices, pause_after_page): (&[Line], Vec<DryPageSlice>, Option<usize>),
+    ) -> Result<FastMultiPageResult, FastPathBailout> {
+        let mut patches = Vec::new();
+        let mut deferred_first_page = None;
+        let props_same = mark_face == mp.para_mark_face && run_script == mp.run_script;
+        let total_lines = lines.len();
+        let piece_len = self.piece_length(props);
+        for (span_idx, slice) in slices.into_iter().enumerate() {
+            let span = mp
+                .spans
+                .get(span_idx)
+                .ok_or(FastPathBailout::HeightChanged)?;
+            let page_lines = lines
+                .get(slice.range.clone())
+                .ok_or(FastPathBailout::HeightChanged)?;
+            let next_line = lines.get(slice.range.end);
+            let text_origin = page_text_origin(span_idx, page_lines);
+            if multipage_span_unchanged(
+                (span, props_same, span_idx + 1 == mp.spans.len()),
+                (mp.total_lines, total_lines, piece_len),
+                (&slice, page_lines, next_line, text_origin),
+            ) {
+                continue;
+            }
+            let global_page = slot.start_page + span_idx;
+            if pause_after_page.is_some_and(|limit| global_page > limit) {
+                deferred_first_page = Some(global_page);
+                break;
+            }
+            let (items, placed, visual_top, visual_bottom) = self.draw_multipage_slice(
+                para,
+                resolved,
+                (props, frame, mark_face, run_script),
+                (lines, &slice, span, text_origin),
+                global_page,
+            )?;
+            patches.push(FastPagePatch {
+                span_index: span_idx,
+                page: global_page,
+                items,
+                lines: placed,
+                meta: FastPagePatchMeta {
+                    span_index: span_idx,
+                    visual_top,
+                    visual_bottom,
+                    entry: slice.entry,
+                    first_line: slice.range.start,
+                    text_from: text_origin,
+                    prepared: page_lines.to_vec(),
+                    next_line: next_line.cloned(),
+                },
+            });
+        }
+        Ok(FastMultiPageResult {
+            patches,
+            total_lines,
+            deferred_first_page,
+        })
+    }
+
+    fn set_body_grid_pitch(&mut self, props: &ParaProps) {
+        let line_grid = !matches!(
+            props.line,
+            Some(LineSpacing::AtLeast(min)) if min <= Length::ZERO
+        );
+        self.grid_pitch = self
+            .section
+            .line_pitch
+            .filter(|_| props.flags().snap_to_grid && line_grid);
+    }
+
+    fn dry_run_first_break(
+        &self,
+        remaining: &[Line],
+        props: &ParaProps,
+        mark_face: Option<FaceIndex>,
+        page_empty: bool,
+    ) -> Option<usize> {
+        let mut y = self.y;
+        for (rel, line) in remaining.iter().enumerate() {
+            let last = rel + 1 == remaining.len();
+            let size = self.line_box_of(line, (mark_face, last), props);
+            let after = self.kept_after(props, last);
+            let first = rel == 0 && page_empty;
+            if self.lacks_room_at(y, &size, after, Length::ZERO, Length::ZERO) && !first {
+                return Some(rel);
+            }
+            y += size.height;
+        }
+        None
+    }
+
+    fn dry_run_widow_break(
+        &self,
+        lines: &[Line],
+        start: usize,
+        props: &ParaProps,
+        mark_face: Option<FaceIndex>,
+        page_empty: bool,
+    ) -> Option<usize> {
+        let remaining = lines.get(start..)?;
+        if !props.flags().widow_control || remaining.len() < 2 {
+            return None;
+        }
+        let rel = self
+            .dry_run_first_break(remaining, props, mark_face, page_empty)
+            .filter(|&index| index > 0)?;
+        let offset = if rel == 1 {
+            Some(0)
+        } else if rel + 1 == remaining.len() {
+            let moved = remaining.len().saturating_sub(2);
+            Some(if moved < 2 { 0 } else { moved })
+        } else {
+            None
+        };
+        offset.map(|off| start + off)
+    }
+
+    fn dry_run_multipage_slices(
+        &mut self,
+        lines: &[Line],
+        props: &ParaProps,
+        mark_face: Option<FaceIndex>,
+        slot: &ParagraphSlot,
+        mp: &MultiPageSlot,
+    ) -> Option<Vec<DryPageSlice>> {
+        let first_span = mp.spans.first()?;
+        self.tops = [first_span.body_top; 3];
+        self.bottoms = [first_span.body_bottom; 3];
+        self.column_top = first_span.body_top.at();
+        self.apply_page_cursor(first_span.entry);
+        self.previous = None;
+        self.new_page_space = NewPageSpace::Goes;
+
+        let mut widow_line =
+            self.dry_run_widow_break(lines, 0, props, mark_face, slot.placement.at_page_top);
+        if widow_line == Some(0) {
+            return None;
+        }
+        let mut slices = Vec::with_capacity(mp.spans.len());
+        let mut k = 0usize;
+        let mut page_start = 0usize;
+        let mut page_entry = first_span.entry;
+        let mut page_line_count = 0usize;
+        let mut page_fit_room = Length::ZERO;
+        let mut index = 0usize;
+
+        while let Some(line) = lines.get(index) {
+            let last = index + 1 == lines.len();
+            let stays = self.empty_lines() == super::EmptyLines::Stay && line.placed.is_empty();
+            let page_empty = page_line_count == 0 && (k > 0 || slot.placement.at_page_top);
+            let size = self.line_box_of(line, (mark_face, last), props);
+            let after = self.kept_after(props, last);
+            let hit_widow = widow_line == Some(index);
+            let overflowed = !stays
+                && !page_empty
+                && self.lacks_room_at(self.y, &size, after, Length::ZERO, Length::ZERO);
+            if hit_widow || overflowed {
+                if page_line_count == 0 {
+                    return None;
+                }
+                let next_span = mp.spans.get(k + 1)?;
+                slices.push(DryPageSlice {
+                    range: page_start..index,
+                    entry: page_entry,
+                    end_y: self.y,
+                    end_y_rest: self.y_rest,
+                    end_y_twips: self.y_twips,
+                });
+                k += 1;
+                page_entry = self.enter_dry_continuation_page(next_span);
+                page_start = index;
+                page_line_count = 0;
+                page_fit_room = Length::ZERO;
+                widow_line = self
+                    .dry_run_widow_break(lines, index, props, mark_face, true)
+                    .filter(|&at| at > index);
+                continue;
+            }
+            self.own_space_before = Length::ZERO;
+            self.first_space_before = Length::ZERO;
+            self.after_break = false;
+            self.advance_line_dry(&size);
+            page_fit_room += size.fit_room;
+            if last && page_fit_room > Length::ZERO {
+                self.advance_space(page_fit_room);
+            }
+            page_line_count += 1;
+            index += 1;
+        }
+        if page_line_count == 0 {
+            return None;
+        }
+        slices.push(DryPageSlice {
+            range: page_start..lines.len(),
+            entry: page_entry,
+            end_y: self.y,
+            end_y_rest: self.y_rest,
+            end_y_twips: self.y_twips,
+        });
+        if slices.len() != mp.spans.len() {
+            return None;
+        }
+        self.previous = Some(Previous::of(props));
+        if self.capture_after_state() != slot.after {
+            return None;
+        }
+        Some(slices)
+    }
+
+    fn enter_dry_continuation_page(&mut self, next_span: &MultiPageSpan) -> PageCursor {
+        self.tops = [next_span.body_top; 3];
+        self.bottoms = [next_span.body_bottom; 3];
+        self.column_top = next_span.body_top.at();
+        self.move_to_body_top(0);
+        self.own_space_before = Length::ZERO;
+        self.first_space_before = Length::ZERO;
+        self.after_break = true;
+        self.started = true;
+        PageCursor {
+            y: self.y,
+            y_rest: self.y_rest,
+            y_twips: self.y_twips,
+            own_space_before: Length::ZERO,
+            first_space_before: Length::ZERO,
+            after_break: true,
+            started: true,
+        }
+    }
+
+    fn apply_page_cursor(&mut self, cursor: PageCursor) {
+        self.y = cursor.y;
+        self.y_rest = cursor.y_rest;
+        self.y_twips = cursor.y_twips;
+        self.own_space_before = cursor.own_space_before;
+        self.first_space_before = cursor.first_space_before;
+        self.after_break = cursor.after_break;
+        self.started = cursor.started;
+    }
+
+    fn advance_line_dry(&mut self, size: &super::line::height::LineBox) {
+        let twips = self.twips_here();
+        let rest = self.y_rest + size.rest;
+        let carry = f_office_units::div_round(rest, REST_PARTS);
+        self.y += size.height + Length::from_units(carry);
+        self.y_rest = rest - carry * REST_PARTS;
+        self.set_twips(twips.zip(size.twips).map(|(above, own)| above + own));
+    }
+
+    fn draw_multipage_slice(
+        &mut self,
+        para: &Paragraph,
+        resolved: &Resolved,
+        (props, frame, mark_face, run_script): (
+            &ParaProps,
+            &crate::lines::Frame,
+            Option<FaceIndex>,
+            Option<EastAsianScript>,
+        ),
+        (lines, slice, span, text_from): (&[Line], &DryPageSlice, &MultiPageSpan, (u32, u32)),
+        global_page: usize,
+    ) -> Result<(Vec<Item>, Vec<PlacedLine>, Length, Length), FastPathBailout> {
+        self.tops = [span.body_top; 3];
+        self.bottoms = [span.body_bottom; 3];
+        self.column_top = span.body_top.at();
+        self.apply_page_cursor(slice.entry);
+        self.previous = None;
+        self.new_page_space = NewPageSpace::Goes;
+        self.paragraph_fit_room = (0, Length::ZERO);
+        self.text_part = ((0, 0), text_from);
+        let _ = self.items.take_items();
+        self.output.placed.clear();
+
+        let count = lines.len();
+        for index in slice.range.clone() {
+            let line = lines.get(index).ok_or(FastPathBailout::HeightChanged)?;
+            let first = index == 0;
+            let line_props = resolved.line_props(props, first);
+            let normal = frame.on_page(first, self.column.width, false);
+            let own = if first {
+                frame.first_start - frame.start
+            } else {
+                Length::ZERO
+            };
+            let place = LinePlace {
+                start: normal.0,
+                own,
+                edge: None,
+                width: normal.1,
+                index,
+                last: index + 1 == count,
+                before_rule: false,
+                stays_on_page: false,
+                center_group_width: None,
+                paragraph: para.id,
+            };
+            let spaced =
+                self.written_end_spaces(line, lines.get(index + 1), line_props, run_script);
+            let kashida_line = self.with_kashidas(&spaced, line_props, place);
+            self.line(&kashida_line, line_props, mark_face, place);
+            self.own_space_before = Length::ZERO;
+            self.first_space_before = Length::ZERO;
+            self.held_borders.top = Length::ZERO;
+            if !self.output.pages.is_empty() {
+                return Err(FastPathBailout::HeightChanged);
+            }
+        }
+        if self.y != slice.end_y
+            || self.y_rest != slice.end_y_rest
+            || self.y_twips != slice.end_y_twips
+        {
+            return Err(FastPathBailout::HeightChanged);
+        }
+        let mut placed = std::mem::take(&mut self.output.placed);
+        for line in &mut placed {
+            line.page = global_page;
+        }
+        let (visual_top, visual_bottom) =
+            lines_vertical_bounds_on_page(&placed, global_page, slice.entry.y, self.y);
+        let items = self.items.take_items();
+        Ok((items, placed, visual_top, visual_bottom))
     }
 
     fn init_fast_paragraph(
@@ -1844,11 +2521,11 @@ impl Layout<'_> {
     }
 
     /// Detects when a paragraph jumped wholly to a new page during `flow_step`, records the true
-    /// page-top checkpoint for that page, with whether the paragraph is `kept` with the next
-    /// block, and stops reflow immediately on convergence.
+    /// page-top checkpoint for that page (including pre-Mode-15 `<w:pageBreakBefore/>` spacing
+    /// state and post-`new_page()` resumability), and stops reflow immediately on convergence.
     fn handle_post_step_page_boundary(
         &mut self,
-        (block_idx, kept): (usize, bool),
+        (block_idx, resolved): (usize, Option<&super::Resolved>),
         section_index: usize,
         (pages_before, pages_after): (usize, usize),
         snap: &PreParagraphSnap,
@@ -1867,10 +2544,33 @@ impl Layout<'_> {
         if !moved_wholly {
             return false;
         }
+        let kept = resolved.is_some_and(|r| r.props.flags().keep_next);
+        let page_break_before = resolved.is_some_and(|r| r.props.flags().page_break_before);
+        let with_frame = resolved.is_some_and(|r| r.props.frame.is_some());
+        let display_eq = resolved.is_some_and(|r| r.props.internal.display_equation());
+        let space_before = resolved.map_or(Length::ZERO, |r| r.props.space_before());
+        let keeps_break_space =
+            page_break_before && !with_frame && !self.drops_leading_break_space();
+        let (after_break, section_previous) =
+            if keeps_break_space {
+                let section_previous =
+                    if super::decisions::space_above_after(&self.context.quirks, space_before)
+                        .is_some()
+                    {
+                        snap.previous_before.clone()
+                    } else {
+                        snap.section_previous_before.clone()
+                    };
+                (false, section_previous)
+            } else {
+                (true, snap.section_previous_before.clone())
+            };
         let goes_at_top = snap
             .previous_before
             .as_ref()
-            .is_none_or(|p| p.next_space == NewPageSpace::Goes);
+            .is_none_or(|p| p.next_space == NewPageSpace::Goes)
+            && (!display_eq || page_break_before || snap.after_break_before);
+        let page_start_resumable = self.page_start_resumable(snap, pages_after);
         let body_area = self.current_body_area(pages_after);
         let body_top = self.body_top_of(pages_after);
         let ckpt = PageCheckpoint {
@@ -1878,12 +2578,12 @@ impl Layout<'_> {
             section_index,
             section: snap.section_before,
             previous: None,
-            section_previous: snap.section_previous_before.clone(),
+            section_previous,
             counters: snap.numbering_before.counters().clone(),
             notes_count: snap.notes_before,
             endnotes_count: snap.endnotes_before,
             flushed_endnotes: snap.flushed_endnotes_before,
-            after_break: true,
+            after_break,
             new_page_space: NewPageSpace::Goes,
             started: true,
             section_first_page: rec.page_offset + snap.section_first_page,
@@ -1899,7 +2599,7 @@ impl Layout<'_> {
             bottoms: self.bottoms,
             header_prefix_len: 0,
             first_line_idx: rec.line_offset + snap.lines_start,
-            resume: Resume::of(snap.resumable_context && goes_at_top, kept),
+            resume: Resume::of(page_start_resumable && goes_at_top, kept),
             table_row: None,
             cells: Rc::default(),
         };
@@ -1927,6 +2627,21 @@ impl Layout<'_> {
         }
         rec.checkpoints.push(ckpt);
         false
+    }
+
+    /// Whether the fresh page `pages_after` started by `new_page()` is cleanly resumable.
+    /// `new_page()` drains `behind`/`front` and clears page-local `squares`, `bands`, and
+    /// `frame_boxes`, reloading only `wraps_for_page(pages_after)`.
+    fn page_start_resumable(&mut self, snap: &PreParagraphSnap, pages_after: usize) -> bool {
+        self.balance.is_none()
+            && snap.page_notes_before == PageNotes::default()
+            && self.endnote.is_none()
+            && self.open_frame.is_none()
+            && self.table_chain == TableChain::Ends
+            && {
+                let (bands, squares) = self.wraps_for_page(pages_after);
+                bands.is_empty() && squares.is_empty()
+            }
     }
 
     fn current_body_area(&self, local_page: usize) -> BodyArea {
@@ -1990,6 +2705,8 @@ impl Layout<'_> {
         PreParagraphSnap {
             page: self.output.pages.len(),
             items_start: self.items.len(),
+            items_flat_start: self.items.flat_range(0..self.items.len()).map(|r| r.end),
+            context_ok: self.context_bailout().is_none(),
             lines_start: self.output.placed.len(),
             y_start: self.y,
             y_rest_start: self.y_rest,
@@ -2012,7 +2729,6 @@ impl Layout<'_> {
             line_count: self.output.line_count,
             chapter_number: self.output.chapter_number,
             tables: self.output.tables,
-            resumable_context: self.is_resumable_context(),
         }
     }
 
@@ -2111,7 +2827,7 @@ impl Layout<'_> {
     }
 
     fn finish_paragraph_slot(
-        &self,
+        &mut self,
         block_idx: usize,
         (local_i, para, pstate, section_index): (usize, &Paragraph, &ParagraphChunkState, usize),
         snap: PreParagraphSnap,
@@ -2120,64 +2836,55 @@ impl Layout<'_> {
         let page_after = self.output.pages.len();
         let items_end = self.items.len();
         let lines_end = self.output.placed.len();
-        let para_lines = self
-            .output
-            .placed
-            .get(snap.lines_start..lines_end)
-            .unwrap_or_default();
-        let moved_wholly = page_after == snap.page + 1
-            && !para_lines.is_empty()
-            && para_lines.iter().all(|line| line.page == page_after);
-        let same_page = page_after == snap.page;
-        let breaks_before_items = !moved_wholly
-            && page_after == snap.page + 1
-            && has_leading_page_break_only(para)
-            && !para_lines.is_empty()
-            && para_lines.iter().any(|l| l.page == page_after);
-        if breaks_before_items && rec.checkpoints.len() <= page_after {
-            let first_on_page = para_lines
-                .iter()
-                .position(|l| l.page == page_after)
-                .map_or(lines_end, |rel| snap.lines_start + rel);
-            self.record_break_page_checkpoint(
-                block_idx,
-                (section_index, page_after, first_on_page),
-                &snap,
-                rec,
-            );
-        }
-        let (start_local_page, slot_local_page, items_start, y_start, at_page_top) = if moved_wholly
-        {
-            (page_after, page_after, 0, self.page_top(page_after), true)
-        } else if breaks_before_items {
-            (snap.page, page_after, 0, snap.y_start, false)
-        } else {
-            (
-                snap.page,
-                snap.page,
-                snap.items_start,
-                snap.y_start,
-                snap.items_start == 0 && snap.y_start == self.page_top(snap.page),
-            )
-        };
+        let (moved_wholly, same_page, breaks_before_items) = self.classify_paragraph_break(
+            block_idx,
+            (para, section_index),
+            (&snap, page_after, lines_end),
+            rec,
+        );
+        let (start_local_page, base_local_page, items_start, y_start, at_page_top) =
+            self.slot_origin_coords(moved_wholly, breaks_before_items, &snap, page_after);
         let flat_range = self.items.flat_range(items_start..items_end);
         let (slot_notes, notes_ok) =
             self.build_slot_notes(para, section_index, &snap, breaks_before_items);
-        let fast_bailout = self.fast_bailout(
-            (para, local_i, pstate, rec.has_bookmark_refs),
-            (same_page, moved_wholly, breaks_before_items, at_page_top),
-            (
-                flat_range.is_some(),
-                notes_ok,
-                snap.previous_before.as_ref(),
-            ),
-        );
+        let multipage = if page_after > snap.page && !moved_wholly && !breaks_before_items {
+            self.build_multipage_slot(
+                (para, local_i, pstate),
+                (&snap, page_after, items_end, lines_end, at_page_top),
+                rec,
+            )
+        } else {
+            None
+        };
+        let slot_local_page = if multipage.is_some() {
+            page_after
+        } else {
+            base_local_page
+        };
+        let fast_bailout = if multipage.is_some() {
+            None
+        } else {
+            self.fast_bailout(
+                (para, local_i, pstate, rec.has_bookmark_refs),
+                (same_page, moved_wholly, breaks_before_items, at_page_top),
+                (
+                    flat_range.is_some(),
+                    notes_ok,
+                    snap.previous_before.as_ref(),
+                ),
+            )
+        };
         let numbering = self.slot_numbering(para, local_i, pstate, &snap.numbering_before);
         let fallback_top = if breaks_before_items {
             self.page_top(page_after)
         } else {
             y_start
         };
+        let para_lines = self
+            .output
+            .placed
+            .get(snap.lines_start..lines_end)
+            .unwrap_or_default();
         let (visual_top, visual_bottom) =
             lines_vertical_bounds_on_page(para_lines, slot_local_page, fallback_top, self.y);
         let lines_start = snap.lines_start;
@@ -2201,6 +2908,7 @@ impl Layout<'_> {
             after,
             numbering,
             notes: slot_notes,
+            multipage,
             items_range: flat_range.unwrap_or(items_start..items_end),
             lines_range: (rec.line_offset + lines_start)..(rec.line_offset + lines_end),
             visual_top,
@@ -2209,6 +2917,260 @@ impl Layout<'_> {
             keeps,
         };
         rec.slots.put(block_idx, slot);
+    }
+
+    fn classify_paragraph_break(
+        &self,
+        block_idx: usize,
+        (para, section_index): (&Paragraph, usize),
+        (snap, page_after, lines_end): (&PreParagraphSnap, usize, usize),
+        rec: &mut Recorder<'_>,
+    ) -> (bool, bool, bool) {
+        let para_lines = self
+            .output
+            .placed
+            .get(snap.lines_start..lines_end)
+            .unwrap_or_default();
+        let moved_wholly = page_after == snap.page + 1
+            && !para_lines.is_empty()
+            && para_lines.iter().all(|line| line.page == page_after);
+        let same_page = page_after == snap.page;
+        let breaks_before_items = !moved_wholly
+            && page_after == snap.page + 1
+            && has_leading_page_break_only(para)
+            && !para_lines.is_empty()
+            && para_lines.iter().any(|l| l.page == page_after);
+        if breaks_before_items && rec.checkpoints.len() <= page_after {
+            let first_on_page = para_lines
+                .iter()
+                .position(|l| l.page == page_after)
+                .map_or(lines_end, |rel| snap.lines_start + rel);
+            self.record_break_page_checkpoint(
+                block_idx,
+                (section_index, page_after, first_on_page),
+                snap,
+                rec,
+            );
+        }
+        (moved_wholly, same_page, breaks_before_items)
+    }
+
+    fn slot_origin_coords(
+        &self,
+        moved_wholly: bool,
+        breaks_before_items: bool,
+        snap: &PreParagraphSnap,
+        page_after: usize,
+    ) -> (usize, usize, usize, Length, bool) {
+        if moved_wholly {
+            (page_after, page_after, 0, self.page_top(page_after), true)
+        } else if breaks_before_items {
+            (snap.page, page_after, 0, snap.y_start, false)
+        } else {
+            (
+                snap.page,
+                snap.page,
+                snap.items_start,
+                snap.y_start,
+                snap.items_start == 0 && snap.y_start == self.page_top(snap.page),
+            )
+        }
+    }
+
+    fn build_multipage_slot(
+        &mut self,
+        (para, local_i, pstate): (&Paragraph, usize, &ParagraphChunkState),
+        (snap, page_after, items_end, lines_end, at_page_top): (
+            &PreParagraphSnap,
+            usize,
+            usize,
+            usize,
+            bool,
+        ),
+        rec: &Recorder<'_>,
+    ) -> Option<Box<MultiPageSlot>> {
+        let resolved = pstate.resolved_at(local_i)?;
+        if !self.multipage_slot_eligible(
+            (para, local_i, pstate, resolved),
+            (snap, at_page_top, rec.has_bookmark_refs),
+        ) {
+            return None;
+        }
+        let flat_start = snap.items_flat_start?;
+        let last_flat_range = self.items.flat_range(0..items_end)?;
+        let para_lines_len = lines_end.checked_sub(snap.lines_start)?;
+        let page_line_ranges = self.group_multipage_lines(snap, page_after, para_lines_len)?;
+        let (prepared, mark_face, _, dropped_lead) = self.layout_without_warnings(|this| {
+            this.prepare_with(para, resolved, this.drops_leading_break_space())
+        });
+        if dropped_lead
+            || prepared.len() != para_lines_len
+            || self.has_non_plain_multipage_line(&prepared)
+        {
+            return None;
+        }
+        let spans = self.build_multipage_spans(
+            (snap, page_after, flat_start, &last_flat_range),
+            (page_line_ranges, &prepared, rec.line_offset),
+        )?;
+        Some(Box::new(MultiPageSlot {
+            props: ParaProps::clone(&resolved.props),
+            para_mark_face: mark_face,
+            run_script: resolved.run.east_asian_script(),
+            total_lines: prepared.len(),
+            spans,
+        }))
+    }
+
+    fn multipage_slot_eligible(
+        &self,
+        (para, local_i, pstate, resolved): (&Paragraph, usize, &ParagraphChunkState, &Resolved),
+        (snap, at_page_top, has_bookmark_refs): (&PreParagraphSnap, bool, bool),
+    ) -> bool {
+        let flags = resolved.props.flags();
+        let context_clean = snap.context_ok
+            && self.context_bailout().is_none()
+            && snap.page_notes_before == PageNotes::default()
+            && self.page_notes == PageNotes::default()
+            && self.output.notes.count() == snap.notes_before
+            && self.output.endnotes.len() == snap.endnotes_before
+            && self.section == snap.section_before
+            && self.section.line_numbers.is_none()
+            && self.settings.side_margins == crate::styles::SideMargins::Section
+            && self.held_borders == HeldBorders::NONE
+            && !snap
+                .previous_before
+                .as_ref()
+                .is_some_and(Previous::has_fill)
+            && !self.previous.as_ref().is_some_and(Previous::has_fill);
+        let props_clean = !para_has_page_break(para)
+            && !pstate.is_joined(local_i)
+            && !flags.keep_next
+            && !flags.keep_lines
+            && !flags.page_break_before
+            && !flags.bidi
+            && !flags.stays_at_foot()
+            && !resolved.props.internal.display_equation()
+            && paragraph_bailout(para, resolved, at_page_top, has_bookmark_refs).is_none()
+            && !self.story_styles().show(para)
+            && (at_page_top || snap.y_start > self.page_top(snap.page));
+        context_clean && props_clean
+    }
+
+    fn group_multipage_lines(
+        &self,
+        snap: &PreParagraphSnap,
+        page_after: usize,
+        para_lines_len: usize,
+    ) -> Option<Vec<Range<usize>>> {
+        if para_lines_len == 0 {
+            return None;
+        }
+        let page_count = page_after - snap.page + 1;
+        let mut ranges = Vec::with_capacity(page_count);
+        let mut cur_start = 0usize;
+        for rel_p in 0..page_count {
+            let target_page = snap.page + rel_p;
+            let end = self.scan_page_body_lines(
+                snap.lines_start,
+                cur_start,
+                para_lines_len,
+                target_page,
+            )?;
+            if end == cur_start {
+                return None;
+            }
+            ranges.push(cur_start..end);
+            cur_start = end;
+        }
+        (cur_start == para_lines_len).then_some(ranges)
+    }
+
+    fn scan_page_body_lines(
+        &self,
+        lines_start: usize,
+        start: usize,
+        para_lines_len: usize,
+        target_page: usize,
+    ) -> Option<usize> {
+        let mut end = start;
+        while end < para_lines_len {
+            let line = self.output.placed.get(lines_start + end)?;
+            if line.story != LineStory::Body || line.part != StoryPart::Own {
+                return None;
+            }
+            if line.page != target_page {
+                break;
+            }
+            end += 1;
+        }
+        Some(end)
+    }
+
+    fn build_multipage_spans(
+        &self,
+        (snap, page_after, flat_start, last_flat_range): (
+            &PreParagraphSnap,
+            usize,
+            usize,
+            &Range<usize>,
+        ),
+        (page_line_ranges, prepared, line_offset): (Vec<Range<usize>>, &[Line], usize),
+    ) -> Option<Vec<MultiPageSpan>> {
+        let mut spans = Vec::with_capacity(page_line_ranges.len());
+        for (rel_p, rel_range) in page_line_ranges.into_iter().enumerate() {
+            let local_page = snap.page + rel_p;
+            let items_range = self.multipage_page_items(
+                local_page,
+                page_after,
+                (rel_p == 0, flat_start, last_flat_range),
+            )?;
+            let page_placed = self
+                .output
+                .placed
+                .get(snap.lines_start + rel_range.start..snap.lines_start + rel_range.end)?;
+            let first_placed = page_placed.first()?;
+            let entry = multipage_entry_cursor(first_placed, rel_p == 0, snap.after_break_before);
+            let fallback_bottom = if local_page == page_after {
+                self.y
+            } else {
+                page_placed.last().map_or(entry.y, |l| l.top + l.height)
+            };
+            let (visual_top, visual_bottom) =
+                lines_vertical_bounds_on_page(page_placed, local_page, entry.y, fallback_bottom);
+            let page_prepared = prepared.get(rel_range.clone())?;
+            spans.push(MultiPageSpan {
+                items_range,
+                lines_range: (line_offset + snap.lines_start + rel_range.start)
+                    ..(line_offset + snap.lines_start + rel_range.end),
+                visual_top,
+                visual_bottom,
+                body_top: self.body_top_of(local_page),
+                body_bottom: self.body_bottom_of(local_page),
+                entry,
+                first_line: rel_range.start,
+                text_from: page_text_origin(rel_p, page_prepared),
+                lines: page_prepared.to_vec(),
+                next_line: prepared.get(rel_range.end).cloned(),
+            });
+        }
+        Some(spans)
+    }
+
+    fn multipage_page_items(
+        &self,
+        local_page: usize,
+        page_after: usize,
+        (is_first, flat_start, last_flat_range): (bool, usize, &Range<usize>),
+    ) -> Option<Range<usize>> {
+        if local_page >= page_after {
+            return Some(last_flat_range.clone());
+        }
+        let page_items_len = self.output.pages.get(local_page)?.items().len();
+        let body_places = self.output.page_body_places.get(local_page)?;
+        let raw_start = if is_first { flat_start } else { 0 };
+        let finished_start = body_places.range(raw_start..raw_start)?.start;
+        (finished_start <= page_items_len).then_some(finished_start..page_items_len)
     }
 
     fn slot_numbering(
@@ -2559,12 +3521,16 @@ fn apply_page_prefixes(
         ckpt.header_prefix_len = header_prefixes.get(idx).copied().unwrap_or(0);
     }
     for slot in slots.iter_mut().flatten() {
-        let page = slot.page;
-        slot.place_items(
-            header_prefixes.get(page).copied(),
-            body_places.get(page),
-            final_pages.get(page),
-        );
+        if slot.has_multipage() {
+            slot.place_multipage_items(0, (header_prefixes, body_places), final_pages);
+        } else {
+            let page = slot.page;
+            slot.place_items(
+                header_prefixes.get(page).copied(),
+                body_places.get(page),
+                final_pages.get(page),
+            );
+        }
     }
 }
 
@@ -2577,13 +3543,172 @@ fn finalize_reflow_slots(
     touched
         .into_iter()
         .map(|(idx, mut slot)| {
-            let local_p = slot.page.saturating_sub(start_page);
-            slot.place_items(
-                header_prefixes.get(local_p).copied(),
-                body_places.get(local_p),
-                stamped_pages.get(local_p),
-            );
+            if slot.has_multipage() {
+                slot.place_multipage_items(
+                    start_page,
+                    (header_prefixes, body_places),
+                    stamped_pages,
+                );
+            } else {
+                let local_p = slot.page.saturating_sub(start_page);
+                slot.place_items(
+                    header_prefixes.get(local_p).copied(),
+                    body_places.get(local_p),
+                    stamped_pages.get(local_p),
+                );
+            }
             (idx, Some(slot))
         })
         .collect()
+}
+
+/// One page's line range and cursor bounds produced by dry-run multi-page pagination.
+struct DryPageSlice {
+    range: Range<usize>,
+    entry: PageCursor,
+    end_y: Length,
+    end_y_rest: i64,
+    end_y_twips: Option<TwipsRest>,
+}
+
+/// Whether two slices of prepared lines for the same page produce bit-identical drawn items and
+/// `TextMap` lines, allowing paragraph-wide `TextPlace` offsets (`in_run`/`in_side`/`in_paragraph`)
+/// to shift uniformly as long as `run`, `starts_buffer`, and `starts_piece` stay identical.
+fn page_lines_equivalent(
+    old: &[Line],
+    new: &[Line],
+    text_from: ((u32, u32), (u32, u32)),
+    piece_len: Option<usize>,
+) -> bool {
+    old.len() == new.len()
+        && old
+            .iter()
+            .zip(new)
+            .all(|(a, b)| line_equivalent(a, b, text_from, piece_len))
+}
+
+fn line_equivalent(
+    a: &Line,
+    b: &Line,
+    text_from: ((u32, u32), (u32, u32)),
+    piece_len: Option<usize>,
+) -> bool {
+    a.end == b.end
+        && a.kept == b.kept
+        && a.wrapped == b.wrapped
+        && a.hung == b.hung
+        && a.anchors == b.anchors
+        && a.hyphen == b.hyphen
+        && a.written_end_spaces == b.written_end_spaces
+        && a.wraps_into_rtl_letter == b.wraps_into_rtl_letter
+        && a.display_align == b.display_align
+        && a.placed.len() == b.placed.len()
+        && a.placed
+            .iter()
+            .zip(&b.placed)
+            .all(|(pa, pb)| placed_equivalent(pa, pb, text_from, piece_len))
+}
+
+fn placed_equivalent(
+    a: &Placed,
+    b: &Placed,
+    text_from: ((u32, u32), (u32, u32)),
+    piece_len: Option<usize>,
+) -> bool {
+    a.x == b.x
+        && a.advance == b.advance
+        && a.leader == b.leader
+        && a.tab == b.tab
+        && match (&a.piece, &b.piece) {
+            (Piece::Glyph(ga), Piece::Glyph(gb)) => glyph_equivalent(ga, gb, text_from, piece_len),
+            (pa, pb) => pa == pb,
+        }
+}
+
+fn page_text_origin(rel_page: usize, page_lines: &[Line]) -> (u32, u32) {
+    if rel_page == 0 {
+        (0, 0)
+    } else {
+        let from = page_lines.first().map_or(0, first_text_place);
+        (from, from)
+    }
+}
+
+fn multipage_entry_cursor(
+    first_placed: &PlacedLine,
+    is_first_page: bool,
+    after_break_before: bool,
+) -> PageCursor {
+    let before = if is_first_page {
+        first_placed.before
+    } else {
+        Length::ZERO
+    };
+    PageCursor {
+        y: first_placed.top,
+        y_rest: first_placed.top_rests.0,
+        y_twips: first_placed.top_rests.1.map(|rest| TwipsRest {
+            at: first_placed.top,
+            rest,
+        }),
+        own_space_before: before,
+        first_space_before: before,
+        after_break: if is_first_page {
+            after_break_before
+        } else {
+            true
+        },
+        started: true,
+    }
+}
+
+fn multipage_span_unchanged(
+    (span, props_same, is_last_span): (&MultiPageSpan, bool, bool),
+    (old_total, new_total, piece_len): (usize, usize, Option<usize>),
+    (slice, page_lines, next_line, text_origin): (
+        &DryPageSlice,
+        &[Line],
+        Option<&Line>,
+        (u32, u32),
+    ),
+) -> bool {
+    let next_same = match (span.next_line.as_ref(), next_line) {
+        (None, None) => true,
+        (Some(prev_next), Some(live_next)) => {
+            let prev_origin = (first_text_place(prev_next), first_text_place(prev_next));
+            let live_origin = (first_text_place(live_next), first_text_place(live_next));
+            line_equivalent(prev_next, live_next, (prev_origin, live_origin), None)
+        }
+        _ => false,
+    };
+    props_same
+        && span.entry == slice.entry
+        && span.first_line == slice.range.start
+        && (!is_last_span || old_total == new_total)
+        && page_lines_equivalent(
+            &span.lines,
+            page_lines,
+            (span.text_from, text_origin),
+            piece_len,
+        )
+        && next_same
+}
+
+fn glyph_equivalent(
+    a: &Glyph,
+    b: &Glyph,
+    (old_from, new_from): ((u32, u32), (u32, u32)),
+    piece_len: Option<usize>,
+) -> bool {
+    if a.place.run != b.place.run || a.place.starts_buffer != b.place.starts_buffer {
+        return false;
+    }
+    if let Some(len) = piece_len
+        && a.place.starts_piece(old_from, len) != b.place.starts_piece(new_from, len)
+    {
+        return false;
+    }
+    let mut normalized = *b;
+    normalized.place = a.place;
+    *a == normalized
 }

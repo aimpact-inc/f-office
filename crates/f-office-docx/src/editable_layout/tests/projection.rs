@@ -1998,48 +1998,71 @@ fn page_break_before_heading_keeps_space_before_on_incremental_reflow() {
     }
 }
 
+fn floating_wrap_paragraph(index: usize) -> String {
+    use crate::ns::{A, WP, WPS};
+    let id = index + 1;
+    let body = "A sentence of plain words wraps beside the anchored box on its right side. ";
+    format!(
+        "<w:p><w:r><w:drawing><wp:anchor xmlns:wp=\"{WP}\" simplePos=\"0\" relativeHeight=\"{id}\" \
+         behindDoc=\"0\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\">\
+         <wp:simplePos x=\"0\" y=\"0\"/>\
+         <wp:positionH relativeFrom=\"column\"><wp:align>right</wp:align></wp:positionH>\
+         <wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>0</wp:posOffset></wp:positionV>\
+         <wp:extent cx=\"914400\" cy=\"457200\"/><wp:wrapSquare wrapText=\"bothSides\"/>\
+         <wp:docPr id=\"{id}\" name=\"Shape {id}\"/>\
+         <a:graphic xmlns:a=\"{A}\"><a:graphicData><wps:wsp xmlns:wps=\"{WPS}\">\
+         <wps:spPr><a:prstGeom prst=\"rect\"/></wps:spPr><wps:bodyPr/>\
+         </wps:wsp></a:graphicData></a:graphic>\
+         </wp:anchor></w:drawing></w:r>\
+         <w:r><w:t xml:space=\"preserve\">Item {index:03} {body}{body}{body}</w:t></w:r></w:p>"
+    )
+}
+
+fn long_paragraph_doc(count: usize, anchor: &str, sentence: impl Fn(usize) -> String) -> String {
+    let mut text = String::new();
+    for n in 0..count {
+        if n == count / 2 {
+            text.push_str(anchor);
+        }
+        text.push_str(&sentence(n));
+    }
+    format!(
+        "<w:p><w:r><w:t>Before.</w:t></w:r></w:p>\
+         <w:p><w:r><w:t>{}</w:t></w:r></w:p>\
+         <w:p><w:r><w:t>After.</w:t></w:r></w:p>",
+        text.trim_end(),
+    )
+}
+
+fn insert_after_marker(
+    engine: &mut EditableLayoutEngine,
+    block: usize,
+    marker: &str,
+    inserted: &str,
+    (fonts, art): (&FontDb, &ArtPictures),
+) -> IncrementalEditUpdate {
+    let (key, para_text) = paragraph_of(engine, block);
+    let pos = para_text.find(marker).unwrap() + marker.len();
+    edit(
+        engine,
+        &[Edit::ReplaceText {
+            range: EditRange::caret(at(key, pos)),
+            text: inserted.to_owned(),
+        }],
+        (fonts, art),
+    )
+}
+
 /// Paragraph-anchored floating wrap drawings clear at `new_page()`, so subsequent pages whose
 /// first paragraph moved wholly there remain resumable and converge locally instead of walking
 /// back to page 0.
 #[test]
 fn floating_picture_pages_record_resumable_checkpoints_and_converge_locally() {
-    let mut body = String::new();
-    let sentence = "A sentence of plain words wraps beside the anchored box on its right side. ";
-    for n in 0..100 {
-        let id = n + 1;
-        let _ = std::fmt::Write::write_fmt(
-            &mut body,
-            format_args!(
-                concat!(
-                    r#"<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="114300" distR="114300" "#,
-                    r#"simplePos="0" relativeHeight="{id}" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">"#,
-                    r#"<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:align>right</wp:align></wp:positionH>"#,
-                    r#"<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>"#,
-                    r#"<wp:extent cx="914400" cy="457200"/><wp:effectExtent l="0" t="0" r="0" b="0"/>"#,
-                    r#"<wp:wrapSquare wrapText="bothSides"/><wp:docPr id="{id}" name="Box {id}"/><wp:cNvGraphicFramePr/>"#,
-                    r#"<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">"#,
-                    r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"/>"#,
-                    r#"</a:graphic></wp:anchor></w:drawing></w:r>"#,
-                    r#"<w:r><w:t xml:space="preserve">Para {n:03} {s}{s}{s}</w:t></w:r></w:p>"#,
-                ),
-                id = id,
-                n = n,
-                s = sentence,
-            ),
-        );
-    }
+    let body: String = (0..100).map(floating_wrap_paragraph).collect();
     let (mut engine, fonts, art) = open(&body);
     let pages = engine.pages().len();
     assert!(pages >= 8, "expected >= 8 pages, got {pages}");
-    let (key, text) = paragraph_of(&mut engine, 50);
-    let update = edit(
-        &mut engine,
-        &[Edit::ReplaceText {
-            range: EditRange::caret(at(key, text.len() / 2)),
-            text: "x".to_owned(),
-        }],
-        (&fonts, &art),
-    );
+    let update = insert_after_marker(&mut engine, 50, "Item 050", "x", (&fonts, &art));
     assert!(
         update.laid_out_blocks.start > 0 && update.reflowed_pages < pages,
         "floating-picture edit should resume locally and converge early: {update:?}"
@@ -2051,42 +2074,64 @@ fn floating_picture_pages_record_resumable_checkpoints_and_converge_locally() {
 /// reflowing and invalidating every page of the paragraph.
 #[test]
 fn long_single_paragraph_edit_updates_only_changed_pages() {
-    let mut text = String::new();
-    for n in 0..420 {
-        if n == 210 {
-            text.push_str("Midanchor ");
-        }
-        let _ = std::fmt::Write::write_fmt(
-            &mut text,
-            format_args!(
-                "Sentence {n:04} fills out a long paragraph spanning many consecutive pages of text. "
-            ),
-        );
-    }
-    let body = format!(
-        "<w:p><w:r><w:t>Before.</w:t></w:r></w:p>\
-         <w:p><w:r><w:t>{}</w:t></w:r></w:p>\
-         <w:p><w:r><w:t>After.</w:t></w:r></w:p>",
-        text.trim_end(),
-    );
+    let body = long_paragraph_doc(420, "Midanchor ", |n| {
+        format!(
+            "Sentence {n:04} fills out a long paragraph spanning many consecutive pages of text. "
+        )
+    });
     let (mut engine, fonts, art) = open(&body);
     let pages = engine.pages().len();
     assert!(pages >= 8, "expected >= 8 pages, got {pages}");
     engine.set_viewport_horizon(Some(pages / 2 + 1));
-    let (key, para_text) = paragraph_of(&mut engine, 1);
-    let pos = para_text.find("Midanchor").unwrap() + "Midanchor".len();
-    let update = edit(
-        &mut engine,
-        &[Edit::ReplaceText {
-            range: EditRange::caret(at(key, pos)),
-            text: "x".to_owned(),
-        }],
-        (&fonts, &art),
-    );
+    let update = insert_after_marker(&mut engine, 1, "Midanchor", "x", (&fonts, &art));
     assert!(
         update.reflowed_pages <= 4 && update.dirty_pages.len() <= 4,
         "long-paragraph edit should stay local (pages={pages}): {update:?}"
     );
+    engine.finish_pending_reflow((&fonts, &art));
+    check_fresh(&mut engine, (&fonts, &art));
+}
+
+/// A multi-page single-paragraph edit whose word wraps ripple past `viewport_horizon` stays on
+/// the multi-page fast path, defers off-screen pages, settles them incrementally via
+/// `step_tail_reflow` / `finish_pending_reflow`, and preserves exact cold parity across undo and
+/// height-changing edits.
+#[test]
+fn long_single_paragraph_ripple_defers_past_horizon_and_matches_cold_on_settle_and_undo() {
+    let body = long_paragraph_doc(520, "Longanchor marks the middle. ", |n| {
+        format!("Sentence {n:05} of the stress document goes on with plain words. ")
+    });
+    let (mut engine, fonts, art) = open(&body);
+    let pages = engine.pages().len();
+    assert!(pages >= 8, "expected >= 8 pages, got {pages}");
+    let horizon = pages / 2;
+    engine.set_viewport_horizon(Some(horizon));
+
+    let update = insert_after_marker(&mut engine, 1, "Longanchor", "x", (&fonts, &art));
+    assert!(
+        update.fast_path && update.reflowed_pages == 0 && update.dirty_pages.len() <= 3,
+        "expected bounded multi-page fast update (pages={pages}): {update:?}"
+    );
+    if let Some(first_pending) = engine.pending_tail_page() {
+        assert!(first_pending > horizon + 1);
+        assert!(engine.step_tail_reflow(1, (&fonts, &art)).is_some());
+        assert!(
+            engine
+                .pending_tail_page()
+                .is_none_or(|next| next > first_pending)
+        );
+    }
+    engine.finish_pending_reflow((&fonts, &art));
+    assert!(!engine.has_pending_tail_reflow());
+    check_fresh(&mut engine, (&fonts, &art));
+
+    let _ = insert_after_marker(&mut engine, 1, "Longanchorx", "y", (&fonts, &art));
+    let _ = engine.undo((&fonts, &art)).expect("undo");
+    engine.finish_pending_reflow((&fonts, &art));
+    check_fresh(&mut engine, (&fonts, &art));
+
+    let added = "Extra words to force additional lines and grow the paragraph height. ".repeat(12);
+    let _ = insert_after_marker(&mut engine, 1, "Longanchorx", &added, (&fonts, &art));
     engine.finish_pending_reflow((&fonts, &art));
     check_fresh(&mut engine, (&fonts, &art));
 }

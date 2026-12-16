@@ -61,12 +61,22 @@ struct PassCounts {
     chrome: bool,
 }
 
+/// Deferred off-screen pages of a plain multi-page paragraph updated on the fast path while a
+/// viewport horizon was active.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PendingMultiPage {
+    pub(super) block_idx: usize,
+    pub(super) first_page: usize,
+}
+
 /// The paragraphs whose layout waits after paused reflows.
 #[derive(Clone, Debug, Default)]
 pub(super) struct TailReflow {
     /// The pages at which reflows paused, in page order, each before the cached pages that
     /// follow its gap.
     resumes: Vec<TailResume>,
+    /// Deferred off-screen pages of a multi-page single-paragraph fast update.
+    pub(super) multipage: Option<PendingMultiPage>,
     /// The page counts since the last time that no paragraph waited.
     counts: Option<PassCounts>,
     /// The first page from which the pages may differ from what the caller was told, which the
@@ -134,24 +144,40 @@ impl EditableLayoutEngine {
     /// Whether paragraphs wait for their layout after a reflow that paused.
     #[must_use]
     pub const fn has_pending_tail_reflow(&self) -> bool {
-        !self.tail.resumes.is_empty()
+        !self.tail.resumes.is_empty() || self.tail.multipage.is_some()
     }
 
     /// The first page whose layout waits, if any: the pages before it show the document, and the
     /// pages from it on show a cached layout of the paragraphs after those that wait.
     #[must_use]
     pub fn pending_tail_page(&self) -> Option<usize> {
-        self.tail.resumes.first().map(|resume| resume.page)
+        match (
+            self.tail.resumes.first().map(|resume| resume.page),
+            self.tail.multipage.map(|mp| mp.first_page),
+        ) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 
     /// The first body block whose layout waits, if any: the block that starts the pending tail
     /// page.
     #[cfg(test)]
     pub(super) fn pending_tail_block(&self) -> Option<usize> {
-        self.tail
-            .resumes
-            .first()
-            .map(|resume| resume.checkpoint.first_block_idx)
+        match (
+            self.tail
+                .resumes
+                .first()
+                .map(|resume| (resume.page, resume.checkpoint.first_block_idx)),
+            self.tail.multipage.map(|mp| (mp.first_page, mp.block_idx)),
+        ) {
+            (Some((pa, ba)), Some((pb, bb))) => Some(if pa <= pb { ba } else { bb }),
+            (Some((_, ba)), None) => Some(ba),
+            (None, Some((_, bb))) => Some(bb),
+            (None, None) => None,
+        }
     }
 
     /// Lays out at most `max_pages` pages (at least one) of the paragraphs that wait, from the
@@ -163,6 +189,16 @@ impl EditableLayoutEngine {
         max_pages: usize,
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> Option<IncrementalEditUpdate> {
+        if let Some(mp) = self.tail.multipage
+            && self
+                .tail
+                .resumes
+                .first()
+                .is_none_or(|resume| mp.first_page <= resume.page)
+        {
+            let last_page = mp.first_page.saturating_add(max_pages.max(1) - 1);
+            return Some(self.settle_pending_multipage(mp, Some(last_page), (fonts, art)));
+        }
         let first = self.tail.resumes.first()?.clone();
         let last_page = first.page.saturating_add(max_pages.max(1) - 1);
         Some(self.resume_tail(&first, Some(last_page), (fonts, art)))
@@ -177,6 +213,10 @@ impl EditableLayoutEngine {
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> Option<IncrementalEditUpdate> {
         let mut merged = None;
+        while let Some(mp) = self.tail.multipage.filter(|mp| mp.first_page <= page) {
+            let update = self.settle_pending_multipage(mp, Some(page), (fonts, art));
+            merged = Some(merge_updates(merged, update));
+        }
         while let Some(first) = self
             .tail
             .resumes
@@ -197,6 +237,10 @@ impl EditableLayoutEngine {
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> Option<IncrementalEditUpdate> {
         let mut merged = None;
+        if let Some(mp) = self.tail.multipage {
+            let update = self.settle_pending_multipage(mp, None, (fonts, art));
+            merged = Some(merge_updates(merged, update));
+        }
         while let Some(first) = self.tail.resumes.first().cloned() {
             let update = self.resume_tail(&first, None, (fonts, art));
             merged = Some(merge_updates(merged, update));
@@ -224,6 +268,14 @@ impl EditableLayoutEngine {
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> Option<IncrementalEditUpdate> {
         let mut merged = None;
+        if let Some(mp) = self
+            .tail
+            .multipage
+            .filter(|mp| FlowPlace::through(mp.block_idx) < place)
+        {
+            let update = self.settle_pending_multipage(mp, None, (fonts, art));
+            merged = Some(merge_updates(merged, update));
+        }
         while let Some(first) = self
             .tail
             .resumes
@@ -236,6 +288,20 @@ impl EditableLayoutEngine {
             merged = Some(merge_updates(merged, update));
         }
         merged
+    }
+
+    fn settle_pending_multipage(
+        &mut self,
+        mp: PendingMultiPage,
+        up_to_page: Option<usize>,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> IncrementalEditUpdate {
+        self.tail.multipage = None;
+        if let Ok(update) = self.try_fast_multipage_at(mp.block_idx, up_to_page, (fonts, art)) {
+            return update;
+        }
+        let dirty = DirtyBlocks::of_splice(mp.block_idx, (1, 1), None, 0);
+        self.reflow_dirty_range(FlowPlace::start(mp.block_idx), dirty, (fonts, art))
     }
 
     /// Resumes the layout of the paragraphs that wait at `resume`, until the pages converge with
@@ -278,8 +344,17 @@ impl EditableLayoutEngine {
     fn carry_resumes(&mut self, outcome: &PassOutcome) {
         let Some(stop) = outcome.stop else {
             self.tail.resumes.clear();
+            self.tail.multipage = None;
             return;
         };
+        if let Some(mp) = &mut self.tail.multipage {
+            if mp.first_page <= stop {
+                self.tail.multipage = None;
+            } else {
+                mp.block_idx = mp.block_idx.saturating_add_signed(outcome.deltas.0);
+                mp.first_page = mp.first_page.saturating_add_signed(outcome.deltas.1);
+            }
+        }
         let (kept, overtaken): (Vec<_>, Vec<_>) = std::mem::take(&mut self.tail.resumes)
             .into_iter()
             .partition(|resume| resume.page > stop);

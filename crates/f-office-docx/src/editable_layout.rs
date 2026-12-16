@@ -19,8 +19,9 @@ use crate::body::{Block, Content, Paragraph, ParagraphId, all_paragraphs};
 use crate::font_choice::FontChoice;
 use crate::layout::{
     CheckpointDisabled, CheckpointMove, Context, ConvergenceTarget, EarlierPass,
-    FastParagraphResult, FastPathBailout, FlowPlace, HeaderStyles, Layout, Moved, PageCheckpoint,
-    ParagraphSlot, RecordedNotes, ReflowReason, ReflowStart, ShiftList, SlotMove,
+    FastMultiPageResult, FastParagraphResult, FastPathBailout, FlowPlace, HeaderStyles, Layout,
+    Moved, PageCheckpoint, ParagraphSlot, RecordedNotes, ReflowReason, ReflowStart, ShiftList,
+    SlotMove,
 };
 use crate::parts::{self, Reading};
 use crate::pass_loop::{PassDecision, PassLoop};
@@ -39,7 +40,7 @@ mod tail;
 
 pub use projection::EditFailure;
 use projection::Projection;
-use tail::{PassOutcome, TailReflow};
+use tail::{PassOutcome, PendingMultiPage, TailReflow};
 
 /// The blocks that an edit changed, for the reflow after it.
 #[derive(Clone, Copy, Debug)]
@@ -960,6 +961,19 @@ impl EditableLayoutEngine {
         if let Some(bailout) = slot.fast_bailout {
             return Err(bailout);
         }
+        if slot.has_multipage() {
+            let pause_after = self.viewport_horizon.map(|last| last.saturating_add(1));
+            let res = self.try_fast_multipage_update(block_idx, &slot, pause_after, (fonts, art));
+            if res.is_err()
+                && self
+                    .tail
+                    .multipage
+                    .is_some_and(|mp| mp.block_idx == block_idx)
+            {
+                self.tail.multipage = None;
+            }
+            return res;
+        }
         let has_bookmark_refs = self.doc_flags.bookmark_refs;
         let (effective, _, fast) = self.with_layout(
             (fonts, art),
@@ -983,6 +997,236 @@ impl EditableLayoutEngine {
         }
         self.splice_fast(block_idx, &slot, fast, effective)
             .ok_or(FastPathBailout::PagePrefix)
+    }
+
+    pub(super) fn try_fast_multipage_at(
+        &mut self,
+        block_idx: usize,
+        pause_after_page: Option<usize>,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> Result<IncrementalEditUpdate, FastPathBailout> {
+        let slot = self
+            .slots
+            .get(block_idx)
+            .and_then(Moved::transpose)
+            .ok_or(FastPathBailout::NoSlot)?
+            .cloned();
+        self.try_fast_multipage_update(block_idx, &slot, pause_after_page, (fonts, art))
+    }
+
+    fn try_fast_multipage_update(
+        &mut self,
+        block_idx: usize,
+        slot: &ParagraphSlot,
+        pause_after_page: Option<usize>,
+        (fonts, art): (&FontDb, &ArtPictures),
+    ) -> Result<IncrementalEditUpdate, FastPathBailout> {
+        let has_bookmark_refs = self.doc_flags.bookmark_refs;
+        let (effective, _, fast) = self.with_layout(
+            (fonts, art),
+            EarlierPass::default(),
+            |parsed, ckpts, _, _, layout| {
+                let Some(Block::Paragraph(para)) = parsed.body.blocks.get(block_idx) else {
+                    return Err(FastPathBailout::NotParagraph);
+                };
+                layout.try_fast_multipage_paragraph(
+                    para,
+                    slot,
+                    (ckpts, has_bookmark_refs, pause_after_page),
+                )
+            },
+        );
+        let fast = fast?;
+        // Only check line boxes on the first page when an earlier block may keep this paragraph
+        // attached via `w:keepNext`; untouched pages keep identical line boxes automatically.
+        let kept_before = block_idx > 0
+            && self
+                .slots
+                .get(block_idx - 1)
+                .and_then(Moved::transpose)
+                .and_then(|prev| prev.stored().kept_with_next())
+                != Some(false);
+        if kept_before
+            && let Some(first_patch) = fast.patches.iter().find(|patch| patch.span_index == 0)
+            && let Some((_, lines_range, _, _)) = slot.multipage_span_bounds(0)
+            && !self
+                .text_map
+                .same_body_line_boxes(lines_range, &first_patch.lines)
+        {
+            return Err(FastPathBailout::LineBoxesChanged);
+        }
+        self.splice_fast_multipage(block_idx, slot, fast, effective)
+            .ok_or(FastPathBailout::PagePrefix)
+    }
+
+    /// Splices each changed page of a fast multi-page single-paragraph update into `self.pages`
+    /// and `self.text_map`, leaving untouched pages completely unmodified.
+    fn splice_fast_multipage(
+        &mut self,
+        block_idx: usize,
+        slot: &ParagraphSlot,
+        fast: FastMultiPageResult,
+        effective: FontDb,
+    ) -> Option<IncrementalEditUpdate> {
+        let font_choice = FontChoice::of(&effective, &self.profile);
+        let old_last_items_end = slot.multipage_last_items_end()?;
+        let old_last_lines_end = slot.lines_range.end;
+        let mut dirty_pages = Vec::with_capacity(fast.patches.len());
+        let mut running_lines_delta = 0isize;
+        let mut last_items_delta = 0isize;
+
+        for patch in fast.patches {
+            let (dirty, items_delta, lines_delta) = self.apply_one_multipage_patch(
+                block_idx,
+                slot,
+                patch,
+                running_lines_delta,
+                &font_choice,
+            )?;
+            running_lines_delta += lines_delta;
+            if dirty.page == slot.page {
+                last_items_delta = items_delta;
+            }
+            dirty_pages.push(dirty);
+        }
+
+        self.finish_fast_multipage_bookkeeping(
+            block_idx,
+            slot,
+            (
+                fast.total_lines,
+                fast.deferred_first_page,
+                running_lines_delta,
+            ),
+            (old_last_items_end, old_last_lines_end, last_items_delta),
+            effective,
+        );
+        Some(IncrementalEditUpdate {
+            dirty_pages,
+            fast_path: true,
+            reflowed_pages: 0,
+            converged_early: false,
+            deferred_fields_dirty: self.deferred_fields_dirty,
+            total_pages: self.pages.len(),
+            laid_out_blocks: block_idx..block_idx + 1,
+            fast_path_bailout: None,
+            reflow_reason: None,
+            converged_after_pages: Some(0),
+        })
+    }
+
+    fn apply_one_multipage_patch(
+        &mut self,
+        block_idx: usize,
+        slot: &ParagraphSlot,
+        patch: crate::layout::FastPagePatch,
+        running_lines_delta: isize,
+        font_choice: &FontChoice,
+    ) -> Option<(DirtyPage, isize, isize)> {
+        let pad = Length::from_points(2).unwrap_or(Length::ZERO);
+        let (old_items_range, old_lines_range, old_top, old_bottom) =
+            slot.multipage_span_bounds(patch.span_index)?;
+        let new_items = font_choice.draw_item_stand_ins(patch.items);
+        let (new_items_len, items_delta) =
+            self.splice_page_items(patch.page, old_items_range, new_items)?;
+        let old_lines_len = old_lines_range.end.saturating_sub(old_lines_range.start);
+        let shifted_lines = old_lines_range
+            .start
+            .saturating_add_signed(running_lines_delta)
+            ..old_lines_range
+                .end
+                .saturating_add_signed(running_lines_delta);
+        let new_lines_len = self
+            .text_map
+            .splice_body_lines(shifted_lines, patch.page, patch.lines);
+        let lines_delta =
+            isize::try_from(new_lines_len).ok()? - isize::try_from(old_lines_len).ok()?;
+        if lines_delta != 0 {
+            self.checkpoints.shift_from(
+                patch.page + 1,
+                CheckpointMove {
+                    lines: lines_delta,
+                    ..CheckpointMove::default()
+                },
+            );
+            self.tail.shift_lines_after(patch.page, lines_delta);
+        }
+        let top = old_top.min(patch.meta.visual_top);
+        let bottom = old_bottom.max(patch.meta.visual_bottom);
+        let height = self
+            .pages
+            .get(patch.page)
+            .map_or(bottom + pad, Page::height);
+        let dirty = DirtyPage {
+            page: patch.page,
+            strip: Some(((top - pad).max(Length::ZERO), (bottom + pad).min(height))),
+        };
+        self.slots.update(block_idx, |edited| {
+            if let Some(edited) = edited {
+                edited.apply_multipage_patch(patch.meta, new_items_len, new_lines_len, lines_delta);
+            }
+        });
+        Some((dirty, items_delta, lines_delta))
+    }
+
+    fn finish_fast_multipage_bookkeeping(
+        &mut self,
+        block_idx: usize,
+        slot: &ParagraphSlot,
+        (total_lines, deferred_first_page, running_lines_delta): (usize, Option<usize>, isize),
+        (old_last_items_end, old_last_lines_end, last_items_delta): (usize, usize, isize),
+        effective: FontDb,
+    ) {
+        self.body_line_count = self
+            .body_line_count
+            .saturating_add_signed(running_lines_delta);
+        self.ended_line_count = self
+            .ended_line_count
+            .saturating_add_signed(running_lines_delta);
+        self.fonts = effective;
+
+        let complete = deferred_first_page.is_none();
+        self.slots.update(block_idx, |edited| {
+            if let Some(edited) = edited {
+                edited.finish_multipage_patches(total_lines, running_lines_delta, complete);
+            }
+        });
+        self.update_pending_multipage(block_idx, deferred_first_page);
+        if running_lines_delta != 0 {
+            self.slots.shift_from(
+                block_idx + 1,
+                SlotMove {
+                    pages: 0,
+                    lines: running_lines_delta,
+                },
+            );
+        }
+        if last_items_delta != 0 || running_lines_delta != 0 {
+            self.checkpoints.update(slot.page, |ckpt| {
+                ckpt.shift_cells_after(
+                    (old_last_items_end, last_items_delta),
+                    (old_last_lines_end, running_lines_delta),
+                );
+            });
+        }
+        if last_items_delta != 0 {
+            self.shift_items_after_fast_splice(block_idx, slot.page, last_items_delta);
+        }
+    }
+
+    fn update_pending_multipage(&mut self, block_idx: usize, deferred_first_page: Option<usize>) {
+        if let Some(first_page) = deferred_first_page {
+            self.tail.multipage = Some(PendingMultiPage {
+                block_idx,
+                first_page,
+            });
+        } else if self
+            .tail
+            .multipage
+            .is_some_and(|mp| mp.block_idx == block_idx)
+        {
+            self.tail.multipage = None;
+        }
     }
 
     /// Puts the fast layout `fast` of the paragraph of body block `block_idx`, whose place
@@ -1155,6 +1399,12 @@ impl EditableLayoutEngine {
                 let Some(slot) = slot else {
                     return true;
                 };
+                if slot.has_multipage() {
+                    if slot.start_page == page_idx {
+                        slot.shift_multipage_first_items(items_delta);
+                    }
+                    return false;
+                }
                 if slot.page != page_idx {
                     return false;
                 }
@@ -1175,6 +1425,12 @@ impl EditableLayoutEngine {
         dirty: DirtyBlocks,
         (fonts, art): (&FontDb, &ArtPictures),
     ) -> IncrementalEditUpdate {
+        if self.tail.multipage.is_some_and(|mp| {
+            let place = FlowPlace::start(mp.block_idx);
+            place >= first_dirty && place <= dirty.last_dirty
+        }) {
+            self.tail.multipage = None;
+        }
         let ckpt = match self.reflow_start(first_dirty) {
             Ok(start) => start,
             Err(reason) => return self.run_full_layout(reason, (fonts, art)),
