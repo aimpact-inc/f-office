@@ -29,8 +29,8 @@ path = "src/bin/f_office_docs_data/main.rs"
 required-features = ["datagen"]
 
 [dependencies]
-f-office = { version = "0.9.1", path = "../f-office", default-features = false }
-f-office-paint = { version = "0.9.1", path = "../f-office-paint" }
+f-office = { version = "0.10.0", path = "../f-office", default-features = false }
+f-office-paint = { version = "0.10.0", path = "../f-office-paint" }
 icu_provider = { version = "2.4.0", default-features = false, features = ["deserialize_postcard_1"] }
 icu_provider_blob = { version = "2.4.0", default-features = false, features = ["alloc"] }
 icu_segmenter = { version = "2.4.0", default-features = false, features = ["compiled_data", "serde"] }

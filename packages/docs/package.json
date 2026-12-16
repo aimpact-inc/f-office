@@ -1,6 +1,6 @@
 {
   "name": "@f-office/docs",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "Drop-in F-Office Docs Web Component (<f-office-docs>) backed by the Rust f-office-docs session engine and @f-office/core WebAssembly module.",
   "license": "MIT",
   "type": "module",
@@ -58,7 +58,7 @@
     "NOTICE"
   ],
   "dependencies": {
-    "@f-office/core": "^0.9.1",
+    "@f-office/core": "^0.10.0",
     "zod": "^4.0.0"
   },
   "peerDependencies": {

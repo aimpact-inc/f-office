@@ -101,7 +101,7 @@ connect-src 'self' https://cdn.compatifont.com;
   ```
 - **Targets**: `"word-win"` (Microsoft Word for Windows) is the default and only stable target.
 - **Browser requirements**: WebAssembly SIMD128 (Chrome 91+, Firefox 89+, Safari 16.4+, Node.js 20+).
-- **Fonts & WOFF2**: Browsers have no system font folder. Pair `@f-office/core` with the independent [Compatifont](https://github.com/osolmaz/compatifont) open fonts (`@compatifont/fonts`) or your own font files. `renderer.addFont()` accepts `.ttf`, `.otf`, `.ttc`, `.otc`, and pure-Rust decoded `.woff2`. Full-table WOFF2 preserves exact Word layout metrics; web-subsetted WOFF2 files may omit glyphs or OpenType tables required for identical line breaks.
+- **Fonts & WOFF2**: Browsers have no system font folder. Pair `@f-office/core` with the independent [Compatifont](https://github.com/compatifont/compatifont) open fonts (`@compatifont/fonts`) or your own font files. `renderer.addFont()` accepts `.ttf`, `.otf`, `.ttc`, `.otc`, and pure-Rust decoded `.woff2`. Full-table WOFF2 preserves exact Word layout metrics; web-subsetted WOFF2 files may omit glyphs or OpenType tables required for identical line breaks.
 
 ## License
 

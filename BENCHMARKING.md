@@ -41,7 +41,7 @@ different things — report which one you ran and never mix them on one row:
    ```
 
 2. **Open-fonts / container mode (no proprietary fonts):** `foffice` bundles open
-   metric-compatible fonts from [Compatifont](https://github.com/osolmaz/compatifont)
+   metric-compatible fonts from [Compatifont](https://github.com/compatifont/compatifont)
    (OFL-1.1) for the core Office families (Arial, Times New Roman, Calibri, Cambria,
    Cambria Math, Aptos, Courier New, Georgia, Segoe UI, Tahoma, Verdana, Leelawadee UI,
    and Office symbols). Pass `--no-system-fonts` for a deterministic open-fonts run:

@@ -1,6 +1,6 @@
 {
   "name": "@f-office/convert",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "Headless in-browser batch Word (DOCX, DOTX, DOCM) to PDF converter backed by @f-office/core WebAssembly in Web Workers, with streaming ZIP download, Cache Storage font caching, and typed error classification.",
   "license": "MIT",
   "type": "module",
@@ -46,7 +46,7 @@
     "NOTICE"
   ],
   "dependencies": {
-    "@f-office/core": "^0.9.1",
+    "@f-office/core": "^0.10.0",
     "client-zip": "2.6.0",
     "zod": "^4.0.0"
   },

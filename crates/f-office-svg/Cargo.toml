@@ -13,8 +13,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-f-office-paint = { version = "0.9.1", path = "../f-office-paint" }
-f-office-units = { version = "0.9.1", path = "../f-office-units" }
-f-office-warnings = { version = "0.9.1", path = "../f-office-warnings" }
+f-office-paint = { version = "0.10.0", path = "../f-office-paint" }
+f-office-units = { version = "0.10.0", path = "../f-office-units" }
+f-office-warnings = { version = "0.10.0", path = "../f-office-warnings" }
 flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
 usvg = { version = "0.50", default-features = false }

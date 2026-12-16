@@ -13,17 +13,17 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-f-office-docx = { version = "0.9.1", path = "../f-office-docx", default-features = false }
-f-office-fonts = { version = "0.9.1", path = "../f-office-fonts" }
-f-office-jpeg = { version = "0.9.1", path = "../f-office-jpeg" }
-f-office-opc = { version = "0.9.1", path = "../f-office-opc" }
-f-office-paint = { version = "0.9.1", path = "../f-office-paint", features = ["decode"] }
-f-office-pdf = { version = "0.9.1", path = "../f-office-pdf" }
-f-office-raster = { version = "0.9.1", path = "../f-office-raster" }
-f-office-svg = { version = "0.9.1", path = "../f-office-svg" }
-f-office-units = { version = "0.9.1", path = "../f-office-units" }
-f-office-warnings = { version = "0.9.1", path = "../f-office-warnings" }
-f-office-xml = { version = "0.9.1", path = "../f-office-xml" }
+f-office-docx = { version = "0.10.0", path = "../f-office-docx", default-features = false }
+f-office-fonts = { version = "0.10.0", path = "../f-office-fonts" }
+f-office-jpeg = { version = "0.10.0", path = "../f-office-jpeg" }
+f-office-opc = { version = "0.10.0", path = "../f-office-opc" }
+f-office-paint = { version = "0.10.0", path = "../f-office-paint", features = ["decode"] }
+f-office-pdf = { version = "0.10.0", path = "../f-office-pdf" }
+f-office-raster = { version = "0.10.0", path = "../f-office-raster" }
+f-office-svg = { version = "0.10.0", path = "../f-office-svg" }
+f-office-units = { version = "0.10.0", path = "../f-office-units" }
+f-office-warnings = { version = "0.10.0", path = "../f-office-warnings" }
+f-office-xml = { version = "0.10.0", path = "../f-office-xml" }
 # The size of a picture's color under Flate, from which the writer of a target chooses JPEG.
 flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
 # The full case folding of a text search (`SearchQuery`).
