@@ -6,7 +6,7 @@
 <p align="center">
   A drop-in replacement for Microsoft Word, for the agentic era.
   <br />
-  <a href="https://f-office.org/docs">Live demo</a>
+  <a href="https://docx.run">Live demo</a>
   ·
   <a href="docs/index.md">Docs</a>
   ·
