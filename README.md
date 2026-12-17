@@ -27,6 +27,8 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
+https://github.com/user-attachments/assets/37910f02-7dcd-437e-a6c6-e4a17e92b864
+
 F-Office is a Rust layout, rendering, and editing engine for DOCX documents, built for AI agents and applications that need every page to break the way Microsoft Word breaks it.
 
 In contracts, filings, and reports, pagination is part of the document. People notice where a page ends, how a table splits across pages, and which line a signature lands on, so an edit that shifts a page break can spoil a document even when every word is right. F-Office closes that loop. An agent or program can inspect paragraphs and tables by stable address, apply atomic edit lists that either land in full or leave the file untouched, see exactly which pages moved, and render full pages or cropped diffs to PNG or PDF before handing the file back.
