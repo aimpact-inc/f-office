@@ -2549,6 +2549,45 @@ mod tests {
     }
 
     #[test]
+    fn fits_a_content_autofit_balance_sheet_to_word_s_column_edges() {
+        // The first table of a balance sheet (9 pt Calibri, 108-twip margins, no preferred
+        // widths, 9,016 twips of room): a wrapping label column, five amount columns and three
+        // short columns, with the least and widest widths that Calibri's metrics give. The amount
+        // columns keep their content width and the label column takes the rest. Word 16 (Windows,
+        // compatibility mode 15) puts the text starts of the columns at the edges below, which
+        // its layout dump gives to the nearest 15 twips: the solved edges lie within that step.
+        let column = |min: i64, max: i64| ColumnSpec {
+            min: tw(min),
+            max: tw(max),
+            pad: tw(216),
+            asked: AskedWidth::Auto,
+            ..ColumnSpec::default()
+        };
+        let mut specs = vec![
+            column(1339, 4713),
+            column(918, 918),
+            column(1054, 1054),
+            column(918, 918),
+            column(1054, 1054),
+            column(918, 918),
+            column(672, 719),
+            column(809, 809),
+            column(585, 585),
+        ];
+        let out = fit_autofit_columns(&mut specs, None, tw(9016), false);
+        let word_edges = [2070, 2985, 4050, 4965, 6015, 6930, 7620, 8430];
+        let mut edge = Length::ZERO;
+        for (width, word) in out.iter().zip(word_edges) {
+            edge += *width;
+            assert!(
+                (edge - tw(word)).units().abs() <= tw(15).units(),
+                "{edge:?} against {word}"
+            );
+        }
+        assert_eq!(edge + out.last().copied().unwrap_or_default(), tw(9016));
+    }
+
+    #[test]
     fn distribute_twips_rl_assigns_remainders_right_to_left() {
         assert_eq!(
             distribute_twips_rl(10820, &[1650, 1650, 1650]),
