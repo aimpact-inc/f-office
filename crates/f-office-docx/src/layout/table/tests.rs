@@ -4370,3 +4370,52 @@ fn splits_cell_left_margin_by_own_border_half_in_fixed_point() {
         );
     }
 }
+
+/// The places of `C`, `$`, the last `9`, `A` and `B` in the one row of an autofit table of
+/// 9,000 twips like one of a financial report: a 2,600-twip label column, an amount column of
+/// 1,600 twips whose paragraph has a sole decimal stop at 1,100 twips and starts with a tab, and
+/// two 2,400-twip text columns.
+fn decimal_tab_row() -> Vec<(usize, i64, i64)> {
+    let cell = |w: i64, ppr: &str, text: &str| {
+        format!(
+            r#"<w:tc><w:tcPr><w:tcW w:w="{w}" w:type="dxa"/></w:tcPr><w:p><w:pPr>{ppr}</w:pPr><w:r>{text}</w:r></w:p></w:tc>"#
+        )
+    };
+    let dtab = r#"<w:tabs><w:tab w:val="decimal" w:pos="1100"/></w:tabs>"#;
+    let row = [
+        cell(2600, "", "<w:t>Cash</w:t>"),
+        cell(1600, dtab, "<w:tab/><w:t>$1,361,479.00</w:t>"),
+        cell(2400, "", "<w:t>A</w:t>"),
+        cell(2400, "", "<w:t>B%</w:t>"),
+    ]
+    .concat();
+    let props = r#"<w:tblW w:w="9000" w:type="dxa"/><w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar>"#;
+    let body = format!(
+        r#"<w:tbl><w:tblPr>{props}</w:tblPr><w:tblGrid><w:gridCol w:w="2600"/><w:gridCol w:w="1600"/><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid><w:tr>{row}</w:tr></w:tbl>"#
+    );
+    let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), on_base()).list;
+    vec![
+        find(&list, 'C'),
+        find(&list, '$'),
+        *find_all(&list, '9').last().unwrap(),
+        find(&list, 'A'),
+        find(&list, 'B'),
+    ]
+}
+
+#[test]
+fn widens_an_autofit_column_to_the_line_that_a_cells_decimal_stop_places() {
+    // The amount line starts at the implicit decimal stop (1,100 twips), whose explicit tab goes
+    // on to the next default stop (1,440 twips), so its 13 characters of 100 twips need 2,740
+    // twips: the column takes 2,940 twips with its margins, to a device dot, and keeps the
+    // amount on one line.
+    let twip = 1270;
+    let [cash, dollar, nine, a, b] = decimal_tab_row()[..] else {
+        unreachable!()
+    };
+    assert_eq!(dollar.2, cash.2, "the amount stays on the first line");
+    assert_eq!(nine.2, cash.2, "the amount stays on the first line");
+    let amount_start = dollar.1 - 1440 * twip;
+    assert!(((a.1 - amount_start) / twip - 2940).abs() <= 3);
+    assert!(cash.1 < dollar.1 && a.1 < b.1);
+}
