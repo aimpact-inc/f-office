@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Tests
+
+- **Column edges of a content-autofit balance sheet against Word (`f-office-docx`)**: A regression test fixes the column widths that the autofit solver gives a nine-column balance sheet with no preferred widths to the column edges that Word 16 for Windows lays out, within the 15-twip step of Word's layout dump.
+
 ## [0.10.0] - 2026-12-16
 
 ### Added
