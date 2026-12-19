@@ -4419,3 +4419,59 @@ fn widens_an_autofit_column_to_the_line_that_a_cells_decimal_stop_places() {
     assert!(((a.1 - amount_start) / twip - 2940).abs() <= 3);
     assert!(cash.1 < dollar.1 && a.1 < b.1);
 }
+
+#[test]
+fn fits_a_nine_column_content_autofit_table_end_to_end() {
+    // End-to-end counterpart of `columns::tests::fits_a_content_autofit_balance_sheet_to_word_s_column_edges`:
+    // no preferred table/column widths, wrapping label and note columns, and five equal-width
+    // amount columns whose solved column edges must match the proportional-slack formula.
+    let cell = |text: &str| {
+        format!(
+            r#"<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/></w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"#
+        )
+    };
+    let grid: String = (0..9).map(|_| r#"<w:gridCol w:w="1000"/>"#).collect();
+    let row0 = [
+        cell("Description label wrapping across several words"),
+        cell("AAA"),
+        cell("BBBB"),
+        cell("AAA"),
+        cell("BBBB"),
+        cell("AAA"),
+        cell("CC DD"),
+        cell("EE"),
+        cell("FF"),
+    ]
+    .concat();
+    let props = r#"<w:tblW w:w="0" w:type="auto"/><w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar>"#;
+    let body = format!(
+        r#"<w:tbl><w:tblPr>{props}</w:tblPr><w:tblGrid>{grid}</w:tblGrid><w:tr>{row0}</w:tr></w:tbl>"#
+    );
+    let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), on_base()).list;
+    let a = find_all(&list, 'A');
+    let b = find_all(&list, 'B');
+    let c = find(&list, 'C');
+    let e = find(&list, 'E');
+    let f = find(&list, 'F');
+    // Fake font is 100 twips per glyph plus 200 twips left+right margin per cell:
+    // col 1,3,5 = "AAA" (500 twips), col 2,4 = "BBBB" (600 twips), col 7 = "EE" (400), col 8 = "FF" (400).
+    let twip = 1270;
+    let col_a0 = a[0].1;
+    let col_b0 = b[0].1;
+    let col_a1 = a[3].1;
+    let col_b1 = b[4].1;
+    let col_a2 = a[6].1;
+    // Device-dot snapping (1 dot = 2.4 twips at 600 dpi) can shift a column edge by up to 3 twips.
+    assert!(((col_b0 - col_a0) / twip - 500).abs() <= 3);
+    assert!(((col_a1 - col_b0) / twip - 600).abs() <= 3);
+    assert!(((col_b1 - col_a1) / twip - 500).abs() <= 3);
+    assert!(((col_a2 - col_b1) / twip - 600).abs() <= 3);
+    assert!(((c.1 - col_a2) / twip - 500).abs() <= 3);
+    assert!(
+        ((f.1 - e.1) / twip - 400).abs() <= 3,
+        "f.1 - e.1 = {} twips (e={e:?}, f={f:?})",
+        (f.1 - e.1) / twip
+    );
+    assert!(a.iter().all(|g| g.2 == a[0].2));
+    assert!(b.iter().all(|g| g.2 == b[0].2));
+}
