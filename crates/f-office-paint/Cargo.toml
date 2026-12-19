@@ -45,7 +45,7 @@ f-office-effects = { version = "0.10.0", path = "../f-office-effects", optional 
 f-office-fonts = { version = "0.10.0", path = "../f-office-fonts" }
 f-office-jpeg = { version = "0.10.0", path = "../f-office-jpeg", optional = true }
 f-office-units = { version = "0.10.0", path = "../f-office-units" }
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"], optional = true }
+image = { version = "0.25.9", default-features = false, features = ["jpeg", "png"], optional = true }
 moxcms = { version = "0.8.1", default-features = false, features = ["lut"], optional = true }
 tiff = { version = "0.11.3", default-features = false, optional = true }
 zune-core = { version = "0.5.3", default-features = false, optional = true }
