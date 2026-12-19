@@ -196,6 +196,7 @@ struct Part {
     zip_index: Option<usize>,
     compressed_size: u64,
     uncompressed_size: u64,
+    crc32: u32,
     counted: AtomicBool,
     data: OnceLock<Result<Vec<u8>, Error>>,
 }
@@ -207,6 +208,7 @@ impl Clone for Part {
             zip_index: self.zip_index,
             compressed_size: self.compressed_size,
             uncompressed_size: self.uncompressed_size,
+            crc32: self.crc32,
             counted: AtomicBool::new(self.counted.load(Ordering::Relaxed)),
             data: self.data.clone(),
         }
@@ -286,6 +288,7 @@ impl Package {
             }
             let uncompressed_size = file.size();
             let compressed_size = file.compressed_size();
+            let crc32 = file.crc32();
             check_entry(uncompressed_size, compressed_size, limits)?;
             declared_total = declared_total.saturating_add(uncompressed_size);
             if declared_total > limits.max_total_size {
@@ -300,6 +303,7 @@ impl Package {
                         zip_index: Some(index),
                         compressed_size,
                         uncompressed_size,
+                        crc32,
                         counted: AtomicBool::new(false),
                         data: OnceLock::new(),
                     });
@@ -417,6 +421,13 @@ impl Package {
             .map(|part| part.uncompressed_size)
     }
 
+    /// Returns the CRC-32 checksum of `name` from the ZIP central directory (or computed from the
+    /// in-memory bytes given to [`Package::with_parts`]), without decompressing the part.
+    #[must_use]
+    pub fn part_crc32(&self, name: &str) -> Option<u32> {
+        self.parts.get(&key(name)).map(|part| part.crc32)
+    }
+
     /// Inflates `part` from the backing ZIP archive while enforcing actual size, ratio, and
     /// cumulative total limits.
     fn inflate_part(&self, part: &Part) -> Result<Vec<u8>, Error> {
@@ -524,11 +535,14 @@ impl Package {
             if in_relationships_folder(&found) {
                 copy.relationships.insert(found.clone(), OnceLock::new());
             }
+            let mut crc = flate2::Crc::new();
+            crc.update(bytes);
             let part = Part {
                 name,
                 zip_index: None,
                 compressed_size: size,
                 uncompressed_size: size,
+                crc32: crc.sum(),
                 counted: AtomicBool::new(true),
                 data: OnceLock::from(Ok(bytes.to_vec())),
             };
