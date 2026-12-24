@@ -235,3 +235,33 @@ fn draws_the_side_line_on_each_part_of_a_paragraph_that_runs_through_a_split_row
         assert_eq!(down(page.items()).len(), 1);
     }
 }
+
+#[test]
+fn starts_the_side_line_at_the_top_of_the_part_that_the_first_line_moves_to() {
+    // Whatever room the lines above leave on the row's first page, a paragraph over four pages
+    // fills the second and the third page, with a side line from the top of the part on both.
+    let words = "word ".repeat(1500);
+    let long = boxed(&["left"], "").replace(">B<", &format!(">{words}<"));
+    let target = || {
+        on_base_with(|profile| {
+            profile
+                .with_variant(BoxSideReach::Spacing)
+                .with_variant(CellParagraphBorders::Whole)
+                .with_variant(CellClip::InsideLines)
+                .with_variant(ParagraphPartFrames::EachPart)
+        })
+    };
+    // One more line above each time, up to the first count that leaves no room for a line.
+    for above in 40..80 {
+        let cell = [p("A").repeat(above), long.clone()].concat();
+        let body = table("", &[3000], &[("", &[cell.as_str()])]);
+        let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target()).list;
+        let lines: Vec<_> = list.pages().iter().map(|page| down(page.items())).collect();
+        assert_eq!((lines[1].len(), lines[2].len()), (1, 1), "{above}");
+        assert_eq!(lines[1][0].0, lines[2][0].0, "{above}");
+        if lines[0].is_empty() {
+            return;
+        }
+    }
+    panic!("the first line never moved");
+}

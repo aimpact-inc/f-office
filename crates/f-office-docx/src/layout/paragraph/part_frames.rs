@@ -79,6 +79,10 @@ impl Layout<'_> {
             self.fill_paragraph(fill, (None, None), &frame.props);
             frame.continued = true;
             frame.placed = self.output.placed.len();
+        } else if self.filled_part().is_some() {
+            // The first line moves to the cell's next part, which lies on the same page of the
+            // layout, so the page does not show that the start is no longer valid.
+            frame.continued = true;
         }
         self.open_frame = Some(frame);
     }
