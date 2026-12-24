@@ -5,7 +5,9 @@ use f_office_paint::{Point, Rgb};
 use f_office_units::{Edges, Length};
 
 use super::{DrawnLine, Junction};
+use crate::layout::dashes::Direction;
 use crate::layout::decisions::darkness;
+use crate::props::DashStyle;
 
 /// A vertical line of a row that ends at the row's bottom, as the row below meets it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +18,8 @@ pub(in crate::layout::table) struct LineAbove {
     pub(in crate::layout::table) width: Length,
     /// The line's color.
     pub(in crate::layout::table) color: Rgb,
+    /// The style of the waves that the line shows, if any.
+    pub(in crate::layout::table) waves: Option<DashStyle>,
     /// Whether the line is the whole of its side: a side of one line, without dashes.
     pub(in crate::layout::table) whole: bool,
 }
@@ -30,6 +34,7 @@ impl LineAbove {
             },
             width: line.edges.width(),
             color: line.color,
+            waves: line.waves(),
             whole: whole(line),
         }
     }
@@ -37,7 +42,7 @@ impl LineAbove {
 
 /// Whether a line is a side of one line, without dashes.
 fn whole(line: &DrawnLine) -> bool {
-    line.dash.is_none()
+    !line.breaks()
         && line
             .side
             .is_some_and(|(_, border)| border.lines().len() == 1)
@@ -48,6 +53,8 @@ fn whole(line: &DrawnLine) -> bool {
 struct Arm {
     thick: Length,
     color: Rgb,
+    /// The style of the waves that the line shows, if any.
+    waves: Option<DashStyle>,
 }
 
 impl Arm {
@@ -59,7 +66,7 @@ impl Arm {
     }
 }
 
-/// The color of the box of a crossing and whether a vertical line runs on through it, whose vertical arms are the line `up` of the row above and
+/// The line that covers the box of a crossing and whether a vertical line runs on through it, whose vertical arms are the line `up` of the row above and
 /// the line `down` of the row below, and whose arms across are those on its left and right. The
 /// vertical line runs on through the box where its two arms are as thick, in the color of the
 /// upper one, and the line across where its two arms look the same.
@@ -69,11 +76,11 @@ impl Arm {
 /// - Where both run on, the thicker one covers the box, the line across of two as thick.
 /// - A vertical line that runs on alone covers the box, unless an arm across is as thick and
 ///   darker.
-fn cover(up: Arm, down: Option<Arm>, across: [Option<Arm>; 2]) -> (Rgb, bool) {
+fn cover(up: Arm, down: Option<Arm>, across: [Option<Arm>; 2]) -> (Arm, Direction, bool) {
     let (horizontal, through) = match across {
         [Some(left), Some(right)] => (left.or_heavier(right), left == right),
         [Some(arm), None] | [None, Some(arm)] => (arm, false),
-        [None, None] => return (up.color, down.is_some()),
+        [None, None] => return (up, Direction::Down, down.is_some()),
     };
     let runs_on = down.is_some_and(|down| down.thick == up.thick);
     let vertical_covers = if through {
@@ -82,9 +89,9 @@ fn cover(up: Arm, down: Option<Arm>, across: [Option<Arm>; 2]) -> (Rgb, bool) {
         up.thick != horizontal.thick || horizontal.or_heavier(up) == up
     };
     if runs_on && vertical_covers {
-        (up.color, true)
+        (up, Direction::Down, true)
     } else {
-        (horizontal.color, false)
+        (horizontal, Direction::Across, false)
     }
 }
 
@@ -118,10 +125,12 @@ pub(super) fn cover_crossings(
         let up = Arm {
             thick: line.width,
             color: line.color,
+            waves: line.waves,
         };
         let down = below.first().map(|v| Arm {
             thick: v.edges.width(),
             color: v.color,
+            waves: v.waves(),
         });
         let (left, right) = match below.first() {
             Some(v) if v.edges.width() > line.width => (v.edges.left, v.edges.right),
@@ -141,6 +150,7 @@ pub(super) fn cover_crossings(
                 .map(|h| Arm {
                     thick: h.edges.height(),
                     color: h.color,
+                    waves: h.waves(),
                 })
                 .reduce(Arm::or_heavier)
         };
@@ -151,7 +161,15 @@ pub(super) fn cover_crossings(
         }
         let lowest =
             |lines: &mut dyn Iterator<Item = &DrawnLine>| lines.map(|h| h.edges.bottom).max();
-        let (color, runs_on) = cover(up, down, across);
+        let (covers, direction, runs_on) = cover(up, down, across);
+        // Two lines of one wave style show the waves of the line down, unless it ends at a line
+        // across that runs on.
+        let crossed = down.is_some() || across.contains(&None);
+        let direction = if crossed && (up.waves, up.color) == (covers.waves, covers.color) {
+            Direction::Down
+        } else {
+            direction
+        };
         let bottom = lowest(&mut beside.iter().copied())
             .or_else(|| lowest(&mut horizontal.iter().filter(|h| h.edges.top == top)))
             .max(band.filter(|_| runs_on));
@@ -174,7 +192,8 @@ pub(super) fn cover_crossings(
         squares.retain(|square| !inside(square.edges));
         squares.push(Junction {
             edges,
-            color,
+            color: covers.color,
+            waves: covers.waves.map(|style| (style, direction)),
             count,
             sides: (None, None),
         });
@@ -197,6 +216,7 @@ mod tests {
         Arm {
             thick: Length::from_eighth_points(eighths).unwrap(),
             color,
+            waves: None,
         }
     }
 
@@ -205,7 +225,7 @@ mod tests {
         // Without a line across, as inside merged cells, the upper line covers the box.
         let (thick_red, thick_blue) = (arm(18, RED), arm(18, BLUE));
         let thin = arm(8, GRAY);
-        let color = |up, down, across| cover(up, down, across).0;
+        let color = |up, down, across| cover(up, down, across).0.color;
         assert_eq!(color(thick_red, Some(thick_blue), [None, None]), RED);
         assert_eq!(color(thick_blue, Some(thick_red), [None, None]), BLUE);
         // A thick line that runs on down covers a thin one across, and the other way round.

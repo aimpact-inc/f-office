@@ -161,8 +161,8 @@ fn draws_corner(across: &Band) -> bool {
 /// line of the same depth to the side's inner edge. Where they cross, these are the corner
 /// square twice, in the side's color and then in `across`'s. A line without one of the same
 /// depth on the other side covers the other side's whole band. The pieces take the colors of
-/// [`piece_colors`].
-fn depth_pieces(across: &Band, side: &Band) -> Vec<Rect> {
+/// [`piece_colors`], and each has the direction of its line.
+fn depth_pieces(across: &Band, side: &Band) -> Vec<(Rect, Direction)> {
     let mut pieces = Vec::new();
     for depth in 0..across.lines.len().max(side.lines.len()) {
         let (across_line, side_line) = (across.line_at(depth), side.line_at(depth));
@@ -170,24 +170,26 @@ fn depth_pieces(across: &Band, side: &Band) -> Vec<Rect> {
         if let Some(line) = side_line {
             let from = across_line.map_or(across.start, |other| other.outer);
             let (top, bottom) = ordered(from, across.inner_edge(), across.end());
-            pieces.push(Rect {
+            let piece = Rect {
                 x: line.at,
                 y: top,
                 width: line.thickness,
                 height: bottom - top,
                 color: colors.0,
-            });
+            };
+            pieces.push((piece, Direction::Down));
         }
         if let Some(line) = across_line {
             let from = side_line.map_or(side.start, |other| other.outer);
             let (left, right) = ordered(from, side.inner_edge(), side.end());
-            pieces.push(Rect {
+            let piece = Rect {
                 x: left,
                 y: line.at,
                 width: right - left,
                 height: line.thickness,
                 color: colors.1,
-            });
+            };
+            pieces.push((piece, Direction::Across));
         }
     }
     pieces
@@ -434,6 +436,24 @@ impl Layout<'_> {
         }
     }
 
+    /// The pieces of the corner of `across` and `side` ([`depth_pieces`]), each whole, or as its
+    /// waves where its line shows them: those of the side where the two lines are of one style.
+    fn corner_pieces(&mut self, across: &Band, side: &Band) -> Vec<Item> {
+        let waves = |band: &Band| band.border.dash.filter(|dash| !dash.breaks_line());
+        let alike = waves(across) == waves(side);
+        depth_pieces(across, side)
+            .into_iter()
+            .flat_map(|(piece, direction)| {
+                let band = match direction {
+                    Direction::Across => across,
+                    Direction::Down => side,
+                };
+                let direction = if alike { Direction::Down } else { direction };
+                self.border_piece(&piece, waves(band), direction)
+            })
+            .collect()
+    }
+
     /// Draws `across`, the top or the bottom line of a paragraph's box as the paragraph drew
     /// it, again in its entry of the page items with the pieces of its corners where it meets
     /// the sides `left` and `right`, in the order that the target draws them: the left corner,
@@ -453,7 +473,7 @@ impl Layout<'_> {
         let over_left = match left {
             Some((Join::AcrossOver, side)) => Some(side.start),
             Some((_, side)) => {
-                items.extend(depth_pieces(across, side).into_iter().map(Item::Rect));
+                items.extend(self.corner_pieces(across, side));
                 None
             }
             None => None,
@@ -492,7 +512,7 @@ impl Layout<'_> {
                     items.extend(self.border_piece(&piece, dash, Direction::Across));
                 }
             }
-            Some((_, side)) => items.extend(depth_pieces(across, side).into_iter().map(Item::Rect)),
+            Some((_, side)) => items.extend(self.corner_pieces(across, side)),
             None => {}
         }
         items.extend(bottom_shadow_items(
@@ -536,7 +556,7 @@ impl Layout<'_> {
                 height: to - from,
                 color: side.color(line.index),
             };
-            self.side_pieces(rect, side.border.dash, inner);
+            self.side_pieces(&rect, side.border.dash, inner);
         }
         if !side.outer_first && side.border.shadow {
             self.items.push(Item::Rect(Rect {
@@ -599,8 +619,8 @@ impl Layout<'_> {
 
     /// Draws the top or bottom horizontal band of an inline character border with its nested corners.
     fn draw_run_border_across(&mut self, across: &Band, (left, right): (&Band, &Band)) {
-        self.items
-            .extend(depth_pieces(across, left).into_iter().map(Item::Rect));
+        let corner = self.corner_pieces(across, left);
+        self.items.extend(corner);
         if right.start > left.end() {
             for line in (0..across.lines.len()).filter_map(|i| across.line(i)) {
                 let rect = Rect {
@@ -614,8 +634,8 @@ impl Layout<'_> {
                 self.items.extend(pieces);
             }
         }
-        self.items
-            .extend(depth_pieces(across, right).into_iter().map(Item::Rect));
+        let corner = self.corner_pieces(across, right);
+        self.items.extend(corner);
     }
 
     /// Draws the left or right vertical side of an inline character border (plus right shadow).

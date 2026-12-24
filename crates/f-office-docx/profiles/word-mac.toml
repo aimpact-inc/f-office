@@ -334,6 +334,10 @@ value = "OneLine"
 [quirks.ArtPageBorders]
 value = "NotDrawn"
 
+# A table's or a paragraph's line of wave, doubleWave or dashDotStroked is one line of its width.
+[quirks.WaveBorders]
+value = "OneLine"
+
 # A page border's side of wave, doubleWave or dashDotStroked is one line of its width.
 [quirks.PicturePageBorders]
 value = "OneLine"

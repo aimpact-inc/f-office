@@ -46,7 +46,8 @@ use crate::quirks::{
     NumberForms, OwnSeparatorSpacing, PageWithoutSection, ParagraphStyleReference,
     ParagraphsInText, PictureAspect, PicturePageBorders, PictureTurns, Quirks, RepeatedNoteId,
     RunStyleReference, SavedDateWithoutPicture, SectionEndFoot, SmallPageSides, TemplateTheme,
-    TocLinkStyle, UnderlineForms, VmlPictureRoom, VmlPreviewRoom, VmlTextPath, ZeroFontSize,
+    TocLinkStyle, UnderlineForms, VmlPictureRoom, VmlPreviewRoom, VmlTextPath, WaveBorders,
+    ZeroFontSize,
 };
 use crate::reader::PartReader;
 use crate::styles::{Styles, TemplateStyles, Theme};
@@ -1736,6 +1737,7 @@ pub(crate) struct BorderStyles {
     large_gaps: LargeGapBorders,
     art: ArtPageBorders,
     pieces: PicturePageBorders,
+    waves: WaveBorders,
 }
 
 impl BorderStyles {
@@ -1745,6 +1747,7 @@ impl BorderStyles {
             large_gaps: quirks.large_gap_borders,
             art: quirks.art_page_borders,
             pieces: quirks.picture_page_borders,
+            waves: quirks.wave_borders,
         }
     }
 
@@ -1756,6 +1759,7 @@ impl BorderStyles {
             large_gaps,
             art: ArtPageBorders::NotDrawn,
             pieces: PicturePageBorders::OneLine,
+            waves: WaveBorders::OneLine,
         }
     }
 
@@ -1782,6 +1786,18 @@ impl BorderStyles {
             PicturePageBorders::OneLine => false,
             // quirk: PicturePageBorders::Pieces (src/quirks.rs)
             PicturePageBorders::Pieces => true,
+        }
+    }
+
+    /// Whether the target draws a line of `wave`, `doubleWave` or `dashDotStroked` of a table, a
+    /// cell or a paragraph as a band that shows the style (`WaveBorders::Waves`); under `OneLine`
+    /// it is one line of its width, with a warning that its style is not supported.
+    pub(crate) const fn draws_waves(self) -> bool {
+        match self.waves {
+            // quirk: WaveBorders::OneLine (src/quirks.rs)
+            WaveBorders::OneLine => false,
+            // quirk: WaveBorders::Waves (src/quirks.rs)
+            WaveBorders::Waves => true,
         }
     }
 

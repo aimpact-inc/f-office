@@ -110,7 +110,7 @@ fn joint(across: &Side<'_>, down: &Side<'_>, above: &[Point]) -> Option<Joint> {
             .lines
             .iter()
             .chain(&down.lines)
-            .any(|line| line.dash.is_some())
+            .any(|line| line.breaks())
     {
         return None;
     }

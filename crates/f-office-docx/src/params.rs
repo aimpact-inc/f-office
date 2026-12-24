@@ -2513,6 +2513,43 @@ pub const ART_PICTURES_REACH_LIMIT: i32 = 4 * ART_PICTURE_UNIT;
 /// - status: measured
 pub const ART_PICTURE_EXTRA_DOTS: i64 = 1;
 
+/// How wide the band of a table's or a paragraph's line of `wave` or `dashDotStroked` is, on a
+/// target that draws it as a band (`WaveBorders::Waves`), at every width of the line but
+/// [`WIDE_WAVE_PIECE_EIGHTHS`] of a `wave`: 3 pt.
+///
+/// - unit: eighths of a point
+/// - status: measured
+pub const WAVE_BAND_EIGHTHS: i64 = 24;
+
+/// How wide the band of a table's or a paragraph's line of `wave` is at
+/// [`WIDE_WAVE_PIECE_EIGHTHS`]: 3.75 pt.
+///
+/// - unit: eighths of a point
+/// - status: measured
+pub const WIDE_WAVE_BAND_EIGHTHS: i64 = 30;
+
+/// How wide the band of a table's or a paragraph's line of `doubleWave` is, at every width of the
+/// line: 5.25 pt.
+///
+/// - unit: eighths of a point
+/// - status: measured
+pub const DOUBLE_WAVE_BAND_EIGHTHS: i64 = 42;
+
+/// How many pixels of Word's pattern a border line's band of `wave` or `dashDotStroked` is wide,
+/// and each of the two waves of `doubleWave` about as many: the line of a wave and each stroke
+/// are one pixel thick.
+///
+/// - unit: count
+/// - status: measured
+pub const WAVE_BORDER_PIXELS: i64 = 8;
+
+/// Where the strokes of a border line of `dashDotStroked` start along each repeat of its pattern,
+/// which is 16 pixels long: a dash of five strokes and a dot of one.
+///
+/// - unit: pixels of [`WAVE_BORDER_PIXELS`] to the band
+/// - status: measured
+pub const DASH_DOT_STROKES: [i64; 6] = [0, 2, 4, 6, 8, 12];
+
 /// How wide the band of a page border's side of `wave` is across the side, on a target that
 /// draws its pieces (`PicturePageBorders::Pieces`), at every width but
 /// [`WIDE_WAVE_PIECE_EIGHTHS`].

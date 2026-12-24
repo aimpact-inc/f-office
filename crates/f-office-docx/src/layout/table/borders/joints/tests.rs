@@ -75,6 +75,7 @@ fn square(left: i64, top: i64) -> Junction {
     Junction {
         edges: edges(left, top, left + 2, top + 2),
         color: Rgb::default(),
+        waves: None,
         count: 1,
         sides: (Some(1), Some(2)),
     }

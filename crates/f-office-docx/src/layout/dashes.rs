@@ -5,11 +5,13 @@
 //! drawn as its dashes is one group of them under the piece's box, which the PDF writer places
 //! as its target's writer does (`f_office_paint::GroupPlaces::Dashes`).
 
-use f_office_paint::{Group, GroupPlaces, Item, Rect, Rgb};
+use f_office_paint::{FillRule, Group, GroupClip, GroupPlaces, Item, PathItem, Rect, Rgb};
 use f_office_units::{Edges, Length};
 
 use crate::params::MAX_DASHED_PAGE_ITEMS;
 use crate::props::DashStyle;
+
+pub(in crate::layout) mod waves;
 
 /// The way that a border line runs: across the page, as a horizontal line does, or down it,
 /// as a vertical line does.
@@ -63,7 +65,9 @@ pub(in crate::layout) fn along(
 /// `direction`, in `color`, on a page whose body holds `held` items before it: a group of the
 /// piece's dashes under the piece's box ([`Group::of_dashes`]), or the piece whole, one filled
 /// rectangle, when it has no dash style or no width, or when its dashes would take the page
-/// beyond [`MAX_DASHED_PAGE_ITEMS`] items. Says whether the limit made the piece whole.
+/// beyond [`MAX_DASHED_PAGE_ITEMS`] items. A piece of a wave's style is one path of its waves or
+/// strokes under the piece's box ([`waves::outlines`]), which the writer places point by point
+/// ([`GroupPlaces::Points`]). Says whether the limit made the piece whole.
 pub(in crate::layout) fn drawn_piece(
     b: Edges<Length>,
     (dash, color): (Option<DashStyle>, Rgb),
@@ -82,6 +86,21 @@ pub(in crate::layout) fn drawn_piece(
     let (_, _, width) = along_and_across(b, direction);
     match dash {
         Some(_) if width <= Length::ZERO => (rect(b), false),
+        Some(DashStyle::Pieces(style))
+            if held.saturating_add(waves::count(b, style, direction)) <= MAX_DASHED_PAGE_ITEMS =>
+        {
+            let waves = Item::Path(PathItem {
+                commands: waves::outlines(b, style, direction),
+                color,
+                fill_rule: FillRule::NonZero,
+            });
+            let clip = GroupClip::rect(b.left, b.top, b.width(), b.height());
+            let group = Group {
+                places: GroupPlaces::Points,
+                ..Group::of_page(vec![waves], clip)
+            };
+            (Item::Group(group), false)
+        }
         Some(dash)
             if held.saturating_add(dash_count(b, dash, direction)) <= MAX_DASHED_PAGE_ITEMS =>
         {
@@ -122,14 +141,20 @@ pub(in crate::layout) fn squares_at_ends(dash: Option<DashStyle>) -> bool {
 
 /// The piece of a line that `item` draws, as one filled rectangle in its color: the item where
 /// it is a filled rectangle, and the piece's box in the color of its dashes where it is a group
-/// of a piece's dashes ([`drawn_piece`]). `None` for any other item.
+/// of a piece's dashes or of its waves ([`drawn_piece`]). `None` for any other item.
 pub(in crate::layout) fn drawn_line(item: &Item) -> Option<Rect> {
     match item {
         Item::Rect(rect) => Some(rect.clone()),
-        Item::Group(group) if matches!(group.places, GroupPlaces::Dashes { .. }) => {
+        Item::Group(group)
+            if matches!(
+                group.places,
+                GroupPlaces::Dashes { .. } | GroupPlaces::Points
+            ) =>
+        {
             let edges = group.clip.as_ref()?.bounds()?;
             let color = group.items.iter().find_map(|item| match item {
                 Item::Rect(rect) => Some(rect.color),
+                Item::Path(path) => Some(path.color),
                 _ => None,
             })?;
             Some(Rect {

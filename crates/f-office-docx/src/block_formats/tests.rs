@@ -7,8 +7,8 @@ use super::{
 };
 use crate::Options;
 use crate::props::{
-    Alignment, BorderStyle, DashStyle, Depth, Gap, HighlightColor, LineSpacing, LineStyle, Strike,
-    Underline, VerticalAlign,
+    Alignment, BorderStyle, DashStyle, Depth, Gap, HighlightColor, LineSpacing, LineStyle,
+    PieceStyle, Strike, Underline, VerticalAlign,
 };
 use crate::table::Merge;
 use crate::testing::{self, WordParts as _};
@@ -343,8 +343,13 @@ fn gives_a_tables_style_borders_merges_and_fills() {
                 BorderSide::Bottom,
                 Some(line(LineStyle::Double, 12, Some([0, 0xFF, 0])))
             ),
-            // F-Office draws a wave as one line.
-            (BorderSide::Right, Some(line(LineStyle::Single, 6, None))),
+            (
+                BorderSide::Right,
+                Some(BorderLine {
+                    style: BorderStyle::Dashes(DashStyle::Pieces(PieceStyle::Wave)),
+                    ..line(LineStyle::Single, 6, None)
+                })
+            ),
             (
                 BorderSide::InsideHorizontal,
                 Some(line(LineStyle::Single, 4, None))
