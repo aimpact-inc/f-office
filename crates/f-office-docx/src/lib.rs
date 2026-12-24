@@ -2521,7 +2521,8 @@ pub(crate) fn read_styles_and_theme(
 /// Gives `styles`, the styles that a document's styles part gives, or the defaults of a document
 /// without one, the default paragraph style of Word's own template when the settings `settings`
 /// link the styles to the template and the target `reader` follows that, and the references of
-/// paragraph and run properties that the target resolves.
+/// paragraph and run properties that the target resolves. The table styles then follow the
+/// document's compatibility mode.
 pub(crate) fn link_and_refer_styles(
     reader: ReaderSettings,
     settings: &Settings,
@@ -2530,4 +2531,5 @@ pub(crate) fn link_and_refer_styles(
     reader.link_template_styles(settings.template_styles, styles);
     reader.refer_paragraphs(styles);
     reader.refer_runs(styles);
+    styles.follow_mode(settings.mode_rules, settings.table_style_override);
 }

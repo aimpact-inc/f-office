@@ -347,11 +347,14 @@ pub enum Region {
 /// The regions of a table style that format a cell of a table of `rows` rows and `columns` grid
 /// columns whose properties after the cascade are `props`: the cell of the row `row`, from 0,
 /// that covers the grid columns from `first` to before `end`. They come in the order in which they
-/// apply: the whole table, the column bands, the row bands, the first and last column, the first
+/// apply: the whole table, the row bands, the column bands, the first and last column, the first
 /// and last row, and the corner cells. The table's look turns regions on and off. Bands leave out
-/// the first and last rows and columns that have their own formatting.
+/// the first and last rows and columns that the look turns on and that the style formats, as
+/// `formats` says; one without formatting of its own is in the bands. A style without a band size,
+/// or with one of 0, shows no bands. Word 16 showed each of these.
 pub(crate) fn style_regions(
     props: &TableProps,
+    formats: impl Fn(Region) -> bool,
     (rows, columns): (usize, usize),
     row: usize,
     (first, end): (usize, usize),
@@ -361,17 +364,25 @@ pub(crate) fn style_regions(
     let last_row = look.has(Look::LAST_ROW) && row + 1 == rows;
     let first_col = look.has(Look::FIRST_COLUMN) && first == 0;
     let last_col = look.has(Look::LAST_COLUMN) && end >= columns;
+    let apart = |on: bool, region| on && formats(region);
     let mut out = vec![Region::WholeTable];
-    if !look.has(Look::NO_COLUMN_BANDS) && !first_col && !last_col {
-        let size = props.column_band.unwrap_or(NonZeroUsize::MIN);
-        let skip = usize::from(look.has(Look::FIRST_COLUMN));
+    if !look.has(Look::NO_ROW_BANDS)
+        && let Some(size) = props.row_band.and_then(NonZeroUsize::new)
+        && !apart(first_row, Region::FirstRow)
+        && !apart(last_row, Region::LastRow)
+    {
+        let skip = usize::from(apart(look.has(Look::FIRST_ROW), Region::FirstRow));
+        let index = row.saturating_sub(skip) / size;
+        out.push(band_region(index, Region::Band1Horz, Region::Band2Horz));
+    }
+    if !look.has(Look::NO_COLUMN_BANDS)
+        && let Some(size) = props.column_band.and_then(NonZeroUsize::new)
+        && !apart(first_col, Region::FirstCol)
+        && !apart(last_col, Region::LastCol)
+    {
+        let skip = usize::from(apart(look.has(Look::FIRST_COLUMN), Region::FirstCol));
         let index = first.saturating_sub(skip) / size;
         out.push(band_region(index, Region::Band1Vert, Region::Band2Vert));
-    }
-    if !look.has(Look::NO_ROW_BANDS) && !first_row && !last_row {
-        let size = props.row_band.unwrap_or(NonZeroUsize::MIN);
-        let index = row.saturating_sub(usize::from(look.has(Look::FIRST_ROW))) / size;
-        out.push(band_region(index, Region::Band1Horz, Region::Band2Horz));
     }
     let flags = [
         (first_col, Region::FirstCol),
@@ -477,10 +488,10 @@ pub struct TableProps {
     pub margins: Margins,
     /// Which parts of the table style the table shows.
     pub look: Option<Look>,
-    /// The number of rows in each row band.
-    pub row_band: Option<NonZeroUsize>,
-    /// The number of columns in each column band.
-    pub column_band: Option<NonZeroUsize>,
+    /// The number of rows in each row band; 0 turns off the bands of a style's base.
+    pub row_band: Option<usize>,
+    /// The number of columns in each column band; 0 turns off the bands of a style's base.
+    pub column_band: Option<usize>,
     /// Where the table floats, when it does (`w:tblpPr`).
     pub placement: Option<TablePlacement>,
     /// The preferred width of the table (`w:tblW`).
@@ -1202,11 +1213,9 @@ fn cell_spacing(reader: &mut PartReader, node: NodeId) -> Option<Length> {
 }
 
 /// The rows or columns of a band of a table style (`w:tblStyleRowBandSize`,
-/// `w:tblStyleColBandSize`), 1 or more.
-fn band(reader: &mut PartReader, node: NodeId) -> Option<NonZeroUsize> {
-    reader
-        .number::<usize>(node, "val", 1..=i64::MAX)
-        .and_then(NonZeroUsize::new)
+/// `w:tblStyleColBandSize`), 0 or more.
+fn band(reader: &mut PartReader, node: NodeId) -> Option<usize> {
+    reader.number::<usize>(node, "val", 0..=i64::MAX)
 }
 
 #[cfg(test)]
@@ -1224,7 +1233,6 @@ mod tests {
     use f_office_units::Edges;
     use f_office_units::Length;
     use f_office_xml::{Document, Limits};
-    use std::num::NonZeroUsize;
 
     /// The table `xml`, with the limits that its values reached and their counts.
     fn table_and_limits(xml: &str) -> (Table, Vec<(Limit, u32)>) {
@@ -1396,10 +1404,7 @@ mod tests {
             (m.top, m.left, m.bottom, m.right),
             (twips(10), twips(70), twips(5), None)
         );
-        assert_eq!(
-            (t.props.row_band, t.props.column_band),
-            (NonZeroUsize::new(2), None)
-        );
+        assert_eq!((t.props.row_band, t.props.column_band), (Some(2), Some(0)));
         assert_eq!(t.grid, vec![twips(100).unwrap(), Length::ZERO]);
     }
 
@@ -1702,10 +1707,7 @@ mod tests {
             (twips(1), twips(2), twips(3))
         );
         assert!(props.look.unwrap().has(Look::FIRST_ROW));
-        assert_eq!(
-            (props.row_band, props.column_band),
-            (NonZeroUsize::new(3), NonZeroUsize::new(4))
-        );
+        assert_eq!((props.row_band, props.column_band), (Some(3), Some(4)));
     }
 
     #[test]

@@ -1074,7 +1074,8 @@ impl<'t> TableGrid<'t> {
     /// ([`crate::table::style_regions`]).
     fn regions(&self, row: usize, span: Span) -> Vec<Region> {
         let size = (self.table.rows.len(), self.columns);
-        crate::table::style_regions(&self.props, size, row, (span.first, span.end))
+        let formats = |region| self.style.formats(region);
+        crate::table::style_regions(&self.props, formats, size, row, (span.first, span.end))
     }
 
     /// The paragraph and run properties that the table style gives a cell, with the

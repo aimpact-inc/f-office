@@ -4212,6 +4212,29 @@ pub const FRAME_PIECE_MODE: CompatibilityMode = CompatibilityMode::Mode15;
 /// - status: measured
 pub const GRID_RIGHT_INDENT_STOP_MODE: CompatibilityMode = CompatibilityMode::Mode15;
 
+/// The compatibility mode of Word 2013, from which the vertical alignment that a table style gives
+/// the whole table wins over that of its regions. Before it, a region's alignment wins.
+///
+/// - unit: compatibility mode
+/// - status: measured
+pub const WHOLE_TABLE_ALIGN_MODE: CompatibilityMode = CompatibilityMode::Mode15;
+
+/// The compatibility mode of Word 2013, from which the default paragraph style keeps its font
+/// size and alignment over a table style's when `overrideTableStyleFontSizeAndJustification` is
+/// unset. Before it, [`YIELDING_FONT_SIZE`] and a left alignment yield.
+///
+/// - unit: compatibility mode
+/// - status: measured
+pub const DEFAULT_STYLE_YIELD_STOP_MODE: CompatibilityMode = CompatibilityMode::Mode15;
+
+/// The font size of the default paragraph style that yields to a table style's own before
+/// [`DEFAULT_STYLE_YIELD_STOP_MODE`]: 12 pt. Sizes of 8, 10, 10.5, 11 and 14 pt did not yield,
+/// whatever the document defaults.
+///
+/// - unit: half-points
+/// - status: measured
+pub const YIELDING_FONT_SIZE: i64 = 24;
+
 /// The compatibility mode from which a direct `w:pPr/w:rPr/w:sz` matching `w:docDefaults` inside
 /// a table cell keeps its font size even when `overrideTableStyleFontSizeAndJustification` is
 /// unset. Before it, without that compatibility setting, the paragraph mark yields to `Normal`'s

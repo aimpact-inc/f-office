@@ -533,6 +533,21 @@ impl ModeRules {
         !self.holds_from(params::GRID_RIGHT_INDENT_STOP_MODE)
     }
 
+    /// Whether the vertical alignment that a table style gives the whole table (`w:tcPr/w:vAlign`)
+    /// wins over that of its regions (from `WHOLE_TABLE_ALIGN_MODE`).
+    #[must_use]
+    pub fn whole_table_align_wins(self) -> bool {
+        self.holds_from(params::WHOLE_TABLE_ALIGN_MODE)
+    }
+
+    /// Whether the default paragraph style's size of 12 pt and left alignment yield to a table
+    /// style's own when `overrideTableStyleFontSizeAndJustification` is unset (before
+    /// `DEFAULT_STYLE_YIELD_STOP_MODE`).
+    #[must_use]
+    pub fn default_style_yields_to_table_style(self) -> bool {
+        !self.holds_from(params::DEFAULT_STYLE_YIELD_STOP_MODE)
+    }
+
     /// Whether a direct `w:pPr/w:rPr/w:sz` matching `w:docDefaults` inside a table cell yields to
     /// `Normal`'s font size when `overrideTableStyleFontSizeAndJustification` is unset (before
     /// `TABLE_MARK_DEFAULT_SIZE_STOP_MODE`).
