@@ -466,3 +466,39 @@ fn the_lines_of_a_turned_text_box_that_fits_its_text_turn_about_its_drawn_center
     assert_eq!(turn.from.0, Length::from_points(410).unwrap());
     assert!(turn.from.1 > line.top && turn.from.1 < line.top + line.height);
 }
+
+/// A box on its side that fits its text keeps the top left corner that the box of the file has
+/// on the page, as Word 16 for Windows draws it: its center moves by half of what the height of
+/// the text differs from the file's height, right and up for a higher box.
+#[test]
+fn a_text_box_on_its_side_that_fits_its_text_keeps_its_corner_on_the_page() {
+    let body = "<wps:bodyPr><a:spAutoFit/></wps:bodyPr>";
+    let center = |degrees| {
+        let turn = line_of_turned_box(degrees, body).turn;
+        turn.expect("the turn of the line").from
+    };
+    let (upright, sideways) = (center(30), center(90));
+    // The box of the file is 100 points wide and 50 high, at 360 and 72.
+    let drawn = (upright.1 - Length::from_points(72).unwrap()) * 2;
+    let half = (drawn - Length::from_points(50).unwrap()).div_toward_zero(2);
+    assert!(half < Length::ZERO);
+    // The lines keep to whole parts of a twip, so the height of the text differs with its place.
+    let near = |a: Length, b: Length| (a - b).units().abs() <= Length::UNITS_PER_TWIP;
+    assert!(near(sideways.0, upright.0 + half), "{sideways:?}");
+    assert!(near(sideways.1, upright.1 - half), "{sideways:?}");
+    let left = sideways.0 - drawn.div_toward_zero(2);
+    assert!(
+        near(left, Length::from_points(410 - 25).unwrap()),
+        "{left:?}"
+    );
+}
+
+/// A box on its side that keeps its text upright keeps the height of the file, so the height of
+/// its text does not move it.
+#[test]
+fn a_text_box_on_its_side_with_upright_text_keeps_its_place() {
+    let fitted = r#"<wps:bodyPr upright="1"><a:spAutoFit/></wps:bodyPr>"#;
+    let fixed = r#"<wps:bodyPr upright="1"/>"#;
+    let [fitted, fixed] = [fitted, fixed].map(|body| line_of_turned_box(90, body));
+    assert_eq!((fitted.left, fitted.top), (fixed.left, fixed.top));
+}
