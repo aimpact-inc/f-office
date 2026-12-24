@@ -623,7 +623,7 @@ impl Layout<'_> {
         (from, merges): (usize, &mut Merges),
     ) {
         let end = end.max(top + Self::minimum(shape, index));
-        let last = index + 1 == shape.grid.table.rows.len();
+        let last = index + 1 == shape.grid.table.rows.len() && !shape.grid.continues_after();
         let next_slots = Self::next_page_slots(shape, index, later_above);
         // The row's last part starts a page: no vertical line runs on into it, and the row
         // below meets its vertical lines.

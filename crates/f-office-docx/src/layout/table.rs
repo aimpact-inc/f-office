@@ -6,6 +6,7 @@ mod clips;
 mod columns;
 mod floating;
 mod frames;
+mod join;
 mod keeps;
 mod merges;
 mod nested;
@@ -31,6 +32,8 @@ use crate::styles::TableStyle;
 use crate::table::{Cell, HeightRule, Row, Table, TableAlignment, TablePlacement, VerticalAlign};
 pub(crate) use cell_slots::{CellAlone, CellItems, CellSlot};
 pub(super) use clips::CellClips;
+use join::JoinSeam;
+pub(super) use join::{JoinedChain, TableJoin};
 use keeps::Around;
 use merges::{FirstPart, Merges};
 pub(super) use row_starts::{RowStart, RowStarts, RowVia};
@@ -651,6 +654,11 @@ impl Layout<'_> {
 
     /// Lays out a table at the current position, with `rest` the blocks after it.
     pub(super) fn table(&mut self, table: &Table, rest: Rest<'_>) {
+        self.table_with_join(table, rest, TableJoin::default());
+    }
+
+    /// Lays out a table at the current position with adjacent-table join context `join`.
+    pub(super) fn table_with_join(&mut self, table: &Table, rest: Rest<'_>, mut join: TableJoin) {
         let Some(shown) = self.shown_table(table) else {
             return;
         };
@@ -667,30 +675,45 @@ impl Layout<'_> {
             self.floating_table(table, style, placement);
             return;
         }
-        self.break_page_before_table(table);
+        let had_seam = join.seam.is_some();
+        if !had_seam {
+            self.break_page_before_table(table);
+        }
         self.after_break = false;
         self.section_previous = None;
         let kept_before = self.previous.as_ref().is_some_and(|previous| previous.kept);
         // The space after the paragraph before the table stays above it, unless contextual
         // spacing removes it before the first paragraph of the first cell.
-        let table_prev = self.advance_before_table(table);
+        let table_prev = if had_seam {
+            self.table_prev_style.clone()
+        } else {
+            self.advance_before_table(table)
+        };
         self.place_column_top();
         let outer_table_prev = std::mem::replace(&mut self.table_prev_style, table_prev);
         let outer = self.column.clone();
         let numbering = self.numbering.clone();
         let least = self.least_widths_for(table, &style);
         let mut table_column = outer.clone();
-        let mut shape = Shape::new(
+        let mut shape = Shape::new_with_join(
             table,
             style.clone(),
             &table_column,
             &self.shape_context(),
             &least,
+            join.clone(),
         );
         let narrowed =
             self.page.is_none() && self.clear_table_wraps(&mut shape, &outer, &mut table_column);
         if narrowed {
-            shape = Shape::new(table, style, &table_column, &self.shape_context(), &least);
+            shape = Shape::new_with_join(
+                table,
+                style.clone(),
+                &table_column,
+                &self.shape_context(),
+                &least,
+                join.clone(),
+            );
         }
         let around = Around {
             column: &table_column,
@@ -712,16 +735,22 @@ impl Layout<'_> {
             kept_before,
             table_prev: self.table_prev_style.as_ref(),
             outer_table_prev: outer_table_prev.as_ref(),
+            join: if join.is_default() {
+                None
+            } else {
+                Some(join.clone())
+            },
         };
         let hides_rows = matches!(shown, Cow::Owned(_));
         let frame = self.table_frame((&shown, hides_rows), &start, narrowed);
         let rows = self.enter_table_rows(frame);
-        self.rows(&mut shape, (paging, paginate.then_some(around)));
+        let seam = self.rows_with_join(&mut shape, (paging, paginate.then_some(around)), &mut join);
         self.leave_table_rows(rows);
         // The rows stopped at the start of a page, from which the layout goes on with them.
         if self.row_starts.stopped() {
             return;
         }
+        self.finish_joined_table(table, &style, &table_column, &least, &shape, seam);
         let moved = (self.output.pages.len(), self.column_index) != start_area;
         self.end_table(table, &shape, (outer, outer_table_prev), moved);
     }
@@ -1133,6 +1162,40 @@ impl Layout<'_> {
         self.rows_with_overflow_offset(shape, (paging, around), Length::ZERO, Length::ZERO);
     }
 
+    /// Lays out the rows of a table with adjacent-table join context `join`, returning the
+    /// bottom seam snapshot when another joined table follows immediately on the same page.
+    fn rows_with_join(
+        &mut self,
+        shape: &mut Shape,
+        (paging, around): (Paging, Option<Around<'_>>),
+        join: &mut TableJoin,
+    ) -> Option<JoinSeam> {
+        let mut merges = Merges {
+            paginate: paging != Paging::Whole,
+            fits_by_top: paging == Paging::ByTop,
+            lines: join.seam.as_ref().map_or_default(|seam| seam.lines.clone()),
+            ..Merges::default()
+        };
+        if let Some(seam) = &join.seam
+            && let Some(row_twips) = seam.row_twips
+        {
+            self.table_twips.row_end = Some(row_twips);
+        }
+        self.laid_rows(shape, around, &mut merges);
+        if self.row_starts.stopped() || !join.continues_after {
+            return None;
+        }
+        let last = shape.grid.table.rows.len().checked_sub(1)?;
+        Some(JoinSeam {
+            page: (self.output.pages.len(), self.column_index),
+            lines: merges.lines,
+            row_twips: self.table_twips.row_end,
+            spacing: shape.grid.spacing(),
+            cells: join::capture_seam_cells(&shape.grid, last),
+            last_row: None,
+        })
+    }
+
     /// Lays out the rows of a table like [`Self::rows`], preserving `whole_overflow_offset` below
     /// `column_top` when row 0 moves whole onto the next column or page, applying
     /// `start_flow_shift` on the starting page of a pre-mode-15 floating table above the text
@@ -1245,10 +1308,13 @@ impl Layout<'_> {
         }
     }
 
-    /// Ends the rows of `shape`'s table: the line below the last of them, and the number of
-    /// the table that holds it, `outer`, back.
+    /// Ends the rows of `shape`'s table: the line below the last of them (omitted when a joined
+    /// table follows immediately on the same page), and the number of the table that holds it,
+    /// `outer`, back.
     fn end_rows(&mut self, shape: &Shape, outer: usize) {
-        self.advance_space(shape.bottom_border(shape.grid.table.rows.len().saturating_sub(1)));
+        if !shape.grid.continues_after() {
+            self.advance_space(shape.bottom_border(shape.grid.table.rows.len().saturating_sub(1)));
+        }
         self.table_number = outer;
     }
 

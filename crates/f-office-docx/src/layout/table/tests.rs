@@ -21,6 +21,7 @@ use crate::tests::{HEADER_REFERENCE, package};
 use crate::text::{Shaper, ShaperSettings};
 use crate::{ChosenFace, Fonts};
 
+mod adjacent;
 mod cell_drawings;
 mod cell_room;
 mod clips;

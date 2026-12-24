@@ -129,7 +129,13 @@ fn leaves_the_lines_of_a_row_whole_with_a_warning_when_one_is_no_rectangle_that_
         });
         layout.items.push(other.clone());
         let part = f_office_warnings::Name::new(crate::testing::DOCUMENT);
-        assert_eq!(layout.split_at_junctions((0, None), &[], &part), []);
+        let row = super::RowLines {
+            above: &[],
+            band: None,
+            foot: false,
+            first: true,
+        };
+        assert_eq!(layout.split_at_junctions(0, row, &part), []);
         assert_eq!(layout.items.to_vec(), [line(), other]);
         let limits: Vec<_> = layout
             .output
@@ -188,7 +194,6 @@ fn the_squares_near_a_line_hold_every_square_on_it() {
         color: Rgb::default(),
         waves: None,
         count: 1,
-        sides: (None, None),
     };
     let squares = [
         square(0, 0, 4),
@@ -196,7 +201,7 @@ fn the_squares_near_a_line_hold_every_square_on_it() {
         square(20, 9, 2),
         square(30, 20, 1),
     ];
-    let order = SquareOrder::of(&squares);
+    let order = SquareOrder::of(squares.iter().map(|square| square.edges).collect());
     for (line, direction) in [
         (
             Edges {

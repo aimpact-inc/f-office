@@ -9,6 +9,7 @@ use f_office_units::Length;
 
 use super::borders::LineAbove;
 use super::columns::CellContent;
+use super::join::TableJoin;
 use super::keeps::Around;
 use super::merges::{FirstPart, Merges};
 use super::{Shape, Table};
@@ -75,9 +76,15 @@ pub(crate) struct TableFrame {
     outer_table_prev: Option<String>,
     table_number: usize,
     outer_table_number: usize,
+    join: Option<TableJoin>,
 }
 
 impl TableFrame {
+    /// The adjacent-table join context captured at the table's start, if any.
+    pub(super) const fn join(&self) -> Option<&TableJoin> {
+        self.join.as_ref()
+    }
+
     /// The table's number among the tables of its story.
     pub(crate) const fn table_number(&self) -> usize {
         self.table_number
@@ -109,6 +116,7 @@ impl PartialEq for TableFrame {
             && self.outer_table_prev == other.outer_table_prev
             && self.table_number == other.table_number
             && self.outer_table_number == other.outer_table_number
+            && self.join == other.join
     }
 }
 
@@ -214,6 +222,7 @@ pub(super) struct TableStart<'a, 't> {
     pub(super) kept_before: bool,
     pub(super) table_prev: Option<&'a String>,
     pub(super) outer_table_prev: Option<&'a String>,
+    pub(super) join: Option<TableJoin>,
 }
 
 impl Layout<'_> {
@@ -250,6 +259,7 @@ impl Layout<'_> {
             outer_table_prev: start.outer_table_prev.cloned(),
             table_number: self.output.tables + 1,
             outer_table_number: self.table_number,
+            join: start.join.clone(),
         }))
     }
 
@@ -292,6 +302,8 @@ impl Layout<'_> {
             && merges.start_flow_shift == Length::ZERO;
         let in_place = shape.follows_column()
             && !shape.moved()
+            && !shape.grid.continues_after()
+            && shape.grid.join.joined_headers.is_none()
             && self.column.cell.is_none()
             && self.fragment.is_none()
             && self.table_number == frame.table_number;
@@ -319,7 +331,14 @@ impl Layout<'_> {
         let frame = &start.frame;
         let style = self.styles.table(table.props.style.as_deref());
         let column = frame.column.column();
-        let mut shape = Shape::new(table, style, &column, &self.shape_context(), &frame.least);
+        let mut shape = Shape::new_with_join(
+            table,
+            style,
+            &column,
+            &self.shape_context(),
+            &frame.least,
+            frame.join.clone().unwrap_or_default(),
+        );
         self.table_prev_style.clone_from(&frame.table_prev);
         self.table_number = frame.table_number;
         let around = Around {
@@ -371,7 +390,14 @@ impl Layout<'_> {
         self.column = column.clone();
         self.numbering.clone_from(&frame.numbering);
         let least = self.least_widths_for(table, &style);
-        let shape = Shape::new(table, style, &column, &self.shape_context(), &least);
+        let shape = Shape::new_with_join(
+            table,
+            style,
+            &column,
+            &self.shape_context(),
+            &least,
+            frame.join.clone().unwrap_or_default(),
+        );
         shape.grid.column_widths_drawn() == frame.widths
     }
 }

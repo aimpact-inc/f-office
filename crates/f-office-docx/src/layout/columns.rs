@@ -1147,6 +1147,8 @@ impl Layout<'_> {
             east_asian_text: _,
             // Transient per-`measure_with_off_grid` scratch state, saved and restored on exit.
             last_kern_run: _,
+            // Chain state between adjacent tables; nested cell state saves and restores it.
+            joined_table_chain: _,
         } = self;
         Mark {
             row: self.row_mark(),

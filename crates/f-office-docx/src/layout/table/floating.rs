@@ -28,7 +28,14 @@ impl Layout<'_> {
         let rules = self.settings.mode_rules;
         let outer = self.column.clone();
         let least = self.least_widths_for(table, &style);
-        let probe = TableGrid::new(table, style.clone(), &outer, self.shape_context(), &least);
+        let probe = TableGrid::new_with_join(
+            table,
+            style.clone(),
+            &outer,
+            self.shape_context(),
+            &least,
+            super::join::TableJoin::default(),
+        );
         // The grid of a right-to-left table runs the other way, so its edges are the smallest
         // and the largest grid line.
         let (outer_left, outer_width) = (outer.left, outer.width);

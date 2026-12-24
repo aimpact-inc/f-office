@@ -230,7 +230,7 @@ impl Layout<'_> {
         let Some(border) = slot.borders.bottom else {
             return bottom;
         };
-        let last = index + 1 == shape.grid.table.rows.len();
+        let last = index + 1 == shape.grid.table.rows.len() && !shape.grid.continues_after();
         let drawn = (last || shape.grid.open_below(index, slot)).then(|| {
             self.bottom_parts(border, bottom)
                 .into_iter()

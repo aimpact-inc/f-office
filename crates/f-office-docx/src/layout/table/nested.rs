@@ -221,7 +221,7 @@ impl Layout<'_> {
             end = self.later_part_of(&mut cells, part, top);
         }
         let end = end.max(top + Self::minimum(shape, index));
-        let last = index + 1 == shape.grid.table.rows.len();
+        let last = index + 1 == shape.grid.table.rows.len() && !shape.grid.continues_after();
         for slot in later_slots.iter() {
             self.cell_borders(slot, (RowTop::without_rest(top), end), last);
         }

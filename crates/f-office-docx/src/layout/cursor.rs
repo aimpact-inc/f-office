@@ -374,9 +374,18 @@ impl Layout<'_> {
         match chunk.first() {
             Some(Block::Table(table)) => {
                 let next = chunks.get(index + 1).and_then(|next| next.first());
-                self.step_table((chunk, table), (next, rest), place, walk, budget, observer)
+                let after = chunks.get(index + 1..).unwrap_or_default();
+                self.step_table(
+                    (chunk, table),
+                    (next, after, rest),
+                    place,
+                    walk,
+                    budget,
+                    observer,
+                )
             }
             Some(Block::Paragraph(_)) => {
+                self.clear_joined_table_chain();
                 let group = paragraphs_in_chunk(chunk);
                 let run = Run {
                     group: &group,
@@ -447,7 +456,7 @@ impl Layout<'_> {
     fn step_table<O: BodyObserver>(
         &mut self,
         (chunk, table): (&[Block], &Table),
-        (next, rest): (Option<&Block>, Rest<'_>),
+        (next, after, rest): (Option<&Block>, &[&[Block]], Rest<'_>),
         place: (usize, usize),
         walk: &mut BlockCursor,
         budget: &mut Budget,
@@ -457,11 +466,12 @@ impl Layout<'_> {
             budget.spend(1);
             Some(start)
         } else {
-            let alone = walk.joined_table.is_none() && !goes_on(table, next);
+            let joined = self.joined_table_chain.is_some() || self.table_joins_next(table, next);
+            let alone = walk.joined_table.is_none() && !goes_on(table, next) && !joined;
             if alone && !observer.before_table(self, place) {
                 return false;
             }
-            budget.spend(self.step_table_chunk(chunk, next, rest, &mut walk.joined_table));
+            budget.spend(self.step_table_chunk(chunk, next, after, rest, &mut walk.joined_table));
             self.stopped_rows(observer)
         };
         self.go_on_rows((table, rest), place, stop, walk, observer)
@@ -504,6 +514,7 @@ impl Layout<'_> {
         &mut self,
         chunk: &[Block],
         next: Option<&Block>,
+        after: &[&[Block]],
         rest: Rest<'_>,
         joined: &mut Option<Table>,
     ) -> usize {
@@ -514,9 +525,13 @@ impl Layout<'_> {
                 match joined.as_mut() {
                     Some(whole) => whole.rows.extend(table.rows.iter().cloned()),
                     None if more => *joined = Some(Table::clone(table)),
-                    None => self.table(table, rest),
+                    None => {
+                        let join = self.begin_joined_table(table, next, after);
+                        self.table_with_join(table, rest, join);
+                    }
                 }
                 if let Some(whole) = joined.take_if(|_| !more) {
+                    self.clear_joined_table_chain();
                     self.table(&whole, rest);
                 }
                 count += 1;

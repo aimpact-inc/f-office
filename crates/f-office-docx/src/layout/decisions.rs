@@ -1322,14 +1322,14 @@ pub(in crate::layout) struct TableRules(Quirks);
 /// `CellLineTies::Weight`: the line of the greater weight ([`Border::weight`]), whatever is
 /// wider, and of two as heavy the darker color by [`darkness`]. Two lines that look the same
 /// come in no order.
-fn weighs_more(line: &Border, other: &Border) -> bool {
+pub(in crate::layout) fn weighs_more(line: &Border, other: &Border) -> bool {
     let color = |border: &Border| std::cmp::Reverse(darkness(border.color.drawn()));
     (line.weight(), color(line)) > (other.weight(), color(other))
 }
 
 /// The order of the darkness of a line's color, darker first: red plus blue plus twice green,
 /// then blue plus twice green, then green, the automatic color as black.
-pub(in crate::layout) fn darkness(Rgb { r, g, b }: Rgb) -> (u16, u16, u8) {
+fn darkness(Rgb { r, g, b }: Rgb) -> (u16, u16, u8) {
     let (r, g16, b) = (u16::from(r), u16::from(g), u16::from(b));
     (r + b + 2 * g16, b + 2 * g16, g)
 }
@@ -3634,11 +3634,18 @@ pub(in crate::layout) fn nested_box_corners(quirks: &Quirks) -> bool {
     quirks.box_corners == BoxCorners::Nested
 }
 
-/// Whether the lines of a table's sides nest or meet with one side over at a joint where a side
-/// has more than one line (`TableJoints::Nested`); else each line runs through the joint.
+/// Whether one side of a table's lines covers each box where they cross, or nests there
+/// (`TableJoints::Nested`); else each line runs through the box.
 pub(in crate::layout) fn nested_table_joints(quirks: &Quirks) -> bool {
     // quirk: TableJoints::Nested (src/quirks.rs)
     quirks.table_joints == TableJoints::Nested
+}
+
+/// Whether directly adjacent tables with matching style, layout, direction, and placement join
+/// into one table (`AdjacentTables::Joined`).
+pub(in crate::layout) fn join_adjacent_tables(quirks: &Quirks) -> bool {
+    // quirk: AdjacentTables::Joined (src/quirks.rs)
+    quirks.adjacent_tables == crate::quirks::AdjacentTables::Joined
 }
 
 /// The blocks `blocks` of a section whose hidden continuous section end keeps its spaces

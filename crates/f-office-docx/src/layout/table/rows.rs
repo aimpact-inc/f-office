@@ -5,7 +5,7 @@ use std::ops::Range;
 use f_office_paint::{Item, Rect, Rgb};
 use f_office_units::{Edges, Length};
 
-use super::borders::{OutlineEnd, OutlinePart, RowTop};
+use super::borders::{OutlineEnd, OutlinePart, RowLines, RowTop};
 use super::cell_slots::{RowCell, RowPlace};
 use super::merges::{Carried, Merges, Open, RegionStart, Regions};
 use super::shape::{Above, HeaderRoom, PageEdges};
@@ -164,6 +164,7 @@ struct CellState {
     squares: Vec<Square>,
     bands: Vec<crate::layout::Band>,
     carried: bool,
+    joined_table_chain: Option<super::JoinedChain>,
 }
 
 /// Whether the placed line `line` stands on the page being laid out: a line of a cell that goes
@@ -539,6 +540,8 @@ impl Layout<'_> {
             .filter(|_| shape.grid.spacing().is_none())
         {
             self.page_foot_line(shape, above, top);
+        } else if index == 0 {
+            self.close_seam_page_foot(shape, top);
         }
         // Any open merged region that started on this page and ran below the bottom `top` of
         // this page's last row is re-cut at `top` so lines belonging to later rows move onto the
@@ -572,6 +575,31 @@ impl Layout<'_> {
         self.start_row_part(shape, index, merges);
     }
 
+    /// Closes the previous joined table's last row at `top` when row 0 of the next table breaks
+    /// onto a new page right at the seam.
+    fn close_seam_page_foot(&mut self, shape: &Shape, top: Length) {
+        let Some(prev) = shape
+            .grid
+            .join
+            .seam_for_page((self.output.pages.len(), self.column_index))
+            .and_then(|seam| seam.last_row.as_ref())
+        else {
+            return;
+        };
+        let prev_shape = Shape::new_with_join(
+            &prev.table,
+            prev.style.clone(),
+            &prev.column,
+            &self.shape_context(),
+            &prev.least,
+            (*prev.join).clone(),
+        );
+        if prev_shape.grid.spacing().is_none() {
+            self.page_foot_line(&prev_shape, prev.row_index, top);
+        }
+        self.close_page_part(&prev_shape, prev.row_index + 1, top);
+    }
+
     /// Starts the part of `shape`'s table on the page or column that starts now with row
     /// `index`: the header rows, and the content that the open regions carry.
     pub(super) fn start_row_part(&mut self, shape: &mut Shape, index: usize, merges: &mut Merges) {
@@ -588,9 +616,14 @@ impl Layout<'_> {
         // the last of them.
         merges.page_start = match self.below_headers(shape, index) {
             Some(above) => Some((index, above)),
-            None => (index > 0 && at_page_top && self.page_is_empty())
-                .then_some((index, Above::Nothing)),
+            None => {
+                ((index > 0 || shape.grid.joined_above()) && at_page_top && self.page_is_empty())
+                    .then_some((index, Above::Nothing))
+            }
         };
+        if index == 0 && shape.grid.joined_above() {
+            merges.lines.clear();
+        }
         let base = self.y + Shape::top_part(&shape.slots_at(index, self.page_edges(index, merges)));
         self.place_carried(merges, base, dx);
     }
@@ -710,6 +743,31 @@ impl Layout<'_> {
     pub(super) fn headers(&mut self, shape: &Shape, index: usize) -> Length {
         if !shape.grid.has_headers_above(index) {
             return Length::ZERO;
+        }
+        if shape.grid.join.suppress_own_headers {
+            let Some(joined) = shape.grid.join.joined_headers.as_ref() else {
+                return Length::ZERO;
+            };
+            return self.layout_without_warnings(|layout| {
+                let header_shape = Shape::new_with_join(
+                    &joined.table,
+                    joined.style.clone(),
+                    &joined.column,
+                    &layout.shape_context(),
+                    &joined.least,
+                    (*joined.join).clone(),
+                );
+                let top = layout.y;
+                let mut merges = Merges::default();
+                for header in 0..joined.header_count {
+                    let row_top = layout.y;
+                    let height = layout.row_at(&header_shape, header, row_top, &mut merges, false);
+                    layout.move_to(row_top + height);
+                    // quirk: TwipLengthUnit::Nearest4096ths (src/quirks.rs)
+                    layout.carry_row_twips();
+                }
+                layout.y - top
+            });
         }
         self.layout_without_warnings(|layout| {
             let top = layout.y;
@@ -875,16 +933,46 @@ impl Layout<'_> {
         if let Some(head) = head {
             self.table_outline(shape, (index, slots), outline, closing, head);
         }
+        let spaced_seam =
+            index == 0 && place.edges.above == Above::Row && shape.grid.spacing().is_some();
+        if spaced_seam
+            && let Some(prev) = shape
+                .grid
+                .join
+                .seam
+                .as_ref()
+                .and_then(|seam| seam.last_row.as_ref())
+        {
+            self.seam_prev_bottoms(prev, slots, top, true);
+        }
         let lines_from = self.items.len();
         // The bottom lines below the row round a half dot by the rests at its end.
         self.table_twips.row_end = end.filter(|_| slots.iter().all(|slot| slot.gaps.is_none()));
         self.row_borders(shape, index, slots, (place.top, bottom));
+        if index == 0
+            && place.edges.above == Above::Row
+            && shape.grid.spacing().is_none()
+            && let Some(prev) = shape
+                .grid
+                .join
+                .seam
+                .as_ref()
+                .and_then(|seam| seam.last_row.as_ref())
+        {
+            self.seam_prev_bottoms(prev, slots, top, false);
+        }
         // The lines of the cells meet at junctions, unless cell spacing gives each cell a box
         // of its own.
         let above = std::mem::take(&mut merges.lines);
-        let band = self.top_line_dot(place.top, place.inner - top);
+        let row = RowLines {
+            above: &above,
+            band: Some(self.top_line_dot(place.top, place.inner - top)),
+            foot: false,
+            first: (index == 0 && !shape.grid.joined_above())
+                || place.edges.above == Above::Nothing,
+        };
         let part = &shape.grid.table.part;
-        merges.lines = self.cut_at_junctions((lines_from, Some(band)), &above, slots, part);
+        merges.lines = self.cut_at_junctions(lines_from, row, slots, part);
         // Word paints each filled cell's top margin again after the row's borders.
         self.top_bands(slots, (place.top, place.inner), lines_from);
         self.table_outline(shape, (index, slots), outline, closing, rest);
@@ -1083,11 +1171,53 @@ impl Layout<'_> {
         slots: &[Slot],
         (top, bottom): (RowTop, Length),
     ) {
-        let last = index + 1 == shape.grid.table.rows.len();
+        let last = index + 1 == shape.grid.table.rows.len() && !shape.grid.continues_after();
         for slot in slots {
             self.cell_borders(slot, (top, bottom), last);
             if !last && slot.gaps.is_none() && shape.grid.open_below(index, slot) {
                 self.inner_bottom_line(slot, bottom);
+            }
+        }
+    }
+
+    /// Draws the bottom borders of cells in the previous unspaced joined table's last row when
+    /// the current table has cell spacing or leaves those cells uncovered.
+    fn seam_prev_bottoms(
+        &mut self,
+        prev: &super::join::SeamLastRow,
+        slots: &[Slot],
+        top: Length,
+        all: bool,
+    ) {
+        let prev_shape = Shape::new_with_join(
+            &prev.table,
+            prev.style.clone(),
+            &prev.column,
+            &self.shape_context(),
+            &prev.least,
+            (*prev.join).clone(),
+        );
+        if prev_shape.grid.spacing().is_some() {
+            return;
+        }
+        for prev_slot in prev_shape
+            .slots_at(prev.row_index, PageEdges::default())
+            .iter()
+        {
+            if all {
+                self.inner_bottom_line(prev_slot, top);
+                continue;
+            }
+            let (pl, pr) = (
+                prev_slot.left.min(prev_slot.right),
+                prev_slot.left.max(prev_slot.right),
+            );
+            let covered = slots.iter().any(|slot| {
+                let (sl, sr) = (slot.left.min(slot.right), slot.left.max(slot.right));
+                sl < pr && sr > pl
+            });
+            if !covered {
+                self.inner_bottom_line(prev_slot, top);
             }
         }
     }
@@ -1538,6 +1668,7 @@ impl Layout<'_> {
             squares: Vec::new(),
             bands: self.cell_bands(slot),
             carried: moved_on || self.cell_carried,
+            joined_table_chain: None,
         }
     }
 
@@ -1565,6 +1696,7 @@ impl Layout<'_> {
             }
         }
         self.cell_upward_earlier = upward;
+        self.clear_joined_table_chain();
         self.blocks(shown);
     }
 
@@ -1611,6 +1743,10 @@ impl Layout<'_> {
             squares: std::mem::replace(&mut self.squares, state.squares),
             bands: std::mem::replace(&mut self.bands, state.bands),
             carried: std::mem::replace(&mut self.cell_carried, state.carried),
+            joined_table_chain: std::mem::replace(
+                &mut self.joined_table_chain,
+                state.joined_table_chain,
+            ),
         }
     }
 
