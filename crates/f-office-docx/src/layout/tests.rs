@@ -3088,7 +3088,9 @@ fn distribute_gap_spread_covers_all_inner_gaps_and_skips_arabic() {
     let u = Length::from_units;
     // Single Latin word: 3 inner character gaps (`A|B`, `B|C`, `C|D`), no spaces.
     let word = line_of("ABCD");
-    let (wa, wg, ws) = distribute_gap_spread(&word, u(30), None, |_| Length::ZERO);
+    let (wa, wg, ws) = distribute_gap_spread(&word, (u(30), GapSpreadMode::AllInner), None, |_| {
+        Length::ZERO
+    });
     assert_eq!(
         (wa, wg.width, ws),
         (AutoSpaceSpread::default(), u(10), None)
@@ -3097,15 +3099,25 @@ fn distribute_gap_spread_covers_all_inner_gaps_and_skips_arabic() {
     // sides of the space (`a|b`, `b| `, ` |c`, `c|d`).
     let words = line_of("ab cd");
     // Spread fitting within Phase-1 space cap stays completely in the space.
-    let (za, zg, zs) = distribute_gap_spread(&words, u(5), None, |_| Length::ZERO);
+    let (za, zg, zs) = distribute_gap_spread(&words, (u(5), GapSpreadMode::AllInner), None, |_| {
+        Length::ZERO
+    });
     assert_eq!(
         (za, zg.width, zs),
         (AutoSpaceSpread::default(), Length::ZERO, None)
     );
     // Beyond cap: mode 15+ caps space at 5 and spreads 20 across all 4 gaps (5 each);
     // pre-mode-15 caps space at supplied cap 10 and spreads 16 across all 4 gaps (4 each).
-    let (a15, g15, s15) = distribute_gap_spread(&words, u(25), None, |_| Length::ZERO);
-    let (a14, g14, s14) = distribute_gap_spread(&words, u(26), Some(u(10)), |_| Length::ZERO);
+    let (a15, g15, s15) =
+        distribute_gap_spread(&words, (u(25), GapSpreadMode::AllInner), None, |_| {
+            Length::ZERO
+        });
+    let (a14, g14, s14) = distribute_gap_spread(
+        &words,
+        (u(26), GapSpreadMode::AllInner),
+        Some(u(10)),
+        |_| Length::ZERO,
+    );
     assert_eq!(
         ((a15, g15.width, s15), (a14, g14.width, s14)),
         (
@@ -3119,7 +3131,10 @@ fn distribute_gap_spread_covers_all_inner_gaps_and_skips_arabic() {
     let arabic_gaps = (0..arabic.placed.len())
         .filter(|&i| spread_gap_in(&arabic, i, GapSpreadMode::AllInner))
         .count();
-    let (aa, ag, asp) = distribute_gap_spread(&arabic, u(100), None, |_| Length::ZERO);
+    let (aa, ag, asp) =
+        distribute_gap_spread(&arabic, (u(100), GapSpreadMode::AllInner), None, |_| {
+            Length::ZERO
+        });
     assert_eq!(
         (arabic_gaps, (aa, ag.width, asp)),
         (0, (AutoSpaceSpread::default(), Length::ZERO, None))

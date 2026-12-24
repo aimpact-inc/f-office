@@ -1878,8 +1878,8 @@ impl Layout<'_> {
 
     /// The items of a text box's `text`, on a target that cuts them at the box's clip: inside
     /// the inner edges of the box's outline, from `left` across `width`, and inside its text
-    /// area's `top` and `bottom`. Each run of glyph runs, filled rectangles and cell-clip groups
-    /// goes into a group of the page's items under the clip, which the writer places as it places
+    /// area's `top` and `bottom`. Each run of items that the clip cuts ([`is_box_clipped`]) goes
+    /// into a group of the page's items under the clip, which the writer places as it places
     /// the page's other text; paths, pictures and other groups stay uncut in their original paint
     /// order (so a text shadow stays under its text). When the clip rectangle is empty on the
     /// device's dot grid, the clipped items are omitted and the returned flag is `true`. On
@@ -3195,8 +3195,9 @@ fn shown_over_white(
 }
 
 /// Whether `item` is cut by a text box's clip rectangle: glyph runs, filled rectangles, the
-/// groups of a line's dashes, which are filled rectangles, table-cell clip groups, and layers of
-/// a translucent paint ([`SolidPaint::layered`]) that hold only such items.
+/// groups of a line's dashes, which are filled rectangles, those of its waves
+/// ([`GroupPlaces::Points`]), table-cell clip groups, and layers of a translucent paint
+/// ([`SolidPaint::layered`]) that hold only such items.
 fn is_box_clipped(item: &Item) -> bool {
     match item {
         Item::Glyphs(_) | Item::Rect(_) => true,
@@ -3204,7 +3205,10 @@ fn is_box_clipped(item: &Item) -> bool {
             group.items.iter().all(is_box_clipped)
         }
         Item::Group(group) => {
-            matches!(group.places, GroupPlaces::Cell | GroupPlaces::Dashes { .. })
+            matches!(
+                group.places,
+                GroupPlaces::Cell | GroupPlaces::Dashes { .. } | GroupPlaces::Points
+            )
         }
         Item::Path(_) | Item::Gradient(_) | Item::Tiling(_) | Item::Image(_) => false,
     }
@@ -3237,7 +3241,7 @@ fn wrap_box_clipped(text: Vec<Item>, clip: GroupClip) -> Vec<Item> {
 /// start on a line that `on_hidden` leaves out, also inside the group of a table cell's clip,
 /// which holds the cell's glyph runs and rectangles, and inside the group of a line's dashes,
 /// whose dashes each start where they start. A cell's group or a line's group that keeps no
-/// item is left out.
+/// item is left out. The waves of a line ([`GroupPlaces::Points`]) start at the top of their clip.
 fn without_hidden(text: Vec<Item>, on_hidden: &dyn Fn(Length) -> bool) -> Vec<Item> {
     text.into_iter()
         .filter_map(|item| match item {
@@ -3248,6 +3252,16 @@ fn without_hidden(text: Vec<Item>, on_hidden: &dyn Fn(Length) -> bool) -> Vec<It
             {
                 group.items = without_hidden(group.items, on_hidden);
                 (!group.items.is_empty()).then_some(Item::Group(group))
+            }
+            Item::Group(group)
+                if group.places == GroupPlaces::Points
+                    && group
+                        .clip
+                        .as_ref()
+                        .and_then(GroupClip::bounds)
+                        .is_some_and(|bounds| on_hidden(bounds.top)) =>
+            {
+                None
             }
             item => Some(item),
         })

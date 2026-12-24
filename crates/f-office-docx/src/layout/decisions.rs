@@ -36,12 +36,13 @@ use crate::quirks::SmallGapBorders;
 use crate::quirks::StoryMarginArea;
 use crate::quirks::ThreeDBorders;
 use crate::quirks::{
-    BalloonShape, BoxSideReach, CellParagraphBorders, CommentBracket, CommentLabel, FormatBalloons,
-    LeftBorderFill, WaveBorders,
+    BalloonShape, BoxSideReach, CellParagraphBorders, CommentBracket, CommentLabel,
+    DistributedGaps, FormatBalloons, LeftBorderFill, WaveBorders,
 };
 use crate::text_map::{BreakText, BreakTexts};
 
 use super::line::height::WholeDots;
+use super::line::shift::GapSpreadMode;
 use super::output::BodyArea;
 use crate::quirks::CellBoxLines;
 use crate::quirks::ChartAreaLine;
@@ -1950,6 +1951,28 @@ pub(in crate::layout) fn page_border_waves(quirks: &Quirks) -> bool {
         WaveBorders::OneLine => false,
         // quirk: WaveBorders::Waves (src/quirks.rs)
         WaveBorders::Waves => true,
+    }
+}
+
+/// The gaps that a distributed line (`w:jc="distribute"`) widens in a document of `settings`: those
+/// of `DistributedGaps::KernedTextJoined` in a paragraph that spaces East Asian letters from
+/// digits and from Latin letters as `spaces` says, which keep kerned text together from the mode
+/// whose spaces share by width, unless the document balances its spaces.
+pub(in crate::layout) fn distributed_gaps(
+    quirks: &Quirks,
+    settings: &Settings,
+    spaces: (bool, bool),
+) -> GapSpreadMode {
+    match quirks.distributed_gaps {
+        DistributedGaps::EveryPiece => GapSpreadMode::AllInner,
+        // quirk: DistributedGaps::KernedTextJoined (src/quirks.rs)
+        DistributedGaps::KernedTextJoined => {
+            let joins = settings.mode_rules.shares_stretched_spaces_by_quirk()
+                && settings.full_width_spacing != crate::styles::FullWidthSpacing::Twice;
+            GapSpreadMode::Characters {
+                kerned: joins.then_some(spaces),
+            }
+        }
     }
 }
 

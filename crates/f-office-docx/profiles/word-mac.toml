@@ -1843,6 +1843,14 @@ value = "Off"
 [quirks.UnderlineForms]
 value = "AllSingle"
 
+# A distributed line widens the gap before every piece, also in kerned text and equations.
+[quirks.DistributedGaps]
+value = "EveryPiece"
+
+# No emphasis marks, and no room for them.
+[quirks.EmphasisMarks]
+value = "Undrawn"
+
 # No line around a picture.
 [quirks.PictureLinePlace]
 value = "Undrawn"

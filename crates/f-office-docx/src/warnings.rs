@@ -347,9 +347,10 @@ pub enum Feature {
     /// `UnderlineForms` is `AllSingle` draws it as a single strike. One warning for each
     /// paragraph whose text shows it, for each part that sets it.
     DoubleStrike,
-    /// An emphasis mark of a run's text (`w:em` other than `none`), or two lines in one or text
-    /// turned in its line (`w:eastAsianLayout` with `w:combine` or `w:vert` on): the text is
-    /// laid out in its line without them. One warning for each paragraph whose text shows it, for each part that sets it.
+    /// An emphasis mark of a run's text (`w:em` other than `none`) on a target whose quirk
+    /// `EmphasisMarks` is `Undrawn`, or two lines in one or text turned in its line
+    /// (`w:eastAsianLayout` with `w:combine` or `w:vert` on): the text is laid out in its line
+    /// without them. One warning for each paragraph whose text shows it, for each part that sets it.
     EastAsianLayout,
     /// Automatic hyphenation of the document (`w:autoHyphenation` on in the settings) on a
     /// target whose configuration hyphenates no language: no word is hyphenated at the end of a

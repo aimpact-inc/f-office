@@ -7,6 +7,7 @@ use f_office_units::{Length, div_round_i128, saturated};
 use crate::body::{HorizontalRule, InlineDrawing};
 use crate::layout::floating::Size;
 
+use super::waves;
 use crate::grid::{Device, LineRounding, Rounding};
 use crate::layout::measure::bar_edges;
 use crate::layout::{Layout, decisions};
@@ -258,19 +259,31 @@ impl Layout<'_> {
         if matches!(face.lines.under, Underline::None | Underline::Words) {
             marks.break_underline();
         } else {
-            let single = self.single_underline(index, &face);
+            let band = self.underline_band(index, &face);
             marks.push_underline(UnderlineSeg {
                 kind: face.lines.under,
                 color: face.underline_color(),
                 span,
                 baseline,
-                single,
+                band,
                 rise: self.device.shift_dots(face.rise),
             });
         }
         let strikes = strike_lines(&self.device, &face, span, baseline);
         self.items.extend(strikes.into_iter().map(Item::Rect));
     }
+}
+
+/// What an underline is drawn from, in whole dots: its single line, or its waves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct UnderlineBand {
+    /// The top of the line or the crests of the upper wave above the baseline, below 0 under it.
+    pub(super) above: Length,
+    /// How thick the line is, or how far the crests of a wave are from its troughs.
+    pub(super) thickness: Length,
+    /// The room between the troughs of the upper of two waves and the crests of the lower one;
+    /// 0 for one line.
+    pub(super) apart: Length,
 }
 
 /// One segment of an underline span collected in visual order across a line's runs, tabs, and
@@ -281,7 +294,7 @@ pub(super) struct UnderlineSeg {
     pub(super) color: Rgb,
     pub(super) span: (Length, Length),
     pub(super) baseline: Length,
-    pub(super) single: (Length, Length),
+    pub(super) band: UnderlineBand,
     /// Device-snapped upward baseline shift (`device.shift_dots(face.rise)`): positive for
     /// superscript/raised text, negative for subscript/lowered text, zero on the line baseline.
     pub(super) rise: Length,
@@ -339,7 +352,7 @@ pub(super) struct RunBorderBox {
 /// runs, tabs, and inline objects of the same underline style and baseline (and across contiguous
 /// lowered segments sharing the same negative `rise`): within each group, only segments at the
 /// group's lowest rise contribute to the width-weighted average `(above, thickness)`, placed at
-/// `baseline - min_rise`, splitting rectangles only where the underline color changes. Contiguous
+/// `baseline - min_rise`, splitting lines only where the underline color changes. Contiguous
 /// runs sharing the same resolved character border (`w:rPr/w:bdr`) merge into a single closed box
 /// painted over backgrounds and text.
 #[derive(Default)]
@@ -360,16 +373,18 @@ impl LineMarks {
         }
     }
 
+    /// Puts the line's backgrounds and underlines among the `items`, its waves cut to the places
+    /// `seen` across, and gives the boxes of its run borders.
     pub(super) fn flush(
         &mut self,
-        device: &Device,
+        (device, seen): (&Device, (Length, Length)),
         items: &mut crate::layout::page_items::PageItems,
     ) -> Vec<RunBorderBox> {
         if let Some(entry) = self.bg_fills.take() {
             let bgs = self.take_backgrounds(device);
             items.put_fills(entry, bgs);
         }
-        items.extend(self.take_underlines(device));
+        items.extend(self.take_underlines((device, seen)));
         self.take_run_borders(device)
     }
     pub(super) fn push_background(
@@ -440,9 +455,9 @@ impl LineMarks {
         rects
     }
 
-    /// Emits unified underline rectangles for every contiguous same-style, same-baseline span.
-    pub(super) fn take_underlines(&mut self, device: &Device) -> Vec<Item> {
-        let mut rects = Vec::new();
+    /// Emits the unified underlines for every contiguous same-style, same-baseline span.
+    fn take_underlines(&mut self, on: (&Device, (Length, Length))) -> Vec<Item> {
+        let mut drawn = Vec::new();
         let mut group: Vec<UnderlineSeg> = Vec::new();
         for item in self.underlines.drain(..) {
             match item {
@@ -454,19 +469,19 @@ impl LineMarks {
                                 || prev.rise == seg.rise)
                     });
                     if !joins && !group.is_empty() {
-                        flush_underline_group(device, &group, &mut rects);
+                        flush_underline_group(on, &group, &mut drawn);
                         group.clear();
                     }
                     group.push(seg);
                 }
                 UnderlineItem::Break => {
-                    flush_underline_group(device, &group, &mut rects);
+                    flush_underline_group(on, &group, &mut drawn);
                     group.clear();
                 }
             }
         }
-        flush_underline_group(device, &group, &mut rects);
-        rects.into_iter().map(Item::Rect).collect()
+        flush_underline_group(on, &group, &mut drawn);
+        drawn
     }
 
     /// Merges contiguous same-border segments into closed outer boxes.
@@ -541,54 +556,58 @@ fn push_bg_rect(out: &mut Vec<Item>, device: &Device, pending: Option<BgSpan>) {
     }
 }
 
-/// Computes the lowest rise and width-weighted `(above, thickness)` of a contiguous underline
-/// group, weighting only segments at the group's lowest rise (`min_rise`) when any have positive
-/// width.
-fn unified_single(device: &Device, group: &[UnderlineSeg]) -> (Length, (Length, Length)) {
-    let Some((first, rest)) = group.split_first() else {
-        return (Length::ZERO, (Length::ZERO, Length::ZERO));
-    };
+/// Computes the lowest rise and the width-weighted mean of each part of the bands of a
+/// contiguous underline group, weighting only segments at the group's lowest rise (`min_rise`)
+/// when any have positive width.
+fn unified_band(
+    device: &Device,
+    (first, rest): (&UnderlineSeg, &[UnderlineSeg]),
+) -> (Length, UnderlineBand) {
     if rest.is_empty() {
-        return (first.rise, first.single);
+        return (first.rise, first.band);
     }
-    let min_rise = group
-        .iter()
+    let group = || std::iter::once(first).chain(rest);
+    let min_rise = group()
         .filter(|s| s.span.1 > s.span.0)
         .map(|s| s.rise)
         .min()
         .unwrap_or(first.rise);
-    let (mut sum_w, mut sum_above, mut sum_thick) = (0_i128, 0_i128, 0_i128);
-    for seg in group {
-        if seg.rise != min_rise {
-            continue;
-        }
-        let w = i128::from((seg.span.1 - seg.span.0).units());
-        sum_w += w;
-        sum_above += w * i128::from(seg.single.0.units());
-        sum_thick += w * i128::from(seg.single.1.units());
+    let weighted = |part: fn(&UnderlineBand) -> Length| -> (i128, i128) {
+        group()
+            .filter(|seg| seg.rise == min_rise)
+            .fold((0, 0), |(sum, widths), seg| {
+                let width = i128::from((seg.span.1 - seg.span.0).units());
+                let value = i128::from(part(&seg.band).units());
+                (sum + width * value, widths + width)
+            })
+    };
+    let mean = |part| {
+        let (sum, widths) = weighted(part);
+        Length::from_units(saturated(div_round_i128(sum, widths)))
+    };
+    if weighted(|band| band.above).1 <= 0 {
+        return (min_rise, first.band);
     }
-    if sum_w <= 0 {
-        return (min_rise, first.single);
-    }
-    let above = Length::from_units(saturated(div_round_i128(sum_above, sum_w)));
-    let thick = Length::from_units(saturated(div_round_i128(sum_thick, sum_w)));
-    (
-        min_rise,
-        (
-            device.snap(above),
-            device.line_thickness(thick, LineRounding::Nearest),
-        ),
-    )
+    let band = UnderlineBand {
+        above: device.snap(mean(|band| band.above)),
+        thickness: device.line_thickness(mean(|band| band.thickness), LineRounding::Nearest),
+        apart: device.snap(mean(|band| band.apart)),
+    };
+    (min_rise, band)
 }
 
 /// Emits underlines for one contiguous same-style, same-baseline `group`, sharing one unified
-/// `(above, thickness)` at `baseline - min_rise` across the whole group and merging contiguous
+/// band at `baseline - min_rise` across the whole group and merging contiguous
 /// same-color sub-spans.
-fn flush_underline_group(device: &Device, group: &[UnderlineSeg], out: &mut Vec<Rect>) {
+fn flush_underline_group(
+    on: (&Device, (Length, Length)),
+    group: &[UnderlineSeg],
+    out: &mut Vec<Item>,
+) {
     let Some((first, rest)) = group.split_first() else {
         return;
     };
-    let (min_rise, single) = unified_single(device, group);
+    let (min_rise, band) = unified_band(on.0, (first, rest));
     let kind = first.kind;
     let baseline = first.baseline - min_rise;
     let mut color = first.color;
@@ -598,20 +617,44 @@ fn flush_underline_group(device: &Device, group: &[UnderlineSeg], out: &mut Vec<
             span.0 = span.0.min(seg.span.0);
             span.1 = span.1.max(seg.span.1);
         } else {
-            out.extend(underline_lines(device, kind, color, single, span, baseline));
+            out.extend(underline_lines(on, (kind, color), band, span, baseline));
             color = seg.color;
             span = seg.span;
         }
     }
-    out.extend(underline_lines(device, kind, color, single, span, baseline));
+    out.extend(underline_lines(on, (kind, color), band, span, baseline));
 }
 
 impl Layout<'_> {
+    /// What the underline of a run of `face`, the face `index`, is drawn from: its waves for a
+    /// kind of wave ([`waves::wave_band`]), and the single underline for any other kind.
+    pub(super) fn underline_band(&self, index: FaceIndex, face: &Face) -> UnderlineBand {
+        let (above, thickness) = self.single_underline(index, face);
+        let single = UnderlineBand {
+            above,
+            thickness,
+            apart: Length::ZERO,
+        };
+        if !face.lines.under.is_wave() {
+            return single;
+        }
+        waves::wave_band(
+            &self.device,
+            (face.lines.under, face.size, face.metrics.east_asian),
+            single,
+            || {
+                let pels = u16::try_from(self.device.count(face.size, Rounding::HalfUp)).ok()?;
+                let (_, descent) = self.shaper.whole_pixel_heights(index, pels)?;
+                Some(descent)
+            },
+        )
+    }
+
     /// The top above the baseline and the thickness, in whole dots, of the single underline of
     /// a run of `face`, the face `index`: from its `post` underline, or from its pixel depth
     /// below the baseline at the device's size where the target places an East Asian face's
     /// line so ([`decisions::single_underline`]).
-    pub(super) fn single_underline(&self, index: FaceIndex, face: &Face) -> (Length, Length) {
+    fn single_underline(&self, index: FaceIndex, face: &Face) -> (Length, Length) {
         let metrics = face.metrics;
         decisions::single_underline(
             &self.context.quirks,
@@ -633,28 +676,26 @@ impl Layout<'_> {
     }
 }
 
-/// The rectangles of an underline of `kind` and `color` over `span` on `baseline`, derived from
-/// its single-underline `(above, thickness)` in whole dots.
-pub(super) fn underline_lines(
-    device: &Device,
-    kind: Underline,
-    color: Rgb,
-    single: (Length, Length),
+/// The items of an underline of `kind` and `color` over `span` on `baseline`, derived from its
+/// `band` in whole dots ([`Layout::underline_band`]), its waves cut to the places `seen` across.
+fn underline_lines(
+    (device, seen): (&Device, (Length, Length)),
+    (kind, color): (Underline, Rgb),
+    band: UnderlineBand,
     span: (Length, Length),
     baseline: Length,
-) -> Vec<Rect> {
-    let single = span_rect(device, color, (span, baseline), single);
+) -> Vec<Item> {
+    if kind.is_wave() {
+        let waves = waves::wave_line(device, (kind, color), band, (span, seen), baseline);
+        return waves.into_iter().collect();
+    }
+    let line = (band.above, band.thickness);
+    let single = span_rect(device, color, (span, baseline), line);
     let mut rects = Vec::new();
     // quirk: UnderlineForms (src/quirks.rs), which gives the kinds that reach here.
     match kind {
         Underline::None => {}
-        Underline::Single
-        | Underline::Words
-        | Underline::Wave
-        | Underline::WavyHeavy
-        | Underline::WavyDouble => {
-            rects.push(single);
-        }
+        Underline::Single | Underline::Words => rects.push(single),
         Underline::Double => {
             let (upper, lower) = double_lines(device, &single, baseline);
             rects.extend([upper, lower]);
@@ -670,7 +711,7 @@ pub(super) fn underline_lines(
             rects.extend(dashed(device, &band, span, pattern));
         }
     }
-    rects
+    rects.into_iter().map(Item::Rect).collect()
 }
 
 /// The strikethrough rectangles of a run of `face` over `span` on `baseline`.
@@ -714,10 +755,8 @@ fn double_lines(device: &Device, single: &Rect, baseline: Length) -> (Rect, Rect
     let in_dots = |length: Length| device.count(length, Rounding::TowardZero);
     let below = in_dots(single.y - baseline);
     let thick = in_dots(single.height);
-    let each = thick - thick.div_euclid(2);
-    let upper = below - below.div_euclid(2);
     let gap = in_dots(device.snap(params::UNDERLINE_DOUBLE_GAP));
-    let bottom = (below + thick).max(upper + 2 * each + gap);
+    let (upper, each, bottom) = waves::double_box((below, thick), gap);
     let at = |dots: i64| baseline + device.dots(dots);
     (
         Rect {
@@ -948,11 +987,7 @@ mod tests {
             (by_kind.under, by_kind.through),
             (Underline::DotDash, Strike::Double)
         );
-        // The waves stay single lines, and no line stays none.
-        assert_eq!(
-            lines(Underline::WavyDouble, UnderlineForms::ByKind).under,
-            Underline::Single
-        );
+        // No line stays none.
         assert_eq!(
             drawn((None, Some(Strike::None)), UnderlineForms::ByKind),
             RunLines::default()

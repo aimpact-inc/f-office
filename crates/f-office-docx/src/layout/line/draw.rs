@@ -387,6 +387,7 @@ impl Layout<'_> {
         }
         let close = (steps, edge_steps, line_marks);
         let closed = self.close_line(line, &exact, run, close, origin, written);
+        self.draw_emphasis((line, rtl), &closed.0.edges, origin.baseline);
         self.east_asian_axis = None;
         closed
     }
@@ -450,7 +451,12 @@ impl Layout<'_> {
     ) -> (DrawnSteps, Option<Length>, TabTexts) {
         edge_steps.finish(run.as_mut());
         self.flush(run, origin, Some(&mut line_marks));
-        let run_borders = line_marks.flush(&self.device, &mut self.items);
+        // As far as text can stand on the page, also in a box that turns about its center there.
+        // A section without a page of its own can be endless down.
+        let page = self.page.as_ref().map(|page| page.width.max(page.height));
+        let side = page.unwrap_or(self.section.width);
+        let seen = (-side, side * 2);
+        let run_borders = line_marks.flush((&self.device, seen), &mut self.items);
         for run_border in run_borders {
             self.draw_run_border_box(run_border.border, run_border.bounds);
         }
@@ -1596,13 +1602,13 @@ impl Layout<'_> {
         if face.lines.under == crate::props::Underline::None {
             marks.break_underline();
         } else {
-            let single = self.single_underline(index, &face);
+            let band = self.underline_band(index, &face);
             marks.push_underline(rules::UnderlineSeg {
                 kind: face.lines.under,
                 color: face.underline_color(),
                 span,
                 baseline: origin.baseline,
-                single,
+                band,
                 rise: self.device.shift_dots(face.rise),
             });
         }
@@ -2074,18 +2080,18 @@ impl Layout<'_> {
             marks.break_underline();
             return;
         }
-        let single = self.single_underline(run.face, face);
+        let band = self.underline_band(run.face, face);
         let color = face.underline_color();
         let rise = self.device.shift_dots(face.rise);
         if kind == crate::props::Underline::Words {
-            record_word_underlines(run, (color, baseline, single, rise), marks);
+            record_word_underlines(run, (color, baseline, band, rise), marks);
         } else {
             marks.push_underline(rules::UnderlineSeg {
                 kind,
                 color,
                 span,
                 baseline,
-                single,
+                band,
                 rise,
             });
         }
@@ -2296,7 +2302,7 @@ fn apply_relief_shift(glyphs: &mut GlyphRun, face: &Face) {
 /// ([`TurnedGlyphs::EastAsianUpright`]): each of those glyphs is turned back, its em box starting
 /// at its origin along the line, where its vertical origin `top_of(glyph)` above the baseline lies,
 /// and centred across the line on the axis `axis` above the baseline.
-fn upright_east_asian(
+pub(super) fn upright_east_asian(
     run: GlyphRun,
     axis: Length,
     turn: Turn,
@@ -2776,7 +2782,7 @@ impl LigatureParts {
 /// merge into one word underline.
 fn record_word_underlines(
     run: &RunBuilder,
-    (color, baseline, single, rise): (f_office_paint::Rgb, Length, (Length, Length), Length),
+    (color, baseline, band, rise): (f_office_paint::Rgb, Length, rules::UnderlineBand, Length),
     marks: &mut rules::LineMarks,
 ) {
     if run.words.is_empty() {
@@ -2795,7 +2801,7 @@ fn record_word_underlines(
             color,
             span,
             baseline,
-            single,
+            band,
             rise,
         });
     }
@@ -5592,6 +5598,7 @@ mod tests {
             phonetic_guide: crate::text::PhoneticGuide::Outside,
             shaped_break: crate::text::ShapedBreak::None,
             gap_island: crate::text::GapIsland::None,
+            distributed_sides: crate::text::DistributedSides::Open,
             symbol_source: None,
             unsticky_ea_face: None,
             source: crate::text::GlyphSource::Text,

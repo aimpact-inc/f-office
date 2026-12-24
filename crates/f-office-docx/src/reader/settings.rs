@@ -41,9 +41,9 @@ use crate::quirks::{
     ChartMarkerLooks, ChartMissingFlags, ChartPieExplosion, ChartPies, ChartPies3D, ChartPlotArea,
     ChartPointLabels, ChartScatter, ChartSmoothLines, ChartStackedBars, ChartStyleLook,
     ChartTitlePlaceholder, ChartTitleText, ChartViewAngles, CommentBuffer, ContinuousSectionEnd,
-    ElementsInText, FieldBuffer, FourComponentInks, HeaderFieldResults, InlineVmlSize,
-    InsertionRevision, LargeGapBorders, LinkedStyles, ListLevelReading, Markup, MoveMarks,
-    NumberForms, OwnSeparatorSpacing, PageWithoutSection, ParagraphStyleReference,
+    ElementsInText, EmphasisMarks, FieldBuffer, FourComponentInks, HeaderFieldResults,
+    InlineVmlSize, InsertionRevision, LargeGapBorders, LinkedStyles, ListLevelReading, Markup,
+    MoveMarks, NumberForms, OwnSeparatorSpacing, PageWithoutSection, ParagraphStyleReference,
     ParagraphsInText, PictureAspect, PicturePageBorders, PictureTurns, Quirks, RepeatedNoteId,
     RunStyleReference, SavedDateWithoutPicture, SectionEndFoot, SmallPageSides, TemplateTheme,
     TocLinkStyle, UnderlineForms, VmlPictureRoom, VmlPreviewRoom, VmlTextPath, WaveBorders,
@@ -1693,40 +1693,55 @@ fn scale_steps() -> Option<NonZeroU16> {
         .and_then(NonZeroU16::new)
 }
 
-/// How a target draws the kinds of underline (`w:u`) and the double line through the text
-/// (`w:dstrike`), made from its resolved quirks, so that the reader warns of a kind that the
-/// target draws in another form. Other readers than that of a document's part draw every line
-/// as a single one.
+/// How a target draws the kinds of underline (`w:u`), the double line through the text
+/// (`w:dstrike`) and the emphasis marks (`w:em`), made from its resolved quirks, so that the
+/// reader warns of a kind that the target draws in another form or not at all. Other readers
+/// than that of a document's part draw every line as a single one, and no marks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LineKinds(UnderlineForms);
+pub(crate) struct LineKinds {
+    forms: UnderlineForms,
+    emphasis: EmphasisMarks,
+}
 
 impl Default for LineKinds {
     fn default() -> Self {
-        Self(UnderlineForms::AllSingle)
+        Self {
+            forms: UnderlineForms::AllSingle,
+            emphasis: EmphasisMarks::Undrawn,
+        }
     }
 }
 
 impl LineKinds {
     /// The line kinds of a target under the resolved quirks `quirks`.
     pub(crate) const fn of(quirks: &Quirks) -> Self {
-        Self(quirks.underline_forms)
+        Self {
+            forms: quirks.underline_forms,
+            emphasis: quirks.emphasis_marks,
+        }
     }
 
-    /// The line kinds of a target whose quirk `UnderlineForms` is `forms`, as the tests choose
-    /// it.
+    /// The line kinds of a target whose quirks `UnderlineForms` and `EmphasisMarks` are `forms`
+    /// and `emphasis`, as the tests choose them.
     #[cfg(test)]
-    pub(crate) const fn with_forms(forms: UnderlineForms) -> Self {
-        Self(forms)
+    pub(crate) const fn with_forms(forms: UnderlineForms, emphasis: EmphasisMarks) -> Self {
+        Self { forms, emphasis }
+    }
+
+    /// Whether the target draws emphasis marks.
+    pub(crate) const fn draws_emphasis(self) -> bool {
+        // quirk: EmphasisMarks::ByLanguage (src/quirks.rs)
+        matches!(self.emphasis, EmphasisMarks::ByLanguage)
     }
 
     /// The underline that the target draws for a run's underline `kind`.
     pub(crate) const fn drawn_underline(self, kind: Underline) -> Underline {
-        self.0.under(kind)
+        self.forms.under(kind)
     }
 
     /// The line through the text that the target draws for a run's line `kind`.
     pub(crate) const fn drawn_strike(self, kind: Strike) -> Strike {
-        self.0.through(kind)
+        self.forms.through(kind)
     }
 }
 

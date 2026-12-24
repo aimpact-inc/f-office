@@ -161,6 +161,24 @@ fn spacing_class(ch: char, side: crate::text::FontSide) -> Spacing {
     }
 }
 
+/// Whether the paragraph puts an automatic space between the letters of the glyphs `a` and `b`:
+/// an East Asian letter beside a digit where it spaces `digits` (`w:autoSpaceDN`), or beside a
+/// Latin letter where it spaces `latin` ones (`w:autoSpaceDE`).
+pub(super) fn spaced_letters(
+    a: &crate::text::Glyph,
+    b: &crate::text::Glyph,
+    (digits, latin): (bool, bool),
+) -> bool {
+    match (
+        spacing_class(a.symbol_source.unwrap_or(a.ch), a.side),
+        spacing_class(b.symbol_source.unwrap_or(b.ch), b.side),
+    ) {
+        (Spacing::EastAsian, Spacing::Digit) | (Spacing::Digit, Spacing::EastAsian) => digits,
+        (Spacing::EastAsian, Spacing::Latin) | (Spacing::Latin, Spacing::EastAsian) => latin,
+        _ => false,
+    }
+}
+
 /// How much the spaces of a line may shrink, for a paragraph alignment, a compatibility mode
 /// and the justification that the line takes ([`decisions::justification`]).
 pub(super) fn shrink(
@@ -832,6 +850,20 @@ fn note_mark_ranges(pieces: &[Piece]) -> Vec<(usize, usize)> {
         }
     }
     ranges
+}
+
+/// Marks the glyphs of the automatic note marks and of the `equations` in `pieces` as those that a
+/// distributed line keeps together ([`crate::text::DistributedSides::Whole`]).
+fn keep_marks_and_equations_whole(pieces: &mut [Piece], equations: &[(usize, usize)]) {
+    let mut ranges = note_mark_ranges(pieces);
+    ranges.extend_from_slice(equations);
+    for (first, end) in ranges {
+        for piece in pieces.get_mut(first..end).into_iter().flatten() {
+            if let Piece::Glyph(glyph) = piece {
+                glyph.distributed_sides = crate::text::DistributedSides::Whole;
+            }
+        }
+    }
 }
 
 /// Marks the glyphs of one auto-numbered note-mark span `(first, end)` as
@@ -2228,18 +2260,7 @@ impl Layout<'_> {
         latin: bool,
         off_grid: &[u32],
     ) -> Option<(Length, Length)> {
-        if a.gap_island != b.gap_island {
-            return None;
-        }
-        let spaced = match (
-            spacing_class(a.symbol_source.unwrap_or(a.ch), a.side),
-            spacing_class(b.symbol_source.unwrap_or(b.ch), b.side),
-        ) {
-            (Spacing::EastAsian, Spacing::Digit) | (Spacing::Digit, Spacing::EastAsian) => digits,
-            (Spacing::EastAsian, Spacing::Latin) | (Spacing::Latin, Spacing::EastAsian) => latin,
-            _ => false,
-        };
-        if !spaced {
+        if a.gap_island != b.gap_island || !spaced_letters(a, b, (digits, latin)) {
             return None;
         }
         let balanced = self.settings.full_width_spacing == crate::styles::FullWidthSpacing::Twice;
@@ -3201,6 +3222,7 @@ impl Layout<'_> {
             &equation_edges.ranges,
         );
         self.adjust_turned_synthetic_bold(&mut out.pieces);
+        keep_marks_and_equations_whole(&mut out.pieces, &equation_edges.ranges);
         if self
             .shaper
             .names_east_asian_default(self.styles.default_run())

@@ -21,6 +21,7 @@ mod aligned_tabs;
 pub(super) mod centered;
 mod color_emoji;
 pub(super) mod draw;
+mod emphasis;
 pub(super) mod height;
 mod kashida;
 mod margin;
@@ -28,6 +29,7 @@ mod rules;
 mod shadow_path;
 pub(super) mod shift;
 mod vml;
+mod waves;
 
 use height::{FromBottom, LineBox, REST_PARTS, SpaceBefore, twips_rest};
 
@@ -593,10 +595,12 @@ impl Layout<'_> {
         if props.is_distributed() && shift.spread > Length::ZERO {
             let pre_mode15_cap =
                 (!self.uses_width_share_mode()).then(|| self.pre_mode15_space_spread_cap(line));
-            let (auto_space, gap_extra, space_spread) =
-                distribute_gap_spread(line, shift.spread, pre_mode15_cap, |piece| {
-                    self.legacy_space_kerning(piece)
-                });
+            let (auto_space, gap_extra, space_spread) = distribute_gap_spread(
+                line,
+                (shift.spread, self.distributed_gaps(props)),
+                pre_mode15_cap,
+                |piece| self.legacy_space_kerning(piece),
+            );
             return EastAsianSteps {
                 auto_space,
                 gap_extra,

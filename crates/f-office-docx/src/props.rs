@@ -36,7 +36,7 @@ pub(crate) use place::{ANCHOR, X_ALIGN, XAlign, Y_ALIGN, YAlign};
 pub use place::{Align, Anchor};
 #[cfg(test)]
 pub(crate) use run::OpenTypeFlags;
-pub(crate) use run::{BidiFallback, FitText, ThemeBidiScript, theme_latin_script};
+pub(crate) use run::{BidiFallback, EmphasisMark, FitText, ThemeBidiScript, theme_latin_script};
 pub use run::{
     BidiLanguageClass, CodeFormat, EastAsianLanguage, EastAsianScript, FontRef, Limit,
     MathDelimiter, MathScript, MathStep, MathStyle, OutlineColor, RunProps, Strike, TextFill,

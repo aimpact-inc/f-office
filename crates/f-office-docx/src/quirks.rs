@@ -1146,7 +1146,10 @@ pub enum UnderlineForms {
     /// less than `params::UNDERLINE_DOUBLE_GAP` between them, that gap below the upper line;
     /// a `thick` underline as the band from the double's upper top to its lower top; and a
     /// double line through the text as two lines as thick as the single one, one its thickness
-    /// above it and one its thickness below. The waves stay single underlines.
+    /// above it and one its thickness below. A wave runs along its line in steps of fixed length
+    /// from the page's left edge (`params::UNDERLINE_WAVE_STEP`), as thick as its kind gives,
+    /// in the upper half of the double underline's box, and the two of `wavyDouble` share that
+    /// half; in an East Asian face, the box starts at the single line's place.
     ///
     /// - class: undocumented
     /// - status: measured
@@ -1156,12 +1159,10 @@ quirk!(UnderlineForms: AllSingle, ByKind);
 
 impl UnderlineForms {
     /// The underline that the target draws for a run whose underline is `kind`: none for none,
-    /// and for each other kind a single underline, or the kind itself under `ByKind` but a wave,
-    /// which stays a single underline.
+    /// and for each other kind a single underline, or the kind itself under `ByKind`.
     pub(crate) const fn under(self, kind: Underline) -> Underline {
         match kind {
             Underline::None => Underline::None,
-            Underline::Wave | Underline::WavyHeavy | Underline::WavyDouble => Underline::Single,
             _ => match self {
                 Self::AllSingle => Underline::Single,
                 // quirk: UnderlineForms::ByKind (src/quirks.rs)
@@ -1182,6 +1183,64 @@ impl UnderlineForms {
         }
     }
 }
+
+/// Which gaps a distributed line (`w:jc="distribute"`) widens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DistributedGaps {
+    /// The gap before every piece of the line, also a mark without width and the parts of an
+    /// equation. A line of several pieces without any such gap stays at the left edge. This keeps
+    /// F-Office's existing layout rather than asserting a behavior of the targets that choose it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    EveryPiece,
+    /// The gaps between characters, where a footnote or endnote mark and an equation each stay
+    /// together: one gap before it and one after it. A line on which no gap widens, such as one
+    /// that ends in a tab, is centered, unless it holds a `w:fitText` region below the mode
+    /// [`crate::params::WIDTH_SHARE_MODE`].
+    ///
+    /// From that mode, and without `w:balanceSingleByteDoubleByteWidth`, the text of a run with
+    /// pair kerning (`w:kern`) stays together too: a gap widens after a space, at an East Asian
+    /// automatic space (`w:autoSpaceDE`, `w:autoSpaceDN`), beside a picture, a note mark or an
+    /// equation, and between two East Asian characters, full-width punctuation and kana too, but
+    /// not inside a Latin word or a number, nor beside its brackets and its other punctuation.
+    /// Characters of a run that names no East Asian font, or `Times New Roman` as that font, stay
+    /// together too. A gap between a kerned and an unkerned run widens where the kerned side
+    /// allows it.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    KernedTextJoined,
+}
+quirk!(DistributedGaps: EveryPiece, KernedTextJoined);
+
+/// Whether the target draws the emphasis marks of a run's text (`w:em`) and makes room for them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmphasisMarks {
+    /// It draws none, and the lines keep their height. This keeps F-Office's existing layout
+    /// rather than asserting a behavior of the targets that choose it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Undrawn,
+    /// Each character but a space takes a mark over or under its middle, in the text's color and
+    /// upright, whose character, font and place depend on the kind and on the run's East Asian
+    /// language (`text::emphasis`).
+    ///
+    /// A line that holds such text, also only a space of it, a line break or the paragraph's
+    /// mark, is a share of its single line higher, objects included
+    /// (`params::EMPHASIS_ROOM`): below its text for `underDot` and for the marks of
+    /// Simplified Chinese, above it for the others, and on both sides where it holds both.
+    /// Spacing below single spacing scales that room. Spacing, an at-least minimum or a line grid
+    /// that already makes the line higher than its single line by at least that room adds
+    /// nothing; the text then only moves as far as the mark needs. An exact line keeps its height
+    /// and its baseline.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    ByLanguage,
+}
+quirk!(EmphasisMarks: Undrawn, ByLanguage);
 
 /// Where the target draws the line of a picture (`a:ln` of `pic:spPr`) that is single, solid
 /// and of one color.
@@ -10194,6 +10253,10 @@ pub struct Quirks {
     pub(crate) scaled_steps: ScaledSteps,
     /// See [`UnderlineForms`].
     pub(crate) underline_forms: UnderlineForms,
+    /// See [`DistributedGaps`].
+    pub(crate) distributed_gaps: DistributedGaps,
+    /// See [`EmphasisMarks`].
+    pub(crate) emphasis_marks: EmphasisMarks,
     /// See [`PictureLinePlace`].
     pub(crate) picture_line_place: PictureLinePlace,
     /// See [`MetafileTopAscent`].
@@ -10621,6 +10684,8 @@ pub const NAMES: &[&str] = &[
     AutomaticHyphenation::NAME,
     ScaledSteps::NAME,
     UnderlineForms::NAME,
+    DistributedGaps::NAME,
+    EmphasisMarks::NAME,
     PictureLinePlace::NAME,
     MetafileTopAscent::NAME,
     EmfFrameSpan::NAME,
@@ -11064,6 +11129,8 @@ impl Quirks {
             automatic_hyphenation: one(variant)?,
             scaled_steps: one(variant)?,
             underline_forms: one(variant)?,
+            distributed_gaps: one(variant)?,
+            emphasis_marks: one(variant)?,
             picture_line_place: one(variant)?,
             metafile_top_ascent: one(variant)?,
             emf_frame_span: one(variant)?,
@@ -11475,6 +11542,8 @@ impl Quirks {
             chosen(self.automatic_hyphenation),
             chosen(self.scaled_steps),
             chosen(self.underline_forms),
+            chosen(self.distributed_gaps),
+            chosen(self.emphasis_marks),
             chosen(self.picture_line_place),
             chosen(self.metafile_top_ascent),
             chosen(self.emf_frame_span),

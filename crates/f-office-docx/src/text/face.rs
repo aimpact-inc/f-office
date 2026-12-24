@@ -61,6 +61,8 @@ pub struct Face {
     pub reflection: Option<DrawnReflection>,
     /// Legacy WordprocessingML embossed or imprinted text relief (`w:emboss` or `w:imprint`).
     pub relief: Option<TextRelief>,
+    /// The emphasis mark at each character of the run (`w:em`), if any.
+    pub(crate) emphasis: Option<super::emphasis::DrawnEmphasis>,
     /// Whether the run's pairs of glyphs are kerned.
     pub kerned: bool,
     /// The East Asian script of the run's language (`w:lang w:eastAsia`, or the document's
@@ -731,6 +733,7 @@ impl Glyph {
             phonetic_guide: PhoneticGuide::Outside,
             shaped_break: ShapedBreak::None,
             gap_island: GapIsland::None,
+            distributed_sides: DistributedSides::Open,
             symbol_source: None,
             unsticky_ea_face: None,
             source: GlyphSource::Text,
@@ -1034,6 +1037,8 @@ pub struct Glyph {
     /// auto-numbered footnote or endnote mark under an East Asian default font) whose outer
     /// boundaries receive Phase-3 East Asian gap spread on justified lines.
     pub(crate) gap_island: GapIsland,
+    /// Whether a distributed line may widen the gaps beside the glyph.
+    pub(crate) distributed_sides: DistributedSides,
     /// Original source character before symbol-font text remapping (`SymbolText`), when it
     /// differs from `ch`, so East Asian auto-space classifies the glyph by its source codepoint.
     pub(crate) symbol_source: Option<char>,
@@ -1054,6 +1059,22 @@ pub(crate) enum PhoneticGuide {
     Outside,
     /// The glyph is a letter of a phonetic guide.
     Inside,
+}
+
+/// Whether a distributed line (`w:jc="distribute"`) may widen the gaps beside a glyph, where the
+/// target keeps note marks, equations and the text of kerned runs together
+/// ([`crate::quirks::DistributedGaps::KernedTextJoined`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DistributedSides {
+    /// It may: a glyph of a run without pair kerning, or an East Asian character of a kerned run
+    /// that names an East Asian font other than Word's default.
+    #[default]
+    Open,
+    /// It keeps them: any other glyph of a kerned run.
+    Closed,
+    /// It may, but not between two such glyphs: a glyph of an automatic footnote or endnote mark,
+    /// or of an equation in the line.
+    Whole,
 }
 
 /// Whether a glyph belongs to an inline East Asian gap-spread island whose outer boundaries
@@ -1332,6 +1353,7 @@ impl Face {
             glow: None,
             reflection: None,
             relief: None,
+            emphasis: None,
             kerned: false,
             east_asian_script: None,
             ligatures: false,

@@ -10,8 +10,8 @@ use crate::layout::testing::{
 };
 use crate::numbering::Numbering;
 use crate::quirks::{
-    GridMultipleLine, GridPitchUnit, GridSingleLine, GridStepsTop, NoBreakSpaceShare,
-    TwipLengthUnit,
+    DistributedGaps, GridMultipleLine, GridPitchUnit, GridSingleLine, GridStepsTop,
+    NoBreakSpaceShare, TwipLengthUnit,
 };
 
 #[test]
@@ -2044,6 +2044,61 @@ fn unifies_run_highlights_and_shading_to_line_band_while_keeping_strike_per_run(
 }
 
 #[test]
+fn draws_one_wave_under_runs_spaces_and_tabs_and_another_where_its_color_changes() {
+    use crate::layout::EarlierPass;
+    use crate::layout::testing::{Fake, on_base, pass_on};
+    use crate::params::UNDERLINE_WAVE_PEN;
+    use crate::quirks::UnderlineForms;
+    use crate::text::ShaperSettings;
+    use f_office_paint::{GroupClip, GroupPlaces, Rgb};
+
+    let run = |props: &str, text: &str| {
+        format!(r#"<w:r><w:rPr><w:u w:val="wave"{props}/></w:rPr>{text}</w:r>"#)
+    };
+    let body = format!(
+        "<w:p>{}{}{}</w:p>",
+        run("", r#"<w:t xml:space="preserve">a </w:t><w:tab/>"#),
+        run("", "<w:t>b</w:t>"),
+        run(r#" w:color="FF0000""#, "<w:t>c</w:t>"),
+    );
+    let settings = ShaperSettings::base_with(|p| p.with_variant(UnderlineForms::ByKind));
+    let (device, quirks) = on_base();
+    let list = pass_on(
+        &body,
+        (NORMAL, None),
+        None,
+        Numbering::default(),
+        (device, quirks, EarlierPass::default()),
+        &(&Fake, settings),
+    )
+    .list;
+    let waves: Vec<(Rgb, Length, Length)> = list.pages()[0]
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            Item::Group(group) if group.places == GroupPlaces::Points => Some(group),
+            _ => None,
+        })
+        .map(|group| {
+            let Item::Path(path) = &group.items[0] else {
+                panic!("a wave is a path");
+            };
+            // The clip leaves room for the line's thickness at each end.
+            let clip = group.clip.as_ref().and_then(GroupClip::bounds).unwrap();
+            let pen = UNDERLINE_WAVE_PEN;
+            (path.color, clip.left + pen, clip.right - pen)
+        })
+        .collect();
+    let place = |ch, right| device.snap(Length::from_units(find(&list, ch).1) + right);
+    let x = |ch| place(ch, Length::ZERO);
+    // The runs of one color share a wave over the space and the tab between their letters. The
+    // letter "c" is half its 10 pt wide.
+    let end = place('c', Length::from_points(5).unwrap());
+    let red = Rgb { r: 255, g: 0, b: 0 };
+    assert_eq!(waves, [(Rgb::BLACK, x('a'), x('c')), (red, x('c'), end)]);
+}
+
+#[test]
 fn paints_explicit_underline_color_and_merges_by_underline_color() {
     let red = f_office_paint::Rgb { r: 255, g: 0, b: 0 };
     let blue = f_office_paint::Rgb { r: 0, g: 0, b: 255 };
@@ -2466,5 +2521,503 @@ fn places_the_text_beside_a_taller_inline_shape_by_the_box_of_a_single_line() {
     assert!(
         rounded.iter().zip(&single).any(|(r, s)| r.2 != s.2),
         "{rounded:?} {single:?}"
+    );
+}
+
+/// The runs `runs` in a paragraph aligned `jc`, laid out for `DistributedGaps::KernedTextJoined`
+/// in the compatibility mode `mode`, in a document that names an East Asian default font and that
+/// balances its spaces where `balanced` holds.
+fn aligned(jc: &str, runs: &str, (mode, balanced): (u32, bool)) -> f_office_paint::DisplayList {
+    use crate::body::Body;
+    use crate::layout::testing::{Fake, base_context, parse, sections_of};
+    use crate::layout::{Layout, Stories};
+    use crate::mode::{CompatibilityMode, ModeRules};
+    use crate::ns::W;
+    use crate::reader::PartReader;
+    use crate::styles::{FontTable, FullWidthSpacing, Settings, Styles, Theme};
+    use crate::text::{Shaper, ShaperSettings};
+
+    let mode_rules = ModeRules::of(CompatibilityMode::read(Some(i64::from(mode))));
+    let body = parse(&format!(
+        r#"<w:body xmlns:w="{W}" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:p><w:pPr><w:jc w:val="{jc}"/></w:pPr>{runs}</w:p></w:body>"#
+    ));
+    let read = (crate::reader::settings::ReaderSettings::base(), mode_rules);
+    let body = Body::read(&mut PartReader::new(&body), body.root().unwrap(), read);
+    let styles = parse(&format!(
+        r#"<w:styles xmlns:w="{W}">{}</w:styles>"#,
+        run_defaults(&format!(r#"<w:rFonts w:eastAsia="{EAST_ASIAN_FAKE}"/>"#))
+    ));
+    let styles = Styles::read(&mut PartReader::new(&styles), styles.root().unwrap());
+    let settings = Settings {
+        mode_rules,
+        full_width_spacing: if balanced {
+            FullWidthSpacing::Twice
+        } else {
+            FullWidthSpacing::Once
+        },
+        ..Settings::default()
+    };
+    let mut context = base_context(&styles, &settings);
+    (context.device, context.quirks) =
+        on_base_with(|profile| profile.with_variant(DistributedGaps::KernedTextJoined));
+    let stories = context.for_stories();
+    let sections = sections_of(&body, &Stories::default());
+    let (theme, table, shaper) = (
+        Theme::default(),
+        FontTable::default(),
+        ShaperSettings::base(),
+    );
+    let shaper = Shaper::new(&Fake, &theme, &table, &shaper);
+    Layout::new((&context, &stories), &sections, shaper)
+        .run_with_wraps(&body)
+        .list
+}
+
+/// The characters `text` of `runs` in a distributed paragraph ([`aligned`]), with a bar in each
+/// gap that the line widens, and whether the line starts at the left edge.
+fn widened(runs: &str, text: &str, settings: (u32, bool)) -> (String, bool) {
+    let places = |jc: &str| {
+        let list = aligned(jc, runs, settings);
+        text.chars().map(|ch| find(&list, ch).1).collect::<Vec<_>>()
+    };
+    let (left, distributed) = (places("left"), places("distribute"));
+    let mut out = String::new();
+    let mut before = left[0] - distributed[0];
+    for ((ch, x), wide) in text.chars().zip(&left).zip(&distributed) {
+        // A widened gap takes far more than a dot of the line's free room.
+        if (x - wide - before).abs() > 10 * DOT {
+            out.push('|');
+        }
+        before = x - wide;
+        out.push(ch);
+    }
+    (out, distributed[0] == left[0])
+}
+
+#[test]
+fn keeps_words_of_kerned_text_together_on_a_distributed_line() {
+    let kerned = r#"<w:kern w:val="2"/>"#;
+    let default = r#"<w:rFonts w:eastAsia="Times New Roman"/><w:kern w:val="2"/>"#;
+    // (run properties, text, compatibility mode, where the line widens, starts at the left)
+    let cases = [
+        // Between East Asian characters, at an automatic space and after a space only.
+        (kerned, "中文，字AB12", 15, "中|文|，|字|AB12", true),
+        (kerned, "（中）(文)a.b", 15, "（|中|）(文)a.b", true),
+        (kerned, "ab cd ef", 15, "ab|cd|ef", true),
+        // Nothing widens: the line stands in the middle.
+        (kerned, "Word", 15, "Word", false),
+        // Without the name of an East Asian font, its characters stay together too.
+        (default, "中文，字AB12", 15, "中文，字AB12", false),
+        // Every gap of a text without kerning, below its smallest kerned size too, and of an
+        // earlier mode.
+        ("", "中(文)AB", 15, "中|(|文|)|A|B", true),
+        (r#"<w:kern w:val="48"/>"#, "Word", 15, "W|o|r|d", true),
+        (kerned, "中(文)AB", 14, "中|(|文|)|A|B", true),
+    ];
+    for (run, text, mode, bars, starts_left) in cases {
+        let expected = (bars.to_owned(), starts_left);
+        let seen = widened(
+            &styled_run(run, text),
+            &text.replace(' ', ""),
+            (mode, false),
+        );
+        assert_eq!(seen, expected, "{run} {text} {mode}");
+    }
+}
+
+#[test]
+fn widens_a_distributed_line_beside_note_marks_equations_and_balanced_spaces() {
+    let run = |text: &str| styled_run(r#"<w:kern w:val="2"/>"#, text);
+    let mark = r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#;
+    let equation = "<m:oMath><m:r><m:t>7=8</m:t></m:r></m:oMath>";
+    let around = |middle: &str| format!("{}{middle}{}", run("ab "), run(" cd"));
+    // (runs, characters, mode and balanced spaces, where the line widens)
+    let cases = [
+        // `SpaceKind::InlineEdge`: a gap on each side of a note mark, none for its space.
+        (around(mark), "ab1cd", (15, false), "ab|1|cd"),
+        // `SpaceKind::BalancedShrink`: so with an equation, which stays together.
+        (around(equation), "ab7=8cd", (15, false), "ab|7=8|cd"),
+        // `SpaceKind::Balanced` and `SpaceKind::BalancedStretch`: every gap, kerned or not.
+        (run("ab  cd 中"), "abcd中", (15, true), "a|b|c|d|中"),
+        (run("第 3 条"), "第3条", (15, true), "第|3|条"),
+        (around(mark), "ab1cd", (15, true), "a|b|1|c|d"),
+        (around(equation), "ab7=8cd", (14, false), "a|b|7=8|c|d"),
+    ];
+    for (runs, text, settings, bars) in cases {
+        let expected = (bars.to_owned(), true);
+        assert_eq!(
+            widened(&runs, text, settings),
+            expected,
+            "{runs} {settings:?}"
+        );
+    }
+}
+
+#[test]
+fn centers_a_distributed_line_without_a_gap() {
+    let tabbed = |rest: &str| format!(r"<w:r><w:t>ab</w:t><w:tab/>{rest}</w:r>");
+    let fitted = r#"<w:r><w:rPr><w:fitText w:val="1800" w:id="5"/></w:rPr><w:t>ab</w:t></w:r>"#;
+    // (runs, compatibility mode, starts at the left)
+    let cases = [
+        (tabbed(""), 15, false),
+        (tabbed(""), 14, false),
+        (tabbed("<w:t>c</w:t>"), 15, false),
+        (tabbed("<w:t>cd</w:t>"), 15, true),
+        (fitted.to_owned(), 15, false),
+        (fitted.to_owned(), 14, true),
+    ];
+    for (runs, mode, starts_left) in cases {
+        let seen = widened(&runs, "ab", (mode, false));
+        assert_eq!(seen, ("ab".to_owned(), starts_left), "{runs} {mode}");
+    }
+}
+
+/// [`Fake`] fonts in which each font of the emphasis marks is a font of its own, whose glyphs
+/// have ink from their origin to 200 units right of it and 100 above. `without` has no glyph in
+/// any font.
+///
+/// [`Fake`]: crate::layout::testing::Fake
+struct MarkFonts {
+    without: Option<char>,
+}
+
+impl MarkFonts {
+    /// The fonts of the marks, whose place here makes their font index.
+    const FAMILIES: [&str; 4] = ["SimSun", "MingLiU", "MS Mincho", "Batang"];
+
+    /// The family of the mark font `font`.
+    fn family(font: f_office_fonts::FontId) -> &'static str {
+        Self::FAMILIES[usize::try_from(font.index() / 4 - 1).unwrap()]
+    }
+}
+
+impl crate::Fonts for MarkFonts {
+    fn face(
+        &self,
+        family: &f_office_fonts::FamilyName,
+        bold: bool,
+        italic: bool,
+    ) -> Option<crate::ChosenFace> {
+        let mut face = crate::layout::testing::Fake.face(family, bold, italic)?;
+        if let Some(place) = Self::FAMILIES.iter().position(|name| family.is(name)) {
+            let index = 4 * (u32::try_from(place).ok()? + 1) + face.font.index();
+            face.font = f_office_fonts::FontId::from_index(index);
+        }
+        Some(face)
+    }
+
+    fn glyph(&self, _font: f_office_fonts::FontId, ch: char) -> Option<u32> {
+        (self.without != Some(ch)).then_some(u32::from(ch))
+    }
+
+    fn advance(&self, font: f_office_fonts::FontId, glyph: u32) -> Option<u16> {
+        crate::layout::testing::Fake.advance(font, glyph)
+    }
+
+    fn outline(
+        &self,
+        _font: f_office_fonts::FontId,
+        _glyph: u32,
+    ) -> Result<Vec<crate::OutlineCommand>, f_office_fonts::OutlineError> {
+        use crate::OutlineCommand::{LineTo, MoveTo};
+        Ok(vec![MoveTo([0, 0]), LineTo([200, 0]), LineTo([200, 100])])
+    }
+}
+
+/// `body` laid out for `EmphasisMarks::ByLanguage` with the fonts `fonts` and `settings`.
+fn emphasized_with(
+    body: &str,
+    fonts: &MarkFonts,
+    settings: &crate::text::ShaperSettings,
+) -> crate::layout::Pass {
+    use crate::layout::EarlierPass;
+    use crate::layout::testing::pass_on;
+    use crate::quirks::EmphasisMarks;
+
+    let (device, quirks) = on_base_with(|p| p.with_variant(EmphasisMarks::ByLanguage));
+    pass_on(
+        body,
+        (NORMAL, None),
+        None,
+        Numbering::default(),
+        (device, quirks, EarlierPass::default()),
+        &(fonts, *settings),
+    )
+}
+
+/// `body` laid out for `EmphasisMarks::ByLanguage` with the fonts `fonts`.
+fn emphasized(body: &str, fonts: &MarkFonts) -> crate::layout::Pass {
+    emphasized_with(body, fonts, &crate::text::ShaperSettings::base())
+}
+
+/// The run properties of the emphasis mark `kind` in the East Asian language `language`.
+fn emphasis(kind: &str, language: &str) -> String {
+    format!(r#"<w:lang w:eastAsia="{language}"/><w:em w:val="{kind}"/>"#)
+}
+
+/// The emphasis marks of a page, which are its glyphs without text: the font, the character
+/// and the place of each.
+fn marks(list: &f_office_paint::DisplayList) -> Vec<(&'static str, char, Length, Length)> {
+    let glyphs = list.pages()[0]
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            Item::Glyphs(run) if run.text.is_empty() => Some(run),
+            _ => None,
+        });
+    glyphs
+        .flat_map(|run| run.glyphs.iter().map(|glyph| (run.font, glyph)))
+        .map(|(font, glyph)| {
+            let ch = char::from_u32(glyph.id).unwrap();
+            (MarkFonts::family(font), ch, glyph.x, glyph.y)
+        })
+        .collect()
+}
+
+#[test]
+fn makes_room_for_emphasis_marks_by_their_side_and_the_line_spacing() {
+    let run = |marks: &str| styled_run(marks, "x");
+    let above = emphasis("dot", "ja-JP");
+    let below = emphasis("dot", "zh-CN");
+    let both = format!("{}{}", run(&above), styled_run(&below, "y"));
+    let paragraph_mark = format!("<w:pPr><w:rPr>{above}</w:rPr></w:pPr>{}", run(""));
+    let line_break = format!("{}<w:r><w:rPr>{above}</w:rPr><w:br/></w:r>", run(""));
+    let auto = |n: i64| format!(r#"w:line="{n}" w:lineRule="auto""#);
+    let other =
+        |rule: &str, points: i64| format!(r#"w:line="{}" w:lineRule="{rule}""#, points * 20);
+    // (runs, spacing, line grid in points, how far down the text and the line below it go in
+    // tenths of a point). The single line is 10 pt high, 2 pt of them below the baseline.
+    let cases = [
+        (run(&above), auto(240), 0, (25, 25)),
+        (run(&below), auto(240), 0, (0, 25)),
+        (run(&emphasis("underDot", "ja-JP")), auto(240), 0, (0, 25)),
+        (both.clone(), auto(240), 0, (25, 50)),
+        // The mark of the paragraph and a line break make the room too, without a mark drawn.
+        (paragraph_mark, auto(240), 0, (25, 25)),
+        (line_break, auto(240), 0, (25, 25)),
+        // Spacing below single spacing scales the room.
+        (run(&above), auto(192), 0, (20, 20)),
+        // The room of the spacing holds the marks, exactly from 1.25 lines on.
+        (run(&above), auto(288), 0, (25, 25)),
+        (run(&above), auto(300), 0, (25, 0)),
+        (run(&below), auto(300), 0, (0, 0)),
+        (both, auto(348), 0, (25, 50)),
+        // At least spacing has its room above the text, which goes up for a mark below it.
+        (run(&above), other("atLeast", 12), 0, (25, 25)),
+        (run(&above), other("atLeast", 14), 0, (0, 0)),
+        (run(&below), other("atLeast", 14), 0, (-25, 0)),
+        (run(&above), other("exact", 14), 0, (0, 0)),
+        // A grid line that is too low grows by the room and not by a line of the grid; in a
+        // higher one, whose text lies in its middle, the text goes up as far as it can.
+        (run(&above), auto(240), 12, (25, 25)),
+        (run(&below), auto(240), 14, (-20, 0)),
+    ];
+    for (runs, spacing, grid, down) in cases {
+        let section = format!(
+            r#"<w:sectPr><w:docGrid w:type="lines" w:linePitch="{}"/></w:sectPr>"#,
+            grid * 20
+        );
+        let places = |runs: &str| {
+            let (props, runs) = runs
+                .strip_prefix("<w:pPr>")
+                .and_then(|rest| rest.split_once("</w:pPr>"))
+                .unwrap_or(("", runs));
+            let body = format!(
+                r"<w:p><w:pPr><w:spacing {spacing}/>{props}</w:pPr>{runs}</w:p>{}{section}",
+                p("z")
+            );
+            let list = emphasized(&body, &MarkFonts { without: None }).list;
+            ['x', 'z'].map(|ch| find(&list, ch).2 * DOT)
+        };
+        let plain = [r#"<w:em w:val="dot"/>"#, r#"<w:em w:val="underDot"/>"#]
+            .iter()
+            .fold(runs.clone(), |runs, mark| runs.replace(mark, ""));
+        let (marked, plain) = (places(&runs), places(&plain));
+        let near = |at: usize, tenths: i64| {
+            let moved = marked[at] - plain[at];
+            (moved - tenths * Length::UNITS_PER_POINT / 10).abs() <= DOT
+        };
+        assert!(
+            near(0, down.0) && near(1, down.1),
+            "{runs} {spacing} {grid}: {marked:?} {plain:?}"
+        );
+    }
+}
+
+#[test]
+fn moves_a_line_whose_emphasis_marks_need_the_room_below_the_page_to_the_next_page() {
+    let page = |lines: &str| {
+        let body = format!(
+            r#"{}<w:p>{}</w:p><w:sectPr><w:pgSz w:w="4000" w:h="{lines}"/><w:pgMar w:top="0" w:bottom="0" w:left="0" w:right="0" w:header="0" w:footer="0"/></w:sectPr>"#,
+            p("a"),
+            styled_run(&emphasis("dot", "zh-CN"), "x")
+        );
+        find(&emphasized(&body, &MarkFonts { without: None }).list, 'x').0
+    };
+    // Two lines of 10 pt, and the room of 2.5 pt below the second.
+    assert_eq!([page("420"), page("460")], [1, 0]);
+}
+
+#[test]
+fn draws_each_kind_of_emphasis_mark_in_the_font_of_its_language() {
+    // (kind, language, font, character, the ink's middle right of the letter's middle and above
+    // its baseline, in 1/10000 of the size)
+    let cases = [
+        ("dot", "zh-CN", ("SimSun", '\u{FF0E}'), (0, -3_068)),
+        ("dot", "zh-TW", ("MingLiU", '\u{2027}'), (-24, 9_002)),
+        ("dot", "ko-KR", ("Batang", '\u{02D9}'), (0, 9_115)),
+        ("dot", "ja-JP", ("MS Mincho", '\u{FF0E}'), (-73, 10_695)),
+        ("dot", "en-US", ("MS Mincho", '\u{FF0E}'), (-73, 10_695)),
+        ("comma", "zh-CN", ("MS Mincho", '\u{3001}'), (278, 10_246)),
+        ("circle", "zh-HK", ("MingLiU", '\u{3002}'), (-107, 8_831)),
+        ("circle", "zh-CN", ("Batang", '\u{02DA}'), (0, 9_438)),
+        ("underDot", "zh-TW", ("SimSun", '\u{FF0E}'), (0, -3_068)),
+    ];
+    for (kind, language, (font, ch), (right, above)) in cases {
+        let body = format!("<w:p>{}</w:p>", styled_run(&emphasis(kind, language), "x"));
+        let list = emphasized(&body, &MarkFonts { without: None }).list;
+        let (_, x, y) = find(&list, 'x');
+        let [(drawn_font, drawn, mark_x, mark_y)] = marks(&list)[..] else {
+            panic!("{kind} {language} draws one mark");
+        };
+        assert_eq!((drawn_font, drawn), (font, ch), "{kind} {language}");
+        // The letter is 5 pt wide, and the middle of the mark's ink lies 1 pt right of its
+        // origin and 0.5 pt above it.
+        let point = Length::UNITS_PER_POINT;
+        let want_x = x + 5 * point / 2 - point + right * point / 1000;
+        let want_y = y * DOT + point / 2 - above * point / 1000;
+        assert!(
+            (mark_x.units() - want_x).abs() <= DOT && (mark_y.units() - want_y).abs() <= DOT,
+            "{kind} {language}: {mark_x:?} {mark_y:?}, not {want_x} {want_y}"
+        );
+    }
+}
+
+#[test]
+fn draws_an_emphasis_mark_at_each_character_with_a_width_and_none_at_spaces() {
+    let count = |props: &str, text: &str| {
+        let props = format!("{}{props}", emphasis("dot", "ja-JP"));
+        let body = format!("<w:p>{}</w:p>", styled_run(&props, text));
+        marks(&emphasized(&body, &MarkFonts { without: None }).list).len()
+    };
+    assert_eq!(count("", "ab, 1\u{3000}中"), 5);
+    // The signs that Word shows for formatting marks take none.
+    assert_eq!(count("", "a·b°c¶"), 3);
+}
+
+#[test]
+fn sizes_and_raises_an_emphasis_mark_with_its_superscript() {
+    let body = |props: &str| {
+        let props = format!("{}{props}", emphasis("dot", "ja-JP"));
+        format!("<w:p>{}</w:p>", styled_run(&props, "x"))
+    };
+    let run_of = |props: &str| {
+        let list = emphasized(&body(props), &MarkFonts { without: None }).list;
+        let mark = list.pages()[0].items().iter().find_map(|item| match item {
+            Item::Glyphs(run) if run.text.is_empty() => {
+                Some((run.size, run.color, run.glyphs[0].y))
+            }
+            _ => None,
+        });
+        let (size, color, y) = mark.unwrap();
+        (size, color, find(&list, 'x').2 * DOT - y.units())
+    };
+    let (full, black, up) = run_of("");
+    let (small, red, small_up) =
+        run_of(r#"<w:vertAlign w:val="superscript"/><w:color w:val="FF0000"/>"#);
+    assert!(
+        small < full && small_up < up,
+        "{small:?} {full:?} {small_up} {up}"
+    );
+    assert_ne!(black, red);
+}
+
+#[test]
+fn leaves_out_an_emphasis_mark_that_no_font_has_and_keeps_its_room() {
+    let body = format!(
+        "<w:p>{}</w:p>{}",
+        styled_run(&emphasis("comma", "ja-JP"), "x"),
+        p("z")
+    );
+    let with = emphasized(&body, &MarkFonts { without: None });
+    let without = emphasized(
+        &body,
+        &MarkFonts {
+            without: Some('\u{3001}'),
+        },
+    );
+    assert_eq!(
+        (marks(&with.list).len(), marks(&without.list).len()),
+        (1, 0)
+    );
+    assert_eq!(find(&with.list, 'z'), find(&without.list, 'z'));
+    assert!(with.font_notes.missing_glyphs.is_empty());
+    assert!(!without.font_notes.missing_glyphs.is_empty());
+}
+
+#[test]
+fn falls_back_to_document_east_asian_script_for_emphasis_marks() {
+    let settings = crate::text::ShaperSettings {
+        east_asian_script: Some(crate::props::EastAsianScript::Simplified),
+        ..crate::text::ShaperSettings::base()
+    };
+    let body = format!(
+        "<w:p>{}</w:p>{}",
+        styled_run(r#"<w:em w:val="dot"/>"#, "x"),
+        p("z")
+    );
+    let plain_body = format!("<w:p>{}</w:p>{}", styled_run("", "x"), p("z"));
+    let marked = emphasized_with(&body, &MarkFonts { without: None }, &settings).list;
+    let plain = emphasized_with(&plain_body, &MarkFonts { without: None }, &settings).list;
+    let [(font, ch, _, _)] = marks(&marked)[..] else {
+        panic!("expected one emphasis mark");
+    };
+    assert_eq!((font, ch), ("SimSun", '\u{FF0E}'));
+    assert!((find(&marked, 'x').2 - find(&plain, 'x').2).abs() <= 1);
+    assert!(find(&marked, 'z').2 > find(&plain, 'z').2);
+}
+
+#[test]
+fn grows_at_least_line_with_fraction_drop_and_emphasis_mark() {
+    let frac = r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath>"#;
+    let body = |em: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:spacing w:line="320" w:lineRule="atLeast"/></w:pPr>{}{frac}</w:p>{}"#,
+            styled_run(em, "x"),
+            p("z")
+        )
+    };
+    let plain = emphasized(&body(""), &MarkFonts { without: None }).list;
+    let marked = emphasized(
+        &body(&emphasis("dot", "ja-JP")),
+        &MarkFonts { without: None },
+    )
+    .list;
+    // The fraction's drop below the baseline must not be consumed by the emphasis mark room.
+    assert!(find(&marked, 'x').2 > find(&plain, 'x').2);
+    assert!(find(&marked, 'z').2 > find(&plain, 'z').2);
+}
+
+#[test]
+fn does_not_double_scale_emphasis_mark_for_small_caps_superscript() {
+    let run_size = |props: &str| {
+        let props = format!("{}{props}", emphasis("dot", "ja-JP"));
+        let body = format!("<w:p>{}</w:p>", styled_run(&props, "x"));
+        let list = emphasized(&body, &MarkFonts { without: None }).list;
+        list.pages()[0]
+            .items()
+            .iter()
+            .find_map(|item| match item {
+                Item::Glyphs(run) if run.text.is_empty() => Some(run.size),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let sup = run_size(r#"<w:vertAlign w:val="superscript"/>"#);
+    let small_sup = run_size(r#"<w:smallCaps/><w:vertAlign w:val="superscript"/>"#);
+    // 4/5 of superscript size, allowing rounding to the nearest half-point.
+    assert!(
+        small_sup * 10 >= sup * 7 && small_sup * 10 <= sup * 9,
+        "small_sup={small_sup:?} sup={sup:?}"
     );
 }

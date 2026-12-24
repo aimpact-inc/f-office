@@ -631,15 +631,16 @@ impl<'d> PartReader<'d> {
         self.border_styles
     }
 
-    /// The reader, whose target draws the kinds of underline and the double line through the
-    /// text as `kinds` says.
+    /// The reader, whose target draws the kinds of underline, the double line through the text
+    /// and the emphasis marks as `kinds` says.
     #[must_use]
     pub(crate) const fn with_line_kinds(mut self, kinds: LineKinds) -> Self {
         self.line_kinds = kinds;
         self
     }
 
-    /// How the part's target draws the kinds of underline and the double line through the text.
+    /// How the part's target draws the kinds of underline, the double line through the text and
+    /// the emphasis marks.
     pub(crate) const fn line_kinds(&self) -> LineKinds {
         self.line_kinds
     }

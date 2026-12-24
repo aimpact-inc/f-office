@@ -2289,9 +2289,19 @@ value = "StartsObject"
 [quirks.InsertionRevision]
 value = "AuthorAndMinute"
 
-# Each kind of underline and the double line through the text in its own form; the waves single.
+# Each kind of underline and the double line through the text in its own form.
 [quirks.UnderlineForms]
 value = "ByKind"
+
+# A distributed line keeps note marks, equations, and the words and numbers of kerned text
+# together, and one that has no gap stands in the middle.
+[quirks.DistributedGaps]
+value = "KernedTextJoined"
+
+# An emphasis mark at each character by the kind and the East Asian language, and a quarter of
+# the single line of room for it.
+[quirks.EmphasisMarks]
+value = "ByLanguage"
 
 # A picture's single solid line wholly outside its box, its outer corners round.
 [quirks.PictureLinePlace]
