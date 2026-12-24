@@ -63,6 +63,7 @@ impl BorderStyle {
     pub fn name(self) -> &'static str {
         let name = match self {
             Self::Lines(lines) => BORDER_LINE.names_of(&lines).last(),
+            Self::Dashes(DashStyle::Pieces(style)) => Some(style.name()),
             Self::Dashes(dash) => BORDER_DASH.names_of(&dash).next(),
             Self::Depth(depth) => BORDER_DEPTH.names_of(&depth).next(),
         };
@@ -185,12 +186,30 @@ impl Border {
     /// (`BorderWidthUnit::WholeTwips`).
     #[must_use]
     pub fn in_whole_twips(self) -> Self {
+        // The band of a wave is whole twips wide at every width of its line.
+        if let Some(DashStyle::Pieces(_)) = self.dash {
+            return self;
+        }
         Self {
             dash: self.dash,
             shadow: self.shadow,
             depth: self.depth,
             number: self.number,
             ..Self::new(self.parts.in_whole_twips(), self.space, self.color)
+        }
+    }
+
+    /// The side drawn as the band of the style `style`, as wide as the style gives
+    /// ([`PieceStyle::band`]), for a target that draws it so (`WaveBorders::Waves`).
+    #[must_use]
+    fn in_band(self, style: PieceStyle) -> Self {
+        let line = self.parts.line;
+        let parts = BorderParts::new(LineStyle::Single, line, &[style.band(line)]);
+        Self {
+            width: parts.sizes().iter().copied().sum(),
+            parts,
+            dash: Some(DashStyle::Pieces(style)),
+            ..self
         }
     }
 
@@ -470,6 +489,9 @@ pub enum DashStyle {
     DotDotDash,
     /// `dashSmallGap`: dashes four widths long, with gaps of one width.
     SmallGap,
+    /// `wave`, `doubleWave` or `dashDotStroked`, whose band shows the waves or the strokes of
+    /// the style along the whole line. The band lies and meets other lines as a solid one.
+    Pieces(PieceStyle),
 }
 
 impl DashStyle {
@@ -483,7 +505,15 @@ impl DashStyle {
             Self::DotDash => &params::DOT_DASH_BORDER_DASHES,
             Self::DotDotDash => &params::DOT_DOT_DASH_BORDER_DASHES,
             Self::SmallGap => &params::SMALL_GAP_BORDER_DASHES,
+            Self::Pieces(_) => &[],
         }
+    }
+
+    /// Whether the style breaks its line into dashes, so that its line is laid out in pieces
+    /// of its own, and not as a solid one: every style but a wave's.
+    #[must_use]
+    pub(crate) const fn breaks_line(self) -> bool {
+        !matches!(self, Self::Pieces(_))
     }
 }
 
@@ -765,6 +795,17 @@ impl PieceStyle {
             .iter()
             .find(|(style, _)| *style == self)
             .map_or("", |&(_, name)| name)
+    }
+
+    /// The width of the band that a line of the style of a table or a paragraph takes, whose
+    /// `w:sz` is `line`.
+    fn band(self, line: Length) -> Length {
+        let wide = eighth_points(i64::from(params::WIDE_WAVE_PIECE_EIGHTHS));
+        eighth_points(match self {
+            Self::Wave if line == wide => params::WIDE_WAVE_BAND_EIGHTHS,
+            Self::Wave | Self::DashDotStroked => params::WAVE_BAND_EIGHTHS,
+            Self::DoubleWave => params::DOUBLE_WAVE_BAND_EIGHTHS,
+        })
     }
 
     /// The band of a side of the style `eighths` eighths of a point wide (`w:sz`) across the
@@ -1127,7 +1168,7 @@ pub(super) fn read_borders(reader: &mut PartReader, node: NodeId) -> (Borders, N
             == Some(true);
         let line = read_border(reader, side)
             .map(|border| Border {
-                dash: dash_of(doc, side),
+                dash: dash_of(doc, side).or(border.dash),
                 shadow,
                 ..border
             })
@@ -1177,8 +1218,16 @@ fn read_none(reader: &mut PartReader, side: NodeId) -> Option<Border> {
 }
 
 /// Reads one border side, such as `w:top`, whose style reads through [`BORDER_LINE`]. A side
-/// without a style, or a `none` or `nil` side, has no line.
+/// without a style, or a `none` or `nil` side, has no line. One of `wave`, `doubleWave` or
+/// `dashDotStroked` is a band where the target draws it so (`WaveBorders::Waves`).
 pub(crate) fn read_border(reader: &mut PartReader, side: NodeId) -> Option<Border> {
+    if reader.border_styles().draws_waves()
+        && let Some(style) =
+            (reader.doc.attribute(side, Some(W), "val")).and_then(PieceStyle::of_name)
+    {
+        let line = read_border_as(reader, side, LineStyle::Single)?;
+        return Some(line.in_band(style));
+    }
     let style = read_line_style(reader, side, BORDER_LINE)?;
     read_border_as(reader, side, style)
 }
@@ -1217,7 +1266,7 @@ pub(crate) fn read_table_border(reader: &mut PartReader, side: NodeId) -> Option
         .map(|(depth, _, _)| *depth);
     let number = style_number(reader.doc, side);
     read_border(reader, side).map(|border| Border {
-        dash,
+        dash: dash.or(border.dash),
         depth,
         number,
         ..border

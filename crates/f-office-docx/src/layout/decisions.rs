@@ -1916,6 +1916,10 @@ pub(in crate::layout) fn paragraph_dash(
     quirks: &Quirks,
     dash: Option<DashStyle>,
 ) -> Option<DashStyle> {
+    // A wave's style is there only where the target draws it (`WaveBorders::Waves`).
+    if dash.is_some_and(|dash| !dash.breaks_line()) {
+        return dash;
+    }
     match quirks.paragraph_border_dashes {
         ParagraphBorderDashes::DrawsSolid => None,
         // quirk: ParagraphBorderDashes::BoxPieces (src/quirks.rs)
@@ -1954,6 +1958,10 @@ pub(in crate::layout) fn part_frame<T>(quirks: &Quirks, frame: impl FnOnce() -> 
 /// `dashSmallGap` where it draws that style so ([`small_gap_dash`]). `None` where it draws them
 /// solid.
 pub(in crate::layout) fn table_dash(quirks: &Quirks, dash: Option<DashStyle>) -> Option<DashStyle> {
+    // A wave's style is there only where the target draws it (`WaveBorders::Waves`).
+    if dash.is_some_and(|dash| !dash.breaks_line()) {
+        return dash;
+    }
     match quirks.border_dashes {
         BorderDashes::DrawsSolid => None,
         // quirk: BorderDashes::DashesCellPieces (src/quirks.rs)

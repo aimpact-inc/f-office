@@ -4198,7 +4198,7 @@ impl Layout<'_> {
                     height: end - y,
                     color,
                 };
-                self.side_pieces(line, border.dash, (top_inner, bottom_inner));
+                self.side_pieces(&line, border.dash, (top_inner, bottom_inner));
             }
         }
     }
@@ -4250,15 +4250,17 @@ impl Layout<'_> {
     /// piece from its top down to `top_inner`, the bottom of the box's top line as drawn, and
     /// one from `bottom_inner`, the top of its bottom line as drawn, down to its end, each drawn
     /// whole where the paragraph drew that line, and between them its dashes from the top
-    /// ([`Self::push_border_piece`]). Elsewhere the line is drawn whole.
+    /// ([`Self::push_border_piece`]). Elsewhere the line is drawn whole, or as its waves where it
+    /// shows them.
     fn side_pieces(
         &mut self,
-        line: Rect,
+        line: &Rect,
         dash: Option<DashStyle>,
         (top_inner, bottom_inner): (Option<Length>, Option<Length>),
     ) {
-        if super::decisions::paragraph_dash(&self.context.quirks, dash).is_none() {
-            self.items.push(Item::Rect(line));
+        let drawn = super::decisions::paragraph_dash(&self.context.quirks, dash);
+        if !drawn.is_some_and(DashStyle::breaks_line) {
+            self.push_border_piece(line, dash, Direction::Down);
             return;
         }
         let (top, bottom) = (line.y, line.y + line.height);
@@ -4267,7 +4269,7 @@ impl Layout<'_> {
         let band = |from: Length, to: Length| Rect {
             y: from,
             height: to - from,
-            ..line
+            ..*line
         };
         if upper > top {
             self.items.push(Item::Rect(band(top, upper)));

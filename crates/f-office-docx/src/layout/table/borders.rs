@@ -719,7 +719,9 @@ impl Layout<'_> {
             let [(_, thickness)] = border.lines()[..] else {
                 return None;
             };
-            if decisions::table_dash(&self.context.quirks, border.dash).is_some() {
+            if decisions::table_dash(&self.context.quirks, border.dash)
+                .is_some_and(DashStyle::breaks_line)
+            {
                 return None;
             }
             *line = Some(BoxLine {
@@ -837,8 +839,10 @@ impl Layout<'_> {
         number: usize,
     ) {
         let square = Item::Rect(line_rect(line.border, at, width, height));
+        // A square of a line that shows waves shows them too; one of any other line is whole.
         let mark = LineMark {
-            dash: None,
+            dash: decisions::table_dash(&self.context.quirks, line.border.dash)
+                .filter(|dash| !dash.breaks_line()),
             side: Some((number, line.border)),
             closing: false,
         };
@@ -874,10 +878,12 @@ impl Layout<'_> {
         ) else {
             return;
         };
+        let from = self.items.len();
         match self.outline_pieces(&frame, part) {
             Some(pieces) => self.outline_in_pieces(shape, slots, &frame, (part, &pieces)),
             None => self.whole_outline(shape, slots, &frame, part),
         }
+        self.draw_waves(from, &shape.grid.table.part);
     }
 
     /// Where the table's own lines beside row `index` of a table with cell spacing `spacing`,
@@ -1515,6 +1521,7 @@ impl Layout<'_> {
                         at,
                         width: line.thick,
                         color: part_color(border, index),
+                        waves: None,
                         whole: false,
                     });
                 }
@@ -1576,6 +1583,7 @@ impl Layout<'_> {
         if slots.iter().all(|slot| slot.gaps.is_none()) {
             self.split_at_junctions((from, band), above, part)
         } else {
+            self.draw_waves(from, part);
             Vec::new()
         }
     }
@@ -1754,7 +1762,7 @@ impl Layout<'_> {
         let mut whole = false;
         for (lines, direction) in [(&horizontal, Direction::Across), (&drawn, Direction::Down)] {
             for line in lines {
-                let order = if line.dash.is_some() && direction == Direction::Across {
+                let order = if line.breaks() && direction == Direction::Across {
                     &dashed_order
                 } else {
                     &order
@@ -1790,20 +1798,51 @@ impl Layout<'_> {
             .chain(cell_cuts.iter().map(|cell_cut| &cell_cut.square))
         {
             if let Some(color) = joints::square_color(&joints, square) {
-                let b = square.edges;
-                let rect = Item::Rect(Rect {
-                    x: b.left,
-                    y: b.top,
-                    width: b.width(),
-                    height: b.height(),
-                    color,
-                });
-                pieces.extend(std::iter::repeat_n(rect, square.count));
+                let (waves, direction) = square.waves.unzip();
+                let (item, _) = drawn_piece(
+                    square.edges,
+                    (waves, color),
+                    direction.unwrap_or(Direction::Across),
+                    held + painted_so_far,
+                );
+                pieces.extend(std::iter::repeat_n(item, square.count));
             }
         }
         self.items.cut(from);
         self.items.extend_lines(pieces);
         vertical.iter().map(LineAbove::of).collect()
+    }
+
+    /// Draws the lines from item `from` on that show waves as their waves, each in its place, in
+    /// a table with cell spacing, whose lines are not split. A line whose waves would take the
+    /// page beyond [`MAX_DASHED_PAGE_ITEMS`](crate::params::MAX_DASHED_PAGE_ITEMS) items stays
+    /// whole, with the warning `limit-reached` for the table's part `part`.
+    fn draw_waves(&mut self, from: usize, part: &f_office_warnings::Name) {
+        let mut held = self.items.count_before(from);
+        let mut whole = false;
+        for at in from..self.items.len() {
+            let dash = self.items.line_mark(at).dash;
+            let Some(Item::Rect(rect)) = self.items.item(at) else {
+                continue;
+            };
+            let edges = Edges::placed(rect.x, rect.y, rect.width, rect.height);
+            let (Some(edges), Some(dash)) = (edges, dash.filter(|dash| !dash.breaks_line())) else {
+                continue;
+            };
+            let (item, limited) =
+                drawn_piece(edges, (Some(dash), rect.color), Direction::of(edges), held);
+            whole |= limited;
+            held += painted(&item);
+            if let Some(line) = self.items.item_mut(at) {
+                *line = item;
+            }
+        }
+        if whole {
+            self.output.warnings.push(crate::Warning::LimitReached {
+                part: part.clone(),
+                limit: crate::warnings::Limit::DashedItems,
+            });
+        }
     }
 
     /// Adds one filled rectangle of a border, once: two cells side by side give the same line
@@ -2088,6 +2127,18 @@ struct DrawnLine {
     closing: bool,
 }
 
+impl DrawnLine {
+    /// Whether the line is drawn as dashes ([`DashStyle::breaks_line`]).
+    fn breaks(&self) -> bool {
+        self.dash.is_some_and(DashStyle::breaks_line)
+    }
+
+    /// The style of the waves that the line shows, if any: of a line that lies as a solid one.
+    fn waves(&self) -> Option<DashStyle> {
+        self.dash.filter(|dash| !dash.breaks_line())
+    }
+}
+
 /// A cut of a dashed line across where it passes from one cell to the next ([`cell_cuts`]): the
 /// room that [`cut`] cuts the line at, and the square drawn for it, at whose end the piece after
 /// the pass starts ([`started`]).
@@ -2097,12 +2148,14 @@ struct CellCut {
     square: Junction,
 }
 
-/// A junction square: its edges, its color, how many times it is drawn, and the numbers of the
+/// A junction square: its edges, its color, the style and the direction of the waves of the line
+/// that it belongs to, if that line shows any, how many times it is drawn, and the numbers of the
 /// sides of its horizontal and its vertical line, if any.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Junction {
     edges: Edges<Length>,
     color: Rgb,
+    waves: Option<(DashStyle, Direction)>,
     count: usize,
     sides: (Option<usize>, Option<usize>),
 }
@@ -2265,7 +2318,7 @@ fn cell_cuts(
     let mut lines: Vec<DrawnLine> = horizontal
         .iter()
         .copied()
-        .filter(|line| line.dash.is_some())
+        .filter(DrawnLine::breaks)
         .collect();
     lines.sort_by_key(|line| (line.edges.top, line.edges.bottom, line.edges.left));
     lines
@@ -2295,6 +2348,7 @@ fn cell_cuts(
             let room = Junction {
                 edges: room,
                 color: after.color,
+                waves: None,
                 count: 1,
                 sides: (None, None),
             };
@@ -2369,6 +2423,17 @@ fn junctions(horizontal: &[DrawnLine], vertical: &[DrawnLine], above: &[Point]) 
             squares.push(Junction {
                 edges: j,
                 color: line.color,
+                waves: line.waves().map(|style| {
+                    // The waves of a line down show where it runs on or the line across ends.
+                    let shows_down = (down.waves(), down.color) == (Some(style), line.color)
+                        && (h_ends || !v_ends);
+                    let direction = if shows_down {
+                        Direction::Down
+                    } else {
+                        Direction::Across
+                    };
+                    (style, direction)
+                }),
                 count: ends.max(1),
                 sides: (
                     line.side.map(|(number, _)| number),

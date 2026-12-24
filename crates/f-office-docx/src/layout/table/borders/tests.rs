@@ -186,6 +186,7 @@ fn the_squares_near_a_line_hold_every_square_on_it() {
             bottom: u(top + size),
         },
         color: Rgb::default(),
+        waves: None,
         count: 1,
         sides: (None, None),
     };

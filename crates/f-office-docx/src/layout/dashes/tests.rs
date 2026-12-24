@@ -1,11 +1,11 @@
 //! Tests of the dashes of border lines.
 
-use f_office_paint::{GroupPlaces, Item, Orientation, Page, Rgb};
+use f_office_paint::{GroupPlaces, Item, Orientation, Page, PathCommand, Rgb};
 use f_office_units::Length;
 
 use super::Direction;
 use crate::layout::testing::drawn_items;
-use crate::props::DashStyle;
+use crate::props::{DashStyle, PieceStyle};
 
 /// The dashes of a piece from 0 to `end` units along, `width` units across, as start and end
 /// along it, as the PDF writer draws them.
@@ -153,4 +153,102 @@ fn keeps_squares_at_the_ends_of_small_gap_lines_alone() {
     assert!(super::squares_at_ends(Some(DashStyle::SmallGap)));
     assert!(!super::squares_at_ends(Some(DashStyle::Dashed)));
     assert!(!super::squares_at_ends(None));
+}
+
+/// The corners of the outlines of the waves of `style` in a piece from `start` to `end` along the
+/// page and from 0 to 16 across it, as places along and across the line.
+fn wave_corners(
+    style: PieceStyle,
+    (start, end): (i64, i64),
+    direction: Direction,
+) -> Vec<(i64, i64)> {
+    let u = Length::from_units;
+    let piece = match direction {
+        Direction::Across => f_office_units::Edges {
+            left: u(start),
+            top: u(0),
+            right: u(end),
+            bottom: u(16),
+        },
+        Direction::Down => f_office_units::Edges {
+            left: u(0),
+            top: u(start),
+            right: u(16),
+            bottom: u(end),
+        },
+    };
+    super::waves::outlines(piece, style, direction)
+        .iter()
+        .filter_map(|command| match (command, direction) {
+            (PathCommand::MoveTo(p) | PathCommand::LineTo(p), Direction::Across) => {
+                Some((p.x.units(), p.y.units()))
+            }
+            (PathCommand::MoveTo(p) | PathCommand::LineTo(p), Direction::Down) => {
+                Some((p.y.units(), p.x.units()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn fixes_the_waves_to_the_page() {
+    // A wave 16 high is 32 long: across the page it is at the bottom at each multiple of 32 and
+    // at the top halfway, and down the page at the left and at the right.
+    for (direction, first, second) in [(Direction::Across, 14, 0), (Direction::Down, 0, 14)] {
+        for start in [64, 70, 95] {
+            let corners = wave_corners(PieceStyle::Wave, (start, 200), direction);
+            assert!(corners.contains(&(64, first)));
+            assert!(corners.contains(&(80, second)));
+            assert!(corners.iter().any(|corner| corner.0 <= start));
+            assert!(corners.iter().any(|corner| corner.0 >= 200));
+        }
+    }
+}
+
+#[test]
+fn lays_the_two_waves_of_double_wave_beside_each_other() {
+    // Each is half as high and half as long as the line's one wave would be.
+    let corners = wave_corners(PieceStyle::DoubleWave, (64, 200), Direction::Across);
+    for corner in [(64, 7), (72, 0), (64, 15), (72, 8)] {
+        assert!(corners.contains(&corner), "{corner:?}");
+    }
+}
+
+#[test]
+fn slants_the_strokes_of_dash_dot_stroked_back_along_the_line() {
+    let corners = wave_corners(PieceStyle::DashDotStroked, (64, 200), Direction::Across);
+    // A dash of five strokes 2 wide, and a dot, each repeat of 32.
+    for from in [64, 68, 72, 76, 80, 88, 96] {
+        let stroke = [(from, 0), (from + 2, 0), (from - 14, 16), (from - 16, 16)];
+        assert!(corners.windows(4).any(|w| w == stroke), "{from}");
+    }
+    assert!(!corners.contains(&(84, 0)));
+}
+
+#[test]
+fn counts_the_waves_of_a_line_for_the_limit() {
+    let u = Length::from_units;
+    let piece = f_office_units::Edges {
+        left: u(9),
+        top: u(0),
+        right: u(1000),
+        bottom: u(16),
+    };
+    for style in [
+        PieceStyle::Wave,
+        PieceStyle::DoubleWave,
+        PieceStyle::DashDotStroked,
+    ] {
+        let look = (Some(DashStyle::Pieces(style)), Rgb::BLACK);
+        let (item, limited) = super::drawn_piece(piece, look, Direction::Across, 0);
+        let painted = crate::layout::page_items::painted(&item);
+        assert!(!limited);
+        assert!(painted > 20);
+        assert!(painted <= super::waves::count(piece, style, Direction::Across));
+        // One item below the limit, there is room for a line but not for its waves.
+        let held = crate::params::MAX_DASHED_PAGE_ITEMS - 1;
+        let (item, limited) = super::drawn_piece(piece, look, Direction::Across, held);
+        assert!(limited && matches!(item, Item::Rect(_)));
+    }
 }

@@ -33,13 +33,18 @@ enum Entry {
 }
 
 /// How many items `item` paints, as the count of the page items counts them: a group of the
-/// dashes of one line ([`GroupPlaces::Dashes`]) its dashes, at least one, so that the limit of
-/// dashed items bounds the dashes of a page; any other item one.
+/// dashes of one line ([`GroupPlaces::Dashes`]) its dashes, at least one, and a line of waves
+/// ([`waves`](super::dashes::waves)) its waves, so that the limit of dashed items bounds the
+/// dashes of a page; any other item one.
 pub(in crate::layout) fn painted(item: &Item) -> usize {
     match item {
         Item::Group(group) if matches!(group.places, GroupPlaces::Dashes { .. }) => {
             group.items.len().max(1)
         }
+        Item::Group(group) if group.places == GroupPlaces::Points => match &group.items[..] {
+            [Item::Path(path)] => super::dashes::waves::painted(path),
+            _ => 1,
+        },
         _ => 1,
     }
 }

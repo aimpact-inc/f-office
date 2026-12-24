@@ -2115,6 +2115,29 @@ pub enum ArtPageBorders {
 }
 quirk!(ArtPageBorders: NotDrawn, Pictures);
 
+/// How Word draws a line of the style `wave`, `doubleWave` or `dashDotStroked` of a table, a cell
+/// or a paragraph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WaveBorders {
+    /// The line is one line of its width, with a warning that its style is not supported. This
+    /// is F-Office's own layout.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    OneLine,
+    /// The line takes a band of a width that its style gives, whatever its `w:sz`, but for
+    /// `wave` at 1.5 pt, which has a wider one. The band lies, meets other lines and holds room as
+    /// a `single` line as wide as it, and shows the waves or the strokes of the style. This is
+    /// what Word shows on the screen; the PDF that it writes shows only parts of the pattern,
+    /// which differ from place to place.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    Waves,
+}
+quirk!(WaveBorders: OneLine, Waves);
+
 /// How Word draws a page border's side of `wave`, `doubleWave` or `dashDotStroked`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PicturePageBorders {
@@ -9417,6 +9440,8 @@ pub struct Quirks {
     pub(crate) large_gap_borders: LargeGapBorders,
     /// See [`ArtPageBorders`].
     pub(crate) art_page_borders: ArtPageBorders,
+    /// See [`WaveBorders`].
+    pub(crate) wave_borders: WaveBorders,
     /// See [`PicturePageBorders`].
     pub(crate) picture_page_borders: PicturePageBorders,
     /// See [`PageBorderLines`].
@@ -10181,6 +10206,7 @@ pub const NAMES: &[&str] = &[
     ThreeDBorders::NAME,
     LargeGapBorders::NAME,
     ArtPageBorders::NAME,
+    WaveBorders::NAME,
     PicturePageBorders::NAME,
     PageBorderLines::NAME,
     CellTextRoom::NAME,
@@ -10620,6 +10646,7 @@ impl Quirks {
             three_d_borders: one(variant)?,
             large_gap_borders: one(variant)?,
             art_page_borders: one(variant)?,
+            wave_borders: one(variant)?,
             picture_page_borders: one(variant)?,
             page_border_lines: one(variant)?,
             cell_text_room: one(variant)?,
@@ -11027,6 +11054,7 @@ impl Quirks {
             chosen(self.three_d_borders),
             chosen(self.large_gap_borders),
             chosen(self.art_page_borders),
+            chosen(self.wave_borders),
             chosen(self.picture_page_borders),
             chosen(self.page_border_lines),
             chosen(self.cell_text_room),
