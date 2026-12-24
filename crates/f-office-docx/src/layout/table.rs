@@ -33,7 +33,7 @@ use crate::table::{Cell, HeightRule, Row, Table, TableAlignment, TablePlacement,
 pub(crate) use cell_slots::{CellAlone, CellItems, CellSlot};
 pub(super) use clips::CellClips;
 use join::JoinSeam;
-pub(super) use join::{JoinedChain, TableJoin};
+pub(super) use join::{JoinedChain, TableColumnPlan, TableJoin};
 use keeps::Around;
 use merges::{FirstPart, Merges};
 pub(super) use row_starts::{RowStart, RowStarts, RowVia};
@@ -654,11 +654,23 @@ impl Layout<'_> {
 
     /// Lays out a table at the current position, with `rest` the blocks after it.
     pub(super) fn table(&mut self, table: &Table, rest: Rest<'_>) {
-        self.table_with_join(table, rest, TableJoin::default());
+        self.table_with_join(
+            table,
+            rest,
+            TableJoin::default(),
+            std::collections::VecDeque::new(),
+        );
     }
 
-    /// Lays out a table at the current position with adjacent-table join context `join`.
-    pub(super) fn table_with_join(&mut self, table: &Table, rest: Rest<'_>, mut join: TableJoin) {
+    /// Lays out a table at the current position with adjacent-table join context `join` and
+    /// remaining per-table column plans `tail_plans` for the rest of its chain.
+    pub(super) fn table_with_join(
+        &mut self,
+        table: &Table,
+        rest: Rest<'_>,
+        mut join: TableJoin,
+        tail_plans: std::collections::VecDeque<Option<TableColumnPlan>>,
+    ) {
         let Some(shown) = self.shown_table(table) else {
             return;
         };
@@ -750,7 +762,14 @@ impl Layout<'_> {
         if self.row_starts.stopped() {
             return;
         }
-        self.finish_joined_table(table, &style, &table_column, &least, &shape, seam);
+        self.finish_joined_table(
+            table,
+            &style,
+            &table_column,
+            &least,
+            &shape,
+            (seam, tail_plans),
+        );
         let moved = (self.output.pages.len(), self.column_index) != start_area;
         self.end_table(table, &shape, (outer, outer_table_prev), moved);
     }

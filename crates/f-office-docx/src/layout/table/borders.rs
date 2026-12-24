@@ -1458,6 +1458,31 @@ impl Layout<'_> {
         self.cell_bottom_line(slot, y, false);
     }
 
+    /// Draws the uncovered sub-interval `[x0, x1]` of a previous joined table cell's bottom
+    /// border below `y` when the next row only partially overlaps the cell.
+    pub(super) fn inner_bottom_span(&mut self, slot: &Slot, x0: Length, x1: Length, y: Length) {
+        let Some(border) = slot.borders.bottom else {
+            return;
+        };
+        let (left, length) = (self.device.snap(x0), self.device.snap(x1 - x0));
+        if length <= Length::ZERO {
+            return;
+        }
+        let number = self.items.len();
+        for (index, part) in self.bottom_parts(border, y).into_iter().enumerate() {
+            let line = part_rect(
+                (border, index),
+                Point {
+                    x: left,
+                    y: part.start,
+                },
+                length,
+                part.thick,
+            );
+            self.push_marked_line((border, number), line, false);
+        }
+    }
+
     /// Draws the bottom border of a cell below `y`, marked as a line that closes the table or
     /// its part on a page where `closing` says so.
     fn cell_bottom_line(&mut self, slot: &Slot, y: Length, closing: bool) {

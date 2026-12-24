@@ -510,7 +510,14 @@ impl<'t> TableGrid<'t> {
         };
         self.outer_place = None;
         let total: Length = widths.iter().copied().sum();
-        let start = self.start(column, total, rules);
+        let left_extra = if !self.right_to_left()
+            && matches!(self.props.alignment, None | Some(TableAlignment::Start))
+        {
+            self.join.left_extra()
+        } else {
+            Length::ZERO
+        };
+        let start = self.start(column, total, rules) + left_extra;
         // The lines of a left-aligned table are drawn from the column edge rounded to the
         // device grid: to the nearest dot, a half as the target's quirks `TableLines` and
         // `TableEdgeHalves` say.
@@ -873,6 +880,9 @@ impl<'t> TableGrid<'t> {
     /// [`TableGrid::new`] asks for it before the grid lines are set; it reads none of the
     /// fields of the first row's slots that the lines give.
     pub(super) fn edge_shift(&self, rules: ModeRules) -> Length {
+        if let Some(shift) = self.join.anchor.and_then(|anchor| anchor.edge_shift) {
+            return shift;
+        }
         match self.build_slots(0, PageEdges::default()).first() {
             Some(slot) if rules.aligns_table_edge() => width(slot.borders.left).div_toward_zero(2),
             // An explicit indent fixes the first cell text start; an absent indent fixes
