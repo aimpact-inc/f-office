@@ -597,6 +597,7 @@ impl Layout<'_> {
             (upward, pinned),
             para_order,
         );
+        let (x, y) = sideways_fitted_place(drawing, (x, y), size.height, height);
         self.show_floating((drawing, size), (x, y), (self.section.width, page_height));
     }
 
@@ -3451,6 +3452,33 @@ fn shape_text_turn(drawing: &Floating) -> Option<Turn> {
     } else {
         crate::picture::any_turn(rotation, [false, false])
     }
+}
+
+/// Where the top left corner of the upright box of `drawing`, a drawing that is placed by offsets
+/// at `x` and `y`, lies when the box is drawn `drawn` high in place of its `declared` height. Word
+/// turns the declared box about its center; a box on its side then grows or shrinks to the height
+/// of its text from the top left corner that it has on the page, not about its center. Another
+/// box keeps its place. Only a DrawingML text box that fits its text is known to do so.
+fn sideways_fitted_place(
+    drawing: &Floating,
+    (x, y): (Length, Length),
+    declared: Length,
+    drawn: Length,
+) -> (Length, Length) {
+    let by_offsets = drawing.h.align.is_none() && drawing.v.align.is_none();
+    let sideways = drawing
+        .look
+        .as_ref()
+        .is_some_and(|look| text_path::swaps_sides(look.text_rotation()));
+    if !drawing.fits_text
+        || !by_offsets
+        || !sideways
+        || drawing.written_in == crate::floating::DrawingMarkup::Vml
+    {
+        return (x, y);
+    }
+    let half = (drawn - declared).div_toward_zero(2);
+    (x + half, y - half)
 }
 
 /// Fitted height of an `a:spAutoFit` text box whose text ends at `text_end` inside a box starting

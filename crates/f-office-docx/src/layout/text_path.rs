@@ -188,7 +188,7 @@ fn letters_box(items: &[Item], frame: Edges<Length>) -> Option<Ink> {
 
 /// Whether the nearest whole quarter turn of `rotation`, in 60,000ths of a degree, a half to the
 /// next turn, is an odd one, which swaps a box's width and height.
-const fn swaps_sides(rotation: i64) -> bool {
+pub(super) const fn swaps_sides(rotation: i64) -> bool {
     (rotation.rem_euclid(2 * QUARTER_TURN) + QUARTER_TURN / 2) / QUARTER_TURN == 1
 }
 
