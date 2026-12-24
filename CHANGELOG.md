@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **The preset shape `upArrow` (`f-office-drawingml`)**: The shape definitions of ECMA-376 leave out `upArrow`, so F-Office drew an up arrow as nothing, with a warning. F-Office now draws it as the mirror image of `downArrow`, with its adjust values and its text rectangle.
 - **Autofit columns of table cells with a decimal tab stop (`f-office-docx`)**: In a table cell whose paragraph has a sole decimal tab stop, Word places the start of each line at that stop, and a tab at the start of the line goes on from it to the next stop. Word counts that place in the least width of the column, so an autofit table widens the column and takes the room from its other columns rather than wrap the amount. F-Office counted only the widest word, so it kept the preferred width and moved the amount to a second line. F-Office now counts the place of the decimal stop.
 
 ### Tests
