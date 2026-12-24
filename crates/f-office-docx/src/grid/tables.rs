@@ -159,8 +159,8 @@ impl Device {
     /// How a table's border `border` lies on the device as one line: the thickness on the
     /// device of each of its parts, its lines and the gaps between them in order. That is where
     /// the target places a border of more than one line as one line of all its parts
-    /// (`CompoundTableLines::WholeBorder`), each part as thick as a line of its size, for a
-    /// border whose lines do not touch ([`crate::props::Border::touches`]); `None` otherwise.
+    /// (`CompoundTableLines::WholeBorder`), each part as thick as a line of its size, and a
+    /// gap of zero, between lines that touch, zero; `None` otherwise.
     #[must_use]
     pub fn whole_table_border(self, border: &crate::props::Border) -> Option<Vec<Length>> {
         match self.quirks.compound_table_lines {
@@ -168,10 +168,16 @@ impl Device {
             // quirk: CompoundTableLines::WholeBorder (src/quirks.rs)
             CompoundTableLines::WholeBorder => {
                 let sizes = border.parts.sizes();
-                (sizes.len() > 1 && !border.touches()).then(|| {
+                (sizes.len() > 1).then(|| {
                     sizes
                         .iter()
-                        .map(|size| self.table_line_thickness(*size))
+                        .map(|size| {
+                            if *size == Length::ZERO {
+                                Length::ZERO
+                            } else {
+                                self.table_line_thickness(*size)
+                            }
+                        })
                         .collect()
                 })
             }

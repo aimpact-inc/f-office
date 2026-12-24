@@ -5,9 +5,9 @@
 
 use std::rc::Rc;
 
-use f_office_paint::Point;
 use f_office_units::Length;
 
+use super::borders::LineAbove;
 use super::columns::CellContent;
 use super::keeps::Around;
 use super::merges::{FirstPart, Merges};
@@ -120,7 +120,7 @@ pub(crate) struct RowStart {
     row: usize,
     via: RowVia,
     kept_above: bool,
-    lines: Vec<Point>,
+    lines: Vec<LineAbove>,
     frame: Rc<TableFrame>,
 }
 

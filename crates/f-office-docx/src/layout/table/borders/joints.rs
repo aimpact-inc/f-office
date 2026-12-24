@@ -106,8 +106,6 @@ pub(super) fn joints(
 /// up, where a line runs on from the row above (`above`).
 fn joint(across: &Side<'_>, down: &Side<'_>, above: &[Point]) -> Option<Joint> {
     if across.lines.len() < 2 && down.lines.len() < 2
-        || across.border.touches()
-        || down.border.touches()
         || across
             .lines
             .iter()

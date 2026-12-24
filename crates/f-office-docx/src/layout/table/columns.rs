@@ -101,6 +101,8 @@ struct ColumnSpec {
     asked: AskedWidth,
     /// Explicit `tcW dxa` width locked as a floor by `w:noWrap`.
     nowrap_floor: Option<Length>,
+    /// The part of the widths that cell spacing takes, which stays when the column widens.
+    gap: Length,
 }
 
 impl ColumnSpec {
@@ -836,6 +838,7 @@ fn record_single_column_cell(
         spec.auto_max = spec.auto_max.max(cell_max + sp_col);
     }
     spec.pad = spec.pad.max(ceil_twip(pad) + sp_col);
+    spec.gap = sp_col;
     record_single_column_preferred(
         spec,
         scanned.raw_dxa.get_mut(col),
@@ -1843,7 +1846,17 @@ fn fit_autofit_columns(
         return widths;
     }
     let asked: Vec<Length> = specs.iter().map(ColumnSpec::effective_asked).collect();
-    fit_columns_to_target(&min_w, &asked, target, preferred.is_some())
+    // Only the cells' own widths widen, not the spacing beside them.
+    let gaps: Vec<Length> = specs.iter().map(|c| c.gap).collect();
+    let own = |widths: &[Length]| -> Vec<Length> {
+        widths.iter().zip(&gaps).map(|(&w, &gap)| w - gap).collect()
+    };
+    let target = target - gaps.iter().copied().sum();
+    fit_columns_to_target(&own(&min_w), &own(&asked), target, preferred.is_some())
+        .into_iter()
+        .zip(&gaps)
+        .map(|(w, &gap)| w + gap)
+        .collect()
 }
 
 fn fit_percent_tier(
@@ -2078,6 +2091,18 @@ impl TableGrid<'_> {
             self.props.layout = Some(TableLayout::Fixed);
         }
         if self.props.layout == Some(TableLayout::Fixed) {
+            // The cells' widths and the spacing fit the table's own width as in a table that
+            // fits its columns to their content, but the content counts for nothing.
+            let spaced = self
+                .table_rules
+                .cell_width_spacing(self.spacing())
+                .is_some();
+            if spaced
+                && self.has_explicit_table_width()
+                && (0..ncols).all(|column| self.cell_length(column).is_some())
+            {
+                return self.solve_autofit(ncols, column, rules, &[]);
+            }
             return self.solve_fixed(column.width, rules);
         }
         self.solve_autofit(ncols, column, rules, cells)

@@ -286,10 +286,9 @@ fn numbers_the_lists_in_the_order_of_the_body_with_their_labels() {
 }
 
 #[test]
-fn gives_a_table_without_a_grid_the_last_column_of_its_widest_row() {
-    // The reader gives a table without `w:tblGrid` the grid of its widest row, so its last
-    // column is the third: only the cell that ends there takes the last column's fill, as the
-    // layout counts the style's regions.
+fn gives_the_last_cell_of_each_row_the_last_column_of_a_table_without_a_grid() {
+    // Word 16 counts the cells of each row for the style's regions, not the columns of the grid:
+    // the last cell of the shorter row takes the last column's fill too.
     let styles = r#"<w:style w:type="table" w:styleId="Last"><w:name w:val="Last"/><w:tblStylePr w:type="lastCol"><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="4472C4"/></w:tcPr></w:tblStylePr></w:style>"#;
     let cell = "<w:tc><w:p/></w:tc>";
     let body = format!(
@@ -303,7 +302,7 @@ fn gives_a_table_without_a_grid_the_last_column_of_its_widest_row() {
         cells,
         [
             "t1/r1/c1 None",
-            "t1/r1/c2 None",
+            "t1/r1/c2 Some([68, 114, 196])",
             "t1/r2/c1 None",
             "t1/r2/c2 None",
             "t1/r2/c3 Some([68, 114, 196])",

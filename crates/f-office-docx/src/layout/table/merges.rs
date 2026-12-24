@@ -2,9 +2,10 @@
 
 use std::ops::Range;
 
-use f_office_paint::{Item, Point};
+use f_office_paint::Item;
 use f_office_units::Length;
 
+use super::borders::LineAbove;
 use super::clips::RegionClip;
 use super::shape::Above;
 use super::{Slot, move_items_by};
@@ -88,7 +89,7 @@ pub(super) struct Carried {
 #[derive(Debug, Default)]
 pub(super) struct Merges {
     pub(super) open: Vec<Open>,
-    pub(super) lines: Vec<Point>,
+    pub(super) lines: Vec<LineAbove>,
     pub(super) paginate: bool,
     /// Whether a row fits on its page when its top lies above the body's end, also when it
     /// runs below it, rather than when its bottom does.

@@ -882,7 +882,9 @@ impl Layout<'_> {
         // The lines of the cells meet at junctions, unless cell spacing gives each cell a box
         // of its own.
         let above = std::mem::take(&mut merges.lines);
-        merges.lines = self.cut_at_junctions(lines_from, &above, slots, &shape.grid.table.part);
+        let band = self.top_line_dot(place.top, place.inner - top);
+        let part = &shape.grid.table.part;
+        merges.lines = self.cut_at_junctions((lines_from, Some(band)), &above, slots, part);
         // Word paints each filled cell's top margin again after the row's borders.
         self.top_bands(slots, (place.top, place.inner), lines_from);
         self.table_outline(shape, (index, slots), outline, closing, rest);

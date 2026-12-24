@@ -268,22 +268,20 @@ impl TableStyle {
 
     /// The style that this table style gives each cell of `table`, for the regions that format
     /// the cell as the layout counts them: [`crate::table::style_regions`] on the table's
-    /// properties after the cascade and its [`Table::region_columns`]. Each entry holds the
+    /// properties after the cascade. Each entry holds the
     /// row's index, the cell's index in its row, the cell and its style, in the order of the
     /// rows and of the cells in each row.
     pub(crate) fn cell_styles<'t>(&self, table: &'t Table) -> Vec<(usize, usize, &'t Cell, Self)> {
         let mut props = self.table.clone();
         props.apply(&table.props);
-        let size = (table.rows.len(), table.region_columns());
+        let rows = table.rows.len();
         let formats = |region| self.formats(region);
         let mut styles = Vec::new();
         for (row_index, row) in table.rows.iter().enumerate() {
-            let mut end = row.grid_before;
             for (cell_index, cell) in row.cells.iter().enumerate() {
-                let first = end;
-                end += cell.span.get();
+                let place = (cell_index, row.cells.len());
                 let regions =
-                    crate::table::style_regions(&props, formats, size, row_index, (first, end));
+                    crate::table::style_regions(&props, formats, (row_index, rows), place);
                 styles.push((row_index, cell_index, cell, self.for_regions(&regions)));
             }
         }
@@ -2792,9 +2790,8 @@ mod tests {
 
     #[test]
     fn gives_each_cell_the_regions_that_the_layout_counts_for_a_table_built_without_a_grid() {
-        // A table without a grid counts the columns of its first row for its style's regions,
-        // as the layout does: the first row's second cell ends the last column, and so does
-        // every cell of a longer row that reaches it.
+        // A row counts its own cells for the style's regions, as the layout does: the last cell
+        // of each row is in the last column, however long the other rows are.
         let doc = parse(&format!(
             r#"<w:styles xmlns:w="{W}"><w:style w:type="table" w:styleId="Last"><w:tblPr><w:tblLook w:lastColumn="1" w:noVBand="1" w:noHBand="1"/></w:tblPr><w:tblStylePr w:type="lastCol"><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="4472C4"/></w:tcPr></w:tblStylePr></w:style></w:styles>"#
         ));
@@ -2817,10 +2814,63 @@ mod tests {
                 (0, 0, false),
                 (0, 1, true),
                 (1, 0, false),
-                (1, 1, true),
+                (1, 1, false),
                 (1, 2, true)
             ]
         );
+    }
+
+    #[test]
+    fn counts_the_cells_of_a_row_and_not_its_grid_columns_for_the_column_bands() {
+        // The rows and the bands that Word 16 showed, with the first and the last column
+        // formatted: a cell of two columns, a row that starts and one that ends inside the
+        // grid, and a row of one cell, which looks like the first column.
+        let part = |kind: &str, fill: &str| {
+            format!(
+                r#"<w:tblStylePr w:type="{kind}"><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="{fill}"/></w:tcPr></w:tblStylePr>"#
+            )
+        };
+        let parts = [
+            part("band1Vert", "000001"),
+            part("band2Vert", "000002"),
+            part("firstCol", "000003"),
+            part("lastCol", "000004"),
+        ]
+        .concat();
+        let doc = parse(&format!(
+            r#"<w:styles xmlns:w="{W}"><w:style w:type="table" w:styleId="Bands"><w:tblPr><w:tblStyleColBandSize w:val="1"/><w:tblLook w:firstColumn="1" w:lastColumn="1" w:noVBand="0" w:noHBand="1"/></w:tblPr>{parts}</w:style></w:styles>"#
+        ));
+        let styles = Styles::read(&mut PartReader::new(&doc), doc.root().unwrap());
+        let style = styles.table(Some("Bands"));
+        let row = |before: usize, spans: &[usize]| crate::table::Row {
+            grid_before: before,
+            cells: spans
+                .iter()
+                .map(|&span| crate::table::Cell {
+                    span: std::num::NonZeroUsize::new(span).unwrap(),
+                    ..crate::table::Cell::default()
+                })
+                .collect(),
+            ..crate::table::Row::default()
+        };
+        let table = crate::table::Table {
+            grid: vec![Length::from_twips(1000).unwrap(); 6],
+            rows: vec![
+                row(0, &[1; 6]),
+                row(0, &[1, 2, 1, 1, 1]),
+                row(1, &[1; 5]),
+                row(0, &[1; 4]),
+                row(0, &[6]),
+            ],
+            ..crate::table::Table::default()
+        };
+        let mut found = vec![String::new(); table.rows.len()];
+        for (row, _, _, style) in style.cell_styles(&table) {
+            let fill = format!("{:?}", style.shading);
+            let part = (1..=4).find(|part| fill.contains(&format!("0, 0, {part}")));
+            found[row] += &part.map_or("-".to_owned(), |part| part.to_string());
+        }
+        assert_eq!(found, ["312124", "31214", "31214", "3124", "3"]);
     }
 
     #[test]

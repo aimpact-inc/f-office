@@ -344,26 +344,26 @@ pub enum Region {
     SeCell,
 }
 
-/// The regions of a table style that format a cell of a table of `rows` rows and `columns` grid
-/// columns whose properties after the cascade are `props`: the cell of the row `row`, from 0,
-/// that covers the grid columns from `first` to before `end`. They come in the order in which they
-/// apply: the whole table, the row bands, the column bands, the first and last column, the first
-/// and last row, and the corner cells. The table's look turns regions on and off. Bands leave out
+/// The regions of a table style that format a cell of a table of `rows` rows whose properties
+/// after the cascade are `props`: the cell `cell`, from 0, of the `cells` cells of the row
+/// `row`, from 0. The column bands and the first and last column count the row's own cells and
+/// not the columns of the grid, whatever columns a cell spans or the row leaves out. They come in the order in which they
+/// apply: the whole table, the row bands, the column bands, the last and first column, so that a
+/// row's only cell looks like the first column, the first and last row, and the corner cells. The table's look turns regions on and off. Bands leave out
 /// the first and last rows and columns that the look turns on and that the style formats, as
 /// `formats` says; one without formatting of its own is in the bands. A style without a band size,
 /// or with one of 0, shows no bands. Word 16 showed each of these.
 pub(crate) fn style_regions(
     props: &TableProps,
     formats: impl Fn(Region) -> bool,
-    (rows, columns): (usize, usize),
-    row: usize,
-    (first, end): (usize, usize),
+    (row, rows): (usize, usize),
+    (cell, cells): (usize, usize),
 ) -> Vec<Region> {
     let look = props.look.unwrap_or_default();
     let first_row = look.has(Look::FIRST_ROW) && row == 0;
     let last_row = look.has(Look::LAST_ROW) && row + 1 == rows;
-    let first_col = look.has(Look::FIRST_COLUMN) && first == 0;
-    let last_col = look.has(Look::LAST_COLUMN) && end >= columns;
+    let first_col = look.has(Look::FIRST_COLUMN) && cell == 0;
+    let last_col = look.has(Look::LAST_COLUMN) && cell + 1 == cells;
     let apart = |on: bool, region| on && formats(region);
     let mut out = vec![Region::WholeTable];
     if !look.has(Look::NO_ROW_BANDS)
@@ -381,12 +381,12 @@ pub(crate) fn style_regions(
         && !apart(last_col, Region::LastCol)
     {
         let skip = usize::from(apart(look.has(Look::FIRST_COLUMN), Region::FirstCol));
-        let index = first.saturating_sub(skip) / size;
+        let index = cell.saturating_sub(skip) / size;
         out.push(band_region(index, Region::Band1Vert, Region::Band2Vert));
     }
     let flags = [
-        (first_col, Region::FirstCol),
         (last_col, Region::LastCol),
+        (first_col, Region::FirstCol),
         (first_row, Region::FirstRow),
         (last_row, Region::LastRow),
         (first_row && first_col, Region::NwCell),

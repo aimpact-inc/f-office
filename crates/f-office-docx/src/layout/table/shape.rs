@@ -1073,9 +1073,11 @@ impl<'t> TableGrid<'t> {
     /// The regions of the table style that format a cell, in the order in which they apply
     /// ([`crate::table::style_regions`]).
     fn regions(&self, row: usize, span: Span) -> Vec<Region> {
-        let size = (self.table.rows.len(), self.columns);
+        let spans = self.spans(row);
+        let before = |cell: &&Span| cell.first < span.first;
+        let place = (spans.iter().filter(before).count(), spans.len());
         let formats = |region| self.style.formats(region);
-        crate::table::style_regions(&self.props, formats, size, row, (span.first, span.end))
+        crate::table::style_regions(&self.props, formats, (row, self.table.rows.len()), place)
     }
 
     /// The paragraph and run properties that the table style gives a cell, with the
@@ -1597,7 +1599,8 @@ impl<'t> TableGrid<'t> {
     /// The side lines that the style region `region`, whose borders are `lines`, gives the cell
     /// of `span` in row `row` as one block of its cells: on each side, the region's line of
     /// that side where the cell across it is not in the region or there is none, else the
-    /// region's line between rows or between columns.
+    /// region's line between rows or between columns. A column band and the first and the last
+    /// column run on through every row, also where merged cells shift the cells of a row.
     fn block_sides(
         &self,
         region: Region,
@@ -1613,8 +1616,15 @@ impl<'t> TableGrid<'t> {
                 .and_then(|i| spans.get(i))
                 .is_some_and(|other| self.regions(row, *other).contains(&region))
         };
+        let down = matches!(
+            region,
+            Region::Band1Vert | Region::Band2Vert | Region::FirstCol | Region::LastCol
+        );
         let across = |other: Option<usize>| {
             other.is_some_and(|other| {
+                if down {
+                    return other < self.table.rows.len();
+                }
                 self.span_at(other, span.first)
                     .is_some_and(|cell| self.regions(other, cell).contains(&region))
             })
