@@ -69,7 +69,7 @@ pub(crate) fn paragraph(
     // Before mode 15 without `overrideTableStyleFontSizeAndJustification=1`, a direct
     // `w:pPr/w:rPr/w:sz` matching `w:docDefaults` inside a table cell yields to `Normal`'s
     // font size when neither the table style nor a derived paragraph style sets its own `w:sz`.
-    if settings.table_style_override == TableStyleOverride::Off
+    if settings.table_style_override != TableStyleOverride::On
         && settings.mode_rules.drops_table_mark_default_size()
         && let Some(cell_style) = cell
         && cell_style.run.size.is_none()

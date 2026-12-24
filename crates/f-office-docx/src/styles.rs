@@ -1,5 +1,6 @@
 //! Styles, theme fonts and document settings.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -363,6 +364,8 @@ pub struct Styles {
     character_kind_only: bool,
     /// The rules of the document's compatibility mode, which the table styles follow.
     mode_rules: ModeRules,
+    /// The document's setting `overrideTableStyleFontSizeAndJustification`.
+    table_style_override: TableStyleOverride,
     /// Whether the run defaults are Word's own template's, as the part has no `w:rPrDefault`.
     template_run_defaults: bool,
     /// The style IDs and names that a lookup asked for and the part does not define.
@@ -401,6 +404,8 @@ impl Default for Styles {
             paragraph_kind_only: false,
             character_kind_only: false,
             mode_rules: ModeRules::default(),
+            // The default paragraph style yields nothing until `Styles::follow_mode` says so.
+            table_style_override: TableStyleOverride::On,
             template_run_defaults: false,
             missed: RefCell::default(),
         }
@@ -676,9 +681,51 @@ impl Styles {
         self.character_kind_only = true;
     }
 
-    /// Makes the table styles follow the document's compatibility mode.
-    pub(crate) fn follow_mode(&mut self, rules: ModeRules) {
+    /// Makes the table styles follow the document's compatibility mode and its setting
+    /// `overrideTableStyleFontSizeAndJustification`.
+    pub(crate) fn follow_mode(
+        &mut self,
+        rules: ModeRules,
+        table_style_override: TableStyleOverride,
+    ) {
         self.mode_rules = rules;
+        self.table_style_override = table_style_override;
+    }
+
+    /// Whether a table style's font size and alignment win over the default paragraph style's
+    /// where that style has Word's own default for them.
+    fn default_style_yields(&self) -> bool {
+        match self.table_style_override {
+            TableStyleOverride::On => false,
+            TableStyleOverride::Off => true,
+            TableStyleOverride::Unset => self.mode_rules.default_style_yields_to_table_style(),
+        }
+    }
+
+    /// The paragraph and run properties of `style`, one of a paragraph's style chain, as they
+    /// apply over those of the table style `table`. Where the default paragraph style yields to
+    /// the table style, its size of 12 pt and its left alignment count as unset if the table
+    /// style gives its own; Word 16 kept every other size and alignment of the default style.
+    fn over_table<'s>(
+        &self,
+        style: &'s Style,
+        table: Option<&TableStyle>,
+    ) -> (Cow<'s, ParaProps>, Cow<'s, RunProps>) {
+        let mut para = Cow::Borrowed(&style.para);
+        let mut run = Cow::Borrowed(&style.run);
+        let default = || self.by_id.get(self.default_paragraph_style.as_deref()?);
+        if let Some(table) = table
+            && self.default_style_yields()
+            && default().is_some_and(|default| std::ptr::eq(default, style))
+        {
+            if table.para.alignment.is_some() && para.alignment == Some(Alignment::Start) {
+                para.to_mut().alignment = None;
+            }
+            if table.run.size.is_some() && run.size == Some(params::YIELDING_FONT_SIZE) {
+                run.to_mut().size = None;
+            }
+        }
+        (para, run)
     }
 
     /// The style ID whose chain a paragraph of the style ID `style` takes: that ID, or the
@@ -743,8 +790,9 @@ impl Styles {
         let id = self.paragraph_style_id(style);
         let mut para_run = RunProps::default();
         for style in self.chain(id) {
-            para.apply(&style.para);
-            para_run.apply(&style.run);
+            let (own_para, own_run) = self.over_table(style, table);
+            para.apply(&own_para);
+            para_run.apply(&own_run);
         }
         run.apply_style_layer(&para_run, &self.default_run);
         para.style = id.map(str::to_owned);
@@ -817,7 +865,7 @@ impl Styles {
             if index == at {
                 para.apply(level);
             }
-            para.apply(&style.para);
+            para.apply(&self.over_table(style, table).0);
         }
         if at == chain.len() {
             para.apply(level);
@@ -904,6 +952,7 @@ impl Styles {
             && self.paragraph_kind_only == earlier.paragraph_kind_only
             && self.character_kind_only == earlier.character_kind_only
             && self.mode_rules == earlier.mode_rules
+            && self.table_style_override == earlier.table_style_override
             && self.template_run_defaults == earlier.template_run_defaults
             && earlier
                 .by_id
@@ -2196,7 +2245,7 @@ impl Default for Settings {
                 params::DEFAULT_TAB_DISTANCE * Length::UNITS_PER_TWIP,
             ),
             mode_rules: ModeRules::default(),
-            table_style_override: TableStyleOverride::Off,
+            table_style_override: TableStyleOverride::Unset,
             even_and_odd_headers: false,
             notes: ByNoteKind::DEFAULT,
             indent_is_numbering_tab_stop: true,
@@ -2272,11 +2321,13 @@ fn auto_hyphenation(reader: &mut PartReader, root: NodeId) -> Option<AutoHyphena
     })
 }
 
-/// Whether `overrideTableStyleFontSizeAndJustification` is enabled in `word/settings.xml`.
+/// The setting `overrideTableStyleFontSizeAndJustification` of `word/settings.xml`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum TableStyleOverride {
-    /// Setting absent or turned off.
+    /// Setting absent, so that the compatibility mode decides.
     #[default]
+    Unset,
+    /// Setting turned off (`w:val="0"`).
     Off,
     /// Setting enabled (`w:val="1"`).
     On,
@@ -2323,12 +2374,11 @@ impl Settings {
                 .and_then(|node| reader.number(node, "val", numbers::ANY)),
         );
         let open_type_setting = compat_flag("enableOpenTypeFeatures");
-        let table_style_override =
-            if compat_flag("overrideTableStyleFontSizeAndJustification") == Some(true) {
-                TableStyleOverride::On
-            } else {
-                TableStyleOverride::Off
-            };
+        let table_style_override = match compat_flag("overrideTableStyleFontSizeAndJustification") {
+            Some(true) => TableStyleOverride::On,
+            Some(false) => TableStyleOverride::Off,
+            None => TableStyleOverride::Unset,
+        };
         let mode_rules = ModeRules::of(compatibility_mode)
             .with_open_type_features(open_type_setting == Some(true));
         let open_type_figures = OpenTypeFigures::read(mode_rules, open_type_setting);
@@ -3008,7 +3058,7 @@ mod tests {
     ) -> Vec<String> {
         let doc = parse(&format!(r#"<w:styles xmlns:w="{W}">{styles}</w:styles>"#));
         let mut styles = Styles::read(&mut PartReader::new(&doc), doc.root().unwrap());
-        styles.follow_mode(ModeRules::of(mode));
+        styles.follow_mode(ModeRules::of(mode), super::TableStyleOverride::Unset);
         let doc = parse(&format!(
             r#"<w:tbl xmlns:w="{W}"><w:tblPr><w:tblLook {look}/></w:tblPr>{}</w:tbl>"#,
             format!("<w:tr>{}</w:tr>", "<w:tc><w:p/></w:tc>".repeat(3)).repeat(4)
@@ -3122,6 +3172,37 @@ mod tests {
         };
         assert_eq!(map(CompatibilityMode::Mode15), ["bbb"; 4]);
         assert_eq!(map(CompatibilityMode::Mode14), ["ccc", "bbb", "bbb", "bbb"]);
+    }
+
+    #[test]
+    fn default_style_yields_its_own_defaults_to_a_table_style() {
+        use super::TableStyleOverride::{Off, On, Unset};
+        let result = |size: i64, align: &str, mode, setting| {
+            let doc = parse(&format!(
+                r#"<w:styles xmlns:w="{W}">
+                  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:pPr><w:jc w:val="{align}"/></w:pPr><w:rPr><w:sz w:val="{size}"/></w:rPr></w:style>
+                  <w:style w:type="table" w:styleId="D"><w:pPr><w:jc w:val="right"/></w:pPr><w:rPr><w:sz w:val="18"/></w:rPr></w:style>
+                  <w:style w:type="table" w:styleId="Bare"/>
+                </w:styles>"#
+            ));
+            let mut styles = Styles::read(&mut PartReader::new(&doc), doc.root().unwrap());
+            styles.follow_mode(ModeRules::of(mode), setting);
+            // A table style without a size or an alignment leaves the default style's.
+            let (para, run) = styles.paragraph(None, Some(&styles.table(Some("Bare"))));
+            assert_eq!(run.size, Some(size));
+            assert!(para.alignment.is_some());
+            let (para, run) = styles.paragraph(None, Some(&styles.table(Some("D"))));
+            (run.size.unwrap(), para.alignment.unwrap())
+        };
+        let (old, new) = (CompatibilityMode::Below14, CompatibilityMode::Mode15);
+        let table = (18, Alignment::End);
+        assert_eq!(result(24, "left", old, Unset), table);
+        assert_eq!(result(24, "left", CompatibilityMode::Mode14, Unset), table);
+        assert_eq!(result(24, "left", new, Off), table);
+        // The default style keeps every other value, and all of them in the newer mode.
+        assert_eq!(result(22, "center", old, Unset), (22, Alignment::Center));
+        assert_eq!(result(24, "left", new, Unset), (24, Alignment::Start));
+        assert_eq!(result(24, "left", old, On), (24, Alignment::Start));
     }
 
     #[test]

@@ -2531,5 +2531,5 @@ pub(crate) fn link_and_refer_styles(
     reader.link_template_styles(settings.template_styles, styles);
     reader.refer_paragraphs(styles);
     reader.refer_runs(styles);
-    styles.follow_mode(settings.mode_rules);
+    styles.follow_mode(settings.mode_rules, settings.table_style_override);
 }
