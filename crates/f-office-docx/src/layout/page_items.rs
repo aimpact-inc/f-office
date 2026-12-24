@@ -631,6 +631,12 @@ impl PageItems {
         self.clips.push(items, rect, picture_rect);
     }
 
+    /// Lets no cell clip cut the entries from the place `first` on, the border lines of a
+    /// paragraph.
+    pub(in crate::layout) fn stand_alone(&mut self, first: usize) {
+        self.clips.drawing(first..self.entries.len(), false);
+    }
+
     /// Adds the items of a drawing that no cell clip cuts, a floating drawing anchored in a table
     /// cell or a horizontal rule, and which lies in front of the text when `front` is true.
     pub(in crate::layout) fn push_drawing(&mut self, items: Vec<Item>, front: bool) {

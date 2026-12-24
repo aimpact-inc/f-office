@@ -35,7 +35,10 @@ use crate::quirks::PropertyDateZone;
 use crate::quirks::SmallGapBorders;
 use crate::quirks::StoryMarginArea;
 use crate::quirks::ThreeDBorders;
-use crate::quirks::{BalloonShape, CommentBracket, CommentLabel, FormatBalloons};
+use crate::quirks::{
+    BalloonShape, BoxSideReach, CellParagraphBorders, CommentBracket, CommentLabel, FormatBalloons,
+    LeftBorderFill, WaveBorders,
+};
 use crate::text_map::{BreakText, BreakTexts};
 
 use super::line::height::WholeDots;
@@ -1905,6 +1908,48 @@ pub(in crate::layout) fn white_page_border_gaps(quirks: &Quirks) -> bool {
         PageBorderGaps::Empty => false,
         // quirk: PageBorderGaps::White (src/quirks.rs)
         PageBorderGaps::White => true,
+    }
+}
+
+/// Whether the side lines of a paragraph's box run through the paragraph's own space where it
+/// draws no top or no bottom line (`BoxSideReach::Spacing`).
+pub(in crate::layout) fn box_sides_take_spacing(quirks: &Quirks) -> bool {
+    match quirks.box_side_reach {
+        BoxSideReach::Lines => false,
+        // quirk: BoxSideReach::Spacing (src/quirks.rs)
+        BoxSideReach::Spacing => true,
+    }
+}
+
+/// Whether no cell clip cuts the border lines of a cell's paragraph
+/// (`CellParagraphBorders::Whole`).
+pub(in crate::layout) fn whole_cell_paragraph_borders(quirks: &Quirks) -> bool {
+    match quirks.cell_paragraph_borders {
+        CellParagraphBorders::Clipped => false,
+        // quirk: CellParagraphBorders::Whole (src/quirks.rs)
+        CellParagraphBorders::Whole => true,
+    }
+}
+
+/// Whether the shading of a paragraph with a left border and no right border passes over the
+/// border's space and lies as in a body paragraph without side borders
+/// (`LeftBorderFill::PastIndent`).
+pub(in crate::layout) fn left_border_fill_past_indent(quirks: &Quirks) -> bool {
+    match quirks.left_border_fill {
+        LeftBorderFill::ToBorder => false,
+        // quirk: LeftBorderFill::PastIndent (src/quirks.rs)
+        LeftBorderFill::PastIndent => true,
+    }
+}
+
+/// Whether the target shows a page border's side of `wave`, `doubleWave` or `dashDotStroked` as
+/// its waves or its strokes (`WaveBorders::Waves`), so that a side whose masks the caller does
+/// not give is drawn so.
+pub(in crate::layout) fn page_border_waves(quirks: &Quirks) -> bool {
+    match quirks.wave_borders {
+        WaveBorders::OneLine => false,
+        // quirk: WaveBorders::Waves (src/quirks.rs)
+        WaveBorders::Waves => true,
     }
 }
 

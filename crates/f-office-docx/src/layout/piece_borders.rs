@@ -1,5 +1,6 @@
 //! The pieces of a page border's sides of a style such as `wave`, on a target that draws them
-//! (`PicturePageBorders::Pieces`), with the masks of the border pieces that the caller gives.
+//! (`PicturePageBorders::Pieces`), with the masks of the border pieces that the caller gives, or
+//! as waves where the caller gives none and the target shows them (`WaveBorders::Waves`).
 
 use f_office_effects::{Picture, Scene, Stencil};
 use f_office_paint::{
@@ -7,11 +8,13 @@ use f_office_paint::{
 };
 use f_office_units::{Edges, Length};
 
+use super::dashes::{self, Direction};
+use super::page_items::painted;
 use crate::art_pictures::{ArtPictures, PieceKey, PieceMask};
 use crate::body::PieceSide;
 use crate::grid::{Device, Rounding};
 use crate::params::PIECE_CORNER_DRAWINGS;
-use crate::props::PieceStyle;
+use crate::props::{DashStyle, PieceStyle};
 
 /// A side at an end of a side of pieces, in device dots.
 #[derive(Clone, Copy)]
@@ -56,15 +59,19 @@ type Piece = (i64, i64);
 /// is left, and each piece is a picture of the side's color with the mask of its key; each corner
 /// square is drawn [`PIECE_CORNER_DRAWINGS`] times, one on the other. The pictures lie on the
 /// device's dots, in a group whose every point the writer places ([`GroupPlaces::Points`]), as
-/// Word's PDF writer moves them by its page offsets.
+/// Word's PDF writer moves them by its page offsets. With `waves`, a side without its masks is
+/// drawn as the waves or the strokes of its style from its first piece to its last
+/// ([`dashes::drawn_piece`]), as a border line of a table is. Says also whether the limit of
+/// dashed items made such a side one solid line.
 pub(super) fn piece_items(
     sides: &Edges<Option<PieceSide>>,
     (edges, width): (Edges<Length>, Edges<Length>),
-    device: &Device,
+    (device, waves): (&Device, bool),
     pictures: &ArtPictures,
     items: &mut Vec<Item>,
-) -> Vec<(PieceStyle, u32)> {
+) -> (Vec<(PieceStyle, u32)>, bool) {
     let mut missing = Vec::new();
+    let mut limited = false;
     let mut border = Vec::new();
     for run in piece_runs(sides, (edges, width), device) {
         let masks: Option<Vec<_>> = run
@@ -78,6 +85,12 @@ pub(super) fn piece_items(
                     .into_iter()
                     .map(|(piece, mask)| run.item(piece, mask, device)),
             );
+        } else if waves {
+            let held = items.iter().map(painted).sum();
+            if let Some((item, whole)) = run.waves(device, held) {
+                items.push(item);
+                limited |= whole;
+            }
         } else {
             let key = (run.side.style, run.side.size);
             if !missing.contains(&key) {
@@ -93,7 +106,7 @@ pub(super) fn piece_items(
             opacity: f_office_paint::Opacity::FULL,
         }));
     }
-    missing
+    (missing, limited)
 }
 
 /// A side's style with its band and full piece in device dots.
@@ -217,13 +230,45 @@ impl PieceRun {
         }
     }
 
+    /// The side as the waves or the strokes of its style, in one band from its first piece to the
+    /// end of its last, on a page that holds `held` items before it, and whether the limit of
+    /// dashed items made it one solid line. `None` for a side without a piece.
+    fn waves(&self, device: &Device, held: usize) -> Option<(Item, bool)> {
+        let pieces = self.pieces();
+        let start = pieces.iter().map(|&(at, _)| at).min()?;
+        let end = pieces.iter().map(|&(at, length)| at + length).max()?;
+        let near = self.near_edge();
+        let far = near + self.band_and_tile.0;
+        let (direction, [left, top, right, bottom]) = if self.across {
+            (Direction::Across, [start, near, end, far])
+        } else {
+            (Direction::Down, [near, start, far, end])
+        };
+        let band = Edges {
+            left: device.dots(left),
+            top: device.dots(top),
+            right: device.dots(right),
+            bottom: device.dots(bottom),
+        };
+        let line = (
+            Some(DashStyle::Pieces(self.side.style)),
+            self.side.color.drawn(),
+        );
+        Some(dashes::drawn_piece(band, line, direction, held))
+    }
+
+    /// The top or the left edge of the side's band, in device dots.
+    fn near_edge(&self) -> i64 {
+        match self.outer {
+            (outer, true) => outer,
+            (outer, false) => outer - self.band_and_tile.0,
+        }
+    }
+
     /// The picture of `piece` with the mask `mask`, in its box on the device.
     fn item(&self, (start, length): Piece, mask: &PieceMask, device: &Device) -> Item {
         let (band, _) = self.band_and_tile;
-        let cross = match self.outer {
-            (outer, true) => outer,
-            (outer, false) => outer - band,
-        };
+        let cross = self.near_edge();
         let (x, y, width, height) = if self.across {
             (start, cross, length, band)
         } else {

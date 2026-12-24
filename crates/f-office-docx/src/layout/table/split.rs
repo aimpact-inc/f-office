@@ -1454,6 +1454,7 @@ impl Layout<'_> {
         let records = self.output.placed.len();
         let before = self.own_space_before;
         let next_top = self.fragment_top_at(limits, step + 1);
+        self.close_frame_part();
         if let Some(mut fragment) = self.fragment.take() {
             self.finish_fragment_part(&mut fragment, records);
             self.fragment = Some(fragment);

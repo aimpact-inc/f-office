@@ -307,6 +307,7 @@ impl<'a> Layout<'a> {
             let drawing = SideDrawing {
                 nested: decisions::nested_page_corners(quirks),
                 white_gaps: decisions::white_page_border_gaps(quirks),
+                waves: decisions::page_border_waves(quirks),
                 dashes: borders.sides.map(|side| {
                     let dash = side.and_then(PageSide::line).and_then(|border| border.dash);
                     decisions::page_border_dash(quirks, dash)
@@ -1311,7 +1312,8 @@ type UndrawnSides = (Vec<(ArtStyle, u32)>, Vec<(PieceStyle, u32)>);
 /// as its band, and its pieces take their masks from `pictures`
 /// ([`piece_borders::piece_items`]). This adds the items to `items` and gives the style and size
 /// of each art side whose picture `pictures` lacks, and of each side of pieces for which it lacks
-/// a mask, with whether the limit of dashed items made a piece of a dashed side whole.
+/// a mask and which it does not draw as waves, with whether the limit of dashed items made a
+/// piece of a dashed side, or a side of waves, whole.
 fn page_borders(
     borders: &PageBorders,
     (section, device, drawing): (&Section, &Device, SideDrawing),
@@ -1399,13 +1401,15 @@ fn page_borders(
         (edges, &width),
         (drawing, of_pieces),
     );
-    (
-        (
-            art_borders::art_items(&arts, edges, device, pictures, items),
-            piece_borders::piece_items(&pieces, (edges, width), device, pictures, items),
-        ),
-        limited,
-    )
+    let missing_art = art_borders::art_items(&arts, edges, device, pictures, items);
+    let (missing_pieces, limited_waves) = piece_borders::piece_items(
+        &pieces,
+        (edges, width),
+        (device, drawing.waves),
+        pictures,
+        items,
+    );
+    ((missing_art, missing_pieces), limited || limited_waves)
 }
 
 /// A side of a page border at a corner: its lines, whether it is a side of pieces, and its
@@ -1417,12 +1421,13 @@ type PieceDash = (DashStyle, bool);
 
 /// How a target draws the sides of a page border: whether the lines of two sides of more than
 /// one line nest at a corner (`nested`), whether the gaps between a side's lines are painted
-/// white (`white_gaps`), and the dashes of each side, none where the side is drawn solid
-/// (`dashes`).
+/// white (`white_gaps`), whether a side of pieces without its masks is drawn as waves (`waves`),
+/// and the dashes of each side, none where the side is drawn solid (`dashes`).
 #[derive(Clone, Copy)]
 struct SideDrawing {
     nested: bool,
     white_gaps: bool,
+    waves: bool,
     dashes: Edges<Option<DashStyle>>,
 }
 
@@ -1467,6 +1472,7 @@ fn sides_rects(
         nested,
         white_gaps,
         dashes,
+        waves: _,
     } = drawing;
     let Edges {
         left,

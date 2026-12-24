@@ -1,6 +1,6 @@
 //! Tests of the pieces of page borders.
 
-use f_office_paint::{GroupPlaces, ImageFormat, Item};
+use f_office_paint::{GroupClip, GroupPlaces, ImageFormat, Item};
 use f_office_units::{Edges, Length};
 
 use super::{Piece, piece_items, piece_runs};
@@ -102,11 +102,11 @@ fn draws_no_side_whose_masks_are_missing_and_names_its_style_once() {
             dots(&device, (100, 100, 400, 400)),
             dots(&device, (43, 43, 43, 43)),
         ),
-        &device,
+        (&device, false),
         &ArtPictures::new(),
         &mut items,
     );
-    assert_eq!(missing, [(PieceStyle::DoubleWave, 8)]);
+    assert_eq!(missing, (vec![(PieceStyle::DoubleWave, 8)], false));
     assert_eq!(items, Vec::<Item>::new());
 }
 
@@ -128,11 +128,11 @@ fn draws_each_piece_as_a_picture_in_a_group_that_the_writer_places() {
             dots(&device, (0, 0, 258, 258)),
             dots(&device, (43, 43, 43, 43)),
         ),
-        &device,
+        (&device, false),
         &pictures,
         &mut items,
     );
-    assert_eq!(missing, Vec::<(PieceStyle, u32)>::new());
+    assert_eq!(missing, (Vec::new(), false));
     let [Item::Group(group)] = items.as_slice() else {
         panic!("one group of pieces");
     };
@@ -150,5 +150,52 @@ fn draws_each_piece_as_a_picture_in_a_group_that_the_writer_places() {
             device.dots(43),
             device.dots(43)
         )
+    );
+}
+
+#[test]
+fn draws_a_side_without_its_masks_as_waves_where_the_target_shows_them() {
+    // Four sides of `wave` with outer edges at the dots 100 and 400: each is one band of 25 dots.
+    // The left and the right side hold the top corners, the bottom side both bottom corners.
+    let device = base_device();
+    let mut items = Vec::new();
+    let missing = piece_items(
+        &Edges::from([Some(side(PieceStyle::Wave)); 4]),
+        (
+            dots(&device, (100, 100, 400, 400)),
+            dots(&device, (25, 25, 25, 25)),
+        ),
+        (&device, true),
+        &ArtPictures::new(),
+        &mut items,
+    );
+    assert_eq!(missing, (Vec::new(), false));
+    let bands: Vec<_> = items
+        .iter()
+        .map(|item| {
+            let Item::Group(group) = item else {
+                panic!("a group for each side");
+            };
+            assert_eq!(group.places, GroupPlaces::Points);
+            assert!(matches!(group.items.as_slice(), [Item::Path(_)]));
+            group.clip.clone()
+        })
+        .collect();
+    let band = |x, y, width, height| {
+        Some(GroupClip::rect(
+            device.dots(x),
+            device.dots(y),
+            device.dots(width),
+            device.dots(height),
+        ))
+    };
+    assert_eq!(
+        bands,
+        [
+            band(125, 100, 250, 25),
+            band(100, 100, 25, 275),
+            band(100, 375, 300, 25),
+            band(375, 100, 25, 275),
+        ]
     );
 }

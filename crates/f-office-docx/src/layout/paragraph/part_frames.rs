@@ -2,7 +2,7 @@
 //! next, where the target draws them on each part of the paragraph
 //! ([`super::super::decisions::part_frame`]): the end of a page or a column draws them for the
 //! part there, from its top down to the bottom of its last line, and the next part starts them
-//! at the top of its column.
+//! at the top of its column. So does the end of a cell's part, in a row that splits.
 
 use crate::props::ParaProps;
 
@@ -30,7 +30,8 @@ pub(in crate::layout) struct PartFrame {
 impl Layout<'_> {
     /// Opens the part frame of the paragraph with `props` whose side lines and shading start
     /// at `sides` and `fill`, when the target draws them on each part of it and the paragraph
-    /// lies in the body and has a side line or shading. Says whether it opened one.
+    /// lies in the body or in a cell of a row that splits and has a side line or shading. Says
+    /// whether it opened one.
     pub(super) fn open_part_frame(
         &mut self,
         props: &ParaProps,
@@ -40,7 +41,8 @@ impl Layout<'_> {
             .borders()
             .is_some_and(|borders| borders.left.is_some() || borders.right.is_some());
         let framed = side_lines || paragraph_fill(props).is_some();
-        if !framed || self.column.cell.is_some() || self.story.is_some() {
+        let whole = self.column.cell.is_some() && self.filled_part().is_none();
+        if !framed || whole || self.story.is_some() {
             return false;
         }
         let placed = self.output.placed.len();
@@ -59,7 +61,8 @@ impl Layout<'_> {
     /// Draws the side lines and the shading of the part of the paragraph being laid out that
     /// the page or the column being filled holds, down to the cursor, the bottom of its last
     /// line there, when the paragraph has a part frame and the part holds a line. The next part
-    /// starts them at the top of its column. The end of a page and of a column call it.
+    /// starts them at the top of its column. The end of a page, of a column and of a part of a
+    /// cell call it.
     pub(in crate::layout) fn close_frame_part(&mut self) {
         let Some(mut frame) = self.open_frame.take() else {
             return;
@@ -70,10 +73,16 @@ impl Layout<'_> {
             } else {
                 (frame.sides, frame.fill)
             };
+            let first = self.items.len();
             self.side_lines(sides, &frame.props, None);
+            self.free_cell_borders(first);
             self.fill_paragraph(fill, (None, None), &frame.props);
             frame.continued = true;
             frame.placed = self.output.placed.len();
+        } else if self.filled_part().is_some() {
+            // The first line moves to the cell's next part, which lies on the same page of the
+            // layout, so the page does not show that the start is no longer valid.
+            frame.continued = true;
         }
         self.open_frame = Some(frame);
     }
@@ -95,9 +104,11 @@ impl Layout<'_> {
     }
 
     /// Where the side lines and the shading of a part after a paragraph's first start: at the
-    /// top of the column being filled, with no top line drawn there and the page's own fills.
+    /// top of the column or of the cell's part being filled, with no top line drawn there and the
+    /// page's own fills.
     fn continued_start(&self) -> (SidesFrom, FillFrom) {
         let page = self.output.pages.len();
-        ((page, self.column_top, None), (None, page, self.column_top))
+        let top = self.part_top().unwrap_or(self.column_top);
+        ((page, top, None), (None, page, top))
     }
 }
