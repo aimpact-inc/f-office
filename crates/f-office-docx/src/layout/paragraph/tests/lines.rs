@@ -2724,12 +2724,15 @@ impl crate::Fonts for MarkFonts {
     }
 }
 
-/// `body` laid out for `EmphasisMarks::ByLanguage` with the fonts `fonts`.
-fn emphasized(body: &str, fonts: &MarkFonts) -> crate::layout::Pass {
+/// `body` laid out for `EmphasisMarks::ByLanguage` with the fonts `fonts` and `settings`.
+fn emphasized_with(
+    body: &str,
+    fonts: &MarkFonts,
+    settings: &crate::text::ShaperSettings,
+) -> crate::layout::Pass {
     use crate::layout::EarlierPass;
     use crate::layout::testing::pass_on;
     use crate::quirks::EmphasisMarks;
-    use crate::text::ShaperSettings;
 
     let (device, quirks) = on_base_with(|p| p.with_variant(EmphasisMarks::ByLanguage));
     pass_on(
@@ -2738,8 +2741,13 @@ fn emphasized(body: &str, fonts: &MarkFonts) -> crate::layout::Pass {
         None,
         Numbering::default(),
         (device, quirks, EarlierPass::default()),
-        &(fonts, ShaperSettings::base()),
+        &(fonts, *settings),
     )
+}
+
+/// `body` laid out for `EmphasisMarks::ByLanguage` with the fonts `fonts`.
+fn emphasized(body: &str, fonts: &MarkFonts) -> crate::layout::Pass {
+    emphasized_with(body, fonts, &crate::text::ShaperSettings::base())
 }
 
 /// The run properties of the emphasis mark `kind` in the East Asian language `language`.
@@ -2945,4 +2953,71 @@ fn leaves_out_an_emphasis_mark_that_no_font_has_and_keeps_its_room() {
     assert_eq!(find(&with.list, 'z'), find(&without.list, 'z'));
     assert!(with.font_notes.missing_glyphs.is_empty());
     assert!(!without.font_notes.missing_glyphs.is_empty());
+}
+
+#[test]
+fn falls_back_to_document_east_asian_script_for_emphasis_marks() {
+    let settings = crate::text::ShaperSettings {
+        east_asian_script: Some(crate::props::EastAsianScript::Simplified),
+        ..crate::text::ShaperSettings::base()
+    };
+    let body = format!(
+        "<w:p>{}</w:p>{}",
+        styled_run(r#"<w:em w:val="dot"/>"#, "x"),
+        p("z")
+    );
+    let plain_body = format!("<w:p>{}</w:p>{}", styled_run("", "x"), p("z"));
+    let marked = emphasized_with(&body, &MarkFonts { without: None }, &settings).list;
+    let plain = emphasized_with(&plain_body, &MarkFonts { without: None }, &settings).list;
+    let [(font, ch, _, _)] = marks(&marked)[..] else {
+        panic!("expected one emphasis mark");
+    };
+    assert_eq!((font, ch), ("SimSun", '\u{FF0E}'));
+    assert!((find(&marked, 'x').2 - find(&plain, 'x').2).abs() <= 1);
+    assert!(find(&marked, 'z').2 > find(&plain, 'z').2);
+}
+
+#[test]
+fn grows_at_least_line_with_fraction_drop_and_emphasis_mark() {
+    let frac = r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath>"#;
+    let body = |em: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:spacing w:line="320" w:lineRule="atLeast"/></w:pPr>{}{frac}</w:p>{}"#,
+            styled_run(em, "x"),
+            p("z")
+        )
+    };
+    let plain = emphasized(&body(""), &MarkFonts { without: None }).list;
+    let marked = emphasized(
+        &body(&emphasis("dot", "ja-JP")),
+        &MarkFonts { without: None },
+    )
+    .list;
+    // The fraction's drop below the baseline must not be consumed by the emphasis mark room.
+    assert!(find(&marked, 'x').2 > find(&plain, 'x').2);
+    assert!(find(&marked, 'z').2 > find(&plain, 'z').2);
+}
+
+#[test]
+fn does_not_double_scale_emphasis_mark_for_small_caps_superscript() {
+    let run_size = |props: &str| {
+        let props = format!("{}{props}", emphasis("dot", "ja-JP"));
+        let body = format!("<w:p>{}</w:p>", styled_run(&props, "x"));
+        let list = emphasized(&body, &MarkFonts { without: None }).list;
+        list.pages()[0]
+            .items()
+            .iter()
+            .find_map(|item| match item {
+                Item::Glyphs(run) if run.text.is_empty() => Some(run.size),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let sup = run_size(r#"<w:vertAlign w:val="superscript"/>"#);
+    let small_sup = run_size(r#"<w:smallCaps/><w:vertAlign w:val="superscript"/>"#);
+    // 4/5 of superscript size, allowing rounding to the nearest half-point.
+    assert!(
+        small_sup * 10 >= sup * 7 && small_sup * 10 <= sup * 9,
+        "small_sup={small_sup:?} sup={sup:?}"
+    );
 }

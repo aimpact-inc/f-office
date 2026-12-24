@@ -475,79 +475,63 @@ impl Layout<'_> {
         mark: (Option<FaceIndex>, bool),
         props: &ParaProps,
     ) -> LineBox {
-        let size = self.text_line_box(line, mark, props);
+        let (size, drop_added) = self.text_line_box(line, mark, props);
         let rule = props.line.unwrap_or(LineSpacing::Auto(LINE));
         let held = mark.0.filter(|_| mark.1);
         // quirk: EmphasisMarks::ByLanguage (src/quirks.rs)
-        self.with_emphasis_room(size, line, rule, held)
+        self.with_emphasis_room(size, line, rule, held, drop_added)
     }
 
-    /// The size that [`Self::line_box_of`] gives the line without emphasis marks.
+    /// The size that [`Self::line_box_of`] gives the line without emphasis marks, and any extra
+    /// height added below the text by [`below_text`].
     fn text_line_box(
         &self,
         line: &Line,
         mark: (Option<FaceIndex>, bool),
         props: &ParaProps,
-    ) -> LineBox {
+    ) -> (LineBox, Length) {
         let rule = props.line.unwrap_or(LineSpacing::Auto(LINE));
-        // A last line takes the rules of a line with space after only where that space follows
-        // it; where the next paragraph removes it, the line takes the rules of a line without.
-        // The box of a paragraph's last line can hold the room of its bottom border as space
-        // after, which then follows the line.
         let border = self.held_space_after(mark.1);
         let spaced = mark.1 && self.kept_after(props, true) + border > Length::ZERO;
         let depth = object_depth(line, rule);
-        let LineMetrics {
-            ascent,
-            descent,
-            rise,
-            note_drop,
-            drop,
-            whole_single,
-            whole_rise,
-            shift_room,
-            face_room,
-            size,
-        } = self.line_metrics(line, mark, depth);
+        let m = self.line_metrics(line, mark, depth);
+        let (ascent, descent, rise, drop) = (m.ascent, m.descent, m.rise, m.drop);
         let fit_room = decisions::fit_room(&self.context.quirks, || {
             self.fit_room(line, (ascent, descent), rule)
         });
         let (ascent, descent, whole_single) =
-            self.turned_room((ascent, descent, whole_single), size);
-        // On an aligned line (`w:textAlignment`), `top` may push above-win-top room past the
-        // unaligned top, and vertical shifts may pull the deepest non-label bottom upward.
-        // quirk: CenteredLine::MiddlesShared (src/quirks.rs)
+            self.turned_room((ascent, descent, m.whole_single), m.size);
         let (ascent, descent, whole_single) =
             self.apply_centered_metrics(line, props, (ascent, descent, whole_single));
         let (ascent, rise, whole_single, lifted) =
             self.object_rise(line, rule, (ascent, descent), (rise, whole_single));
         let text = ascent + descent;
-        let (face_room, whole_face_room) = self.face_room_once(rule, face_room);
+        let (face_room, whole_face_room) = self.face_room_once(rule, m.face_room);
         let note_drop = matches!(rule, LineSpacing::Auto(n) if n != LINE)
-            .then_some(note_drop)
+            .then_some(m.note_drop)
             .unwrap_or(Length::ZERO);
-        let rise = rise + note_drop + self.room_once(rule, shift_room) + face_room;
+        let rise = rise + note_drop + self.room_once(rule, m.shift_room) + face_room;
         let excess = self.object_excess(line, rule, ascent, descent);
-        let box_parts = (ascent, descent, rise);
-        let (mut height, mut baseline) = line_box(&self.device, box_parts, rule, (excess, spaced));
-        // A line of SmartArt text with automatic spacing below or above single spacing places its
-        // baseline by SmartArt's rule rather than Word's body-paragraph rule.
+        let (mut height, mut baseline) = line_box(
+            &self.device,
+            (ascent, descent, rise),
+            rule,
+            (excess, spaced),
+        );
         let (smartart_base, smartart_tall) =
             self.smartart_baseline(rule, (ascent, descent, height, excess), baseline);
         baseline = smartart_base;
-        // A line of automatic spacing at or above single spacing whose faces are of 2,048 units
-        // per em takes its height in whole 1/4096 pt, and the rest past its half-EMUs goes
-        // down the page with it ([`Layout::whole_box`]).
         let whole = self.whole_box(
             (rule, text, excess),
-            (whole_single, whole_face_room, whole_rise),
+            (whole_single, whole_face_room, m.whole_rise),
             height,
         );
         let whole_parts = whole.is_some();
         let rest = whole.map_or(0, |(_, rest)| rest);
         height = whole.map_or(height, |(whole, _)| whole);
         let mut text_height = height;
-        height += below_text(rule, excess, drop);
+        let drop_added = below_text(rule, excess, drop);
+        height += drop_added;
         self.adjust_at_least_drop(
             line,
             rule,
@@ -566,7 +550,7 @@ impl Layout<'_> {
             (rule, border, spaced, mark.1, smartart_tall),
             (ascent, descent, depth),
         ) {
-            return short;
+            return (short, Length::ZERO);
         }
         let (height, baseline, grid_place) = self.on_grid(
             line,
@@ -575,38 +559,33 @@ impl Layout<'_> {
             (excess, spaced, depth),
             (height, baseline, rest),
         );
-        let (single, multiple, text_bottom, after_ok, dots_baseline) = self.line_box_tail(
+        let tail = self.line_box_tail(
             line,
             rule,
             (ascent, descent, excess, drop, spaced),
             (height, baseline, depth, mark.1, smartart_tall),
         );
-        LineBox {
+        let box_size = LineBox {
             ascent,
             descent,
             height,
             text_height,
             baseline,
-            dots_baseline,
-            text_bottom,
-            single,
+            dots_baseline: tail.4,
+            text_bottom: tail.2,
+            single: tail.0,
             from_bottom: self.bottom_kind(rule, (excess, text + drop), spaced),
-            multiple,
-            after: self.box_after(props, border, after_ok),
+            multiple: tail.1,
+            after: self.box_after(props, border, tail.3),
             reach: self.held_reach(mark.1),
-            // quirk: BorderSpace::Held (src/quirks.rs)
             top_room: self.held_borders.top,
             rest,
-            // A line whose height is whole 1/4096 pt, which nothing below its text grows, adds
-            // that height without an error of its own, so the twips rest of the lengths above
-            // it goes on below it.
             twips: self.line_twips(rule, (height, text_height, rest), whole_parts),
-            // quirk: CenteredMultiple::MiddleRounded (src/quirks.rs)
             centered: self.centered_face(line, props, excess),
-            // quirk: GridSingleLine::PartsRounded (src/quirks.rs)
             grid_place,
             fit_room,
-        }
+        };
+        (box_size, drop_added)
     }
 
     /// The fit room of `line` of the spacing `rule`, whose own faces give it `ascent` and

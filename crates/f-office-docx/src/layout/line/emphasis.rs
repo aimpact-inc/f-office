@@ -40,11 +40,11 @@ impl LineBox {
     fn with_room(
         mut self,
         room: Room,
-        single: Length,
+        (single, drop_added): (Length, Length),
         multiple: Option<i64>,
         dot: &Device,
     ) -> Self {
-        let (grown, down) = self.room_moves(room, single, multiple);
+        let (grown, down) = self.room_moves(room, (single, drop_added), multiple);
         // The baseline of a line in the steps of a grid lies whole dots below their top.
         let down = self.grid_place.map_or(down, |_| dot.snap(down));
         self.grid_place = self.grid_place.map(|grid| GridPlace {
@@ -59,6 +59,9 @@ impl LineBox {
             .single
             .map(|(ascent, descent)| (ascent + room.above, descent + room.below));
         self.centered = None;
+        if grown != Length::ZERO {
+            self.rest = 0;
+        }
         self.twips = self.twips.filter(|_| grown == Length::ZERO);
         self.ascent += room.above;
         self.descent += room.below;
@@ -71,7 +74,12 @@ impl LineBox {
 
     /// How much higher `room` makes the line, and how far down it moves the baseline
     /// ([`Self::with_room`]).
-    fn room_moves(&self, room: Room, single: Length, multiple: Option<i64>) -> (Length, Length) {
+    fn room_moves(
+        &self,
+        room: Room,
+        (single, drop_added): (Length, Length),
+        multiple: Option<i64>,
+    ) -> (Length, Length) {
         let both = room.above + room.below;
         // Rounded lengths would not tell the spacing that gives exactly the room.
         let holds = multiple.map_or(self.height >= single + both, |n| {
@@ -84,7 +92,7 @@ impl LineBox {
         let over = if multiple.is_some() {
             Length::ZERO
         } else {
-            self.baseline + self.descent - single
+            (self.baseline + self.descent + drop_added - single).max(Length::ZERO)
         };
         (Length::ZERO, (room.above - over).max(-room.below))
     }
@@ -94,13 +102,15 @@ impl Layout<'_> {
     /// The box `size` of a line with the spacing `rule`, with the room for its emphasis marks: a
     /// share of its single line above the text, below it or on both sides
     /// ([`crate::quirks::EmphasisMarks::ByLanguage`]). A line without marks, and one of exact
-    /// height, keeps its box. `mark` is the paragraph mark's face on the line that holds it.
+    /// height, keeps its box. `mark` is the paragraph mark's face on the line that holds it, and
+    /// `drop_added` is any extra height added below the text by [`super::height::below_text`].
     pub(super) fn with_emphasis_room(
         &self,
         mut size: LineBox,
         line: &Line,
         rule: LineSpacing,
         mark: Option<FaceIndex>,
+        drop_added: Length,
     ) -> LineBox {
         let (above, below) = self.emphasis_sides(line, mark);
         if matches!(rule, LineSpacing::Exact(_)) || !(above || below) {
@@ -114,7 +124,7 @@ impl Layout<'_> {
         } else {
             Length::ZERO
         };
-        let single = size.ascent + size.descent + excess + below_object;
+        let single = size.ascent + size.descent + excess + below_object + drop_added;
         // At least spacing below the object's height leaves out the descent below the object, but
         // not on a line with marks.
         if matches!(rule, LineSpacing::AtLeast(_)) {
@@ -133,7 +143,7 @@ impl Layout<'_> {
         let free = self.grid_pitch.is_none() && excess <= Length::ZERO;
         size.with_room(
             room,
-            single,
+            (single, drop_added),
             multiple_of(rule).filter(|_| free),
             &self.device,
         )

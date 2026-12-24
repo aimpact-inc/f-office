@@ -69,9 +69,15 @@ fn mark_of(kind: EmphasisMark, script: Option<EastAsianScript>) -> Option<Mark> 
     }
 }
 
-/// The properties of the text of `mark` for a run with `props`: in the mark's font at `size`, with
-/// the run's script position and scale.
-fn mark_props(props: &RunProps, mark: &Mark, size: Length) -> RunProps {
+/// The properties of the text of `mark` for a run with `props`: in the mark's font at `size`
+/// (with any vertical alignment and small-caps scaling already applied when `vertical` is
+/// `None`), with the run's scale.
+fn mark_props(
+    props: &RunProps,
+    mark: &Mark,
+    size: Length,
+    vertical: Option<crate::props::VerticalAlign>,
+) -> RunProps {
     let name = || FontRef::Name(mark.family.to_owned());
     RunProps {
         font_ascii: Some(name()),
@@ -80,18 +86,20 @@ fn mark_props(props: &RunProps, mark: &Mark, size: Length) -> RunProps {
         east_asian_hint: Some(true),
         east_asian_language: props.east_asian_language,
         exact_size: Some(size),
-        vertical: props.vertical,
+        vertical,
         scale: props.scale,
         ..RunProps::default()
     }
 }
 
 impl Shaper<'_> {
-    /// The emphasis mark of a run with `props` whose full size is `size`, on a target that draws
+    /// The emphasis mark of a run with `props` whose drawn size is `size`, on a target that draws
     /// it (`props` holds no mark on another one).
     pub(super) fn emphasis(&mut self, props: &RunProps, size: Length) -> Option<DrawnEmphasis> {
         let kind = props.emphasis?;
-        let script = props.east_asian_script();
+        let script = props
+            .east_asian_script()
+            .or(self.settings.east_asian_script);
         let mark = mark_of(kind, script)?;
         Some(DrawnEmphasis {
             room_below: kind == EmphasisMark::UnderDot
@@ -103,24 +111,29 @@ impl Shaper<'_> {
     /// Adds to `out` the font of the emphasis mark of a run with `props`, where the caller lacks
     /// it.
     pub(super) fn push_emphasis_needs(&self, props: &RunProps, out: &mut Vec<ScannedNeed>) {
-        let mark = props
-            .emphasis
-            .and_then(|kind| mark_of(kind, props.east_asian_script()));
+        let script = props
+            .east_asian_script()
+            .or(self.settings.east_asian_script);
+        let mark = props.emphasis.and_then(|kind| mark_of(kind, script));
         if let Some(mark) = mark {
             let text = mark.ch.encode_utf8(&mut [0; 4]).to_owned();
-            self.collect_run_needs(&mark_props(props, &mark, full_size(props)), &text, out);
+            self.collect_run_needs(
+                &mark_props(props, &mark, full_size(props), props.vertical),
+                &text,
+                out,
+            );
         }
     }
 
     /// The glyph of `mark` for a run with `props`, in the mark's own font or the one that the
-    /// layout takes for it, at `size` with the run's script position and scale.
+    /// layout takes for it, at the already scaled `size` with the run's horizontal scale.
     fn emphasis_glyph(
         &mut self,
         props: &RunProps,
         mark: &Mark,
         size: Length,
     ) -> Option<EmphasisGlyph> {
-        let own = mark_props(props, mark, size);
+        let own = mark_props(props, mark, size, None);
         // The mark stands apart from the text, whose characters keep the font that they follow.
         let sticky = self.sticky_ea_fallback.take();
         let mut glyphs = Vec::new();

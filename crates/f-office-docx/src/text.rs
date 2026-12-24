@@ -2749,8 +2749,7 @@ impl<'a> Shaper<'a> {
             },
         };
         self.apply_face_effects(&mut face, props);
-        let mark_size = if small { size } else { full_size(props) };
-        face.emphasis = self.emphasis(props, mark_size);
+        face.emphasis = self.emphasis(props, face.size);
         self.intern(&face)
     }
 
