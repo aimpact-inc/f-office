@@ -101,6 +101,7 @@ pub(in crate::layout) fn drawn_piece(
             };
             (Item::Group(group), false)
         }
+        Some(DashStyle::Pieces(_)) => (rect(b), true),
         Some(dash)
             if held.saturating_add(dash_count(b, dash, direction)) <= MAX_DASHED_PAGE_ITEMS =>
         {

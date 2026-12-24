@@ -246,7 +246,8 @@ fn counts_the_waves_of_a_line_for_the_limit() {
         assert!(!limited);
         assert!(painted > 20);
         assert!(painted <= super::waves::count(piece, style, Direction::Across));
-        let held = crate::params::MAX_DASHED_PAGE_ITEMS;
+        // One item below the limit, there is room for a line but not for its waves.
+        let held = crate::params::MAX_DASHED_PAGE_ITEMS - 1;
         let (item, limited) = super::drawn_piece(piece, look, Direction::Across, held);
         assert!(limited && matches!(item, Item::Rect(_)));
     }
