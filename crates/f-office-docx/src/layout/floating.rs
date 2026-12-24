@@ -23,7 +23,7 @@ use crate::quirks::Quirks;
 
 use super::decisions::SolidPaint;
 use super::output::BodyArea;
-use super::table::{DOWN, TurnedImages, UP, turn_item};
+use super::table::{DOWN, Places, TurnedImages, UP, turn_item, turn_lines};
 use super::{Layout, PlacedLine, TurnedGlyphs, decisions, text_path};
 
 impl Layout<'_> {
@@ -1466,8 +1466,8 @@ impl Layout<'_> {
 
     /// The shape and the text of a text box with its box of `size`, whose top left corner is at
     /// `x` and `y`. A text box that fits its text (`a:spAutoFit`) is as tall as its text and its
-    /// insets. The text of a shape turned by quarter turns is laid out in the box before the
-    /// turn and turned with the shape about the box's centre; its lines keep no line records.
+    /// insets. The text of a turned shape is laid out in the box before the turn and turned with
+    /// the shape about the box's centre, and so are the records of its lines.
     /// A body that turns its text lays it out as [`Self::turned_text_box`] says. A text box
     /// that is a part of a drawing group (`in_group`) keeps its last line where its spacing
     /// puts it.
@@ -1548,16 +1548,16 @@ impl Layout<'_> {
             let page_width = self.page.unwrap_or(s).width;
             text = wrap_box_clipped(text, GroupClip::rect(Length::ZERO, ty, page_width, height));
         }
-        if apply_shape_turn(drawing, (x, y), size.with_height(shape_height), &mut text) {
-            items.extend(text);
-            return items;
-        }
+        let turn = apply_shape_turn(drawing, (x, y), size.with_height(shape_height), &mut text);
         items.extend(text);
-        self.output.placed.extend(
-            lines
-                .into_iter()
-                .filter(|line| !empty_clip && !hidden.contains(&band(line))),
-        );
+        let mut lines: Vec<PlacedLine> = lines
+            .into_iter()
+            .filter(|line| !empty_clip && !hidden.contains(&band(line)))
+            .collect();
+        if let Some((places, turn)) = turn {
+            turn_lines(&mut lines, places, turn);
+        }
+        self.output.placed.extend(lines);
         items
     }
 
@@ -3411,16 +3411,14 @@ const fn body_turn(turn: TextTurn) -> Option<(Turn, TurnedGlyphs)> {
 }
 
 /// Rotates `items` about the center of the box `(x, y, size)` when `drawing` turns its text with
-/// its shape, returning whether a rotation was applied.
+/// its shape, returning the frame places and the turn, if a rotation was applied.
 fn apply_shape_turn(
     drawing: &Floating,
     (x, y): (Length, Length),
     size: Size,
     items: &mut [Item],
-) -> bool {
-    let Some(turn) = shape_text_turn(drawing) else {
-        return false;
-    };
+) -> Option<(Places, Turn)> {
+    let turn = shape_text_turn(drawing)?;
     let centre = (
         x + size.width.div_toward_zero(2),
         y + size.height.div_toward_zero(2),
@@ -3428,7 +3426,7 @@ fn apply_shape_turn(
     for item in items {
         turn_item(item, (centre, centre), turn, TurnedImages::TurnWithFrame);
     }
-    true
+    Some(((centre, centre), turn))
 }
 
 /// The turn of a shape's text that turns with the shape about the box's center, or `None` for

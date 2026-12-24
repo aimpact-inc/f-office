@@ -407,3 +407,62 @@ fn a_reflow_from_a_title_page_starts_the_later_pages_below_their_own_header() {
         &art,
     );
 }
+
+/// The one line of a text box of 100 by 50 points at (360, 72) that is turned by `degrees`, with
+/// `body` as its body properties.
+fn line_of_turned_box(degrees: i32, body: &str) -> crate::text_map::TextLine {
+    let shape = format!(
+        concat!(
+            r#"<wps:wsp><wps:spPr><a:xfrm rot="{}"><a:off x="0" y="0"/>"#,
+            r#"<a:ext cx="1270000" cy="635000"/></a:xfrm><a:prstGeom prst="rect"/></wps:spPr>"#
+        ),
+        degrees * 60_000
+    );
+    let turned = text_box_paragraph(914_400, "First box")
+        .replace("<wps:wsp>", &shape)
+        .replace("<wps:bodyPr/>", body);
+    let (fonts, art) = (test_fonts(), ArtPictures::default());
+    let bytes = docx_of_body(&turned);
+    let engine =
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None).unwrap();
+    let mut own = engine.text_map().page(0);
+    own.retain(|line| matches!(line.story, crate::text_map::TextStory::TextBox { .. }));
+    assert_eq!(own.len(), 1);
+    own.remove(0)
+}
+
+/// The lines of a turned text box are in the text map: they keep their places of the box before
+/// the turn, with the turn about its center.
+#[test]
+fn the_lines_of_a_turned_text_box_are_in_the_text_map() {
+    let body = "<wps:bodyPr/>";
+    let upright = line_of_turned_box(0, body);
+    assert!(upright.turn.is_none());
+    let center = (
+        Length::from_points(410).unwrap(),
+        Length::from_points(97).unwrap(),
+    );
+    for degrees in [30, 90, 200] {
+        let line = line_of_turned_box(degrees, body);
+        assert_eq!(
+            (line.top, line.height, line.left, &line.clusters),
+            (upright.top, upright.height, upright.left, &upright.clusters)
+        );
+        let turn = line.turn.expect("the turn of the line");
+        assert_eq!((turn.from, turn.to), (center, center));
+        let (sin, cos) = f64::from(degrees).to_radians().sin_cos();
+        let near = |own: i32, value: f64| (f64::from(own) / 1e6 - value).abs() < 1e-5;
+        assert!(near(turn.turn.xx, cos), "{turn:?}");
+        assert!(near(turn.turn.yx, sin), "{turn:?}");
+    }
+}
+
+/// A box that is as high as its text turns about the center of the box that it draws.
+#[test]
+fn the_lines_of_a_turned_text_box_that_fits_its_text_turn_about_its_drawn_center() {
+    let line = line_of_turned_box(30, "<wps:bodyPr><a:spAutoFit/></wps:bodyPr>");
+    let turn = line.turn.expect("the turn of the line");
+    assert_eq!(turn.from, turn.to);
+    assert_eq!(turn.from.0, Length::from_points(410).unwrap());
+    assert!(turn.from.1 > line.top && turn.from.1 < line.top + line.height);
+}

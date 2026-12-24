@@ -3,7 +3,9 @@
 
 use super::{Slot, align};
 use crate::grid::TextObject;
-use crate::layout::{CellPlace, Column, Layout, LineTurn, TurnedGlyphs, Within, decisions};
+use crate::layout::{
+    CellPlace, Column, Layout, LineTurn, PlacedLine, TurnedGlyphs, Within, decisions,
+};
 use crate::table::{TextDirection, VerticalAlign};
 use f_office_paint::{FillRule, GroupPlaces, Item, PathCommand, PathItem, Point, Turn};
 use f_office_units::Length;
@@ -130,10 +132,7 @@ impl Layout<'_> {
             }
         }
         let placed = self.output.placed.get_mut(lines..).unwrap_or_default();
-        for line in placed {
-            let own = line.text.turn.as_deref().copied();
-            line.text.turn = Some(Box::new(turn_frame(own, (from, origin), turn)));
-        }
+        turn_lines(placed, (from, origin), turn);
     }
 
     /// Extra room across a turned cell on its far side (the right side for `btLr`, the left side
@@ -249,6 +248,15 @@ fn turn_points<'a>(
 
 /// The start of an upright frame and the place on the page that it moves to.
 pub(in crate::layout) type Places = ((Length, Length), (Length, Length));
+
+/// Records on each of `lines` of an upright frame that `places` and `turn` move the frame onto
+/// the page.
+pub(in crate::layout) fn turn_lines(lines: &mut [PlacedLine], places: Places, turn: Turn) {
+    for line in lines {
+        let own = line.text.turn.as_deref().copied();
+        line.text.turn = Some(Box::new(turn_frame(own, places, turn)));
+    }
+}
 
 /// The turn of a line of the upright frame that `places` and `turn` move onto the page, which
 /// lay in a frame of its own that `own` moved into this frame, if it did.

@@ -34,7 +34,7 @@ pub struct LineText {
     /// hyphenation point or a soft hyphen, which its text does not hold.
     pub hyphen: Option<EndHyphen>,
     /// For a line laid out upright in a frame that then turned onto the page, such as a line of
-    /// a table cell with a turned text direction, how the frame lies on the page. The line's
+    /// a table cell with a turned text direction or of a turned text box, how the frame lies on the page. The line's
     /// top, left edge and cluster edges are then places of the frame. Boxed, as few lines turn.
     pub turn: Option<Box<LineTurn>>,
     /// The parts of its text that show the glyphs of one run each, in the order of the text,

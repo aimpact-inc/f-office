@@ -49,7 +49,7 @@ enum Paging {
     ByTop,
 }
 pub(super) use split::Fragment;
-pub(super) use turned::{DOWN, TurnedImages, UP, after, turn_item};
+pub(super) use turned::{DOWN, Places, TurnedImages, UP, after, turn_item, turn_lines};
 
 /// Four values, one for each side of a cell.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
