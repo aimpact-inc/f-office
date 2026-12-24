@@ -2012,10 +2012,16 @@ pub enum Underline {
     WavyDouble,
 }
 
+impl Underline {
+    /// Whether it is one of the kinds of waves.
+    pub(crate) const fn is_wave(self) -> bool {
+        matches!(self, Self::Wave | Self::WavyHeavy | Self::WavyDouble)
+    }
+}
+
 /// `ST_Underline` of a run's `w:u`. Text outside the type counts as missing, so the run takes
 /// its style's underline, where F-Office drew it as a single underline before. The reader of a
-/// run warns of a kind that the part's target draws in another form, such as the waves, which
-/// every target draws as a single underline.
+/// run warns of a kind that the part's target draws in another form.
 pub(crate) const UNDERLINE: &Values<Underline> = &Values::new(&[
     own("single", Underline::Single),
     own("none", Underline::None),

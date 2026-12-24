@@ -2044,6 +2044,61 @@ fn unifies_run_highlights_and_shading_to_line_band_while_keeping_strike_per_run(
 }
 
 #[test]
+fn draws_one_wave_under_runs_spaces_and_tabs_and_another_where_its_color_changes() {
+    use crate::layout::EarlierPass;
+    use crate::layout::testing::{Fake, on_base, pass_on};
+    use crate::params::UNDERLINE_WAVE_PEN;
+    use crate::quirks::UnderlineForms;
+    use crate::text::ShaperSettings;
+    use f_office_paint::{GroupClip, GroupPlaces, Rgb};
+
+    let run = |props: &str, text: &str| {
+        format!(r#"<w:r><w:rPr><w:u w:val="wave"{props}/></w:rPr>{text}</w:r>"#)
+    };
+    let body = format!(
+        "<w:p>{}{}{}</w:p>",
+        run("", r#"<w:t xml:space="preserve">a </w:t><w:tab/>"#),
+        run("", "<w:t>b</w:t>"),
+        run(r#" w:color="FF0000""#, "<w:t>c</w:t>"),
+    );
+    let settings = ShaperSettings::base_with(|p| p.with_variant(UnderlineForms::ByKind));
+    let (device, quirks) = on_base();
+    let list = pass_on(
+        &body,
+        (NORMAL, None),
+        None,
+        Numbering::default(),
+        (device, quirks, EarlierPass::default()),
+        &(&Fake, settings),
+    )
+    .list;
+    let waves: Vec<(Rgb, Length, Length)> = list.pages()[0]
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            Item::Group(group) if group.places == GroupPlaces::Points => Some(group),
+            _ => None,
+        })
+        .map(|group| {
+            let Item::Path(path) = &group.items[0] else {
+                panic!("a wave is a path");
+            };
+            // The clip leaves room for the line's thickness at each end.
+            let clip = group.clip.as_ref().and_then(GroupClip::bounds).unwrap();
+            let pen = UNDERLINE_WAVE_PEN;
+            (path.color, clip.left + pen, clip.right - pen)
+        })
+        .collect();
+    let place = |ch, right| device.snap(Length::from_units(find(&list, ch).1) + right);
+    let x = |ch| place(ch, Length::ZERO);
+    // The runs of one color share a wave over the space and the tab between their letters. The
+    // letter "c" is half its 10 pt wide.
+    let end = place('c', Length::from_points(5).unwrap());
+    let red = Rgb { r: 255, g: 0, b: 0 };
+    assert_eq!(waves, [(Rgb::BLACK, x('a'), x('c')), (red, x('c'), end)]);
+}
+
+#[test]
 fn paints_explicit_underline_color_and_merges_by_underline_color() {
     let red = f_office_paint::Rgb { r: 255, g: 0, b: 0 };
     let blue = f_office_paint::Rgb { r: 0, g: 0, b: 255 };

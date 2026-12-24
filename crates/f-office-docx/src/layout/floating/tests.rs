@@ -3014,6 +3014,68 @@ fn cuts_the_dashes_of_a_line_at_a_text_box_clip_as_its_filled_rectangles() {
 }
 
 #[test]
+fn cuts_the_waves_of_an_overflowing_text_box_with_its_text() {
+    use crate::layout::EarlierPass;
+    use crate::layout::testing::pass_on;
+    use crate::quirks::{OffPageObjects, TextBoxClip, UnderlineForms};
+    use f_office_paint::{Group, GroupPlaces, Item};
+
+    let line = r#"<w:p><w:r><w:rPr><w:u w:val="wave"/></w:rPr><w:t>a</w:t></w:r></w:p>"#;
+    let is_wave =
+        |item: &&Item| matches!(item, Item::Group(group) if group.places == GroupPlaces::Points);
+    // How many waves lie on the page itself, and how many under the clip of a box `top` points
+    // down a page of 792 pt.
+    let waves = |top: i64| {
+        let shape = AnchoredShape {
+            across: ("page", 1_270_000),
+            down: ("page", top * 12_700),
+            // 25 pt high, for three lines of 10 pt.
+            size: (2_540_000, 317_500),
+            wrap: "<wp:wrapNone/>",
+            outline: None,
+            text: Some(ShapeText {
+                blocks: &line.repeat(3),
+                body: r#"<wps:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/>"#,
+            }),
+        };
+        let body = format!(
+            r#"<w:p><w:r>{}</w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>"#,
+            shape.drawing()
+        );
+        let (device, quirks) = on_base_with(|p| {
+            p.with_variant(TextBoxClip::InsideOutline)
+                .with_variant(OffPageObjects::LeftOut)
+        });
+        let list = pass_on(
+            &body,
+            (NORMAL, None),
+            None,
+            Numbering::default(),
+            (device, quirks, EarlierPass::default()),
+            &(
+                &Fake,
+                ShaperSettings::base_with(|p| p.with_variant(UnderlineForms::ByKind)),
+            ),
+        )
+        .list;
+        let items = list.pages()[0].items();
+        let clipped = |item: &Item| match item {
+            Item::Group(Group { places, items, .. }) if *places == GroupPlaces::Page => {
+                items.iter().filter(is_wave).count()
+            }
+            _ => 0,
+        };
+        (
+            items.iter().filter(is_wave).count(),
+            items.iter().map(clipped).sum::<usize>(),
+        )
+    };
+    // The clip cuts the waves with the text, and a line below the page's foot is left out with
+    // its wave.
+    assert_eq!([waves(100), waves(777)], [(0, 3), (0, 2)]);
+}
+
+#[test]
 fn a_grid_line_meets_wraps_over_its_text_from_mode_15() {
     // Under a 15 pt line grid a 16 pt line takes two steps (30 pt), and its text (baseline and
     // descent) ends about 23 pt below its top. A square wrap as wide as the page whose top lies

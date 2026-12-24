@@ -2134,6 +2134,26 @@ pub const UNDERLINE_WITHOUT_POST: (i16, i16) = (10, 20);
 /// - status: measured
 pub const UNDERLINE_DOUBLE_GAP: Length = point_parts(96, PERCENT);
 
+/// How far a wave underline goes along its line from a crest to the next trough, whatever the
+/// face and the size.
+///
+/// - unit: points
+/// - status: measured
+pub const UNDERLINE_WAVE_STEP: Length = point_parts(120, PERCENT);
+
+/// How thick the line of a wave underline is (`wave`, and each wave of `wavyDouble`), whatever
+/// the face and the size.
+///
+/// - unit: points
+/// - status: measured
+pub const UNDERLINE_WAVE_PEN: Length = point_parts(24, PERCENT);
+
+/// How thick the line of a heavy wave underline is (`wavyHeavy`), whatever the face and the size.
+///
+/// - unit: points
+/// - status: measured
+pub const UNDERLINE_WAVE_HEAVY_PEN: Length = point_parts(96, PERCENT);
+
 /// The row of a dotted underline, and of the heavy one in the band of a thick underline: a dot
 /// and a gap in turn from the run's start, whatever the face and the size.
 ///

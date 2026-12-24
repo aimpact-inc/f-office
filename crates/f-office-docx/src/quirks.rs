@@ -1146,7 +1146,10 @@ pub enum UnderlineForms {
     /// less than `params::UNDERLINE_DOUBLE_GAP` between them, that gap below the upper line;
     /// a `thick` underline as the band from the double's upper top to its lower top; and a
     /// double line through the text as two lines as thick as the single one, one its thickness
-    /// above it and one its thickness below. The waves stay single underlines.
+    /// above it and one its thickness below. A wave runs along its line in steps of fixed length
+    /// from the page's left edge (`params::UNDERLINE_WAVE_STEP`), as thick as its kind gives,
+    /// in the upper half of the double underline's box, and the two of `wavyDouble` share that
+    /// half; in an East Asian face, the box starts at the single line's place.
     ///
     /// - class: undocumented
     /// - status: measured
@@ -1156,12 +1159,10 @@ quirk!(UnderlineForms: AllSingle, ByKind);
 
 impl UnderlineForms {
     /// The underline that the target draws for a run whose underline is `kind`: none for none,
-    /// and for each other kind a single underline, or the kind itself under `ByKind` but a wave,
-    /// which stays a single underline.
+    /// and for each other kind a single underline, or the kind itself under `ByKind`.
     pub(crate) const fn under(self, kind: Underline) -> Underline {
         match kind {
             Underline::None => Underline::None,
-            Underline::Wave | Underline::WavyHeavy | Underline::WavyDouble => Underline::Single,
             _ => match self {
                 Self::AllSingle => Underline::Single,
                 // quirk: UnderlineForms::ByKind (src/quirks.rs)

@@ -1047,7 +1047,7 @@ impl ShaperSettings {
 
     /// The lines of a run whose properties give the underline `under` and the line through
     /// `through`, as the target draws them: every line that is on as a single one, or under
-    /// `UnderlineForms::ByKind` each kind as itself but the waves, which stay single.
+    /// `UnderlineForms::ByKind` each kind as itself.
     pub(crate) fn run_lines(
         self,
         (under, through): (Option<Underline>, Option<Strike>),

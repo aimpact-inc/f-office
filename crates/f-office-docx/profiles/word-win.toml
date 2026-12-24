@@ -2289,7 +2289,7 @@ value = "StartsObject"
 [quirks.InsertionRevision]
 value = "AuthorAndMinute"
 
-# Each kind of underline and the double line through the text in its own form; the waves single.
+# Each kind of underline and the double line through the text in its own form.
 [quirks.UnderlineForms]
 value = "ByKind"
 

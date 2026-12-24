@@ -28,6 +28,7 @@ mod rules;
 mod shadow_path;
 pub(super) mod shift;
 mod vml;
+mod waves;
 
 use height::{FromBottom, LineBox, REST_PARTS, SpaceBefore, twips_rest};
 
