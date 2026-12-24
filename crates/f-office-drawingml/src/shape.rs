@@ -297,8 +297,8 @@ pub(crate) const SHAPE_TYPES: [&str; 187] = [
 ];
 
 /// `ST_ShapeType`: F-Office draws five preset shapes in its own way, every other preset shape
-/// from its definition ([`preset::geometry`]), and one without a definition, `upArrow`, as
-/// nothing ([`Geometry::Other`]).
+/// from its definition ([`preset::geometry`]), and one without a definition as nothing
+/// ([`Geometry::Other`]).
 const PRESETS: &Values<Option<Preset>> = &Values::with_others(
     &[
         own("rect", Some(Preset::Rect)),

@@ -57,29 +57,64 @@ fn reads_every_definition_and_draws_it_in_boxes_of_any_shape() {
     }
 }
 
-/// The definitions and the names of `ST_ShapeType` agree: each name but `upArrow` has a
-/// definition, and each definition has a name of the type, which `a:prstGeom` reads.
+/// The definitions and the names of `ST_ShapeType` agree: the file has each name but `upArrow`,
+/// which has its own definition, and no name outside the type, which `a:prstGeom` reads.
 #[test]
-fn defines_each_shape_type_but_up_arrow_and_no_other_name() {
+fn defines_each_shape_type_and_no_other_name() {
     let defined: Vec<&str> = DEFINITIONS.iter().map(|&(name, _)| name).collect();
-    let undefined: Vec<&str> = SHAPE_TYPES
+    let outside_file: Vec<&str> = SHAPE_TYPES
         .into_iter()
         .filter(|name| !defined.contains(name))
         .collect();
-    assert_eq!(undefined, ["upArrow"]);
+    assert_eq!(outside_file, ["upArrow"]);
+    assert!(
+        SHAPE_TYPES
+            .into_iter()
+            .all(|name| definition(name).is_some())
+    );
     let outside: Vec<&str> = defined
         .into_iter()
         .filter(|name| !SHAPE_TYPES.contains(name))
         .collect();
     assert_eq!(outside, [] as [&str; 0]);
+    assert!(definition("nothing").is_none());
 }
 
 #[test]
-fn has_no_definition_of_up_arrow_or_of_a_name_outside_the_file() {
+fn draws_an_up_arrow_as_the_mirror_image_of_a_down_arrow() {
     let mut warnings = Warnings::new();
-    assert!(geometry("upArrow", &[], &mut warnings).is_none());
-    assert!(geometry("nothing", &[], &mut warnings).is_none());
-    assert!(definition("upDownArrow").is_some());
+    let adjusts: [&[(&str, &str)]; 3] = [
+        &[],
+        &[("adj1", "val 30000"), ("adj2", "val 80000")],
+        &[("adj1", "val 200000"), ("adj2", "val 900000")],
+    ];
+    for adjust in adjusts {
+        for [width, height] in [[2_000, 1_000], [1_000, 3_000]] {
+            let corners_of = |name: &str, warnings: &mut Warnings<crate::Warning>| {
+                let shape = geometry(name, adjust, warnings).unwrap();
+                let mut corners = corners(&shape, &place(width, height));
+                corners.sort_unstable();
+                corners
+            };
+            let up = corners_of("upArrow", &mut warnings);
+            let mut mirrored: Vec<_> = corners_of("downArrow", &mut warnings)
+                .into_iter()
+                .map(|(x, y)| (x, height - y))
+                .collect();
+            mirrored.sort_unstable();
+            assert_eq!(up, mirrored);
+            let insets = |name| {
+                text_rect(name, adjust)
+                    .unwrap()
+                    .insets_in(Length::from_units(width), Length::from_units(height))
+                    .unwrap()
+            };
+            let (up, down) = (insets("upArrow"), insets("downArrow"));
+            assert_eq!((up.left, up.right), (down.left, down.right));
+            assert_eq!((up.top, up.bottom), (down.bottom, down.top));
+        }
+    }
+    assert!(warnings.is_empty());
 }
 
 #[test]
