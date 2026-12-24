@@ -684,8 +684,8 @@ fn says_which_compound_lines_are_drawn_as_one_line() {
     let ellipse = r#"<a:prstGeom prst="ellipse"/>"#;
     let rounded = r#"<a:prstGeom prst="roundRect"/>"#;
     let line = r#"<a:prstGeom prst="line"/>"#;
-    // `upArrow` is not drawn, nor a shape turned by other than a quarter turn.
-    let other = r#"<a:prstGeom prst="upArrow"/>"#;
+    // An unknown shape is not drawn, nor a shape turned by other than a quarter turn.
+    let other = r#"<a:prstGeom prst="Rect"/>"#;
     let (turned, quarter) = (
         format!(r#"<a:xfrm rot="600000"/>{RECT}"#),
         format!(r#"<a:xfrm rot="5400000"/>{RECT}"#),
@@ -712,10 +712,10 @@ fn says_which_compound_lines_are_drawn_as_one_line() {
 
 #[test]
 fn draws_a_preset_shape_without_a_definition_as_nothing_with_a_warning() {
-    // The standard's file has no definition of `upArrow`.
+    // The standard's file leaves out `upArrow`, which is drawn all the same.
     let (look, _, warnings) = shape_warned(r#"<a:prstGeom prst="upArrow"/>"#, "");
-    assert_eq!(look.geometry, Geometry::Other);
-    assert_eq!(warnings, [("drawingml-value-not-supported", 1)]);
+    assert_ne!(look.geometry, Geometry::Other);
+    assert_eq!(warnings, []);
     let (look, _, warnings) = shape_warned(r#"<a:prstGeom prst="Rect"/>"#, "");
     assert_eq!(look.geometry, Geometry::Other);
     assert_eq!(warnings, [("drawingml-invalid-value", 1)]);

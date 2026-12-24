@@ -27,8 +27,38 @@ use f_office_units::fixed::{ONE, rounded};
 
 mod definitions;
 
-/// The definition of the preset shape `name`, or `None` when the file has none.
+/// The definition of `upArrow`, the one name of `ST_ShapeType` that the standard's file leaves
+/// out. Its head is `adj2` 100,000ths of the shorter side high, and its shaft is `adj1` 100,000ths
+/// of the width wide. The text goes up into the head as far as the shaft's width fits there.
+const UP_ARROW: &str = "\
+a adj1 val 50000
+a adj2 val 50000
+g maxAdj2 */ 100000 h ss
+g a1 pin 0 adj1 100000
+g a2 pin 0 adj2 maxAdj2
+g head */ ss a2 100000
+g half */ w a1 200000
+g x1 +- hc 0 half
+g x2 +- hc half 0
+g inside */ x1 head wd2
+g top +- head 0 inside
+r x1 top x2 b
+p 0 0 norm true
+M l head
+L hc t
+L r head
+L x2 head
+L x2 b
+L x1 b
+L x1 head
+Z
+";
+
+/// The definition of the preset shape `name`, or `None` when it has none.
 fn definition(name: &str) -> Option<&'static str> {
+    if name == "upArrow" {
+        return Some(UP_ARROW);
+    }
     let place = definitions::DEFINITIONS
         .binary_search_by(|(own, _)| (*own).cmp(name))
         .ok()?;
