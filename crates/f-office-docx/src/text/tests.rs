@@ -6918,6 +6918,7 @@ fn kern_test_glyph(ch: char, id: u32, side: super::FontSide) -> super::Glyph {
         phonetic_guide: crate::text::PhoneticGuide::Outside,
         shaped_break: super::ShapedBreak::None,
         gap_island: super::face::GapIsland::None,
+        distributed_sides: super::face::DistributedSides::Open,
         symbol_source: None,
         unsticky_ea_face: None,
         source: super::GlyphSource::Text,

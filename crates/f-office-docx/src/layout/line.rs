@@ -593,10 +593,12 @@ impl Layout<'_> {
         if props.is_distributed() && shift.spread > Length::ZERO {
             let pre_mode15_cap =
                 (!self.uses_width_share_mode()).then(|| self.pre_mode15_space_spread_cap(line));
-            let (auto_space, gap_extra, space_spread) =
-                distribute_gap_spread(line, shift.spread, pre_mode15_cap, |piece| {
-                    self.legacy_space_kerning(piece)
-                });
+            let (auto_space, gap_extra, space_spread) = distribute_gap_spread(
+                line,
+                (shift.spread, self.distributed_gaps(props)),
+                pre_mode15_cap,
+                |piece| self.legacy_space_kerning(piece),
+            );
             return EastAsianSteps {
                 auto_space,
                 gap_extra,

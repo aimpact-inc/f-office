@@ -10,8 +10,8 @@ use crate::layout::testing::{
 };
 use crate::numbering::Numbering;
 use crate::quirks::{
-    GridMultipleLine, GridPitchUnit, GridSingleLine, GridStepsTop, NoBreakSpaceShare,
-    TwipLengthUnit,
+    DistributedGaps, GridMultipleLine, GridPitchUnit, GridSingleLine, GridStepsTop,
+    NoBreakSpaceShare, TwipLengthUnit,
 };
 
 #[test]
@@ -2467,4 +2467,152 @@ fn places_the_text_beside_a_taller_inline_shape_by_the_box_of_a_single_line() {
         rounded.iter().zip(&single).any(|(r, s)| r.2 != s.2),
         "{rounded:?} {single:?}"
     );
+}
+
+/// The runs `runs` in a paragraph aligned `jc`, laid out for `DistributedGaps::KernedTextJoined`
+/// in the compatibility mode `mode`, in a document that names an East Asian default font and that
+/// balances its spaces where `balanced` holds.
+fn aligned(jc: &str, runs: &str, (mode, balanced): (u32, bool)) -> f_office_paint::DisplayList {
+    use crate::body::Body;
+    use crate::layout::testing::{Fake, base_context, parse, sections_of};
+    use crate::layout::{Layout, Stories};
+    use crate::mode::{CompatibilityMode, ModeRules};
+    use crate::ns::W;
+    use crate::reader::PartReader;
+    use crate::styles::{FontTable, FullWidthSpacing, Settings, Styles, Theme};
+    use crate::text::{Shaper, ShaperSettings};
+
+    let mode_rules = ModeRules::of(CompatibilityMode::read(Some(i64::from(mode))));
+    let body = parse(&format!(
+        r#"<w:body xmlns:w="{W}" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:p><w:pPr><w:jc w:val="{jc}"/></w:pPr>{runs}</w:p></w:body>"#
+    ));
+    let read = (crate::reader::settings::ReaderSettings::base(), mode_rules);
+    let body = Body::read(&mut PartReader::new(&body), body.root().unwrap(), read);
+    let styles = parse(&format!(
+        r#"<w:styles xmlns:w="{W}">{}</w:styles>"#,
+        run_defaults(&format!(r#"<w:rFonts w:eastAsia="{EAST_ASIAN_FAKE}"/>"#))
+    ));
+    let styles = Styles::read(&mut PartReader::new(&styles), styles.root().unwrap());
+    let settings = Settings {
+        mode_rules,
+        full_width_spacing: if balanced {
+            FullWidthSpacing::Twice
+        } else {
+            FullWidthSpacing::Once
+        },
+        ..Settings::default()
+    };
+    let mut context = base_context(&styles, &settings);
+    (context.device, context.quirks) =
+        on_base_with(|profile| profile.with_variant(DistributedGaps::KernedTextJoined));
+    let stories = context.for_stories();
+    let sections = sections_of(&body, &Stories::default());
+    let (theme, table, shaper) = (
+        Theme::default(),
+        FontTable::default(),
+        ShaperSettings::base(),
+    );
+    let shaper = Shaper::new(&Fake, &theme, &table, &shaper);
+    Layout::new((&context, &stories), &sections, shaper)
+        .run_with_wraps(&body)
+        .list
+}
+
+/// The characters `text` of `runs` in a distributed paragraph ([`aligned`]), with a bar in each
+/// gap that the line widens, and whether the line starts at the left edge.
+fn widened(runs: &str, text: &str, settings: (u32, bool)) -> (String, bool) {
+    let places = |jc: &str| {
+        let list = aligned(jc, runs, settings);
+        text.chars().map(|ch| find(&list, ch).1).collect::<Vec<_>>()
+    };
+    let (left, distributed) = (places("left"), places("distribute"));
+    let mut out = String::new();
+    let mut before = left[0] - distributed[0];
+    for ((ch, x), wide) in text.chars().zip(&left).zip(&distributed) {
+        // A widened gap takes far more than a dot of the line's free room.
+        if (x - wide - before).abs() > 10 * DOT {
+            out.push('|');
+        }
+        before = x - wide;
+        out.push(ch);
+    }
+    (out, distributed[0] == left[0])
+}
+
+#[test]
+fn keeps_words_of_kerned_text_together_on_a_distributed_line() {
+    let kerned = r#"<w:kern w:val="2"/>"#;
+    let default = r#"<w:rFonts w:eastAsia="Times New Roman"/><w:kern w:val="2"/>"#;
+    // (run properties, text, compatibility mode, where the line widens, starts at the left)
+    let cases = [
+        // Between East Asian characters, at an automatic space and after a space only.
+        (kerned, "中文，字AB12", 15, "中|文|，|字|AB12", true),
+        (kerned, "（中）(文)a.b", 15, "（|中|）(文)a.b", true),
+        (kerned, "ab cd ef", 15, "ab|cd|ef", true),
+        // Nothing widens: the line stands in the middle.
+        (kerned, "Word", 15, "Word", false),
+        // Without the name of an East Asian font, its characters stay together too.
+        (default, "中文，字AB12", 15, "中文，字AB12", false),
+        // Every gap of a text without kerning, below its smallest kerned size too, and of an
+        // earlier mode.
+        ("", "中(文)AB", 15, "中|(|文|)|A|B", true),
+        (r#"<w:kern w:val="48"/>"#, "Word", 15, "W|o|r|d", true),
+        (kerned, "中(文)AB", 14, "中|(|文|)|A|B", true),
+    ];
+    for (run, text, mode, bars, starts_left) in cases {
+        let expected = (bars.to_owned(), starts_left);
+        let seen = widened(
+            &styled_run(run, text),
+            &text.replace(' ', ""),
+            (mode, false),
+        );
+        assert_eq!(seen, expected, "{run} {text} {mode}");
+    }
+}
+
+#[test]
+fn widens_a_distributed_line_beside_note_marks_equations_and_balanced_spaces() {
+    let run = |text: &str| styled_run(r#"<w:kern w:val="2"/>"#, text);
+    let mark = r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#;
+    let equation = "<m:oMath><m:r><m:t>7=8</m:t></m:r></m:oMath>";
+    let around = |middle: &str| format!("{}{middle}{}", run("ab "), run(" cd"));
+    // (runs, characters, mode and balanced spaces, where the line widens)
+    let cases = [
+        // `SpaceKind::InlineEdge`: a gap on each side of a note mark, none for its space.
+        (around(mark), "ab1cd", (15, false), "ab|1|cd"),
+        // `SpaceKind::BalancedShrink`: so with an equation, which stays together.
+        (around(equation), "ab7=8cd", (15, false), "ab|7=8|cd"),
+        // `SpaceKind::Balanced` and `SpaceKind::BalancedStretch`: every gap, kerned or not.
+        (run("ab  cd 中"), "abcd中", (15, true), "a|b|c|d|中"),
+        (run("第 3 条"), "第3条", (15, true), "第|3|条"),
+        (around(mark), "ab1cd", (15, true), "a|b|1|c|d"),
+        (around(equation), "ab7=8cd", (14, false), "a|b|7=8|c|d"),
+    ];
+    for (runs, text, settings, bars) in cases {
+        let expected = (bars.to_owned(), true);
+        assert_eq!(
+            widened(&runs, text, settings),
+            expected,
+            "{runs} {settings:?}"
+        );
+    }
+}
+
+#[test]
+fn centers_a_distributed_line_without_a_gap() {
+    let tabbed = |rest: &str| format!(r"<w:r><w:t>ab</w:t><w:tab/>{rest}</w:r>");
+    let fitted = r#"<w:r><w:rPr><w:fitText w:val="1800" w:id="5"/></w:rPr><w:t>ab</w:t></w:r>"#;
+    // (runs, compatibility mode, starts at the left)
+    let cases = [
+        (tabbed(""), 15, false),
+        (tabbed(""), 14, false),
+        (tabbed("<w:t>c</w:t>"), 15, false),
+        (tabbed("<w:t>cd</w:t>"), 15, true),
+        (fitted.to_owned(), 15, false),
+        (fitted.to_owned(), 14, true),
+    ];
+    for (runs, mode, starts_left) in cases {
+        let seen = widened(&runs, "ab", (mode, false));
+        assert_eq!(seen, ("ab".to_owned(), starts_left), "{runs} {mode}");
+    }
 }

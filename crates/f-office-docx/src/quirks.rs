@@ -1183,6 +1183,36 @@ impl UnderlineForms {
     }
 }
 
+/// Which gaps a distributed line (`w:jc="distribute"`) widens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DistributedGaps {
+    /// The gap before every piece of the line, also a mark without width and the parts of an
+    /// equation. A line of several pieces without any such gap stays at the left edge. This keeps
+    /// F-Office's existing layout rather than asserting a behavior of the targets that choose it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    EveryPiece,
+    /// The gaps between characters, where a footnote or endnote mark and an equation each stay
+    /// together: one gap before it and one after it. A line on which no gap widens, such as one
+    /// that ends in a tab, is centered, unless it holds a `w:fitText` region below the mode
+    /// [`crate::params::WIDTH_SHARE_MODE`].
+    ///
+    /// From that mode, and without `w:balanceSingleByteDoubleByteWidth`, the text of a run with
+    /// pair kerning (`w:kern`) stays together too: a gap widens after a space, at an East Asian
+    /// automatic space (`w:autoSpaceDE`, `w:autoSpaceDN`), beside a picture, a note mark or an
+    /// equation, and between two East Asian characters, full-width punctuation and kana too, but
+    /// not inside a Latin word or a number, nor beside its brackets and its other punctuation.
+    /// Characters of a run that names no East Asian font, or `Times New Roman` as that font, stay
+    /// together too. A gap between a kerned and an unkerned run widens where the kerned side
+    /// allows it.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    KernedTextJoined,
+}
+quirk!(DistributedGaps: EveryPiece, KernedTextJoined);
+
 /// Where the target draws the line of a picture (`a:ln` of `pic:spPr`) that is single, solid
 /// and of one color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10194,6 +10224,8 @@ pub struct Quirks {
     pub(crate) scaled_steps: ScaledSteps,
     /// See [`UnderlineForms`].
     pub(crate) underline_forms: UnderlineForms,
+    /// See [`DistributedGaps`].
+    pub(crate) distributed_gaps: DistributedGaps,
     /// See [`PictureLinePlace`].
     pub(crate) picture_line_place: PictureLinePlace,
     /// See [`MetafileTopAscent`].
@@ -10621,6 +10653,7 @@ pub const NAMES: &[&str] = &[
     AutomaticHyphenation::NAME,
     ScaledSteps::NAME,
     UnderlineForms::NAME,
+    DistributedGaps::NAME,
     PictureLinePlace::NAME,
     MetafileTopAscent::NAME,
     EmfFrameSpan::NAME,
@@ -11064,6 +11097,7 @@ impl Quirks {
             automatic_hyphenation: one(variant)?,
             scaled_steps: one(variant)?,
             underline_forms: one(variant)?,
+            distributed_gaps: one(variant)?,
             picture_line_place: one(variant)?,
             metafile_top_ascent: one(variant)?,
             emf_frame_span: one(variant)?,
@@ -11475,6 +11509,7 @@ impl Quirks {
             chosen(self.automatic_hyphenation),
             chosen(self.scaled_steps),
             chosen(self.underline_forms),
+            chosen(self.distributed_gaps),
             chosen(self.picture_line_place),
             chosen(self.metafile_top_ascent),
             chosen(self.emf_frame_span),

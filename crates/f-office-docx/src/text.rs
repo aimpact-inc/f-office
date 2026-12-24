@@ -785,8 +785,9 @@ use decisions::Invisible;
 pub(crate) use decisions::StandInLines;
 pub use decisions::{ShaperSettings, SingleLine};
 pub(crate) use face::{
-    BackgroundSource, BalanceWidth, ColorEmojiMode, GapIsland, GlyphSource, NoBreakSpaceWidth,
-    PhoneticGuide, RunBorder, RunBorderIndex, SeaLineBreak, ShapedBreak, TrailingItalic,
+    BackgroundSource, BalanceWidth, ColorEmojiMode, DistributedSides, GapIsland, GlyphSource,
+    NoBreakSpaceWidth, PhoneticGuide, RunBorder, RunBorderIndex, SeaLineBreak, ShapedBreak,
+    TrailingItalic,
 };
 pub(crate) use script::complex_script as is_complex_script;
 pub(crate) use script::invisible_kind;
@@ -3336,6 +3337,7 @@ impl<'a> Shaper<'a> {
         }
         Self::record_run_spacing(measured, props.spacing);
         if kerned(props) {
+            join_kerned_text(measured, east_asia_non_default == Some(true));
             self.kern(measured);
         }
         self.correct_italics(measured, props.math == Some(true));
@@ -6197,6 +6199,19 @@ fn lacks_punctuation_half(
     }
 }
 
+/// Closes the sides of the glyphs of a kerned run on a distributed line
+/// ([`face::DistributedSides`]) but for its East Asian characters, half-width ones too, where the
+/// run names an East Asian font other than Word's default (`named`).
+fn join_kerned_text(glyphs: &mut [Glyph], named: bool) {
+    for glyph in glyphs {
+        let east_asian =
+            glyph.is_east_asian_cell() || crate::character_class::is_halfwidth_east_asian(glyph.ch);
+        if !(named && east_asian) {
+            glyph.distributed_sides = face::DistributedSides::Closed;
+        }
+    }
+}
+
 /// A glyph of the document's text in the face `face` for the character `ch`: the glyph `id` of
 /// the advance `advance`, drawn `offset` from its place, of the written width `written`, left to
 /// right, with no spacing of its own and nothing that a line adds yet.
@@ -6244,6 +6259,7 @@ fn text_glyph(
         phonetic_guide: PhoneticGuide::Outside,
         shaped_break: ShapedBreak::None,
         gap_island: face::GapIsland::None,
+        distributed_sides: face::DistributedSides::Open,
         symbol_source: None,
         unsticky_ea_face: None,
         source: face::GlyphSource::Text,

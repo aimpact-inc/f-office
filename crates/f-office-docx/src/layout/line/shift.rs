@@ -269,10 +269,7 @@ impl Layout<'_> {
                 (display, self.settings.math_display.disp_def, free),
             );
         }
-        if props.is_distributed()
-            && free > Length::ZERO
-            && line.first_stretched() == 0
-            && line.last_visible() == Some(0)
+        if props.is_distributed() && free > Length::ZERO && self.has_no_distributed_gap(line, props)
         {
             return (
                 Alignment::Center,
@@ -295,6 +292,37 @@ impl Layout<'_> {
             shift.offset = decisions::overfull_right_to_left_offset(&self.context.quirks, free);
         }
         (alignment, shift)
+    }
+
+    /// The gaps that a distributed line (`w:jc="distribute"`) of a paragraph with the properties
+    /// `props` widens.
+    pub(super) fn distributed_gaps(&self, props: &ParaProps) -> GapSpreadMode {
+        let flags = props.flags();
+        let spaces = (flags.auto_space_digits, flags.auto_space_latin);
+        decisions::distributed_gaps(&self.context.quirks, self.settings, spaces)
+    }
+
+    /// Whether the distributed line `line` has nothing to widen, so that it stands in the middle
+    /// of its room: it holds one piece, or no gap and no space of it takes a share
+    /// ([`GapSpreadMode::Characters`]). Below the mode whose spaces share by width, a
+    /// `w:fitText` region keeps the line at its left edge.
+    fn has_no_distributed_gap(&self, line: &Line, props: &ParaProps) -> bool {
+        let first = line.first_stretched();
+        if first == 0 && line.last_visible() == Some(0) {
+            return true;
+        }
+        let mode = self.distributed_gaps(props);
+        let fitted = || {
+            line.placed
+                .iter()
+                .skip(first)
+                .any(|p| matches!(p.piece, Piece::Glyph(g) if g.fit_text.is_some()))
+        };
+        matches!(mode, GapSpreadMode::Characters { .. })
+            && line.last_visible().is_some()
+            && stretched_spaces(line).is_none()
+            && !(0..line.placed.len()).any(|index| spread_gap_in(line, index, mode))
+            && (self.uses_width_share_mode() || !fitted())
     }
 }
 
@@ -1088,6 +1116,15 @@ pub(in crate::layout) enum GapSpreadMode {
     /// Distributed alignment (`w:jc="distribute"`): every inner non-label character gap (excluding
     /// ligature parts and intra-word cursive Arabic letter joins), including both sides of spaces.
     AllInner,
+    /// Distributed alignment where the target widens the gaps between characters
+    /// ([`distributed_gap`]): those of `AllInner`, but none at a mark without width, and one
+    /// before and one after a note mark or an equation.
+    Characters {
+        /// Where the target also keeps the text of kerned runs together, whether the paragraph
+        /// spaces East Asian letters from digits (`w:autoSpaceDN`) and from Latin letters
+        /// (`w:autoSpaceDE`).
+        kerned: Option<(bool, bool)>,
+    },
     /// Thai distributed alignment (`w:jc="thaiDistribute"`): every inner non-label cluster gap
     /// (excluding ligature parts, zero-advance combining marks, and intra-word cursive Arabic
     /// letter joins), including both sides of spaces.
@@ -1109,6 +1146,9 @@ fn same_fit_text(line: &Line, left: usize, right: usize) -> bool {
 /// Whether the gap before the piece at `index` of `line` takes a share of Phase-3 expansion under
 /// `mode`.
 pub(in crate::layout) fn spread_gap_in(line: &Line, index: usize, mode: GapSpreadMode) -> bool {
+    if let GapSpreadMode::Characters { kerned } = mode {
+        return distributed_gap(line, index, kerned);
+    }
     if !inner_piece(line, index)
         || labeled_glyph(line, index - 1)
         || labeled_glyph(line, index)
@@ -1117,12 +1157,8 @@ pub(in crate::layout) fn spread_gap_in(line: &Line, index: usize, mode: GapSprea
         return false;
     }
     match mode {
-        GapSpreadMode::AllInner => {
-            let is_part = matches!(
-                line.placed.get(index).map(|p| p.piece),
-                Some(Piece::Glyph(g)) if g.part
-            );
-            !is_part && !is_arabic_piece(line, index - 1) && !is_arabic_piece(line, index)
+        GapSpreadMode::AllInner | GapSpreadMode::Characters { .. } => {
+            character_gap(line, (index - 1, index))
         }
         GapSpreadMode::ThaiDistribute => {
             let attached = matches!(
@@ -1134,6 +1170,92 @@ pub(in crate::layout) fn spread_gap_in(line: &Line, index: usize, mode: GapSprea
         GapSpreadMode::EastAsian => spread_gap(line, index, false),
         GapSpreadMode::EastAsianWithSpaces => spread_gap(line, index, true),
     }
+}
+
+/// Whether the gap between the pieces of `line` at the places `(left, right)` lies between two
+/// characters that a line can move apart: not inside a ligature or beside an Arabic letter.
+fn character_gap(line: &Line, (left, right): (usize, usize)) -> bool {
+    let is_part = matches!(
+        line.placed.get(right).map(|p| p.piece),
+        Some(Piece::Glyph(g)) if g.part
+    );
+    !is_part && !is_arabic_piece(line, left) && !is_arabic_piece(line, right)
+}
+
+/// Whether `piece` is no character of a distributed line: a mark without width, or a line or a
+/// move of an equation's structure.
+const fn is_no_character(piece: &Piece) -> bool {
+    crate::layout::measure::is_space_transparent(piece)
+        || matches!(
+            piece,
+            Piece::Shift(_) | Piece::Bar { .. } | Piece::Vinculum { .. } | Piece::Diagonal { .. }
+        )
+}
+
+/// Whether a distributed line widens the gap before the piece at `index` of `line`
+/// ([`GapSpreadMode::Characters`]): the gap right after a character, up to the next one.
+fn distributed_gap(line: &Line, index: usize, kerned: Option<(bool, bool)>) -> bool {
+    let placed = |at: usize| line.placed.get(at).map(|p| &p.piece);
+    let Some(left) = index.checked_sub(1) else {
+        return false;
+    };
+    let next = (index..line.placed.len()).find(|&i| !placed(i).is_some_and(is_no_character));
+    let (Some(right), Some(a)) = (next, placed(left)) else {
+        return false;
+    };
+    let Some(b) = placed(right) else {
+        return false;
+    };
+    let inner = left >= line.first_stretched() && line.last_visible().is_some_and(|v| right <= v);
+    inner
+        && !is_no_character(a)
+        && !labeled_glyph(line, left)
+        && !labeled_glyph(line, right)
+        && !same_fit_text(line, left, right)
+        && character_gap(line, (left, right))
+        && !(stands_together(a) && stands_together(b))
+        && kerned.is_none_or(|spaces| {
+            let before = prev_character(line, left).and_then(placed);
+            !joined_gap((before, a, b), spaces)
+        })
+}
+
+/// Index of the last piece before `index` that is a character ([`is_no_character`]).
+fn prev_character(line: &Line, index: usize) -> Option<usize> {
+    let before = line.placed.get(..index)?;
+    before.iter().rposition(|p| !is_no_character(&p.piece))
+}
+
+/// Whether `piece` is a glyph of a note mark or an equation
+/// ([`crate::text::DistributedSides::Whole`]).
+const fn stands_together(piece: &Piece) -> bool {
+    matches!(
+        piece,
+        Piece::Glyph(g) if matches!(g.distributed_sides, crate::text::DistributedSides::Whole)
+    )
+}
+
+/// Whether the gap between the neighbors `a` and `b` of a distributed line stays closed where the
+/// target keeps the text of kerned runs together, in a paragraph that spaces East Asian letters
+/// from digits and from Latin letters as `spaces` says. A space right after a note mark or an
+/// equation (`before`) has its gap before itself, not after.
+fn joined_gap((before, a, b): (Option<&Piece>, &Piece, &Piece), spaces: (bool, bool)) -> bool {
+    let closed = |piece: &Piece| {
+        matches!(
+            piece,
+            Piece::Glyph(g) if g.distributed_sides == crate::text::DistributedSides::Closed
+        )
+    };
+    let apart = |piece: &Piece| matches!(piece, Piece::Object { .. }) || stands_together(piece);
+    let after_space = stretches(a) && !before.is_some_and(stands_together);
+    if !(closed(a) || closed(b)) || after_space || apart(a) || apart(b) {
+        return false;
+    }
+    let (Piece::Glyph(first), Piece::Glyph(second)) = (a, b) else {
+        return true;
+    };
+    let auto_space = crate::layout::measure::spaced_letters(first, second, spaces);
+    !auto_space || (closed(a) && closed(b))
 }
 
 /// Whether the piece at `index` of `line` is an Arabic-script glyph.
@@ -1307,7 +1429,10 @@ fn gap_spread(
     );
     let n_spaces = i64::try_from(rooms.spaces.len()).unwrap_or(0);
     let missing_ea = n_spaces > 0
-        && mode != GapSpreadMode::AllInner
+        && !matches!(
+            mode,
+            GapSpreadMode::AllInner | GapSpreadMode::Characters { .. }
+        )
         && auto_total <= Length::ZERO
         && !has_east_asian_spread_piece(line);
     let gaps: i64 = (0..line.placed.len())
@@ -1364,17 +1489,18 @@ fn gap_spread(
     )
 }
 
-/// Distributed-alignment (`w:jc="distribute"`) three-phase expansion of `spread` (> 0).
+/// Distributed-alignment (`w:jc="distribute"`) three-phase expansion of `spread` (> 0) over the
+/// gaps of `mode`, [`GapSpreadMode::AllInner`] or [`GapSpreadMode::Characters`].
 pub(in crate::layout) fn distribute_gap_spread(
     line: &Line,
-    spread: Length,
+    (spread, mode): (Length, GapSpreadMode),
     pre_mode15_space_cap: Option<Length>,
     legacy_kerning: impl FnMut(Piece) -> Length,
 ) -> (AutoSpaceSpread, GapExtra, Option<Length>) {
     gap_spread(
         line,
         spread,
-        GapSpreadMode::AllInner,
+        mode,
         pre_mode15_space_cap,
         crate::text::Faces::EMPTY,
         legacy_kerning,

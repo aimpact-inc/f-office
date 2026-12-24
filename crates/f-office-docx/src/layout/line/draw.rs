@@ -5592,6 +5592,7 @@ mod tests {
             phonetic_guide: crate::text::PhoneticGuide::Outside,
             shaped_break: crate::text::ShapedBreak::None,
             gap_island: crate::text::GapIsland::None,
+            distributed_sides: crate::text::DistributedSides::Open,
             symbol_source: None,
             unsticky_ea_face: None,
             source: crate::text::GlyphSource::Text,
