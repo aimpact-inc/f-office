@@ -42,6 +42,7 @@ const STYLES: &str = concat!(
     r#"<w:style w:type="character" w:styleId="Emphasis"><w:name w:val="Emphasis"/><w:rPr><w:i/></w:rPr></w:style>"#,
     r#"<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/>"#,
     r#"<w:pPr><w:spacing w:after="0"/></w:pPr>"#,
+    r#"<w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr>"#,
     r#"<w:tblStylePr w:type="band1Horz"><w:rPr><w:b/></w:rPr></w:tblStylePr></w:style>"#,
     r#"</w:styles>"#,
 );
