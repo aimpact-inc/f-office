@@ -412,12 +412,12 @@ fn heavier(own: Option<Border>, other: Option<Border>) -> Option<Border> {
     }
 }
 
-/// Where two cells meet, the line that the table draws: the wider of their two lines, a line over
-/// no line, and of two lines of one width, `own` of the cell that lays out the line and `other`
-/// of the cell beside it, the one that the target draws ([`TableRules::tie_line`]).
+/// Where two cells meet, the line that the table draws: a line over no line, and of two lines,
+/// `own` of the cell that lays out the line and `other` of the cell beside it, the one that the
+/// target draws ([`TableRules::cell_line`]).
 fn drawn_line(rules: &TableRules, own: Option<Border>, other: Option<Border>) -> Option<Border> {
     match (own, other) {
-        (Some(a), Some(b)) if a.width == b.width => Some(rules.tie_line(a, b)),
+        (Some(a), Some(b)) => Some(rules.cell_line(a, b)),
         _ => heavier(own, other),
     }
 }

@@ -129,7 +129,7 @@ fn leaves_the_lines_of_a_row_whole_with_a_warning_when_one_is_no_rectangle_that_
         });
         layout.items.push(other.clone());
         let part = f_office_warnings::Name::new(crate::testing::DOCUMENT);
-        assert_eq!(layout.split_at_junctions(0, &[], &part), []);
+        assert_eq!(layout.split_at_junctions((0, None), &[], &part), []);
         assert_eq!(layout.items.to_vec(), [line(), other]);
         let limits: Vec<_> = layout
             .output

@@ -2061,8 +2061,8 @@ pub enum ThreeDBorders {
     /// the page: read left to right or top to bottom, `threeDEmboss` is light, middle and dark
     /// on every side, and `threeDEngrave` dark, middle and light. At the corners of a page
     /// border, the bands of two 3-D sides nest: each band of the top or the bottom ends at the
-    /// outer edge of the side's band of the same depth, and covers it. A table's line stays one
-    /// line.
+    /// outer edge of the side's band of the same depth, and covers it. The lines of a table and
+    /// its cells are drawn so too, and nest where they meet ([`TableJoints::Nested`]).
     ///
     /// - class: undocumented
     /// - status: measured
@@ -5653,10 +5653,13 @@ pub enum SpacedColumns {
     /// column one spacing more: each cell's box is as wide as the cell, and the boxes stand
     /// twice the spacing apart and from the table's edges, also with a spacing of zero. A
     /// column that no such cell gives a width keeps its grid column, and so does every column
-    /// of a table whose layout fits its columns to their content.
+    /// of a table whose layout fits its columns to their content. Where the table has a width
+    /// of its own (`w:tblW`) and such cells give every column a width, the columns fit it: the
+    /// cells widen in proportion to their widths, or give up width in proportion to what they
+    /// have beyond their margins and borders, and the spacing stays.
     ///
     /// - class: undocumented
-    /// - status: derived
+    /// - status: measured
     CellWidths,
 }
 quirk!(SpacedColumns: Grid, CellWidths);
@@ -8639,8 +8642,9 @@ pub enum TableJoints {
     /// one side over, whose lines run through the joint while the other side's lines stop at
     /// its edge: at a T the side that runs on through the joint, at a cross the side whose
     /// lines span more across the joint and the horizontal side where both span the same, and
-    /// at a corner the horizontal side. Dashed sides and sides whose lines touch, as those of a
-    /// 3-D style do, cross.
+    /// at a corner the horizontal side. Dashed sides cross. Where single solid lines meet, one
+    /// color covers the whole crossing: that of the upper vertical line where the vertical line
+    /// runs on in one width and is the heavier, else that of the heavier line across.
     ///
     /// - class: undocumented
     /// - status: derived
@@ -8648,29 +8652,31 @@ pub enum TableJoints {
 }
 quirk!(TableJoints: Crossed, Nested);
 
-/// Which of two lines of one width a table draws where two cells meet, each cell giving the
-/// line a side of its own or of the table's inside line (`layout/table.rs`).
+/// Which of two lines a table draws where two cells meet, each cell giving the line a side of
+/// its own or of the table's inside line (`layout/table.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CellLineTies {
-    /// The cell that lays out the line keeps its own side: the lower cell's side on a line
+    /// The wider side, and of two of one width, that of the cell that lays out the line: the lower cell's side on a line
     /// between two rows and the right cell's side, drawn over the left cell's, on a line
     /// between two cells. This is F-Office's earlier drawing.
     ///
     /// - class: undocumented
     /// - status: derived
     OwnSide,
-    /// Of two sides of the same line style, a solid side over a dashed one, and of two sides of
-    /// the same style and dashes, the darker color: the smaller red plus blue plus twice green,
-    /// then the smaller blue plus twice green, then the smaller green, the automatic color as
-    /// black. Whatever cell gives it, and whether it is the cell's own side or the table's
-    /// inside line, the same side is drawn. Two sides that differ otherwise, and two that look
-    /// the same, keep the side of the cell that lays out the line.
+    /// The heavier side: that with the greater product of its `w:sz` and the number of its style
+    /// in the order of `ST_Border`, from 1 for `single` to 25 for `inset`, where `dotted` and
+    /// `dashed` weigh 1 at every width. Of two products alike, the style of the greater number,
+    /// so a thin solid side over a wide dotted one. Of two sides of one style as heavy, the
+    /// darker color: the smaller red plus blue plus twice green, then the smaller blue plus
+    /// twice green, then the smaller green, the automatic color as black. Whatever cell gives
+    /// it, and whether it is the cell's own side or the table's inside line, the same side is
+    /// drawn.
     ///
     /// - class: undocumented
     /// - status: measured
-    SolidThenDarker,
+    Weight,
 }
-quirk!(CellLineTies: OwnSide, SolidThenDarker);
+quirk!(CellLineTies: OwnSide, Weight);
 
 /// Whether the endnotes' separator stays alone at the foot of a page when the first lines of
 /// the first endnote do not fit below it (`layout/endnotes.rs`).

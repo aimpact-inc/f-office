@@ -36,6 +36,9 @@ pub struct Border {
     /// two shades ([`Border::in_shade`]): `None` for every other style, and for a side that is
     /// read without it, such as a paragraph's.
     pub(crate) depth: Option<Depth>,
+    /// The number of the side's style, by which the sides of two cells that meet are weighed
+    /// ([`Border::weight`]): 1 for a side that is read without it, as for `single`.
+    pub(crate) number: u8,
 }
 
 /// The style of a side of a border (`ST_Border`) as F-Office reads it: the style of its dashes
@@ -144,6 +147,7 @@ impl Border {
             dash: None,
             shadow: false,
             depth: None,
+            number: 1,
         }
     }
 
@@ -185,6 +189,7 @@ impl Border {
             dash: self.dash,
             shadow: self.shadow,
             depth: self.depth,
+            number: self.number,
             ..Self::new(self.parts.in_whole_twips(), self.space, self.color)
         }
     }
@@ -204,6 +209,20 @@ impl Border {
     #[must_use]
     pub(crate) const fn line_width(&self) -> Length {
         self.parts.line
+    }
+
+    /// The weight of the side where it meets the side of another cell, which orders them: its
+    /// line width, `w:sz`, in eighths of a point times the number of its style, or 1 for
+    /// `dotted` and `dashed` at every width, and then the number of its style.
+    #[must_use]
+    pub(crate) fn weight(&self) -> (i64, u8) {
+        let weight = if let Some(DashStyle::Dotted | DashStyle::Dashed) = self.dash {
+            1
+        } else {
+            let eighths = self.parts.line.div_round(Length::UNITS_PER_EIGHTH_POINT);
+            eighths.units() * i64::from(self.number)
+        };
+        (weight, self.number)
     }
 
     /// Whether the border draws no line: a [`Border::none`].
@@ -253,13 +272,6 @@ impl Border {
     pub(crate) fn draws_like(&self, other: &Border) -> bool {
         self.parts.line == other.parts.line
             && self.parts.style.unturned() == other.parts.style.unturned()
-    }
-
-    /// Whether the side has the same line style as `other`, its lines and gaps across its width
-    /// formed alike, whatever their dashes, width and color.
-    #[must_use]
-    pub(crate) fn same_line_style(&self, other: &Border) -> bool {
-        self.parts.style == other.parts.style
     }
 
     /// The lines of a border whose lines touch, from its top or left edge, each `thick(t)` thick
@@ -318,6 +330,7 @@ impl Border {
                 dash: self.dash,
                 shadow: self.shadow,
                 depth: self.depth,
+                number: self.number,
                 ..Self::new(BorderParts::single(self.parts.line), self.space, self.color)
             }
         } else {
@@ -1193,8 +1206,8 @@ pub(crate) fn read_line_style(
     Some(drawn)
 }
 
-/// Reads one side of a table's or a cell's borders, as [`read_border`] does, with the dashes
-/// and the depth of its style. A side of a 3-D style is one line ([`Border::as_one_line`]).
+/// Reads one side of a table's or a cell's borders, as [`read_border`] does, with the dashes,
+/// the depth and the number of its style.
 pub(crate) fn read_table_border(reader: &mut PartReader, side: NodeId) -> Option<Border> {
     let dash = dash_of(reader.doc, side);
     let depth = reader
@@ -1202,11 +1215,24 @@ pub(crate) fn read_table_border(reader: &mut PartReader, side: NodeId) -> Option
         .attribute(side, Some(W), "val")
         .and_then(|name| BORDER_DEPTH.find(name))
         .map(|(depth, _, _)| *depth);
+    let number = style_number(reader.doc, side);
     read_border(reader, side).map(|border| Border {
         dash,
         depth,
-        ..border.as_one_line()
+        number,
+        ..border
     })
+}
+
+/// The number of the style of the border side `side`, such as `w:top`: its place in the order of
+/// `ST_Border` ([`BORDER_NAMES`]) from `single`, 1, or 1 for a style that does not read.
+fn style_number(doc: &Document, side: NodeId) -> u8 {
+    let single = BORDER_NAMES.iter().position(|name| *name == "single");
+    doc.attribute(side, Some(W), "val")
+        .and_then(|name| BORDER_NAMES.iter().position(|other| *other == name))
+        .and_then(|at| at.checked_sub(single?)?.checked_add(1))
+        .and_then(|number| u8::try_from(number).ok())
+        .unwrap_or(1)
 }
 
 /// The dashes of the style of the border side `side`, such as `w:top`: `None` for a style

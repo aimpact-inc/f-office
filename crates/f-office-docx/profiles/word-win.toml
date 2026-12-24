@@ -607,8 +607,9 @@ value = "Upright"
 [quirks.BorderDashes]
 value = "DashesCellPieces"
 
-# A side of a 3-D border style on a page or a paragraph is three bands of three shades of its
-# color, in an order fixed on the page, nested at the page border's corners.
+# A side of a 3-D border style on a page, a paragraph or a table is three bands of three shades of its
+# color, in an order fixed on the page, nested at a page border's corners and
+# where a table's lines meet.
 [quirks.ThreeDBorders]
 value = "Bands"
 
@@ -1991,10 +1992,10 @@ value = "Nested"
 [quirks.TableJoints]
 value = "Nested"
 
-# Of two lines of one width where two cells meet, a solid side over a dashed one, and of one
-# style the darker color.
+# Of two lines where two cells meet, the one with the greater product of its width and the number
+# of its style, a dotted or dashed one last, and of two alike the darker color.
 [quirks.CellLineTies]
-value = "SolidThenDarker"
+value = "Weight"
 
 # The endnotes' separator goes to the next page with the first endnote when the first lines
 # of the endnote do not fit below it.

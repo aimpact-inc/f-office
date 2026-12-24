@@ -13,7 +13,10 @@ use crate::layout::page_items::{LineMark, PageItems, painted};
 use crate::layout::{Layout, decisions};
 use crate::props::{Border, DashStyle};
 
+mod crossings;
 mod joints;
+
+pub(super) use crossings::LineAbove;
 
 /// Where the table's own outline ends below a row of a table with cell spacing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,14 +241,14 @@ impl Layout<'_> {
         let line_top = self.top_line_dot(top, Length::ZERO);
         let height = self.top_line_end(as_wide, top) - line_top;
         let number = self.items.len();
-        for line in cell.sides.parts(CellSide::Right) {
+        for (index, line) in cell.sides.parts(CellSide::Right).iter().enumerate() {
             let at = Point {
                 x: line.start,
                 y: line_top,
             };
             self.push_line(
                 (vertical, number),
-                line_rect(vertical, at, line.thick, height),
+                part_rect((vertical, index), at, line.thick, height),
             );
         }
     }
@@ -289,9 +292,12 @@ impl Layout<'_> {
         for (border, side) in [(b.left, CellSide::Left), (b.right, CellSide::Right)] {
             let Some(border) = border else { continue };
             let number = self.items.len();
-            for part in slot.sides.parts(side) {
+            for (index, part) in slot.sides.parts(side).iter().enumerate() {
                 let at = Point { x: part.start, y };
-                self.push_line((border, number), line_rect(border, at, part.thick, height));
+                self.push_line(
+                    (border, number),
+                    part_rect((border, index), at, part.thick, height),
+                );
             }
         }
     }
@@ -341,7 +347,7 @@ impl Layout<'_> {
     /// line's top takes at that place with the twips rest of the row's top
     /// ([`row_line_dot`]), as a line of text takes it, at the body's top on its page or
     /// below it.
-    fn top_line_dot(&self, top: RowTop, offset: Length) -> Length {
+    pub(super) fn top_line_dot(&self, top: RowTop, offset: Length) -> Length {
         let box_top = self.box_top((top.at, SpaceBefore::Absent));
         row_line_dot(&self.device, top.at + offset, top.rest, box_top)
     }
@@ -370,14 +376,14 @@ impl Layout<'_> {
     fn row_top_border(&mut self, border: Border, (x0, x1): (Length, Length), top: RowTop) {
         let device = self.device;
         let number = self.items.len();
-        for part in self.top_parts(border, top) {
+        for (index, part) in self.top_parts(border, top).into_iter().enumerate() {
             let at = Point {
                 x: device.snap(x0),
                 y: part.start,
             };
             self.push_line(
                 (border, number),
-                line_rect(border, at, device.snap(x1 - x0), part.thick),
+                part_rect((border, index), at, device.snap(x1 - x0), part.thick),
             );
         }
     }
@@ -1473,7 +1479,7 @@ impl Layout<'_> {
             for slot in slots {
                 self.foot_line_ends(slot, y, &mut above);
             }
-            self.split_lines_at_junctions((from, ends), &above, part);
+            self.split_lines_at_junctions((from, ends, None), &above, part);
         }
     }
 
@@ -1483,7 +1489,7 @@ impl Layout<'_> {
     /// the line that the row drew runs on to the border's top in one piece
     /// ([`Self::run_on_to`]), and its end starts there. Adds to `above` the left edge and top
     /// of each end that a line of the row runs on into.
-    fn foot_line_ends(&mut self, slot: &Slot, y: Length, above: &mut Vec<Point>) {
+    fn foot_line_ends(&mut self, slot: &Slot, y: Length, above: &mut Vec<LineAbove>) {
         let Some(bottom) = slot.borders.bottom else {
             return;
         };
@@ -1498,18 +1504,23 @@ impl Layout<'_> {
         ] {
             let Some(border) = border else { continue };
             let number = self.items.len();
-            for &line in slot.sides.parts(side) {
-                let found = self.run_on_to(border, line, (start, top));
+            for (index, &line) in slot.sides.parts(side).iter().enumerate() {
+                let found = self.run_on_to((border, index), line, (start, top));
                 let at = Point {
                     x: line.start,
                     y: found.unwrap_or(start),
                 };
                 if found.is_some() {
-                    above.push(at);
+                    above.push(LineAbove {
+                        at,
+                        width: line.thick,
+                        color: part_color(border, index),
+                        whole: false,
+                    });
                 }
                 self.push_line(
                     (border, number),
-                    line_rect(border, at, line.thick, end - at.y),
+                    part_rect((border, index), at, line.thick, end - at.y),
                 );
             }
         }
@@ -1522,14 +1533,14 @@ impl Layout<'_> {
     /// is drawn.
     fn run_on_to(
         &mut self,
-        border: Border,
+        (border, index): (Border, usize),
         line: LinePart,
         (start, top): (Length, Length),
     ) -> Option<Length> {
         if decisions::table_dash(&self.context.quirks, border.dash).is_some() {
             return None;
         }
-        let color = border.color.drawn();
+        let color = part_color(border, index);
         let found = (self.items.placed(0..self.items.len()))
             .filter_map(|(at, item)| match item {
                 Item::Rect(r)
@@ -1553,17 +1564,17 @@ impl Layout<'_> {
     /// Cuts the lines that a row, or a part of a row, drew from item `from` on at their
     /// junctions ([`Self::split_at_junctions`]), with the vertical lines of the row above
     /// `above` that run on into it, unless cell spacing gives each of its cells `slots` a box
-    /// of its own. Gives the left edge and bottom of its vertical lines for the row below, or
-    /// none.
+    /// of its own. The band of the row's top lines ends at `band` on the device, where it is
+    /// known. Gives the row's vertical lines for the row below, or none.
     pub(super) fn cut_at_junctions(
         &mut self,
-        from: usize,
-        above: &[Point],
+        (from, band): (usize, Option<Length>),
+        above: &[LineAbove],
         slots: &[Slot],
         part: &f_office_warnings::Name,
-    ) -> Vec<Point> {
+    ) -> Vec<LineAbove> {
         if slots.iter().all(|slot| slot.gaps.is_none()) {
-            self.split_at_junctions(from, above, part)
+            self.split_at_junctions((from, band), above, part)
         } else {
             Vec::new()
         }
@@ -1580,15 +1591,15 @@ impl Layout<'_> {
         &mut self,
         slots: &[Slot],
         (span, last): ((RowTop, Length), bool),
-        above: &[Point],
+        above: &[LineAbove],
         part: &f_office_warnings::Name,
-    ) -> Option<Vec<Point>> {
+    ) -> Option<Vec<LineAbove>> {
         let from = self.items.len();
         for slot in slots {
             self.cell_borders(slot, span, last);
         }
         decisions::page_part_junctions(&self.context.quirks)
-            .then(|| self.cut_at_junctions(from, above, slots, part))
+            .then(|| self.cut_at_junctions((from, None), above, slots, part))
     }
 
     /// Takes back the bottom border line that [`Self::bottom_line`] drew below `slot`'s cell
@@ -1611,9 +1622,10 @@ impl Layout<'_> {
         let (left, length) = (self.device.snap(x0), self.device.snap(x1 - x0));
         self.bottom_parts(border, y)
             .into_iter()
-            .map(|part| {
-                line_rect(
-                    border,
+            .enumerate()
+            .map(|(index, part)| {
+                part_rect(
+                    (border, index),
                     Point {
                         x: left,
                         y: part.start,
@@ -1630,7 +1642,7 @@ impl Layout<'_> {
     fn border_rect(&mut self, border: Border, start: Point, length: Length, direction: Direction) {
         let device = self.device;
         let number = self.items.len();
-        for (offset, thickness) in border.lines() {
+        for (index, (offset, thickness)) in border.lines().into_iter().enumerate() {
             let thick = device.table_line_thickness(thickness);
             let line = match direction {
                 Direction::Down => {
@@ -1638,14 +1650,14 @@ impl Layout<'_> {
                         x: device.snap(start.x + offset),
                         y: device.snap(start.y),
                     };
-                    line_rect(border, at, thick, device.snap(length))
+                    part_rect((border, index), at, thick, device.snap(length))
                 }
                 Direction::Across => {
                     let at = Point {
                         x: device.snap(start.x),
                         y: device.snap(start.y + offset),
                     };
-                    line_rect(border, at, device.snap(length), thick)
+                    part_rect((border, index), at, device.snap(length), thick)
                 }
             };
             self.push_line((border, number), line);
@@ -1665,12 +1677,12 @@ impl Layout<'_> {
     /// row whose edges a length does not reach ([`drawn_lines`]).
     pub(super) fn split_at_junctions(
         &mut self,
-        from: usize,
-        above: &[Point],
+        (from, band): (usize, Option<Length>),
+        above: &[LineAbove],
         part: &f_office_warnings::Name,
-    ) -> Vec<Point> {
+    ) -> Vec<LineAbove> {
         let all = self.items.len();
-        self.split_lines_at_junctions((from, all), above, part)
+        self.split_lines_at_junctions((from, all, band), above, part)
     }
 
     /// The joints of the lines `horizontal` across and `vertical` down whose sides have more
@@ -1688,15 +1700,34 @@ impl Layout<'_> {
         }
     }
 
+    /// The squares where the lines `horizontal` across and `vertical` down of a row meet, below
+    /// the vertical lines `above` of the row above, and the joints of the sides of more than one
+    /// line, where the band of the row's top lines ends at `band` on the device. On a target
+    /// whose lines nest, one line covers each crossing of single lines
+    /// ([`crossings::cover_crossings`]).
+    fn crossings(
+        &self,
+        (horizontal, vertical): (&[DrawnLine], &[DrawnLine]),
+        (above, band): (&[LineAbove], Option<Length>),
+    ) -> (Vec<Junction>, Vec<joints::Joint>) {
+        let points: Vec<Point> = above.iter().map(|line| line.at).collect();
+        let mut squares = junctions(horizontal, vertical, &points);
+        let joints = self.nested_joints(horizontal, vertical, &points);
+        if decisions::nested_table_joints(&self.context.quirks) {
+            crossings::cover_crossings((horizontal, vertical), (above, band), &mut squares);
+        }
+        (squares, joints)
+    }
+
     /// Splits the lines from item `from` on at their junctions, as
     /// [`Self::split_at_junctions`] does, where the items from `down` on are ends of vertical
     /// lines through a line across, which run down whatever their shape ([`by_direction`]).
     fn split_lines_at_junctions(
         &mut self,
-        (from, down): (usize, usize),
-        above: &[Point],
+        (from, down, band): (usize, usize, Option<Length>),
+        above: &[LineAbove],
         part: &f_office_warnings::Name,
-    ) -> Vec<Point> {
+    ) -> Vec<LineAbove> {
         let items = self.items.placed(from..self.items.len());
         let Some(lines) = drawn_lines(items, |at| self.items.line_mark(at)) else {
             self.output.warnings.push(crate::Warning::LimitReached {
@@ -1711,8 +1742,7 @@ impl Layout<'_> {
             .map_or_else(Vec::new, |()| cell_cuts(&horizontal, &vertical, lead));
         let horizontal = joined(horizontal);
         let drawn = drawn_once(&vertical);
-        let squares = junctions(&horizontal, &drawn, above);
-        let joints = self.nested_joints(&horizontal, &drawn, above);
+        let (squares, joints) = self.crossings((&horizontal, &drawn), (above, band));
         let order = SquareOrder::of(&squares);
         let rooms: Vec<Junction> = cell_cuts.iter().map(|cell_cut| cell_cut.room).collect();
         let dashed_order = SquareOrder::of(&[squares.as_slice(), &rooms].concat());
@@ -1773,13 +1803,7 @@ impl Layout<'_> {
         }
         self.items.cut(from);
         self.items.extend_lines(pieces);
-        vertical
-            .iter()
-            .map(|v| Point {
-                x: v.edges.left,
-                y: v.edges.bottom,
-            })
-            .collect()
+        vertical.iter().map(LineAbove::of).collect()
     }
 
     /// Adds one filled rectangle of a border, once: two cells side by side give the same line
@@ -1821,6 +1845,20 @@ fn line_rect(border: Border, at: Point, width: Length, height: Length) -> Rect {
         height,
         color: border.color.drawn(),
     }
+}
+
+/// The filled rectangle of the line `index` of a border, as [`line_rect`] gives that of a
+/// border of one line, in the line's own color: a shade of the border's color in a 3-D style.
+fn part_rect((border, index): (Border, usize), at: Point, width: Length, height: Length) -> Rect {
+    Rect {
+        color: part_color(border, index),
+        ..line_rect(border, at, width, height)
+    }
+}
+
+/// The color that the line `index` of a border is drawn in ([`Border::line_colors`]).
+fn part_color(border: Border, index: usize) -> Rgb {
+    (border.line_colors().get(index).copied()).unwrap_or_else(|| border.color.drawn())
 }
 
 /// The start on the device of a line `thick` wide that is centered on `center`: the center
@@ -2276,15 +2314,15 @@ fn cell_cuts(
 
 /// Where the piece `piece` of `line`, which runs in `direction`, starts. A piece of a dashed line
 /// across that starts after the room of a cut at a pass `cuts` starts at the end of the cut's
-/// square, and one that starts at the own end of a line that closes a table or its part on a
-/// page starts `lead` further left, where the target starts it so. Every other piece starts
-/// where it is cut.
+/// square. A piece that starts at the own end of a line that closes a table or its part on a
+/// page, dashed or not, starts `lead` further left, where the target starts it so. Every other
+/// piece starts where it is cut.
 fn started(
     piece: Edges<Length>,
     (line, direction): (&DrawnLine, Direction),
     (cuts, lead): (&[CellCut], Option<Length>),
 ) -> Edges<Length> {
-    if line.dash.is_none() || direction != Direction::Across {
+    if direction != Direction::Across {
         return piece;
     }
     let after_cut = cuts.iter().find(|cell_cut| {

@@ -305,6 +305,28 @@ fn starts_the_dots_of_a_line_that_closes_a_table_further_left_where_the_target_d
 }
 
 #[test]
+fn starts_a_solid_line_that_closes_a_table_further_left_where_the_target_does() {
+    // A table with only a top and a bottom line, as a three-line table has.
+    let props = r#"<w:tblBorders><w:top w:val="single" w:sz="12"/><w:bottom w:val="single" w:sz="12"/></w:tblBorders>"#;
+    let body = closed_table(props, Closed::Plain) + &p("c");
+    let ends = |start: ClosingDashStart| {
+        let target = on_base_with(|p| p.with_variant(start));
+        let list = pass_with(&body, ("", None), None, Numbering::default(), target).list;
+        let mut lines = rects(&list, 0);
+        lines.sort_unstable_by_key(|&(x, y, _, _)| (y, x));
+        let left = |line: Option<&(i64, i64, i64, i64)>| line.map(|&(x, _, _, _)| x).unwrap();
+        let foot = lines.last().map(|&(_, y, _, _)| y);
+        let bottom = lines.iter().find(|&&(_, y, _, _)| Some(y) == foot);
+        (left(lines.first()), left(bottom))
+    };
+    let (top, bottom) = ends(ClosingDashStart::AtLine);
+    assert_eq!(top, bottom);
+    let (top, bottom) = ends(ClosingDashStart::Early);
+    let lead = crate::params::CLOSING_DASH_LEAD.units() / crate::grid::DOT;
+    assert_eq!(bottom, top - lead);
+}
+
+#[test]
 fn starts_the_line_that_closes_a_table_in_place_below_a_merge_or_from_right_to_left() {
     for closed in [Closed::RightToLeft, Closed::MergedDown] {
         let (top, bottom) = top_and_bottom_dots(ClosingDashStart::Early, closed);

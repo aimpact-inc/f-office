@@ -935,7 +935,7 @@ fn draws_the_darker_of_two_equal_lines_where_cells_meet_on_a_target_that_does() 
     // Every side of the tables is nil but the sides where their two cells meet: black on the
     // upper or left cell and light blue on the lower or right cell, each 0.5 pt. Under
     // `OwnSide` the lower cell's light blue is drawn between the rows, and the right cell's
-    // light blue lies over the left cell's black between the cells; under `SolidThenDarker`
+    // light blue lies over the left cell's black between the cells; under `Weight`
     // only black is drawn.
     let nil = r#"<w:tblBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="nil"/><w:right w:val="nil"/><w:insideH w:val="nil"/><w:insideV w:val="nil"/></w:tblBorders>"#;
     let cell = |side: &str, color: &str| {
@@ -954,9 +954,51 @@ fn draws_the_darker_of_two_equal_lines_where_cells_meet_on_a_target_that_does() 
     for body in [across, down] {
         let own = tie_colors(&body, crate::quirks::CellLineTies::OwnSide);
         assert_eq!(own.last(), Some(&blue), "{own:?}");
-        let darker = tie_colors(&body, crate::quirks::CellLineTies::SolidThenDarker);
+        let darker = tie_colors(&body, crate::quirks::CellLineTies::Weight);
         assert!(!darker.is_empty(), "{darker:?}");
         assert!(darker.iter().all(|c| *c == (0, 0, 0)), "{darker:?}");
+    }
+}
+
+#[test]
+fn draws_the_side_of_the_heavier_style_where_cells_meet_on_a_target_that_does() {
+    // Word 16 drew the first side of each pair, whichever cell gave it: a side weighs its width
+    // times the number of its style, `dotted` and `dashed` 1, and of two alike the later style.
+    let heavier = [
+        (("single", 4), ("dotted", 24)),
+        (("dashed", 4), ("dotted", 24)),
+        (("thick", 12), ("single", 12)),
+        (("dotDash", 4), ("single", 24)),
+        (("double", 24), ("dotDash", 4)),
+        (("thinThickSmallGap", 12), ("double", 12)),
+        (("single", 24), ("double", 4)),
+        (("inset", 4), ("double", 24)),
+    ];
+    let nil = r#"<w:tblBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="nil"/><w:right w:val="nil"/><w:insideH w:val="nil"/><w:insideV w:val="nil"/></w:tblBorders>"#;
+    let cell = |side: &str, (style, size): (&str, u32), color: &str| {
+        format!(
+            r#"<w:tcPr><w:tcBorders><w:{side} w:val="{style}" w:sz="{size}" w:color="{color}"/></w:tcBorders></w:tcPr>{}"#,
+            p("a")
+        )
+    };
+    for (first, second) in heavier {
+        for ((left, left_color), (right, right_color)) in [
+            ((first, "000000"), (second, "45B0E1")),
+            ((second, "45B0E1"), (first, "000000")),
+        ] {
+            let cells = [
+                cell("right", left, left_color),
+                cell("left", right, right_color),
+            ];
+            let row: [(&str, &[&str]); 1] = [("", &[&cells[0], &cells[1]])];
+            let body = table(nil, &[1500, 1500], &row);
+            let colors = tie_colors(&body, crate::quirks::CellLineTies::Weight);
+            assert!(!colors.is_empty(), "{first:?} {second:?}");
+            assert!(
+                !colors.contains(&(0x45, 0xB0, 0xE1)),
+                "{first:?} {second:?}: {colors:?}"
+            );
+        }
     }
 }
 
@@ -3089,6 +3131,25 @@ fn widens_a_spaced_column_to_its_cells_width_and_spacing_under_cell_widths() {
     let grid = spaced_column_step(fixed, crate::quirks::SpacedColumns::Grid);
     let widths = spaced_column_step(fixed, crate::quirks::SpacedColumns::CellWidths);
     assert_eq!(widths - grid, 50 * 3048);
+}
+
+#[test]
+fn fits_spaced_columns_to_the_tables_own_width_under_cell_widths() {
+    // Two cells of 2,000 twips and six spacings of 40 take 4,240 twips. A table that is 3,760
+    // wide gives each column 1,880, and one that is 4,480 wide gives each 2,240, not the 2,120
+    // that its cells ask for.
+    let step = |width: u32, columns| {
+        let props = format!(r#"<w:tblW w:w="{width}" w:type="dxa"/><w:tblLayout w:type="fixed"/>"#);
+        spaced_column_step(&props, columns)
+    };
+    let grid = spaced_column_step(
+        r#"<w:tblLayout w:type="fixed"/>"#,
+        crate::quirks::SpacedColumns::Grid,
+    );
+    let widths = crate::quirks::SpacedColumns::CellWidths;
+    assert_eq!(step(3760, widths) - grid, -50 * 3048);
+    assert_eq!(step(4240, widths) - grid, 50 * 3048);
+    assert_eq!(step(4480, widths) - grid, 100 * 3048);
 }
 
 #[test]

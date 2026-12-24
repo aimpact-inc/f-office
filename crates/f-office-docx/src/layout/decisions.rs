@@ -34,6 +34,7 @@ use crate::quirks::NestedPartTop;
 use crate::quirks::PropertyDateZone;
 use crate::quirks::SmallGapBorders;
 use crate::quirks::StoryMarginArea;
+use crate::quirks::ThreeDBorders;
 use crate::quirks::{BalloonShape, CommentBracket, CommentLabel, FormatBalloons};
 use crate::text_map::{BreakText, BreakTexts};
 
@@ -1313,25 +1314,18 @@ pub(crate) fn run_format<'r>(
 #[derive(Clone, Copy, Debug)]
 pub(in crate::layout) struct TableRules(Quirks);
 
-/// Whether the line `line` comes before `other`, a line of the same width, where two cells meet
-/// under `CellLineTies::SolidThenDarker`: of the same line style, a solid line before a dashed
-/// one, and of the same style and dashes, the darker color by [`darkness`]. Lines that differ
-/// otherwise, or that look the same, come in no order.
-fn tie_first(line: &Border, other: &Border) -> bool {
-    if !line.same_line_style(other) {
-        return false;
-    }
-    match (line.dash, other.dash) {
-        (None, Some(_)) => true,
-        (dash, other_dash) if dash == other_dash => darkness(line.color) < darkness(other.color),
-        _ => false,
-    }
+/// Whether the line `line` comes before `other` where two cells meet under
+/// `CellLineTies::Weight`: the line of the greater weight ([`Border::weight`]), whatever is
+/// wider, and of two as heavy the darker color by [`darkness`]. Two lines that look the same
+/// come in no order.
+fn weighs_more(line: &Border, other: &Border) -> bool {
+    let color = |border: &Border| std::cmp::Reverse(darkness(border.color.drawn()));
+    (line.weight(), color(line)) > (other.weight(), color(other))
 }
 
 /// The order of the darkness of a line's color, darker first: red plus blue plus twice green,
 /// then blue plus twice green, then green, the automatic color as black.
-fn darkness(color: Color) -> (u16, u16, u8) {
-    let Rgb { r, g, b } = color.drawn();
+pub(in crate::layout) fn darkness(Rgb { r, g, b }: Rgb) -> (u16, u16, u8) {
     let (r, g16, b) = (u16::from(r), u16::from(g), u16::from(b));
     (r + b + 2 * g16, b + 2 * g16, g)
 }
@@ -1342,22 +1336,17 @@ impl TableRules {
         Self(*quirks)
     }
 
-    /// Of two lines of one width where two cells meet, `own` of the cell that lays out the line
-    /// and `other` of the cell beside it, the line that the table draws: `other` where the
-    /// target draws a solid side over a dashed one and the darker of two colors
-    /// (`CellLineTies::SolidThenDarker`) and `other` comes first by [`tie_first`]; else `own`.
-    pub(in crate::layout) fn tie_line(self, own: Border, other: Border) -> Border {
-        match self.0.cell_line_ties {
-            CellLineTies::OwnSide => own,
-            // quirk: CellLineTies::SolidThenDarker (src/quirks.rs)
-            CellLineTies::SolidThenDarker => {
-                if tie_first(&other, &own) {
-                    other
-                } else {
-                    own
-                }
-            }
-        }
+    /// Of two lines where two cells meet, `own` of the cell that lays out the line and `other` of
+    /// the cell beside it, the line that the table draws: the wider one, or `own` of two of one
+    /// width, or on a target that weighs their styles (`CellLineTies::Weight`), the one that
+    /// comes first by [`weighs_more`].
+    pub(in crate::layout) fn cell_line(self, own: Border, other: Border) -> Border {
+        let other_first = match self.0.cell_line_ties {
+            CellLineTies::OwnSide => other.width > own.width,
+            // quirk: CellLineTies::Weight (src/quirks.rs)
+            CellLineTies::Weight => weighs_more(&other, &own),
+        };
+        if other_first { other } else { own }
     }
 
     /// The cell spacing `spacing` of a table of fixed layout, where its columns take the widths
@@ -1554,12 +1543,18 @@ impl TableRules {
     /// The side `border` of a table or a cell as the table takes it, for its lines and for the
     /// room that it takes: with its line cut to whole twips before its lines and gaps are taken
     /// from it where the target holds a border's width in whole twips
-    /// (`BorderWidthUnit::WholeTwips`), as it holds a paragraph border's.
+    /// (`BorderWidthUnit::WholeTwips`), as it holds a paragraph border's, and with a side of a
+    /// 3-D style as one line where the target draws it so (`ThreeDBorders::OneLine`).
     pub(in crate::layout) fn table_border(self, border: Border) -> Border {
-        match self.0.border_width_unit {
+        let border = match self.0.border_width_unit {
             BorderWidthUnit::EighthPoints => border,
             // quirk: BorderWidthUnit::WholeTwips (src/quirks.rs)
             BorderWidthUnit::WholeTwips => border.in_whole_twips(),
+        };
+        // quirk: ThreeDBorders::OneLine (src/quirks.rs)
+        match self.0.three_d_borders {
+            ThreeDBorders::OneLine => border.as_one_line(),
+            ThreeDBorders::Bands => border,
         }
     }
 }
