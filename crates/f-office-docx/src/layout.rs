@@ -1764,6 +1764,10 @@ pub struct Layout<'a> {
     /// automatic spacing in one list. `None` where no next paragraph is known, and the
     /// paragraph's own space after follows.
     following_after: Option<Length>,
+    /// The part of the paragraph's space before that is larger than the space after of the
+    /// paragraph before it, where the paragraph starts a page with `w:pageBreakBefore` and drops
+    /// the space there: its side lines still start that far above its first line.
+    page_break_own: Option<Length>,
     /// The last lines of the kept paragraph being laid out that go to the next page with the
     /// paragraph after it, when all its lines fit on this page but what follows them does not
     /// (`KEPT_SPLIT_MODE`); `None` for every other paragraph.
@@ -2068,6 +2072,7 @@ impl<'a> Layout<'a> {
             break_numbers: (0, (0, 0)),
             grid_pitch: None,
             following_after: None,
+            page_break_own: None,
             kept_tail: None,
             centered_middle: None,
             east_asian_axis: None,

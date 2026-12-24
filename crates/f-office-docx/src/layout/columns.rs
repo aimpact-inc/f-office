@@ -1097,6 +1097,7 @@ impl Layout<'_> {
             // the layout after the rewind reads no value of a trial.
             grid_pitch: _,
             following_after: _,
+            page_break_own: _,
             kept_tail: _,
             // The line that sets them clears them once drawn (`line`, `emit_with`), so they hold
             // nothing between lines.

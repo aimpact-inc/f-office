@@ -2181,6 +2181,25 @@ pub enum CellParagraphBorders {
 }
 quirk!(CellParagraphBorders: Clipped, Whole);
 
+/// How far to the left the shading of a paragraph with a left border and no right border reaches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LeftBorderFill {
+    /// To the border, as with both side borders. This is F-Office's own layout.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    ToBorder,
+    /// As far as in a body paragraph without side borders, whatever the border's width and space,
+    /// so that a gap of the border's space can lie between them. In a table cell, the shading
+    /// reaches as far past both indents. With a right border alone, it still reaches the border.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    PastIndent,
+}
+quirk!(LeftBorderFill: ToBorder, PastIndent);
+
 /// How Word draws a page border's side of `wave`, `doubleWave` or `dashDotStroked`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PicturePageBorders {
@@ -2323,7 +2342,9 @@ pub enum ParagraphPartFrames {
     LastPart,
     /// On each part: a part before the last from its top, the top of the paragraph's top line
     /// or of its first line on its first page and the top of the column on a later one, down to
-    /// the bottom of its last line of text; the last part as on [`Self::LastPart`].
+    /// the bottom of its last line of text; the last part as on [`Self::LastPart`]. The parts of
+    /// a paragraph in a cell of a row that splits are framed the same way, from the top of the
+    /// cell's part.
     ///
     /// - class: undocumented
     /// - status: derived
@@ -9489,6 +9510,8 @@ pub struct Quirks {
     pub(crate) box_side_reach: BoxSideReach,
     /// See [`CellParagraphBorders`].
     pub(crate) cell_paragraph_borders: CellParagraphBorders,
+    /// See [`LeftBorderFill`].
+    pub(crate) left_border_fill: LeftBorderFill,
     /// See [`PicturePageBorders`].
     pub(crate) picture_page_borders: PicturePageBorders,
     /// See [`PageBorderLines`].
@@ -10256,6 +10279,7 @@ pub const NAMES: &[&str] = &[
     WaveBorders::NAME,
     BoxSideReach::NAME,
     CellParagraphBorders::NAME,
+    LeftBorderFill::NAME,
     PicturePageBorders::NAME,
     PageBorderLines::NAME,
     CellTextRoom::NAME,
@@ -10698,6 +10722,7 @@ impl Quirks {
             wave_borders: one(variant)?,
             box_side_reach: one(variant)?,
             cell_paragraph_borders: one(variant)?,
+            left_border_fill: one(variant)?,
             picture_page_borders: one(variant)?,
             page_border_lines: one(variant)?,
             cell_text_room: one(variant)?,
@@ -11108,6 +11133,7 @@ impl Quirks {
             chosen(self.wave_borders),
             chosen(self.box_side_reach),
             chosen(self.cell_paragraph_borders),
+            chosen(self.left_border_fill),
             chosen(self.picture_page_borders),
             chosen(self.page_border_lines),
             chosen(self.cell_text_room),

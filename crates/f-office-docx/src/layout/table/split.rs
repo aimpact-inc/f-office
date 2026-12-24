@@ -1454,6 +1454,7 @@ impl Layout<'_> {
         let records = self.output.placed.len();
         let before = self.own_space_before;
         let next_top = self.fragment_top_at(limits, step + 1);
+        self.close_frame_part();
         if let Some(mut fragment) = self.fragment.take() {
             self.finish_fragment_part(&mut fragment, records);
             self.fragment = Some(fragment);
@@ -1478,12 +1479,6 @@ impl Layout<'_> {
         let fragment = self.fragment.as_ref()?;
         let step = fragment.step();
         (step > 0).then(|| self.fragment_top_at(&fragment.limits, step))
-    }
-
-    /// The number of the part that the layout fills now of a cell of a row that splits; none
-    /// elsewhere.
-    pub(in crate::layout) fn part_step(&self) -> Option<usize> {
-        self.fragment.as_ref().map(|fragment| fragment.step())
     }
 
     /// Places a line inside a splitting cell's fragment, keeping its footnotes on the part

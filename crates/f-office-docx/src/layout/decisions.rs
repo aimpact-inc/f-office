@@ -37,7 +37,7 @@ use crate::quirks::StoryMarginArea;
 use crate::quirks::ThreeDBorders;
 use crate::quirks::{
     BalloonShape, BoxSideReach, CellParagraphBorders, CommentBracket, CommentLabel, FormatBalloons,
-    WaveBorders,
+    LeftBorderFill, WaveBorders,
 };
 use crate::text_map::{BreakText, BreakTexts};
 
@@ -1928,6 +1928,17 @@ pub(in crate::layout) fn whole_cell_paragraph_borders(quirks: &Quirks) -> bool {
         CellParagraphBorders::Clipped => false,
         // quirk: CellParagraphBorders::Whole (src/quirks.rs)
         CellParagraphBorders::Whole => true,
+    }
+}
+
+/// Whether the shading of a paragraph with a left border and no right border passes over the
+/// border's space and lies as in a body paragraph without side borders
+/// (`LeftBorderFill::PastIndent`).
+pub(in crate::layout) fn left_border_fill_past_indent(quirks: &Quirks) -> bool {
+    match quirks.left_border_fill {
+        LeftBorderFill::ToBorder => false,
+        // quirk: LeftBorderFill::PastIndent (src/quirks.rs)
+        LeftBorderFill::PastIndent => true,
     }
 }
 

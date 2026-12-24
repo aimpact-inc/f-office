@@ -346,6 +346,10 @@ value = "Lines"
 [quirks.CellParagraphBorders]
 value = "Clipped"
 
+# The shading of a paragraph with a left border alone reaches the border.
+[quirks.LeftBorderFill]
+value = "ToBorder"
+
 # A page border's side of wave, doubleWave or dashDotStroked is one line of its width.
 [quirks.PicturePageBorders]
 value = "OneLine"

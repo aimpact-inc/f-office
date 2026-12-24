@@ -1633,9 +1633,12 @@ impl Layout<'_> {
         let break_before =
             resolved.props.flags().page_break_before || self.held_for_wrap(paragraph);
         let space_before = resolved.props.space_before();
+        self.page_break_own = None;
         if break_before && self.column.cell.is_none() && !self.page_has_no_line() {
+            let own = gap_parts(self.previous.as_ref(), &resolved.props).own();
             self.new_page();
             if self.drops_leading_break_space() {
+                self.page_break_own = Some(own);
                 // From Word 2013 on, the paragraph has no space above it there.
                 self.previous = None;
                 self.advance_space(-space_before);
@@ -2322,7 +2325,7 @@ impl Layout<'_> {
         self.flush_paragraph_pictures();
         self.warn_of_paragraph_features(lines, props, features);
         let sides = match self.part_top() {
-            Some(top) if self.part_step() != from.part => (from.sides.0, top, None),
+            Some(top) if self.filled_part() != from.part => (from.sides.0, top, None),
             _ => from.sides,
         };
         let (sides, fill) = self.last_part_start((sides, from.fill), from.framed);
@@ -2438,7 +2441,7 @@ impl Layout<'_> {
             && top.is_none()
             && Group::sides_take_space(group.previous.as_ref(), opening)
         {
-            self.y - self.own_space_before
+            self.y - self.page_break_own.unwrap_or(self.own_space_before)
         } else {
             group.sides_top(opening, (start, self.y))
         };
@@ -2472,7 +2475,7 @@ impl Layout<'_> {
             line_between,
             takes_space: super::decisions::box_sides_take_spacing(&self.context.quirks)
                 && Group::sides_take_space(group.next.as_ref(), props),
-            part: self.part_step(),
+            part: self.filled_part(),
         }
     }
 
@@ -2639,8 +2642,7 @@ impl Layout<'_> {
         let bottom_drawn = bottom_line.is_some();
         let end = self.y;
         if bottom.is_none() && takes_space {
-            let broken = lines.last().is_some_and(Line::breaks_page_or_column);
-            self.y += self.kept_after(props, !broken);
+            self.y += self.kept_after(props, true);
         }
         self.side_lines(sides_from, props, bottom_line);
         self.y = end;
@@ -2655,7 +2657,7 @@ impl Layout<'_> {
     /// Lets no cell clip cut the border lines of a paragraph in a table cell, the page items from
     /// the place `first` on, where the target draws them whole
     /// ([`super::decisions::whole_cell_paragraph_borders`]).
-    fn free_cell_borders(&mut self, first: usize) {
+    pub(super) fn free_cell_borders(&mut self, first: usize) {
         if self.column.cell.is_some()
             && super::decisions::whole_cell_paragraph_borders(&self.context.quirks)
         {
@@ -4354,6 +4356,33 @@ impl Layout<'_> {
         shaded.then(|| self.items.open_fills())
     }
 
+    /// The left and right ends of the shading of a paragraph with `props`. In the body, it reaches
+    /// as far as the top and bottom lines, whether the paragraph has them or not. In a table cell,
+    /// it fills between the indents, and out to a side's border. Beside a left border alone, the
+    /// target can lay it as without side borders
+    /// ([`super::decisions::left_border_fill_past_indent`]).
+    fn fill_ends(&self, props: &ParaProps) -> (Length, Length) {
+        let borders = props.borders().unwrap_or_default();
+        let (has_left, has_right) = (borders.left.is_some(), borders.right.is_some());
+        if has_left
+            && !has_right
+            && super::decisions::left_border_fill_past_indent(&self.context.quirks)
+        {
+            let mut plain = props.clone();
+            plain.drop_borders();
+            return self.border_edges(&plain);
+        }
+        let edges = self.border_edges(props);
+        if self.column.cell.is_none() {
+            return edges;
+        }
+        let ends = self.indented_ends(props);
+        (
+            if has_left { edges.0 } else { ends.0 },
+            if has_right { edges.1 } else { ends.1 },
+        )
+    }
+
     /// Fills the area of a paragraph with its shading, under its text: across to the ends of
     /// its top and bottom border lines, whether it has them or not, and down from below its
     /// space before to the end of its last line. A side with a border fills out to it, over
@@ -4388,29 +4417,7 @@ impl Layout<'_> {
             Some(part_top) => (None, part_top),
             None => (entry, top),
         };
-        // In the body, the fill reaches as far as the top and bottom lines, whether the
-        // paragraph has them or not. In a table cell, it fills between the indents, and out to
-        // a side's border.
-        let (left, right) = match (self.column.cell.is_some(), props.borders()) {
-            (false, _) => self.border_edges(props),
-            (true, None) => self.indented_ends(props),
-            (true, Some(borders)) => {
-                let (left, right) = self.indented_ends(props);
-                let (border_left, border_right) = self.border_edges(props);
-                (
-                    if borders.left.is_some() {
-                        border_left
-                    } else {
-                        left
-                    },
-                    if borders.right.is_some() {
-                        border_right
-                    } else {
-                        right
-                    },
-                )
-            }
-        };
+        let (left, right) = self.fill_ends(props);
         // The fill's top and bottom lie on the nearest dots, as the border lines do, so that a
         // fill right below a line starts at the line's lower edge.
         let (y, bottom) = (

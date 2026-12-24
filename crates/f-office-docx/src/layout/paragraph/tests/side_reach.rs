@@ -7,7 +7,10 @@ use f_office_units::Length;
 
 use crate::layout::testing::{NORMAL, on_base_with, p, pass_with, table};
 use crate::numbering::Numbering;
-use crate::quirks::{BoxCorners, BoxSideReach, CellClip, CellParagraphBorders};
+use crate::quirks::{
+    BoxCorners, BoxSideReach, CellClip, CellParagraphBorders, LeftBorderFill, PageBreakEnd,
+    ParagraphPartFrames,
+};
 
 /// The space before and the space after of the paragraphs, in twips.
 const SPACES: (i64, i64) = (240, 160);
@@ -144,5 +147,91 @@ fn starts_the_side_line_of_a_paragraph_that_moved_to_a_later_part_of_its_cell_at
     assert!(lines.iter().all(|line| line.height > Length::ZERO));
     for pair in lines.windows(2) {
         assert_eq!(pair[0].y + pair[0].height, pair[1].y);
+    }
+}
+
+#[test]
+fn runs_a_side_line_through_the_space_after_before_a_page_break_at_the_end() {
+    let end = |body: &str| {
+        let target = on_base_with(|profile| {
+            profile
+                .with_variant(BoxSideReach::Spacing)
+                .with_variant(PageBreakEnd::BreakPage)
+        });
+        let list = pass_with(body, (NORMAL, None), None, Numbering::default(), target).list;
+        let [(top, height)] = down(list.pages()[0].items())[..] else {
+            panic!("one side line");
+        };
+        top + height
+    };
+    let plain = boxed(&["left"], "");
+    let broken = plain.replace("</w:t>", r#"</w:t><w:br w:type="page"/>"#);
+    assert_eq!(
+        end(&[plain, p("C")].concat()),
+        end(&[broken, p("C")].concat())
+    );
+}
+
+#[test]
+fn starts_the_side_line_on_a_page_that_the_paragraph_starts_above_the_larger_part_of_its_space() {
+    // From mode 15 on, the page drops the space, but the line still starts above it by the part
+    // of the space before that is larger than the space after of the paragraph before.
+    let above = |after: i64| {
+        let first = format!(
+            r#"<w:p><w:pPr><w:spacing w:after="{after}"/></w:pPr><w:r><w:t>A</w:t></w:r></w:p>"#
+        );
+        let body = [first, boxed(&["left"], "<w:pageBreakBefore/>")].concat();
+        let target = on_base_with(|profile| profile.with_variant(BoxSideReach::Spacing));
+        let list = pass_with(
+            &body,
+            (NORMAL, Some(15)),
+            None,
+            Numbering::default(),
+            target,
+        )
+        .list;
+        down(list.pages()[1].items())[0].0
+    };
+    assert!(near(above(160) - above(0), 160));
+}
+
+#[test]
+fn keeps_the_shading_beside_a_left_border_alone_where_it_lies_without_side_borders() {
+    let shading = r#"<w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/>"#;
+    let left = |sides: &[&str], fill| {
+        let target = on_base_with(|profile| profile.with_variant(fill));
+        let body = boxed(sides, shading);
+        let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
+        let rect = list.pages()[0].items().iter().find_map(|item| match item {
+            Item::Rect(rect) if !is_down(rect) && rect.height > Length::from_points(5).unwrap() => {
+                Some(rect.x)
+            }
+            _ => None,
+        });
+        rect.unwrap()
+    };
+    let plain = left(&[], LeftBorderFill::PastIndent);
+    assert_eq!(left(&["left"], LeftBorderFill::PastIndent), plain);
+    assert_eq!(left(&["right"], LeftBorderFill::PastIndent), plain);
+    assert!(left(&["left"], LeftBorderFill::ToBorder) < plain);
+    assert!(left(&["left", "right"], LeftBorderFill::PastIndent) < plain);
+}
+
+#[test]
+fn draws_the_side_line_on_each_part_of_a_paragraph_that_runs_through_a_split_row() {
+    let words = "word ".repeat(1500);
+    let cell = boxed(&["left"], "").replace(">B<", &format!(">{words}<"));
+    let body = table("", &[3000], &[("", &[cell.as_str()])]);
+    let target = on_base_with(|profile| {
+        profile
+            .with_variant(BoxSideReach::Spacing)
+            .with_variant(CellParagraphBorders::Whole)
+            .with_variant(CellClip::InsideLines)
+            .with_variant(ParagraphPartFrames::EachPart)
+    });
+    let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
+    assert!(list.pages().len() > 2);
+    for page in list.pages() {
+        assert_eq!(down(page.items()).len(), 1);
     }
 }
