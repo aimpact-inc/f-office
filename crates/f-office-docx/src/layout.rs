@@ -1723,6 +1723,8 @@ pub struct Layout<'a> {
     /// before the table (or the enclosing cell's predecessor style for a nested table at cell
     /// top); `None` when none preceded it.
     table_prev_style: Option<String>,
+    /// State carried across directly adjacent inline tables that join into one table.
+    joined_table_chain: Option<table::JoinedChain>,
     /// Number of wrapped paragraph- or line-anchored body floating drawings placed so far in this
     /// pass, used to match upward-reaching wraps across passes.
     body_floatings: usize,
@@ -2058,6 +2060,7 @@ impl<'a> Layout<'a> {
             cell_prev_style: None,
             cell_start: CellStart::Top,
             table_prev_style: None,
+            joined_table_chain: None,
             body_floatings: 0,
             cell_floatings: 0,
             cell_upward_earlier: Vec::new(),

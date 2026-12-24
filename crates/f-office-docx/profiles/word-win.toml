@@ -2010,6 +2010,10 @@ value = "Nested"
 [quirks.TableJoints]
 value = "Nested"
 
+# Adjacent tables with matching style, layout, direction, and placement join into one table.
+[quirks.AdjacentTables]
+value = "Joined"
+
 # Of two lines where two cells meet, the one with the greater product of its width and the number
 # of its style, a dotted or dashed one last, and of two alike the darker color.
 [quirks.CellLineTies]

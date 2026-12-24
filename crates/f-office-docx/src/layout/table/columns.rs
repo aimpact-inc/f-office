@@ -540,6 +540,7 @@ pub(super) fn intrinsic_table_bounds(
         device: context.device,
         align_rows: false,
         spans: table.rows.iter().map(row_spans).collect(),
+        join: super::join::TableJoin::default(),
     };
     let rules = context.rules.for_table(true);
     let outer_extra = nested_outer_extra(&grid, rules);

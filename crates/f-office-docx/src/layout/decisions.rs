@@ -3641,6 +3641,13 @@ pub(in crate::layout) fn nested_table_joints(quirks: &Quirks) -> bool {
     quirks.table_joints == TableJoints::Nested
 }
 
+/// Whether directly adjacent tables with matching style, layout, direction, and placement join
+/// into one table (`AdjacentTables::Joined`).
+pub(in crate::layout) fn join_adjacent_tables(quirks: &Quirks) -> bool {
+    // quirk: AdjacentTables::Joined (src/quirks.rs)
+    quirks.adjacent_tables == crate::quirks::AdjacentTables::Joined
+}
+
 /// The blocks `blocks` of a section whose hidden continuous section end keeps its spaces
 /// without a line, where the target keeps them
 /// (`ContinuousSectionEnd::KeepsSpacesWithoutLine`). `None` where only a block keeps the line.

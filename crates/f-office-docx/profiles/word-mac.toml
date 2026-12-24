@@ -1681,6 +1681,10 @@ value = "Crossed"
 [quirks.TableJoints]
 value = "Crossed"
 
+# Each table lays out separately.
+[quirks.AdjacentTables]
+value = "Separate"
+
 # Of two lines of one width where two cells meet, the cell that lays out the line keeps its own.
 [quirks.CellLineTies]
 value = "OwnSide"

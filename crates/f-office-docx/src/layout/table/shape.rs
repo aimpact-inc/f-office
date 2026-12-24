@@ -8,6 +8,7 @@ use f_office_units::Length;
 
 use super::borders::SideLines;
 use super::columns::CellContent;
+use super::join::{SeamCell, TableJoin};
 use super::{
     ClosingStart, Gaps, MergeAbove, Sides, Slot, Span, TopPart, drawn_line, heavier, line_room,
     width,
@@ -107,6 +108,8 @@ pub(super) struct TableGrid<'t> {
     /// Whether `w:compat/w:alignTablesRowByRow` aligns each row's actual cell span independently
     /// of `w:gridBefore` and `w:gridAfter`.
     pub(super) align_rows: bool,
+    /// Adjacent-table joining context for this table.
+    pub(super) join: TableJoin,
     /// The cells of each row with the grid columns that they cover.
     pub(super) spans: Vec<Vec<Span<'t>>>,
 }
@@ -223,6 +226,7 @@ pub(super) fn cell_styles_and_margins(
         table_rules: context.table_rules,
         device: context.device,
         align_rows: false,
+        join: TableJoin::default(),
         spans: table.rows.iter().map(row_spans).collect(),
     };
     grid.spans
@@ -254,8 +258,19 @@ impl<'t> Shape<'t> {
         context: &Context,
         cells: &[Vec<CellContent>],
     ) -> Self {
+        Self::new_with_join(table, style, column, context, cells, TableJoin::default())
+    }
+
+    pub(super) fn new_with_join(
+        table: &'t Table,
+        style: TableStyle,
+        column: &Column,
+        context: &Context,
+        cells: &[Vec<CellContent>],
+        join: TableJoin,
+    ) -> Self {
         Self {
-            grid: TableGrid::new(table, style, column, *context, cells),
+            grid: TableGrid::new_with_join(table, style, column, *context, cells, join),
             slots: table.rows.iter().map(|_| OnceCell::new()).collect(),
             column_left: column.left,
             follows_column: table.props.placement.is_none() && column.cell.is_none(),
@@ -326,7 +341,16 @@ impl<'t> Shape<'t> {
         // With cell spacing, a row holds its cells' bottom lines and the spacing below them,
         // and the table's bottom line follows the spacing again below the last row.
         if let Some(spacing) = self.grid.spacing() {
-            return spacing + width(self.grid.outline(row).bottom);
+            let last = row + 1 >= self.grid.table.rows.len() && !self.grid.continues_after();
+            let bottom = if last {
+                width(self.grid.outline(row).bottom)
+            } else {
+                Length::ZERO
+            };
+            return spacing + bottom;
+        }
+        if row + 1 >= self.grid.table.rows.len() && self.grid.continues_after() {
+            return Length::ZERO;
         }
         self.slots(row)
             .iter()
@@ -403,8 +427,8 @@ impl<'t> TableGrid<'t> {
             .collect()
     }
 
-    /// The table after the cascade in `column`, with its grid lines.
-    pub(super) fn new(
+    /// The table after the cascade in `column`, with its grid lines and adjacent-table join context.
+    pub(super) fn new_with_join(
         table: &'t Table,
         style: TableStyle,
         column: &Column,
@@ -416,16 +440,26 @@ impl<'t> TableGrid<'t> {
             align_rows,
         }: Context,
         content: &[Vec<CellContent>],
+        join: TableJoin,
     ) -> Self {
         let mut props = style.table.clone();
         props.apply(&table.props);
+        if let Some(anchor) = join.anchor {
+            props.alignment = anchor.alignment;
+            props.indent = anchor.indent;
+        }
+        let headers = if join.suppress_own_headers {
+            0
+        } else {
+            table.rows.iter().take_while(|row| row.header).count()
+        };
         let mut grid = Self {
             table,
             props,
             style,
             lines: Vec::new(),
             columns: 0,
-            headers: table.rows.iter().take_while(|row| row.header).count(),
+            headers,
             rounding: None,
             twip_rest: Length::ZERO,
             halves_away_from: None,
@@ -434,6 +468,7 @@ impl<'t> TableGrid<'t> {
             table_rules,
             device,
             align_rows,
+            join,
             spans: table.rows.iter().map(row_spans).collect(),
         };
         // A nested table takes the rule from mode 15 in every mode.
@@ -1047,8 +1082,11 @@ impl<'t> TableGrid<'t> {
                         // The first row's boxes lie twice the spacing below the table's top
                         // line, and those of a part that a page's top starts one spacing below
                         // the line that opens the part there, if any.
-                        top: if row == 0 { s * 2 } else { s }
-                            + width(self.opening_line(row, edges.above)),
+                        top: if row == 0 && !self.joined_above() {
+                            s * 2
+                        } else {
+                            s
+                        } + width(self.opening_line(row, edges.above)),
                         bottom: s,
                         closing: self.closing_width(row),
                         spacing: s,
@@ -1077,7 +1115,15 @@ impl<'t> TableGrid<'t> {
         let before = |cell: &&Span| cell.first < span.first;
         let place = (spans.iter().filter(before).count(), spans.len());
         let formats = |region| self.style.formats(region);
-        crate::table::style_regions(&self.props, formats, (row, self.table.rows.len()), place)
+        crate::table::style_regions(
+            &self.props,
+            formats,
+            (
+                self.join.row_offset + row,
+                self.join.row_count(self.table.rows.len()),
+            ),
+            place,
+        )
     }
 
     /// The paragraph and run properties that the table style gives a cell, with the
@@ -1200,13 +1246,38 @@ impl<'t> TableGrid<'t> {
     /// above it on its page (`above`): the row before it, none, or the last of the header rows
     /// that repeat at the top of the page.
     fn bottom_above(&self, row: usize, column: usize, above: Above) -> Option<Border> {
-        let above = match above {
-            Above::Row => row.checked_sub(1)?,
-            Above::Nothing => return None,
-            Above::Headers(_) => self.has_headers_above(row).then(|| self.headers - 1)?,
-        };
-        let span = self.span_at(above, column)?;
-        self.own_borders(above, span, PageEdges::default()).bottom
+        match above {
+            Above::Row if row == 0 => {
+                let seam = self.join.seam.as_ref()?;
+                let shift = self.row_shift(0);
+                let (x0, x1) = (self.line(column) + shift, self.line(column + 1) + shift);
+                seam.cells
+                    .iter()
+                    .find(|cell| cell.overlaps(x0, x1))
+                    .and_then(|cell| cell.bottom)
+            }
+            Above::Row => {
+                let above = row.checked_sub(1)?;
+                let span = self.span_at(above, column)?;
+                self.own_borders(above, span, PageEdges::default()).bottom
+            }
+            Above::Nothing => None,
+            Above::Headers(_) => {
+                if self.join.suppress_own_headers {
+                    let headers = self.join.joined_headers.as_ref()?;
+                    let shift = self.row_shift(row);
+                    let (x0, x1) = (self.line(column) + shift, self.line(column + 1) + shift);
+                    return headers
+                        .cells
+                        .iter()
+                        .find(|cell| cell.overlaps(x0, x1))
+                        .and_then(|cell| cell.bottom);
+                }
+                let above = self.has_headers_above(row).then(|| self.headers - 1)?;
+                let span = self.span_at(above, column)?;
+                self.own_borders(above, span, PageEdges::default()).bottom
+            }
+        }
     }
 
     /// The rooms above the content of the cell of `span` in row `row`: that of its own top side
@@ -1244,7 +1315,16 @@ impl<'t> TableGrid<'t> {
     /// space of its side of `none`.
     fn bottom_room_above(&self, row: usize, column: usize) -> Length {
         let Some(above) = row.checked_sub(1) else {
-            return Length::ZERO;
+            let Some(seam) = self.join.seam.as_ref() else {
+                return Length::ZERO;
+            };
+            let shift = self.row_shift(0);
+            let (x0, x1) = (self.line(column) + shift, self.line(column + 1) + shift);
+            return seam
+                .cells
+                .iter()
+                .find(|cell| cell.overlaps(x0, x1))
+                .map_or(Length::ZERO, |cell| cell.bottom_room());
         };
         self.span_at(above, column).map_or(Length::ZERO, |span| {
             let line = self.own_borders(above, span, PageEdges::default()).bottom;
@@ -1255,7 +1335,17 @@ impl<'t> TableGrid<'t> {
     /// The widest bottom border of the cells of the row before `row` that cover one of the
     /// grid columns of `span`, by the rule of two lines that meet ([`heavier`]).
     fn widest_bottom_above(&self, row: usize, span: Span) -> Option<Border> {
-        let above = row.checked_sub(1)?;
+        let Some(above) = row.checked_sub(1) else {
+            let seam = self.join.seam.as_ref()?;
+            let shift = self.row_shift(0);
+            let (x0, x1) = (self.line(span.first) + shift, self.line(span.end) + shift);
+            return seam
+                .cells
+                .iter()
+                .filter(|cell| cell.overlaps(x0, x1))
+                .map(|cell| cell.bottom)
+                .fold(None, heavier);
+        };
         let cells = self.spans(above);
         let start = cells.partition_point(|cell| cell.end <= span.first);
         cells
@@ -1347,7 +1437,7 @@ impl<'t> TableGrid<'t> {
     /// cell, whose top line is drawn whole.
     fn top_parts(&self, row: usize, span: Span, own: Option<Border>) -> Vec<TopPart> {
         let Some(above) = row.checked_sub(1) else {
-            return Vec::new();
+            return self.seam_top_parts(span, own);
         };
         let shift = self.row_shift(row);
         let cells = self.spans(above);
@@ -1520,14 +1610,15 @@ impl<'t> TableGrid<'t> {
         let table = &self.row_borders(row);
         let own = self.own_sides(row, span);
         let (first_cell, last_cell) = self.row_end_sides(row, span);
-        let last_row = row + 1 >= self.table.rows.len() || edges.foot;
+        let last_row = (row + 1 >= self.table.rows.len() && !self.continues_after()) || edges.foot;
         let pick = |own: Option<Side>, outer: bool, edge: Option<Side>, inside: Option<Side>| {
             self.side_or_table(own, if outer { edge } else { inside })
         };
         Sides {
             top: pick(
                 own.top,
-                row == 0 || (edges.above == Above::Nothing && self.page_part_lines(row).is_none()),
+                (row == 0 && !self.joined_above())
+                    || (edges.above == Above::Nothing && self.page_part_lines(row).is_none()),
                 table.top,
                 table.inside_h,
             ),
@@ -1662,7 +1753,104 @@ impl<'t> TableGrid<'t> {
     /// a new page. Header rows repeat only above body rows (`row >= self.headers`), never above
     /// another header row when the header block itself splits across a page break.
     pub(super) fn has_headers_above(&self, row: usize) -> bool {
-        self.headers > 0 && row >= self.headers
+        self.join.has_headers(self.headers, row)
+    }
+
+    pub(super) fn joined_above(&self) -> bool {
+        self.join.joined_above()
+    }
+
+    pub(super) const fn continues_after(&self) -> bool {
+        self.join.continues_after
+    }
+
+    pub(super) fn spans_of(&self, row: usize) -> &[Span<'t>] {
+        self.spans(row)
+    }
+
+    pub(super) fn row_shift_of(&self, row: usize) -> Length {
+        self.row_shift(row)
+    }
+
+    pub(super) fn line_at(&self, index: usize) -> Length {
+        self.line(index)
+    }
+
+    pub(super) fn is_rtl(&self) -> bool {
+        self.right_to_left()
+    }
+
+    pub(super) fn own_spaces_of(&self, row: usize, span: Span) -> (Length, Length) {
+        self.own_spaces(row, span)
+    }
+
+    /// Top border parts of row 0 built from the overlapping bottom cells of a joined table above.
+    fn seam_top_parts(&self, span: Span, own: Option<Border>) -> Vec<TopPart> {
+        let Some(seam) = self.join.seam.as_ref() else {
+            return Vec::new();
+        };
+        let shift = self.row_shift(0);
+        let (raw_left, raw_right) = (self.line(span.first) + shift, self.line(span.end) + shift);
+        let (slot_left, slot_right) = (raw_left.min(raw_right), raw_left.max(raw_right));
+        let mut overlapping: Vec<&SeamCell> = seam
+            .cells
+            .iter()
+            .filter(|cell| cell.overlaps(slot_left, slot_right))
+            .collect();
+        if overlapping.is_empty()
+            || (overlapping.len() == 1
+                && overlapping
+                    .first()
+                    .is_some_and(|c| c.left <= slot_left && slot_right <= c.right))
+        {
+            return Vec::new();
+        }
+        overlapping.sort_by_key(|cell| (cell.left, cell.right));
+        let rtl = self.right_to_left();
+        let make_part = |left: Length,
+                         right: Length,
+                         sides: (Option<Border>, Option<Border>),
+                         border: Border| {
+            let (l, r, sides) = if rtl {
+                (right, left, (sides.1, sides.0))
+            } else {
+                (left, right, sides)
+            };
+            TopPart {
+                left: l,
+                right: r,
+                sides,
+                border,
+            }
+        };
+        let mut parts = Vec::new();
+        let mut cursor = slot_left;
+        for cell in overlapping {
+            let left = cell.left.max(slot_left);
+            let right = cell.right.min(slot_right);
+            if left > cursor
+                && let Some(border) = own
+            {
+                parts.push(make_part(cursor, left, (None, None), border));
+            }
+            if right > left
+                && let Some(border) = drawn_line(&self.table_rules, own, cell.bottom)
+            {
+                parts.push(make_part(
+                    left,
+                    right,
+                    (cell.left_border, cell.right_border),
+                    border,
+                ));
+            }
+            cursor = cursor.max(right);
+        }
+        if slot_right > cursor
+            && let Some(border) = own
+        {
+            parts.push(make_part(cursor, slot_right, (None, None), border));
+        }
+        parts
     }
 
     /// The table's cell spacing, when it has one.
@@ -1685,7 +1873,7 @@ impl<'t> TableGrid<'t> {
     /// `above` on its page: the table's top line above its first row, and the line that opens a
     /// part of the table at the top of a page below no row of the table (`page_part_lines`).
     pub(super) fn opening_line(&self, row: usize, above: Above) -> Option<Border> {
-        if row == 0 {
+        if row == 0 && !self.joined_above() {
             self.outline(row).top
         } else if above == Above::Nothing {
             self.page_part_lines(row).and_then(|(top, _)| top)
@@ -1695,9 +1883,9 @@ impl<'t> TableGrid<'t> {
     }
 
     /// The width of the table's own line that closes the table below row `row`: that of its
-    /// bottom line in the last row, and zero in the other rows.
+    /// bottom line in the last row, and zero in the other rows or when joined to a table below.
     fn closing_width(&self, row: usize) -> Length {
-        if row + 1 == self.table.rows.len() {
+        if row + 1 == self.table.rows.len() && !self.continues_after() {
             width(self.outline(row).bottom)
         } else {
             Length::ZERO

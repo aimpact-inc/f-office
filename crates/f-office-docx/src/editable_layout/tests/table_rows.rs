@@ -619,3 +619,75 @@ fn an_edit_that_shortens_a_kept_row_lets_its_chain_go_back_a_page() {
     }
     assert!(back > 0, "no chain went back a page");
 }
+
+#[test]
+fn edits_cells_of_adjacent_joined_tables_with_bundled_font() {
+    const CARLITO: &[u8] = include_bytes!(concat!(
+        env!(
+            "F_OFFICE_UNIT_TEST_FONTS",
+            "set F_OFFICE_UNIT_TEST_FONTS to the folder of the test fonts, which holds Carlito-Regular.ttf"
+        ),
+        "/Carlito-Regular.ttf"
+    ));
+    let mut fonts = FontDb::new();
+    fonts.add_font(CARLITO).unwrap();
+    let art = ArtPictures::default();
+    let make_tbl = |label: &str| {
+        format!(
+            concat!(
+                "<w:tbl><w:tblPr>",
+                r#"<w:tblW w:w="6000" w:type="dxa"/>"#,
+                r#"<w:tblLayout w:type="fixed"/>"#,
+                "<w:tblBorders>",
+                r#"<w:top w:val="single" w:sz="8" w:space="0" w:color="777777"/>"#,
+                r#"<w:left w:val="single" w:sz="8" w:space="0" w:color="777777"/>"#,
+                r#"<w:bottom w:val="single" w:sz="8" w:space="0" w:color="777777"/>"#,
+                r#"<w:right w:val="single" w:sz="8" w:space="0" w:color="777777"/>"#,
+                r#"<w:insideH w:val="single" w:sz="8" w:space="0" w:color="777777"/>"#,
+                r#"<w:insideV w:val="single" w:sz="8" w:space="0" w:color="777777"/>"#,
+                "</w:tblBorders></w:tblPr>",
+                r#"<w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>"#,
+                r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>"#,
+                "<w:p><w:r><w:t>{label} left</w:t></w:r></w:p></w:tc>",
+                r#"<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>"#,
+                "<w:p><w:r><w:t>{label} right</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+            ),
+            label = label
+        )
+    };
+    let make_docx = |first: &str, second: &str| {
+        let mut parts = BlankDocument::default().parts().unwrap();
+        let body = format!("{first}{second}");
+        for (name, xml) in &mut parts {
+            match *name {
+                "word/document.xml" => *xml = crate::testing::word_2013_document(&body),
+                "word/styles.xml" => *xml = xml.replace("\"Arial\"", "\"Calibri\""),
+                _ => {}
+            }
+        }
+        let refs: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (*n, d.as_bytes())).collect();
+        write_new_package(&refs, &Limits::default()).unwrap()
+    };
+    let first = make_tbl("T0");
+    let second = make_tbl("T1");
+    let bytes = make_docx(&first, &second);
+    let mut engine =
+        EditableLayoutEngine::open_bytes(&bytes, Options::default(), (&fonts, &art), None).unwrap();
+
+    let first_edited = make_tbl("T0-updated");
+    engine
+        .update_table(0, &first_edited, (&fonts, &art))
+        .unwrap();
+    assert_matches_layout_of(&engine, &make_docx(&first_edited, &second), &fonts, &art);
+
+    let second_edited = make_tbl("T1-updated");
+    engine
+        .update_table(1, &second_edited, (&fonts, &art))
+        .unwrap();
+    assert_matches_layout_of(
+        &engine,
+        &make_docx(&first_edited, &second_edited),
+        &fonts,
+        &art,
+    );
+}

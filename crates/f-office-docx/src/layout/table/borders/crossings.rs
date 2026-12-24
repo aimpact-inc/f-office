@@ -320,20 +320,24 @@ fn through(side: &Side, direction: Direction, edges: Edges<Length>) -> Vec<Ink> 
 /// The dashed line `side` across the box `edges`, whose pieces start afresh at each edge of the
 /// vertical line where that line does not run on, as they do where the line passes from one cell
 /// to the next: with a square where the line comes from the left, and with a square past the box
-/// where it goes on to the right.
-fn dashed(arms: &Arms<'_>, side: &Side, edges: Edges<Length>) -> Vec<Ink> {
-    let square = |left: Length, side: &Side| Ink {
-        edges: Edges {
-            left,
-            right: left + side.edges.height(),
-            ..side.edges
-        },
-        color: side.border.color.drawn(),
-        dash: None,
+/// (clamped to the right arm's end) where it goes on to the right. Returns the box's pieces and
+/// any right-arm restart square that cuts only dashed horizontal lines without widening the box.
+fn dashed(arms: &Arms<'_>, side: &Side, edges: Edges<Length>) -> (Vec<Ink>, Vec<Edges<Length>>) {
+    let square = |left: Length, side: &Side| {
+        let right = (left + side.edges.height()).min(side.edges.right);
+        (right > left).then(|| Ink {
+            edges: Edges {
+                left,
+                right,
+                ..side.edges
+            },
+            color: side.border.color.drawn(),
+            dash: None,
+        })
     };
     let from_left = arms.left.filter(|left| left.same(side));
     let mut inked: Vec<Ink> = from_left
-        .map(|_| square(edges.left, side))
+        .and_then(|_| square(edges.left, side))
         .into_iter()
         .collect();
     let start = inked.last().map_or(edges.left, |ink| ink.edges.right);
@@ -345,8 +349,12 @@ fn dashed(arms: &Arms<'_>, side: &Side, edges: Edges<Length>) -> Vec<Ink> {
         inked.extend(through(side, Direction::Across, rest));
     }
     let on = (arms.right).filter(|right| right.dash.is_some_and(DashStyle::breaks_line));
-    inked.extend(on.map(|right| square(edges.right, right)));
-    inked
+    let mut cuts = Vec::new();
+    if let Some(tail) = on.and_then(|right| square(edges.right, right)) {
+        cuts.push(tail.edges);
+        inked.push(tail);
+    }
+    (inked, cuts)
 }
 
 /// What the crossing of `arms` draws in its box `edges`, and past the box's right edge, where
@@ -362,10 +370,14 @@ fn inks(
     (covers, side): (Covers, &Side),
     edges: Edges<Length>,
     outer: bool,
-) -> (Vec<Ink>, Vec<Ink>) {
+) -> (Vec<Ink>, Vec<Ink>, Vec<Edges<Length>>) {
     let nesting = arms.nesting(side, edges);
     if covers == Covers::Down && nesting.is_none() {
-        return (through(side, Direction::Down, edges), Vec::new());
+        return (
+            through(side, Direction::Down, edges),
+            Vec::new(),
+            Vec::new(),
+        );
     }
     // The top and bottom of the lines across that the box shows.
     let shown = [arms.left, arms.right].into_iter().flatten();
@@ -376,6 +388,7 @@ fn inks(
         ..edges
     });
     let mut inked = beside(arms, own, edges);
+    let mut cuts = Vec::new();
     if let Some([across, down]) = nesting {
         let pieces = nested::nested(&across, &down, own);
         inked.extend(pieces.into_iter().map(|(edges, color)| Ink {
@@ -384,7 +397,9 @@ fn inks(
             dash: None,
         }));
     } else if side.dash.is_some_and(DashStyle::breaks_line) && !outer && !arms.runs_down() {
-        inked.extend(dashed(arms, side, own));
+        let (pieces, tail_cuts) = dashed(arms, side, own);
+        inked.extend(pieces);
+        cuts = tail_cuts;
     } else {
         inked.extend(through(side, Direction::Across, own));
     }
@@ -400,7 +415,7 @@ fn inks(
     } else {
         Vec::new()
     };
-    (inked, past)
+    (inked, past, cuts)
 }
 
 /// The vertical lines in the box `edges` above and below the lines across that show in it at
@@ -434,13 +449,15 @@ struct Crossing<'s> {
     outer: bool,
 }
 
-/// What a crossing draws: its box, the pieces that it draws in the box, in their order, and
-/// those of the side from the left that show past the box under the other lines.
+/// What a crossing draws: its box, the pieces that it draws in the box, in their order,
+/// those of the side from the left that show past the box under the other lines, and any
+/// right-arm dashed restart squares that cut only dashed horizontal lines.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Drawn {
     pub(super) edges: Edges<Length>,
     pub(super) inked: Vec<Ink>,
     pub(super) past: Vec<Ink>,
+    pub(super) cuts: Vec<Edges<Length>>,
 }
 
 impl Crossing<'_> {
@@ -496,7 +513,7 @@ impl Crossing<'_> {
             right,
             bottom,
         };
-        let (mut inked, past) = inks(&arms, (covers, side), edges, outer);
+        let (mut inked, past, cuts) = inks(&arms, (covers, side), edges, outer);
         // Two lines of one wave style show the waves of the line down, unless it ends at a line
         // across that runs on.
         let both = self.up.is_some() && down.is_some();
@@ -509,14 +526,12 @@ impl Crossing<'_> {
                 ink.dash = ink.dash.map(|(dash, _)| (dash, Direction::Down));
             }
         }
-        // The other lines start past all that is drawn there.
-        let right = inked
-            .iter()
-            .map(|ink| ink.edges.right)
-            .max()
-            .max(Some(right))?;
-        let edges = Edges { right, ..edges };
-        Some(Drawn { edges, inked, past })
+        Some(Drawn {
+            edges,
+            inked,
+            past,
+            cuts,
+        })
     }
 }
 
@@ -630,7 +645,9 @@ pub(super) fn cover_crossings(
     let mut crossings = below_row(&up, &down, row);
     for side in &down {
         crossings.extend(starting(side, (&up, &down), row));
-        crossings.extend(closing(side, &down, &across));
+        if !row.foot {
+            crossings.extend(closing(side, &down, &across));
+        }
     }
     (crossings.iter())
         .filter_map(|crossing| {
@@ -652,8 +669,12 @@ fn place(drawn: Drawn, between: bool, squares: &mut Vec<Junction>) -> Option<Dra
         .filter(|square| inside(square.edges))
         .collect();
     let breaks = |ink: &Ink| ink.dash.is_some_and(|(dash, _)| dash.breaks_line());
-    let square = match (drawn.inked.as_slice(), drawn.past.as_slice()) {
-        ([ink], []) if ink.edges == b && !breaks(ink) => Some(Junction {
+    let square = match (
+        drawn.inked.as_slice(),
+        drawn.past.as_slice(),
+        drawn.cuts.as_slice(),
+    ) {
+        ([ink], [], []) if ink.edges == b && !breaks(ink) => Some(Junction {
             edges: b,
             color: ink.color,
             waves: ink.dash,

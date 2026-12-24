@@ -363,7 +363,15 @@ impl Layout<'_> {
             .is_none()
             .then(|| self.numbering.counters().clone());
         let style = self.styles.table(table.props.style.as_deref());
-        let shape = Shape::new(table, style, &column, &self.shape_context(), frame.least());
+        let join = frame.join().cloned().unwrap_or_default();
+        let shape = Shape::new_with_join(
+            table,
+            style,
+            &column,
+            &self.shape_context(),
+            frame.least(),
+            join,
+        );
         let slots = shape.slots_at(place.row, place.edges);
         let cell = slots.get(place.slot).filter(|cell| {
             table

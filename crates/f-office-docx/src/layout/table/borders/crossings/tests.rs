@@ -230,3 +230,57 @@ fn leaves_the_junctions_of_lines_that_make_no_whole_side() {
     assert_eq!(cover_crossings((&double, &down), row, &mut squares), []);
     assert_eq!(squares, before);
 }
+
+#[test]
+fn does_not_add_closing_crossings_on_a_page_foot() {
+    let left = lines(1, (THIN_ACROSS, BLUE, None), |(a, b)| [0, a, 102, b]);
+    let right = lines(2, (THIN_ACROSS, BLUE, None), |(a, b)| [100, a, 200, b]);
+    let across = [left, right].concat();
+    let down = lines(0, (THIN_ACROSS, BLUE, None), |(a, b)| [a, 50, b, 102]);
+    let row = RowLines {
+        above: &[],
+        band: None,
+        foot: true,
+        first: false,
+    };
+    let mut squares = junctions(&across, &down, &[]);
+    let drawn = cover_crossings((&across, &down), row, &mut squares);
+    assert!(
+        drawn.is_empty(),
+        "expected no foot closing crossing, got {drawn:?}"
+    );
+}
+
+#[test]
+fn keeps_dashed_restart_square_clamped_and_out_of_crossing_box() {
+    let dashed: Option<Look> = Some((THIN_ACROSS, BLUE, Some(DashStyle::Dashed)));
+    let (drawn, _) = crossing([Some(solid(THICK, RED)), dashed, dashed, None], false);
+    let [entry] = drawn.as_slice() else {
+        panic!("expected one crossing, got {drawn:?}");
+    };
+    assert_eq!(entry.edges, edges([100, 100, 106, 102]));
+    assert_eq!(entry.cuts, [edges([106, 100, 108, 102])]);
+
+    // A narrow right dashed arm clamps its restart square to its own right edge.
+    let up = LineAbove::all(&lines(3, solid(THICK, RED), |(a, b)| [a, 0, b, 100]));
+    let left = lines(1, (THIN_ACROSS, BLUE, Some(DashStyle::Dashed)), |(a, b)| {
+        [0, a, 106, b]
+    });
+    let short_right = lines(2, (THIN_ACROSS, BLUE, Some(DashStyle::Dashed)), |(a, b)| {
+        [100, a, 107, b]
+    });
+    let across = [left, short_right].concat();
+    let row = RowLines {
+        above: &up,
+        band: None,
+        foot: false,
+        first: false,
+    };
+    let mut squares = junctions(&across, &[], &up.iter().map(|l| l.at).collect::<Vec<_>>());
+    let drawn = cover_crossings((&across, &[]), row, &mut squares);
+    let [entry] = drawn.as_slice() else {
+        panic!("expected one crossing, got {drawn:?}");
+    };
+    assert_eq!(entry.edges.right, Length::from_units(106));
+    assert_eq!(entry.cuts, [edges([106, 100, 107, 102])]);
+}

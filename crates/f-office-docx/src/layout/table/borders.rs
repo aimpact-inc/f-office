@@ -100,7 +100,7 @@ impl OutlinePart {
 impl OutlineEnd {
     /// The end of the outline below the whole row `index`: the table's end below its last row.
     pub(super) fn of_row(shape: &Shape, index: usize) -> Self {
-        if index + 1 == shape.grid.table.rows.len() {
+        if index + 1 == shape.grid.table.rows.len() && !shape.grid.continues_after() {
             Self::Table
         } else {
             Self::Row
@@ -1747,6 +1747,11 @@ impl Layout<'_> {
         boxes.extend(crossings.iter().map(|crossing| crossing.edges));
         let order = SquareOrder::of(boxes.clone());
         boxes.extend(cell_cuts.iter().map(|cell_cut| cell_cut.room.edges));
+        boxes.extend(
+            crossings
+                .iter()
+                .flat_map(|crossing| crossing.cuts.iter().copied()),
+        );
         let dashed_order = SquareOrder::of(boxes);
         // The items of the page before the row's lines, for the limit of the dashes.
         let held = self.items.count_before(from);
@@ -2232,7 +2237,7 @@ fn joined(mut lines: Vec<DrawnLine>) -> Vec<DrawnLine> {
     lines.sort_by_key(|line| (line.edges.top, line.edges.bottom, line.edges.left));
     let alike = |one: &DrawnLine, other: &DrawnLine| match (one.side, other.side) {
         (Some((_, one)), Some((_, other))) => {
-            one.draws_like(&other) || [one, other].iter().all(|side| side.lines().len() == 1)
+            one == other || [one, other].iter().all(|side| side.lines().len() == 1)
         }
         _ => true,
     };

@@ -8805,6 +8805,26 @@ pub enum TableJoints {
 }
 quirk!(TableJoints: Crossed, Nested);
 
+/// Whether two directly adjacent tables with matching style, layout, direction, and placement
+/// join into one table during layout (`layout/table/join.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdjacentTables {
+    /// Each table lays out separately with its own outer top and bottom borders. This is
+    /// F-Office's earlier layout.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Separate,
+    /// Adjacent tables share the first table's alignment, indent, and repeating header rows,
+    /// continue row numbering for table-style conditional formatting, and collapse the seam
+    /// borders between them while keeping separate blocks in the model and text map.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    Joined,
+}
+quirk!(AdjacentTables: Separate, Joined);
+
 /// Which of two lines a table draws where two cells meet, each cell giving the line a side of
 /// its own or of the table's inside line (`layout/table.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10088,6 +10108,8 @@ pub struct Quirks {
     pub(crate) box_corners: BoxCorners,
     /// See [`TableJoints`].
     pub(crate) table_joints: TableJoints,
+    /// See [`AdjacentTables`].
+    pub(crate) adjacent_tables: AdjacentTables,
     /// See [`CellLineTies`].
     pub(crate) cell_line_ties: CellLineTies,
     /// See [`EndnoteSeparatorKeep`].
@@ -10605,6 +10627,7 @@ pub const NAMES: &[&str] = &[
     LeadingBreakBorders::NAME,
     BoxCorners::NAME,
     TableJoints::NAME,
+    AdjacentTables::NAME,
     CellLineTies::NAME,
     EndnoteSeparatorKeep::NAME,
     ClosingDashStart::NAME,
@@ -11050,6 +11073,7 @@ impl Quirks {
             leading_break_borders: one(variant)?,
             box_corners: one(variant)?,
             table_joints: one(variant)?,
+            adjacent_tables: one(variant)?,
             cell_line_ties: one(variant)?,
             endnote_separator_keep: one(variant)?,
             closing_dash_start: one(variant)?,
@@ -11463,6 +11487,7 @@ impl Quirks {
             chosen(self.leading_break_borders),
             chosen(self.box_corners),
             chosen(self.table_joints),
+            chosen(self.adjacent_tables),
             chosen(self.cell_line_ties),
             chosen(self.endnote_separator_keep),
             chosen(self.closing_dash_start),
