@@ -100,6 +100,21 @@ pub struct RegionStyle {
     pub align: Option<VerticalAlign>,
     /// The cell margins of the region's `w:tcPr/w:tcMar`.
     pub(crate) margins: Margins,
+    /// The groups of properties that the region has.
+    groups: RegionGroups,
+    /// Whether any group of the region, also the table's or the row's, holds a property.
+    filled: bool,
+}
+
+/// The groups of properties of a `w:tblStylePr`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RegionGroups {
+    /// Whether it has a `w:pPr`.
+    para: bool,
+    /// Whether it has a `w:rPr`.
+    run: bool,
+    /// Whether it has a `w:tcPr`.
+    cell: bool,
 }
 
 /// The cell margins of a `w:tcPr/w:tcMar` element.
@@ -129,22 +144,40 @@ fn cell_align(reader: &mut PartReader, node: NodeId) -> Option<VerticalAlign> {
 }
 
 impl RegionStyle {
+    /// Puts what a style based on this one's style gives the region over it. Word takes each group
+    /// of properties as a whole: a `w:pPr`, `w:rPr` or `w:tcPr` of `other` hides all of this one's.
     fn apply(&mut self, other: &Self) {
-        self.para.apply(&other.para);
-        self.run.apply(&other.run);
-        self.borders.apply(&other.borders);
-        if other.shading.is_some() {
+        if other.groups.para {
+            self.para = other.para.clone();
+        }
+        if other.groups.run {
+            self.run = other.run.clone();
+        }
+        if other.groups.cell {
+            self.borders = other.borders;
             self.shading = other.shading;
-        }
-        if other.align.is_some() {
             self.align = other.align;
+            self.margins = other.margins;
         }
-        self.margins.apply(&other.margins);
+        self.groups.para |= other.groups.para;
+        self.groups.run |= other.groups.run;
+        self.groups.cell |= other.groups.cell;
+        self.filled |= other.filled;
     }
 
     fn read(reader: &mut PartReader, node: NodeId) -> Self {
         let doc = reader.doc;
+        let has = |group| doc.child(node, W, group).is_some();
+        let groups = RegionGroups {
+            para: has("pPr"),
+            run: has("rPr"),
+            cell: has("tcPr"),
+        };
         Self {
+            groups,
+            filled: doc
+                .child_elements(node)
+                .any(|group| doc.child_elements(group).next().is_some()),
             para: doc
                 .child(node, W, "pPr")
                 .map_or_default(|p| ParaProps::read(reader, p)),
@@ -196,6 +229,11 @@ impl TableStyle {
             .map(|(_, style)| style)
     }
 
+    /// Whether the style gives a region a property of its own. An empty `w:tblStylePr` gives none.
+    pub(crate) fn formats(&self, region: Region) -> bool {
+        self.region(region).is_some_and(|style| style.filled)
+    }
+
     /// The paragraph and run properties, the fill, the vertical alignment and the cell margins
     /// that the style gives a cell in `regions`, the regions that format the cell in the order in
     /// which they apply ([`crate::table::style_regions`]): the style's own, then each region's.
@@ -236,13 +274,15 @@ impl TableStyle {
         let mut props = self.table.clone();
         props.apply(&table.props);
         let size = (table.rows.len(), table.region_columns());
+        let formats = |region| self.formats(region);
         let mut styles = Vec::new();
         for (row_index, row) in table.rows.iter().enumerate() {
             let mut end = row.grid_before;
             for (cell_index, cell) in row.cells.iter().enumerate() {
                 let first = end;
                 end += cell.span.get();
-                let regions = crate::table::style_regions(&props, size, row_index, (first, end));
+                let regions =
+                    crate::table::style_regions(&props, formats, size, row_index, (first, end));
                 styles.push((row_index, cell_index, cell, self.for_regions(&regions)));
             }
         }
@@ -321,6 +361,8 @@ pub struct Styles {
     /// Whether a run whose `w:rStyle` names no character style takes nothing from it, rather
     /// than the run properties of the chain of the style that it names.
     character_kind_only: bool,
+    /// The rules of the document's compatibility mode, which the table styles follow.
+    mode_rules: ModeRules,
     /// Whether the run defaults are Word's own template's, as the part has no `w:rPrDefault`.
     template_run_defaults: bool,
     /// The style IDs and names that a lookup asked for and the part does not define.
@@ -358,6 +400,7 @@ impl Default for Styles {
             default_table_style: None,
             paragraph_kind_only: false,
             character_kind_only: false,
+            mode_rules: ModeRules::default(),
             template_run_defaults: false,
             missed: RefCell::default(),
         }
@@ -567,6 +610,11 @@ impl Styles {
             out.cell_margins.apply(&style.cell_margins);
             out.add_regions(&style.regions);
         }
+        if self.mode_rules.whole_table_align_wins() && out.align.is_some() {
+            for (_, region) in &mut out.regions {
+                region.align = None;
+            }
+        }
         out
     }
 
@@ -626,6 +674,11 @@ impl Styles {
     /// take nothing from it, as a target does that refers runs to character styles only.
     pub fn refer_runs_only_to_character_styles(&mut self) {
         self.character_kind_only = true;
+    }
+
+    /// Makes the table styles follow the document's compatibility mode.
+    pub(crate) fn follow_mode(&mut self, rules: ModeRules) {
+        self.mode_rules = rules;
     }
 
     /// The style ID whose chain a paragraph of the style ID `style` takes: that ID, or the
@@ -850,6 +903,7 @@ impl Styles {
             && self.default_table_style == earlier.default_table_style
             && self.paragraph_kind_only == earlier.paragraph_kind_only
             && self.character_kind_only == earlier.character_kind_only
+            && self.mode_rules == earlier.mode_rules
             && self.template_run_defaults == earlier.template_run_defaults
             && earlier
                 .by_id
@@ -2944,6 +2998,132 @@ mod tests {
         );
     }
 
+    /// For each cell of a table of `rows` rows and three columns in the table style `D` of
+    /// `styles`, one text for a row: `f` of the cell's style.
+    fn region_map(
+        styles: &str,
+        look: &str,
+        mode: CompatibilityMode,
+        f: impl Fn(&super::TableStyle) -> char,
+    ) -> Vec<String> {
+        let doc = parse(&format!(r#"<w:styles xmlns:w="{W}">{styles}</w:styles>"#));
+        let mut styles = Styles::read(&mut PartReader::new(&doc), doc.root().unwrap());
+        styles.follow_mode(ModeRules::of(mode));
+        let doc = parse(&format!(
+            r#"<w:tbl xmlns:w="{W}"><w:tblPr><w:tblLook {look}/></w:tblPr>{}</w:tbl>"#,
+            format!("<w:tr>{}</w:tr>", "<w:tc><w:p/></w:tc>".repeat(3)).repeat(4)
+        ));
+        let table = crate::table::Table::read(&mut PartReader::new(&doc), doc.root().unwrap());
+        let mut rows = vec![String::new(); 4];
+        for (row, _, _, style) in styles.table(Some("D")).cell_styles(&table) {
+            rows[row].push(f(&style));
+        }
+        rows
+    }
+
+    fn fill(style: &super::TableStyle) -> char {
+        match style.shading {
+            Some(crate::props::Color::Rgb([0xAA, ..])) => 'a',
+            Some(crate::props::Color::Rgb([0xBB, ..])) => 'b',
+            Some(_) => '?',
+            None => '.',
+        }
+    }
+
+    const ALL_BANDS: &str = r#"w:firstRow="1" w:lastRow="1" w:firstColumn="1" w:lastColumn="1" w:noHBand="0" w:noVBand="0""#;
+
+    fn band_style(sizes: &str, more: &str) -> String {
+        let band = |kind: &str, fill: &str| {
+            format!(
+                r#"<w:tblStylePr w:type="{kind}"><w:tcPr><w:shd w:val="clear" w:fill="{fill}"/></w:tcPr></w:tblStylePr>"#
+            )
+        };
+        format!(
+            r#"<w:style w:type="table" w:styleId="D"><w:tblPr>{sizes}</w:tblPr>{}{}{more}</w:style>"#,
+            band("band1Vert", "AA0000"),
+            band("band1Horz", "BB0000"),
+        )
+    }
+
+    #[test]
+    fn puts_column_bands_over_row_bands() {
+        let sizes = r#"<w:tblStyleRowBandSize w:val="1"/><w:tblStyleColBandSize w:val="1"/>"#;
+        let map = region_map(
+            &band_style(sizes, ""),
+            ALL_BANDS,
+            CompatibilityMode::Mode15,
+            fill,
+        );
+        assert_eq!(map, ["aba", "a.a", "aba", "a.a"]);
+    }
+
+    #[test]
+    fn starts_the_bands_at_a_first_row_without_formatting() {
+        let size = r#"<w:tblStyleRowBandSize w:val="1"/>"#;
+        let map = |more: &str| {
+            region_map(
+                &band_style(size, more),
+                ALL_BANDS,
+                CompatibilityMode::Mode15,
+                fill,
+            )
+        };
+        assert_eq!(map(""), ["bbb", "...", "bbb", "..."]);
+        // An empty region formats nothing.
+        let empty = r#"<w:tblStylePr w:type="firstRow"><w:tblPr/></w:tblStylePr>"#;
+        assert_eq!(map(empty), ["bbb", "...", "bbb", "..."]);
+        let bold = r#"<w:tblStylePr w:type="firstRow"><w:rPr><w:b/></w:rPr></w:tblStylePr>"#;
+        assert_eq!(map(bold), ["...", "bbb", "...", "bbb"]);
+    }
+
+    #[test]
+    fn shows_no_bands_without_a_band_size() {
+        let map =
+            |styles: &str| region_map(styles, ALL_BANDS, CompatibilityMode::Mode15, fill).concat();
+        assert_eq!(map(&band_style("", "")), "............");
+        // A size of 0 turns off the bands of the base.
+        let base = band_style(r#"<w:tblStyleRowBandSize w:val="1"/>"#, "")
+            .replace(r#"w:styleId="D""#, r#"w:styleId="B""#);
+        let derived = |size: u32| {
+            format!(
+                r#"{base}<w:style w:type="table" w:styleId="D"><w:basedOn w:val="B"/><w:tblPr><w:tblStyleRowBandSize w:val="{size}"/></w:tblPr></w:style>"#
+            )
+        };
+        assert_eq!(map(&derived(0)), "............");
+        assert_eq!(map(&derived(3)), "bbbbbbbbb...");
+    }
+
+    #[test]
+    fn takes_the_groups_of_a_derived_region_as_a_whole() {
+        let doc = parse(&format!(
+            r#"<w:styles xmlns:w="{W}">
+              <w:style w:type="table" w:styleId="B"><w:tblStylePr w:type="firstRow"><w:pPr><w:spacing w:before="240"/><w:jc w:val="center"/></w:pPr><w:rPr><w:b/></w:rPr><w:tcPr><w:vAlign w:val="center"/></w:tcPr></w:tblStylePr></w:style>
+              <w:style w:type="table" w:styleId="D"><w:basedOn w:val="B"/><w:tblStylePr w:type="firstRow"><w:pPr><w:spacing w:before="120"/></w:pPr></w:tblStylePr></w:style>
+            </w:styles>"#
+        ));
+        let styles = Styles::read(&mut PartReader::new(&doc), doc.root().unwrap());
+        let style = styles.table(Some("D"));
+        let first = style.region(Region::FirstRow).unwrap();
+        assert_eq!(first.para.before, Length::from_twips(120));
+        assert_eq!(first.para.alignment, None);
+        assert_eq!(first.run.bold, Some(true));
+        assert_eq!(first.align, Some(VerticalAlign::Center));
+    }
+
+    #[test]
+    fn whole_table_vertical_alignment_wins_from_mode_15() {
+        let styles = r#"<w:style w:type="table" w:styleId="D"><w:tcPr><w:vAlign w:val="bottom"/></w:tcPr><w:tblStylePr w:type="firstRow"><w:tcPr><w:vAlign w:val="center"/></w:tcPr></w:tblStylePr></w:style>"#;
+        let map = |mode| {
+            region_map(styles, ALL_BANDS, mode, |style| match style.align {
+                Some(VerticalAlign::Bottom) => 'b',
+                Some(VerticalAlign::Center) => 'c',
+                _ => '.',
+            })
+        };
+        assert_eq!(map(CompatibilityMode::Mode15), ["bbb"; 4]);
+        assert_eq!(map(CompatibilityMode::Mode14), ["ccc", "bbb", "bbb", "bbb"]);
+    }
+
     #[test]
     fn merges_the_regions_of_a_table_style_chain() {
         let doc = parse(TABLE_STYLES);
@@ -2951,7 +3131,9 @@ mod tests {
         let grid = styles.table(Some("Grid"));
         assert_eq!(grid.regions.len(), 2);
         let first = grid.region(Region::FirstRow).unwrap();
-        assert_eq!((first.run.italic, first.run.bold), (Some(true), Some(true)));
+        // Word 16 takes the region's `w:rPr` of the derived style as a whole, so the base's italic
+        // is gone.
+        assert_eq!((first.run.italic, first.run.bold), (None, Some(true)));
         assert_eq!(first.para.alignment, Some(Alignment::Center));
         assert!(first.borders.bottom.is_some());
         assert_eq!(grid.region(Region::LastRow).unwrap().run.bold, Some(true));
