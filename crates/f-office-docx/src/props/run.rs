@@ -77,6 +77,8 @@ pub struct RunProps {
     /// The line through the text: a single one (`w:strike`), a double one (`w:dstrike`), or
     /// none.
     pub strike: Option<Strike>,
+    /// The emphasis mark at each character (`w:em`), on a target that draws it.
+    pub(crate) emphasis: Option<EmphasisMark>,
     /// Whether the run belongs to a tracked change, which marks its lines in the margin: it
     /// lies in `w:ins` or `w:del`, or its `w:rPr` holds `w:rPrChange`.
     pub changed: Option<bool>,
@@ -1442,6 +1444,7 @@ impl RunProps {
             underline,
             underline_color,
             strike,
+            emphasis,
             changed,
             shading,
             highlight,
@@ -1754,6 +1757,7 @@ impl RunProps {
             "dstrike" => {
                 self.strike = Strike::with_double(self.strike, off_also_for_none(doc, child));
             }
+            "em" => self.emphasis = drawn_emphasis(reader, child),
             // A tracked change of the formatting, and in a paragraph mark's properties an
             // inserted mark, mark the line in the margin.
             "rPrChange" | "ins" | "moveTo" => self.changed = Some(true),
@@ -2107,15 +2111,46 @@ pub(super) const RUN_V_ALIGN: &Values<VerticalAlign> = &Values::new(&[
     own("subscript", VerticalAlign::Subscript),
 ]);
 
-/// The marks of `ST_Em` that a run's emphasis mark (`w:em`) draws: every value but `none`.
-const EMPHASIS_MARKS: [&str; 4] = ["dot", "comma", "circle", "underDot"];
+/// The emphasis mark at each character of a run's text (`w:em`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EmphasisMark {
+    /// No mark, also over an inherited one.
+    None,
+    /// A dot.
+    Dot,
+    /// A comma.
+    Comma,
+    /// A circle.
+    Circle,
+    /// A dot under the text.
+    UnderDot,
+}
+
+/// `ST_Em` of a run's `w:em`. Text outside the type counts as missing.
+const EMPHASIS: &Values<EmphasisMark> = &Values::new(&[
+    own("none", EmphasisMark::None),
+    own("dot", EmphasisMark::Dot),
+    own("comma", EmphasisMark::Comma),
+    own("circle", EmphasisMark::Circle),
+    own("underDot", EmphasisMark::UnderDot),
+]);
+
+/// The emphasis mark of `node`, a `w:em`, on a target that draws the marks. On another target
+/// it stays unread, so that runs with and without a mark join as the same text.
+fn drawn_emphasis(reader: &mut PartReader, node: NodeId) -> Option<EmphasisMark> {
+    if reader.line_kinds().draws_emphasis() {
+        reader.enumeration(node, "val", EMPHASIS)
+    } else {
+        None
+    }
+}
 
 /// The unsupported property of the run property `node`, a WordprocessingML element of the name
 /// `local`, if it is one, and whether it shows its feature: an outline, a shadow, an emboss or
 /// an imprint that is on (ECMA-376 Part 1, 17.3.2.23, 17.3.2.31, 17.3.2.13, 17.3.2.18), a
 /// double strike that is on where the part's target draws it as a single strike (17.3.2.9), an
-/// emphasis mark (17.3.2.12), and two lines in one or
-/// text turned in its line (17.3.2.10).
+/// emphasis mark where the target draws none (17.3.2.12), and two lines in one or text turned in
+/// its line (17.3.2.10).
 fn unsupported_property(
     reader: &mut PartReader,
     node: NodeId,
@@ -2135,7 +2170,10 @@ fn unsupported_property(
         ),
         "em" => (
             UnsupportedProperty::Emphasis,
-            value().is_some_and(|mark| EMPHASIS_MARKS.contains(&mark)),
+            !reader.line_kinds().draws_emphasis()
+                && value()
+                    .and_then(|mark| EMPHASIS.find(mark))
+                    .is_some_and(|(mark, ..)| *mark != EmphasisMark::None),
         ),
         "eastAsianLayout" => (
             UnsupportedProperty::EastAsianLayout,
@@ -2337,7 +2375,7 @@ pub enum UnsupportedProperty {
     /// A double strike (`w:dstrike`), which F-Office draws as a single strike on a target
     /// whose quirk `UnderlineForms` is `AllSingle`.
     DoubleStrike,
-    /// An emphasis mark (`w:em`).
+    /// An emphasis mark (`w:em`), on a target whose quirk `EmphasisMarks` is `Undrawn`.
     Emphasis,
     /// Two lines in one or text turned in its line (`w:eastAsianLayout`).
     EastAsianLayout,

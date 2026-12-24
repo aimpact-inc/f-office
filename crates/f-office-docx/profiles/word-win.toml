@@ -2298,6 +2298,11 @@ value = "ByKind"
 [quirks.DistributedGaps]
 value = "KernedTextJoined"
 
+# An emphasis mark at each character by the kind and the East Asian language, and a quarter of
+# the single line of room for it.
+[quirks.EmphasisMarks]
+value = "ByLanguage"
+
 # A picture's single solid line wholly outside its box, its outer corners round.
 [quirks.PictureLinePlace]
 value = "Outside"

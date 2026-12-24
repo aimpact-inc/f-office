@@ -1214,6 +1214,34 @@ pub enum DistributedGaps {
 }
 quirk!(DistributedGaps: EveryPiece, KernedTextJoined);
 
+/// Whether the target draws the emphasis marks of a run's text (`w:em`) and makes room for them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmphasisMarks {
+    /// It draws none, and the lines keep their height. This keeps F-Office's existing layout
+    /// rather than asserting a behavior of the targets that choose it.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    Undrawn,
+    /// Each character but a space takes a mark over or under its middle, in the text's color and
+    /// upright, whose character, font and place depend on the kind and on the run's East Asian
+    /// language (`text::emphasis`).
+    ///
+    /// A line that holds such text, also only a space of it, a line break or the paragraph's
+    /// mark, is a share of its single line higher, objects included
+    /// (`params::EMPHASIS_ROOM`): below its text for `underDot` and for the marks of
+    /// Simplified Chinese, above it for the others, and on both sides where it holds both.
+    /// Spacing below single spacing scales that room. Spacing, an at-least minimum or a line grid
+    /// that already makes the line higher than its single line by at least that room adds
+    /// nothing; the text then only moves as far as the mark needs. An exact line keeps its height
+    /// and its baseline.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    ByLanguage,
+}
+quirk!(EmphasisMarks: Undrawn, ByLanguage);
+
 /// Where the target draws the line of a picture (`a:ln` of `pic:spPr`) that is single, solid
 /// and of one color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10227,6 +10255,8 @@ pub struct Quirks {
     pub(crate) underline_forms: UnderlineForms,
     /// See [`DistributedGaps`].
     pub(crate) distributed_gaps: DistributedGaps,
+    /// See [`EmphasisMarks`].
+    pub(crate) emphasis_marks: EmphasisMarks,
     /// See [`PictureLinePlace`].
     pub(crate) picture_line_place: PictureLinePlace,
     /// See [`MetafileTopAscent`].
@@ -10655,6 +10685,7 @@ pub const NAMES: &[&str] = &[
     ScaledSteps::NAME,
     UnderlineForms::NAME,
     DistributedGaps::NAME,
+    EmphasisMarks::NAME,
     PictureLinePlace::NAME,
     MetafileTopAscent::NAME,
     EmfFrameSpan::NAME,
@@ -11099,6 +11130,7 @@ impl Quirks {
             scaled_steps: one(variant)?,
             underline_forms: one(variant)?,
             distributed_gaps: one(variant)?,
+            emphasis_marks: one(variant)?,
             picture_line_place: one(variant)?,
             metafile_top_ascent: one(variant)?,
             emf_frame_span: one(variant)?,
@@ -11511,6 +11543,7 @@ impl Quirks {
             chosen(self.scaled_steps),
             chosen(self.underline_forms),
             chosen(self.distributed_gaps),
+            chosen(self.emphasis_marks),
             chosen(self.picture_line_place),
             chosen(self.metafile_top_ascent),
             chosen(self.emf_frame_span),

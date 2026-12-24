@@ -21,6 +21,7 @@ mod aligned_tabs;
 pub(super) mod centered;
 mod color_emoji;
 pub(super) mod draw;
+mod emphasis;
 pub(super) mod height;
 mod kashida;
 mod margin;

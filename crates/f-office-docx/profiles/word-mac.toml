@@ -1847,6 +1847,10 @@ value = "AllSingle"
 [quirks.DistributedGaps]
 value = "EveryPiece"
 
+# No emphasis marks, and no room for them.
+[quirks.EmphasisMarks]
+value = "Undrawn"
+
 # No line around a picture.
 [quirks.PictureLinePlace]
 value = "Undrawn"

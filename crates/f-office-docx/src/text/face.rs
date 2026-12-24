@@ -61,6 +61,8 @@ pub struct Face {
     pub reflection: Option<DrawnReflection>,
     /// Legacy WordprocessingML embossed or imprinted text relief (`w:emboss` or `w:imprint`).
     pub relief: Option<TextRelief>,
+    /// The emphasis mark at each character of the run (`w:em`), if any.
+    pub(crate) emphasis: Option<super::emphasis::DrawnEmphasis>,
     /// Whether the run's pairs of glyphs are kerned.
     pub kerned: bool,
     /// The East Asian script of the run's language (`w:lang w:eastAsia`, or the document's
@@ -1351,6 +1353,7 @@ impl Face {
             glow: None,
             reflection: None,
             relief: None,
+            emphasis: None,
             kerned: false,
             east_asian_script: None,
             ligatures: false,

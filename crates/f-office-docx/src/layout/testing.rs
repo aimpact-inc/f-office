@@ -658,7 +658,8 @@ fn in_passes(
     let mode_rules = ModeRules::of(CompatibilityMode::read(mode.map(i64::from)));
     let body = Body::read(
         &mut PartReader::new(&body_doc)
-            .with_border_styles(crate::reader::settings::BorderStyles::of(&quirks)),
+            .with_border_styles(crate::reader::settings::BorderStyles::of(&quirks))
+            .with_line_kinds(crate::reader::settings::LineKinds::of(&quirks)),
         body_doc.root().unwrap(),
         (
             crate::reader::settings::ReaderSettings::of(&quirks)

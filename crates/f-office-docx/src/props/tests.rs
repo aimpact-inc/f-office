@@ -916,10 +916,15 @@ fn reads_vertical_alignment_and_hidden_text() {
 }
 
 /// The counts of the warnings `value-not-supported` and `double-strike-not-supported` that the
-/// run properties `xml` give on a target whose underline forms are `forms`.
+/// run properties `xml` give on a target whose underline forms are `forms`, and which draws
+/// emphasis marks where it draws the underlines by their kind.
 fn underline_warnings(xml: &str, forms: crate::quirks::UnderlineForms) -> (usize, usize) {
     let doc = parse(xml);
-    let kinds = crate::reader::settings::LineKinds::with_forms(forms);
+    let emphasis = match forms {
+        crate::quirks::UnderlineForms::AllSingle => crate::quirks::EmphasisMarks::Undrawn,
+        crate::quirks::UnderlineForms::ByKind => crate::quirks::EmphasisMarks::ByLanguage,
+    };
+    let kinds = crate::reader::settings::LineKinds::with_forms(forms, emphasis);
     let mut reader = PartReader::new(&doc).with_line_kinds(kinds);
     let run = RunProps::read(&mut reader, doc.root().unwrap());
     (
@@ -929,7 +934,7 @@ fn underline_warnings(xml: &str, forms: crate::quirks::UnderlineForms) -> (usize
 }
 
 #[test]
-fn warns_of_an_underline_or_a_double_strike_only_where_the_target_draws_another_form() {
+fn warns_of_a_line_or_an_emphasis_mark_only_where_the_target_draws_another_form_or_none() {
     use crate::quirks::UnderlineForms::{AllSingle, ByKind};
     let double = r#"<w:u w:val="double"/>"#;
     let cases = [
@@ -939,12 +944,14 @@ fn warns_of_an_underline_or_a_double_strike_only_where_the_target_draws_another_
         (r#"<w:u w:val="dotDash"/>"#, ByKind, (0, 0)),
         (r#"<w:u w:val="wave"/>"#, ByKind, (0, 0)),
         ("<w:dstrike/>", ByKind, (0, 0)),
+        (r#"<w:em w:val="dot"/>"#, ByKind, (0, 0)),
         // A target that draws every line as a single one warns of each other kind and of the
         // double strike, and of neither a single underline nor none.
         (double, AllSingle, (1, 0)),
         (r#"<w:u w:val="single"/>"#, AllSingle, (0, 0)),
         (r#"<w:u w:val="none"/>"#, AllSingle, (0, 0)),
         ("<w:dstrike/>", AllSingle, (0, 1)),
+        (r#"<w:em w:val="dot"/>"#, AllSingle, (0, 1)),
     ];
     let warned = cases.map(|(xml, forms, _)| underline_warnings(xml, forms));
     assert_eq!(warned, cases.map(|(_, _, expected)| expected));

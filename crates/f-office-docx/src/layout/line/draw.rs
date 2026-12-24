@@ -387,6 +387,7 @@ impl Layout<'_> {
         }
         let close = (steps, edge_steps, line_marks);
         let closed = self.close_line(line, &exact, run, close, origin, written);
+        self.draw_emphasis((line, rtl), &closed.0.edges, origin.baseline);
         self.east_asian_axis = None;
         closed
     }
@@ -2301,7 +2302,7 @@ fn apply_relief_shift(glyphs: &mut GlyphRun, face: &Face) {
 /// ([`TurnedGlyphs::EastAsianUpright`]): each of those glyphs is turned back, its em box starting
 /// at its origin along the line, where its vertical origin `top_of(glyph)` above the baseline lies,
 /// and centred across the line on the axis `axis` above the baseline.
-fn upright_east_asian(
+pub(super) fn upright_east_asian(
     run: GlyphRun,
     axis: Length,
     turn: Turn,

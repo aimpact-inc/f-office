@@ -764,6 +764,7 @@ const ARABIC_ALEF: char = '\u{627}';
 mod accent;
 mod bar;
 mod decisions;
+mod emphasis;
 mod face;
 mod look;
 mod radical;
@@ -784,6 +785,7 @@ pub use bar::BarLengths;
 use decisions::Invisible;
 pub(crate) use decisions::StandInLines;
 pub use decisions::{ShaperSettings, SingleLine};
+pub(crate) use emphasis::EmphasisGlyph;
 pub(crate) use face::{
     BackgroundSource, BalanceWidth, ColorEmojiMode, DistributedSides, GapIsland, GlyphSource,
     NoBreakSpaceWidth, PhoneticGuide, RunBorder, RunBorderIndex, SeaLineBreak, ShapedBreak,
@@ -1659,6 +1661,7 @@ impl<'a> Shaper<'a> {
             push(self.need_for_slot(font_slot(&cs, true), &cs, Script::Complex));
         }
         self.push_complex_others_needs(props, (text, label), out);
+        self.push_emphasis_needs(props, out);
         self.push_layout_needs(props, (text, label), out);
         self.push_split_needs(props, text, out);
     }
@@ -2723,6 +2726,7 @@ impl<'a> Shaper<'a> {
             glow: None,
             reflection: None,
             relief: None,
+            emphasis: None,
             kerned: kerned(props),
             east_asian_script: props
                 .east_asian_script()
@@ -2745,6 +2749,8 @@ impl<'a> Shaper<'a> {
             },
         };
         self.apply_face_effects(&mut face, props);
+        let mark_size = if small { size } else { full_size(props) };
+        face.emphasis = self.emphasis(props, mark_size);
         self.intern(&face)
     }
 

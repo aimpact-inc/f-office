@@ -464,11 +464,26 @@ impl Layout<'_> {
         }
     }
 
-    /// The size of a line of a paragraph with the properties `props`. `mark` is the face of the
+    /// The size of a line of a paragraph with the properties `props`, with the room that its
+    /// emphasis marks need ([`Layout::with_emphasis_room`]). `mark` is the face of the
     /// paragraph mark and whether the line is the paragraph's last one, which holds it, and
     /// which the paragraph's space after follows unless the next paragraph removes it
     /// ([`Layout::kept_after`]).
     pub(in crate::layout) fn line_box_of(
+        &self,
+        line: &Line,
+        mark: (Option<FaceIndex>, bool),
+        props: &ParaProps,
+    ) -> LineBox {
+        let size = self.text_line_box(line, mark, props);
+        let rule = props.line.unwrap_or(LineSpacing::Auto(LINE));
+        let held = mark.0.filter(|_| mark.1);
+        // quirk: EmphasisMarks::ByLanguage (src/quirks.rs)
+        self.with_emphasis_room(size, line, rule, held)
+    }
+
+    /// The size that [`Self::line_box_of`] gives the line without emphasis marks.
+    fn text_line_box(
         &self,
         line: &Line,
         mark: (Option<FaceIndex>, bool),
