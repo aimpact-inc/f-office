@@ -4,19 +4,28 @@
 //! hit-testing stay unchanged. Only layout and painting share the anchor, row numbering, repeating
 //! header rows, and seam borders between consecutive matching tables.
 
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use f_office_units::Length;
 
 use super::borders::LineAbove;
-use super::columns::CellContent;
+use super::columns::{CellContent, round_twip, scale_fixed_twips, twips_to_lengths};
 use super::line_room;
 use super::shape::{PageEdges, Shape, TableGrid};
 use crate::body::Block;
 use crate::layout::{Column, Layout, RowRests};
 use crate::props::Border;
 use crate::styles::TableStyle;
-use crate::table::{Table, TableAlignment, TableLayout, TablePlacement};
+use crate::table::{PreferredWidth, Table, TableAlignment, TableLayout, TablePlacement};
+
+/// Left-edge differences up to this many twips snap together in Word's joined-table grid
+/// (`t-borders`, `t-cell`); larger differences split a leading phantom column (`t-none`, `t-ind`).
+const GRID_SNAP_TWIPS: i64 = 7;
+/// Initial width of the leading phantom column before fixed-table scaling.
+const PHANTOM_LEFT_TWIPS: i64 = 6;
+/// Default left + right cell margin fallback when extending padding beyond `T_0`'s columns.
+const DEFAULT_PAIR_PAD_TWIPS: i64 = 216;
 
 /// The table properties that must match for two adjacent tables to join.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,11 +52,20 @@ pub(in crate::layout) fn tables_join(first: &Table, second: &Table) -> bool {
     JoinKey::of(first) == JoinKey::of(second)
 }
 
-/// Alignment and indent inherited from the first table of a joined chain.
+/// Alignment, indent, border origin, and spacing mode inherited from the first table of a chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct TableAnchor {
     pub(super) alignment: Option<TableAlignment>,
     pub(super) indent: Option<Length>,
+    pub(super) edge_shift: Option<Length>,
+    pub(super) unspaced_chain: bool,
+}
+
+/// Precomputed column widths and leading grid offset for one table in a rescaled joined chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::layout) struct TableColumnPlan {
+    pub(super) widths: Vec<Length>,
+    pub(super) left_extra: Length,
 }
 
 /// Bottom border geometry of one cell in the row immediately above a joined seam or header edge.
@@ -135,6 +153,7 @@ pub(in crate::layout) struct TableJoin {
     pub(super) seam: Option<JoinSeam>,
     pub(super) suppress_own_headers: bool,
     pub(super) joined_headers: Option<Rc<JoinedHeaders>>,
+    pub(super) column_plan: Option<TableColumnPlan>,
 }
 
 impl TableJoin {
@@ -146,6 +165,13 @@ impl TableJoin {
             && self.seam.is_none()
             && !self.suppress_own_headers
             && self.joined_headers.is_none()
+            && self.column_plan.is_none()
+    }
+
+    pub(super) fn left_extra(&self) -> Length {
+        self.column_plan
+            .as_ref()
+            .map_or(Length::ZERO, |plan| plan.left_extra)
     }
 
     pub(super) fn joined_above(&self) -> bool {
@@ -182,6 +208,121 @@ pub(in crate::layout) struct JoinedChain {
     anchor: TableAnchor,
     headers: Option<Rc<JoinedHeaders>>,
     seam: Option<JoinSeam>,
+    plans: VecDeque<Option<TableColumnPlan>>,
+}
+
+/// Collects `table` and consecutive following tables that join with it.
+fn collect_chain_tables<'a>(table: &'a Table, chunks: &[&'a [Block]]) -> Vec<&'a Table> {
+    let mut tables = vec![table];
+    for chunk in chunks {
+        let Some(Block::Table(next)) = chunk.first() else {
+            break;
+        };
+        if !tables_join(table, next) {
+            break;
+        }
+        tables.push(next);
+    }
+    tables
+}
+
+/// Raw column widths in whole twips for a fixed-layout probe table.
+fn raw_table_twips(table: &Table) -> Vec<i64> {
+    if !table.grid.is_empty() {
+        return table.grid.iter().map(|&w| round_twip(w)).collect();
+    }
+    table.rows.first().map_or_else(Vec::new, |row| {
+        row.cells
+            .iter()
+            .map(|cell| {
+                cell.width
+                    .and_then(PreferredWidth::length)
+                    .map_or(0, round_twip)
+            })
+            .collect()
+    })
+}
+
+/// Builds Case A plans when tables in a left-aligned chain differ in left border/indent origin.
+fn plan_shifted_chain(
+    raw_widths: &[Vec<i64>],
+    raw_left: &[i64],
+    base: &[i64],
+    pads: &[i64],
+    target_t: i64,
+    (min_left, spread): (i64, i64),
+) -> VecDeque<Option<TableColumnPlan>> {
+    let max_cols = base.len();
+    let mut weights = Vec::with_capacity(max_cols + 2);
+    weights.push(PHANTOM_LEFT_TWIPS);
+    weights.extend_from_slice(base);
+    weights.push(spread);
+    let mut all_pads = Vec::with_capacity(max_cols + 2);
+    all_pads.push(0);
+    all_pads.extend_from_slice(pads);
+    all_pads.push(0);
+    let scaled = scale_fixed_twips(&weights, &all_pads, target_t);
+    let phantom_left = scaled.first().copied().unwrap_or(0);
+    let right_overhang = scaled.get(max_cols + 1).copied().unwrap_or(0);
+    let core = scaled.get(1..=max_cols).unwrap_or(&[]);
+    raw_widths
+        .iter()
+        .zip(raw_left)
+        .map(|(raw, &left)| {
+            let count = raw.len();
+            let diff = left - min_left;
+            let mut twips = core.get(..count).unwrap_or(core).to_vec();
+            let left_extra = if diff <= GRID_SNAP_TWIPS {
+                if let Some(first) = twips.first_mut() {
+                    *first += phantom_left;
+                }
+                Length::ZERO
+            } else {
+                let extra_right = if diff == spread {
+                    right_overhang
+                } else {
+                    (right_overhang * diff + spread / 2) / spread
+                };
+                if let Some(last) = twips.last_mut() {
+                    *last += extra_right;
+                }
+                Length::from_twips(phantom_left).unwrap_or(Length::ZERO)
+            };
+            Some(TableColumnPlan {
+                widths: twips_to_lengths(twips),
+                left_extra,
+            })
+        })
+        .collect()
+}
+
+/// Builds Case B plans when a later table adds columns that overflow `T_0`'s target width.
+fn plan_widened_chain(
+    raw_widths: &[Vec<i64>],
+    base: &[i64],
+    pads: &[i64],
+    target_t: i64,
+    base_sum: i64,
+) -> VecDeque<Option<TableColumnPlan>> {
+    let scaled = scale_fixed_twips(base, pads, target_t);
+    raw_widths
+        .iter()
+        .map(|raw| {
+            let count = raw.len();
+            let twips = if base.get(..count) == Some(raw.as_slice()) {
+                scaled.get(..count).unwrap_or(&scaled).to_vec()
+            } else {
+                let sum_k: i64 = raw.iter().sum();
+                let target_k = (sum_k * target_t + base_sum / 2) / base_sum;
+                let table_pads = pads.get(..count.min(pads.len())).unwrap_or(pads);
+                scale_fixed_twips(raw, table_pads, target_k)
+            };
+            Some(TableColumnPlan {
+                widths: twips_to_lengths(twips),
+                left_extra: Length::ZERO,
+            })
+        })
+        .collect()
 }
 
 /// Total row count across `table` and consecutive joining table chunks following it.
@@ -252,10 +393,11 @@ pub(super) fn capture_headers(
         row_offset: 0,
         total_rows: shape.grid.join.total_rows,
         continues_after: true,
-        anchor: None,
+        anchor: shape.grid.join.anchor,
         seam: None,
         suppress_own_headers: false,
         joined_headers: None,
+        column_plan: shape.grid.join.column_plan.clone(),
     };
     Some(Rc::new(JoinedHeaders {
         table: Rc::clone(table),
@@ -276,27 +418,29 @@ impl Layout<'_> {
             && matches!(next, Some(Block::Table(next)) if tables_join(table, next))
     }
 
-    /// Computes the [`TableJoin`] for `table`, given `next` and any trailing chunks, consuming
-    /// the prior [`JoinedChain`] when compatible or starting a fresh one when `table` joins `next`.
+    /// Computes the [`TableJoin`] and remaining per-table column plans for `table`, given `next`
+    /// and trailing chunks, consuming the prior [`JoinedChain`] when compatible or starting a
+    /// fresh one when `table` joins `next`.
     pub(in crate::layout) fn begin_joined_table(
         &mut self,
         table: &Table,
         next: Option<&Block>,
         rest: &[&[Block]],
-    ) -> TableJoin {
+    ) -> (TableJoin, VecDeque<Option<TableColumnPlan>>) {
         if table.props.placement.is_some()
             || !crate::layout::decisions::join_adjacent_tables(&self.context.quirks)
         {
             self.joined_table_chain = None;
-            return TableJoin::default();
+            return (TableJoin::default(), VecDeque::new());
         }
         let continues_after = matches!(next, Some(Block::Table(n)) if tables_join(table, n));
         let key = JoinKey::of(table);
         let prior = self.joined_table_chain.take();
-        if let Some(chain) = prior.filter(|c| c.key == key) {
+        if let Some(mut chain) = prior.filter(|c| c.key == key) {
             let page = (self.output.pages.len(), self.column_index);
             let seam = chain.seam.filter(|s| s.page == page);
-            TableJoin {
+            let column_plan = chain.plans.pop_front().flatten();
+            let join = TableJoin {
                 row_offset: chain.row_offset,
                 total_rows: chain.total_rows,
                 continues_after,
@@ -304,9 +448,14 @@ impl Layout<'_> {
                 seam,
                 suppress_own_headers: true,
                 joined_headers: chain.headers,
-            }
+                column_plan,
+            };
+            (join, chain.plans)
         } else if continues_after {
-            TableJoin {
+            let tables = collect_chain_tables(table, rest);
+            let mut plans = self.plan_chain_columns(&tables);
+            let column_plan = plans.pop_front().flatten();
+            let join = TableJoin {
                 row_offset: 0,
                 total_rows: chain_total_rows(table, rest),
                 continues_after: true,
@@ -314,10 +463,123 @@ impl Layout<'_> {
                 seam: None,
                 suppress_own_headers: false,
                 joined_headers: None,
-            }
+                column_plan,
+            };
+            (join, plans)
         } else {
-            TableJoin::default()
+            (TableJoin::default(), VecDeque::new())
         }
+    }
+
+    /// Probes every table in a fixed-layout chain for its raw column widths and left origin.
+    fn probe_chain_tables(
+        &self,
+        tables: &[&Table],
+        context: &super::shape::Context,
+        rules: crate::mode::ModeRules,
+    ) -> Option<(Vec<Vec<i64>>, Vec<i64>)> {
+        let mut raw_widths = Vec::with_capacity(tables.len());
+        let mut raw_left = Vec::with_capacity(tables.len());
+        for &tbl in tables {
+            let widths = raw_table_twips(tbl);
+            if widths.is_empty() || widths.iter().any(|&w| w <= 0) {
+                return None;
+            }
+            let style = self.styles.table(tbl.props.style.as_deref());
+            let grid = TableGrid::new_with_join(
+                tbl,
+                style,
+                &self.column,
+                *context,
+                &[],
+                TableJoin::default(),
+            );
+            let mut indent = grid.props.indent.unwrap_or(Length::ZERO);
+            if self.column.cell.is_some() {
+                indent = indent.max(Length::ZERO);
+            }
+            let left = (indent + grid.edge_shift(rules)).units() / Length::UNITS_PER_TWIP;
+            raw_widths.push(widths);
+            raw_left.push(left);
+        }
+        Some((raw_widths, raw_left))
+    }
+
+    /// Computes shared fixed-layout column plans across a joining chain when tables differ in
+    /// left origin (`t-ind`, `t-none`, `t-thickbelow`, `t-dbl`, `t-three`) or overflow `T_0`'s
+    /// target width via extra columns (`t-cols3first`).
+    fn plan_chain_columns(&self, tables: &[&Table]) -> VecDeque<Option<TableColumnPlan>> {
+        let none = || VecDeque::from(vec![None; tables.len()]);
+        let Some(&first) = tables.first() else {
+            return none();
+        };
+        let style0 = self.styles.table(first.props.style.as_deref());
+        let mut props0 = style0.table.clone();
+        props0.apply(&first.props);
+        let is_fixed = props0.layout == Some(TableLayout::Fixed)
+            || (props0.layout.is_none() && self.column.in_fixed_table);
+        if !is_fixed
+            || props0.cell_spacing.is_some()
+            || props0.right_to_left.unwrap_or(false)
+            || !matches!(props0.alignment, None | Some(TableAlignment::Start))
+        {
+            return none();
+        }
+        let context = self.shape_context();
+        let rules = self
+            .settings
+            .mode_rules
+            .for_table(self.column.cell.is_some());
+        let grid0 = TableGrid::new_with_join(
+            first,
+            style0,
+            &self.column,
+            context,
+            &[],
+            TableJoin::default(),
+        );
+        let Some(target) = grid0.preferred_table_width(self.column.width, rules) else {
+            return none();
+        };
+        let target_t = round_twip(target);
+        if target_t <= 0 {
+            return none();
+        }
+        let pads0 = grid0.fixed_column_pads();
+        let Some((raw_widths, raw_left)) = self.probe_chain_tables(tables, &context, rules) else {
+            return none();
+        };
+        let max_cols = raw_widths.iter().map(Vec::len).max().unwrap_or(0);
+        let mut base = vec![0i64; max_cols];
+        for widths in &raw_widths {
+            for (slot, &w) in base.iter_mut().zip(widths) {
+                if *slot == 0 {
+                    *slot = w;
+                }
+            }
+        }
+        let pad_fallback = pads0.last().copied().unwrap_or(DEFAULT_PAIR_PAD_TWIPS);
+        let pads: Vec<i64> = (0..max_cols)
+            .map(|idx| pads0.get(idx).copied().unwrap_or(pad_fallback))
+            .collect();
+        let min_left = raw_left.iter().copied().min().unwrap_or(0);
+        let max_left = raw_left.iter().copied().max().unwrap_or(0);
+        let spread = max_left - min_left;
+        if spread > GRID_SNAP_TWIPS {
+            return plan_shifted_chain(
+                &raw_widths,
+                &raw_left,
+                &base,
+                &pads,
+                target_t,
+                (min_left, spread),
+            );
+        }
+        let base_sum: i64 = base.iter().sum();
+        if base_sum > target_t {
+            return plan_widened_chain(&raw_widths, &base, &pads, target_t, base_sum);
+        }
+        none()
     }
 
     /// Stores the [`JoinedChain`] state left by `table`'s last row for the following joined table.
@@ -328,15 +590,23 @@ impl Layout<'_> {
         column: &Column,
         least: &[Vec<CellContent>],
         shape: &Shape<'_>,
-        seam: Option<JoinSeam>,
+        (seam, plans): (Option<JoinSeam>, VecDeque<Option<TableColumnPlan>>),
     ) {
         if !shape.grid.join.continues_after {
             self.joined_table_chain = None;
             return;
         }
-        let anchor = shape.grid.join.anchor.unwrap_or(TableAnchor {
+        let rules = self.settings.mode_rules.for_table(column.cell.is_some());
+        let anchor = shape.grid.join.anchor.unwrap_or_else(|| TableAnchor {
             alignment: shape.grid.props.alignment,
             indent: shape.grid.props.indent,
+            edge_shift: (!shape.grid.right_to_left()
+                && matches!(
+                    shape.grid.props.alignment,
+                    None | Some(TableAlignment::Start)
+                ))
+            .then(|| shape.grid.edge_shift(rules)),
+            unspaced_chain: shape.grid.spacing().is_none(),
         });
         let table_rc = (!shape.grid.join.suppress_own_headers || seam.is_some())
             .then(|| Rc::new(table.clone()));
@@ -371,6 +641,7 @@ impl Layout<'_> {
             anchor,
             headers,
             seam,
+            plans,
         });
     }
 

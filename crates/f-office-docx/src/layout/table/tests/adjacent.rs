@@ -35,7 +35,9 @@ const FIXED_LOOK: &str = concat!(
 );
 
 fn plain_table(extra_props: &str, borders: &str, grid: &[i64], row_count: usize) -> String {
-    let props = format!("{borders}{extra_props}{FIXED_LOOK}");
+    let total: i64 = grid.iter().sum();
+    let props =
+        format!(r#"<w:tblW w:w="{total}" w:type="dxa"/>{borders}{extra_props}{FIXED_LOOK}"#);
     let cells: Vec<String> = (0..grid.len()).map(|col| p(&format!("c{col}"))).collect();
     let cell_refs: Vec<&str> = cells.iter().map(String::as_str).collect();
     let rows: Vec<(&str, &[&str])> =
@@ -386,5 +388,148 @@ fn joins_nested_adjacent_tables_without_leaking_outer_chain() {
         outer_ys.len(),
         3,
         "outer pair should join into 3 lines: {lines:?}"
+    );
+}
+
+fn vertical_centers(list: &DisplayList, page: usize, y_min: i64, y_max: i64) -> Vec<i64> {
+    let mut xs: Vec<i64> = list.pages()[page]
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            Item::Rect(rect) if rect.width.units() < 40 * DOT && rect.height.units() > 40 * DOT => {
+                let top = rect.y.units() / DOT;
+                let bottom = (rect.y.units() + rect.height.units()) / DOT;
+                (top >= y_min && bottom <= y_max)
+                    .then_some((rect.x.units() + rect.width.units() / 2) / DOT)
+            }
+            _ => None,
+        })
+        .collect();
+    xs.sort_unstable();
+    xs.dedup();
+    xs
+}
+
+#[test]
+fn shares_edge_shift_on_thinner_following_table() {
+    let thin_borders = concat!(
+        "<w:tblBorders>",
+        r#"<w:top w:val="single" w:sz="4" w:space="0" w:color="0000FF"/>"#,
+        r#"<w:left w:val="single" w:sz="4" w:space="0" w:color="0000FF"/>"#,
+        r#"<w:bottom w:val="single" w:sz="4" w:space="0" w:color="0000FF"/>"#,
+        r#"<w:right w:val="single" w:sz="4" w:space="0" w:color="0000FF"/>"#,
+        r#"<w:insideH w:val="single" w:sz="4" w:space="0" w:color="0000FF"/>"#,
+        r#"<w:insideV w:val="single" w:sz="4" w:space="0" w:color="0000FF"/>"#,
+        "</w:tblBorders>",
+    );
+    let first = plain_table("", GRAY_BORDERS, &[1500, 1500, 1500, 1500], 1);
+    let second = plain_table("", thin_borders, &[1500, 1500, 1500, 1500], 1);
+    let list = layout_joined(&format!("{first}{second}"), NORMAL);
+    let ys = horizontal_rows(&list, 0);
+    assert_eq!(ys.len(), 3, "{ys:?}");
+    let top_xs = vertical_centers(&list, 0, ys[0] - 2, ys[1] + 2);
+    let bot_xs = vertical_centers(&list, 0, ys[1] - 2, ys[2] + 2);
+    assert_eq!(top_xs.len(), 5, "{top_xs:?}");
+    assert_eq!(bot_xs.len(), 5, "{bot_xs:?}");
+    for (top_x, bot_x) in top_xs.iter().zip(&bot_xs) {
+        assert!(
+            (top_x - bot_x).abs() <= 1,
+            "thin table vertical lines must center on first table origin: {top_xs:?} vs {bot_xs:?}"
+        );
+    }
+}
+
+#[test]
+fn rescales_columns_when_following_table_adds_columns() {
+    let first = plain_table("", GRAY_BORDERS, &[1500, 1500, 1500], 1);
+    let second = plain_table("", GRAY_BORDERS, &[1500, 1500, 1500, 1500], 1);
+    let list = layout_joined(&format!("{first}{second}"), NORMAL);
+    let ys = horizontal_rows(&list, 0);
+    assert_eq!(ys.len(), 3, "{ys:?}");
+    let top_xs = vertical_centers(&list, 0, ys[0] - 2, ys[1] + 2);
+    let bot_xs = vertical_centers(&list, 0, ys[1] - 2, ys[2] + 2);
+    assert_eq!(top_xs.len(), 4, "{top_xs:?}");
+    assert_eq!(bot_xs.len(), 5, "{bot_xs:?}");
+    for (top_x, bot_x) in top_xs.iter().zip(&bot_xs[..4]) {
+        assert!(
+            (top_x - bot_x).abs() <= 1,
+            "three-column first table must align to rescaled four-column grid: {top_xs:?} vs {bot_xs:?}"
+        );
+    }
+}
+
+#[test]
+fn rescales_columns_on_differing_indent_and_border_width() {
+    let first = plain_table("", GRAY_BORDERS, &[1500, 1500, 1500, 1500], 1);
+    let indented = plain_table(
+        r#"<w:tblInd w:w="400" w:type="dxa"/>"#,
+        GRAY_BORDERS,
+        &[1500, 1500, 1500, 1500],
+        1,
+    );
+    let ind_list = layout_joined(&format!("{first}{indented}"), NORMAL);
+    let ind_ys = horizontal_rows(&ind_list, 0);
+    let ind_top = vertical_centers(&ind_list, 0, ind_ys[0] - 2, ind_ys[1] + 2);
+    let ind_bot = vertical_centers(&ind_list, 0, ind_ys[1] - 2, ind_ys[2] + 2);
+    assert_eq!(ind_top.len(), 5, "{ind_top:?}");
+    assert_eq!(ind_bot.len(), 5, "{ind_bot:?}");
+    assert!(
+        ind_top[1..4]
+            .iter()
+            .zip(&ind_bot[1..4])
+            .all(|(a, b)| (a - b).abs() <= 1),
+        "interior dividers must match across indent change: {ind_top:?} vs {ind_bot:?}"
+    );
+    assert!(
+        ind_bot[4] > ind_top[4],
+        "indented second table extends further right: {ind_top:?} vs {ind_bot:?}"
+    );
+
+    let thick_borders = concat!(
+        "<w:tblBorders>",
+        r#"<w:top w:val="single" w:sz="18" w:space="0" w:color="FF0000"/>"#,
+        r#"<w:left w:val="single" w:sz="18" w:space="0" w:color="FF0000"/>"#,
+        r#"<w:bottom w:val="single" w:sz="18" w:space="0" w:color="FF0000"/>"#,
+        r#"<w:right w:val="single" w:sz="18" w:space="0" w:color="FF0000"/>"#,
+        r#"<w:insideH w:val="single" w:sz="18" w:space="0" w:color="FF0000"/>"#,
+        r#"<w:insideV w:val="single" w:sz="18" w:space="0" w:color="FF0000"/>"#,
+        "</w:tblBorders>",
+    );
+    let thick_second = plain_table("", thick_borders, &[1500, 1500, 1500, 1500], 1);
+    let thick_list = layout_joined(&format!("{first}{thick_second}"), NORMAL);
+    let thick_ys = horizontal_rows(&thick_list, 0);
+    let thick_top = vertical_centers(&thick_list, 0, thick_ys[0] - 2, thick_ys[1] + 2);
+    let thick_bot = vertical_centers(&thick_list, 0, thick_ys[1] - 2, thick_ys[2] + 2);
+    assert_eq!(thick_top.len(), 5, "{thick_top:?}");
+    assert_eq!(thick_bot.len(), 5, "{thick_bot:?}");
+    assert!(
+        thick_top[1..4]
+            .iter()
+            .zip(&thick_bot[1..4])
+            .all(|(a, b)| (a - b).abs() <= 1),
+        "interior dividers must match across border-width change: {thick_top:?} vs {thick_bot:?}"
+    );
+}
+
+#[test]
+fn preserves_unspaced_grid_lines_for_spaced_following_table() {
+    let first = plain_table("", GRAY_BORDERS, &[1500, 1500, 1500, 1500], 1);
+    let second = plain_table(
+        r#"<w:tblCellSpacing w:w="60" w:type="dxa"/>"#,
+        GRAY_BORDERS,
+        &[1500, 1500, 1500, 1500],
+        1,
+    );
+    let list = layout_joined(&format!("{first}{second}"), NORMAL);
+    let ys = horizontal_rows(&list, 0);
+    assert!(ys.len() >= 4, "{ys:?}");
+    let top_xs = vertical_centers(&list, 0, ys[0] - 2, ys[1] + 2);
+    let bot_xs = vertical_centers(&list, 0, ys[1] - 2, *ys.last().unwrap() + 2);
+    assert_eq!(top_xs.len(), 5, "{top_xs:?}");
+    let left_gap = bot_xs.first().unwrap() - top_xs.first().unwrap();
+    let right_gap = top_xs.last().unwrap() - bot_xs.last().unwrap();
+    assert!(
+        left_gap > 0 && right_gap > 0 && (left_gap - right_gap).abs() <= 2,
+        "spaced follower cell boxes must sit symmetrically inside unspaced first table: {top_xs:?} vs {bot_xs:?}"
     );
 }

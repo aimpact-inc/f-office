@@ -175,12 +175,12 @@ pub(super) fn ceil_twip(len: Length) -> Length {
 }
 
 /// Rounds a length to the nearest whole twip.
-fn round_twip(len: Length) -> i64 {
+pub(super) fn round_twip(len: Length) -> i64 {
     div_round(len.units(), Length::UNITS_PER_TWIP)
 }
 
 /// Converts whole-twip counts to `Length`s, falling back to `Length::ZERO` on overflow.
-fn twips_to_lengths(twips: Vec<i64>) -> Vec<Length> {
+pub(super) fn twips_to_lengths(twips: Vec<i64>) -> Vec<Length> {
     twips
         .into_iter()
         .map(|t| Length::from_twips(t).unwrap_or(Length::ZERO))
@@ -2088,9 +2088,16 @@ impl TableGrid<'_> {
         if ncols == 0 {
             return Vec::new();
         }
+        if let Some(plan) = self.join.column_plan.as_ref()
+            && !plan.widths.is_empty()
+        {
+            self.columns = plan.widths.len();
+            return plan.widths.clone();
+        }
         if self.props.layout.is_none() && column.in_fixed_table {
             self.props.layout = Some(TableLayout::Fixed);
         }
+        let unspaced_chain = self.join.anchor.is_some_and(|a| a.unspaced_chain);
         if self.props.layout == Some(TableLayout::Fixed) {
             // The cells' widths and the spacing fit the table's own width as in a table that
             // fits its columns to their content, but the content counts for nothing.
@@ -2099,6 +2106,7 @@ impl TableGrid<'_> {
                 .cell_width_spacing(self.spacing())
                 .is_some();
             if spaced
+                && !unspaced_chain
                 && self.has_explicit_table_width()
                 && (0..ncols).all(|column| self.cell_length(column).is_some())
             {
@@ -2116,7 +2124,10 @@ impl TableGrid<'_> {
         } else {
             self.solve_fixed_unbounded(room, rules)
         };
-        if let Some(spacing) = self.table_rules.cell_width_spacing(self.spacing()) {
+        let unspaced_chain = self.join.anchor.is_some_and(|a| a.unspaced_chain);
+        if !unspaced_chain
+            && let Some(spacing) = self.table_rules.cell_width_spacing(self.spacing())
+        {
             let last = widths.len().saturating_sub(1);
             for (column, width) in widths.iter_mut().enumerate() {
                 if let Some(cell) = self.cell_length(column) {
@@ -2174,7 +2185,7 @@ impl TableGrid<'_> {
 
     /// Horizontal cell margins (left + right, in whole twips) for each column of a fixed table,
     /// used as the non-shrinking padding floor when scaling fixed columns down to `w:tblW`.
-    fn fixed_column_pads(&self) -> Vec<i64> {
+    pub(super) fn fixed_column_pads(&self) -> Vec<i64> {
         let unset_side = (!self.style.resolved)
             .then(|| self.table_rules.unset_side_margin())
             .flatten();
@@ -2320,7 +2331,7 @@ impl TableGrid<'_> {
     /// The table's preferred width resolved against its room: for `w:type="pct"`, from mode 15
     /// the room minus half the outer left and right borders, and before mode 15 the room plus
     /// the first cell's left margin and the last cell's right margin.
-    fn preferred_table_width(&self, room: Length, rules: ModeRules) -> Option<Length> {
+    pub(super) fn preferred_table_width(&self, room: Length, rules: ModeRules) -> Option<Length> {
         let base = match self.props.width? {
             PreferredWidth::Length(length) => return Some(length),
             PreferredWidth::Percent(_) => self.percent_room(room, rules),
@@ -2419,7 +2430,7 @@ fn fill_missing_columns(widths: &mut [Length], table: Length) {
 /// zero proportional rounding (`div_round_i128`) and assigning any rounding residual to column 0.
 /// When shrinking (`target < sum`), distributes the reduction proportionally to each column's
 /// content width (`weight - pad`) so horizontal cell margins are preserved.
-fn scale_fixed_twips(weights: &[i64], pads: &[i64], target: i64) -> Vec<i64> {
+pub(super) fn scale_fixed_twips(weights: &[i64], pads: &[i64], target: i64) -> Vec<i64> {
     let sum: i64 = weights.iter().sum();
     if weights.is_empty() || sum <= 0 || sum == target {
         return weights.to_vec();

@@ -167,6 +167,32 @@ struct CellState {
     joined_table_chain: Option<super::JoinedChain>,
 }
 
+/// Returns the sub-intervals of `span` not covered by any slot in `slots`.
+fn uncovered_intervals(span: (Length, Length), slots: &[Slot]) -> Vec<(Length, Length)> {
+    let mut uncovered = vec![span];
+    for slot in slots {
+        let (sl, sr) = (slot.left.min(slot.right), slot.left.max(slot.right));
+        let mut next = Vec::with_capacity(uncovered.len());
+        for (ul, ur) in uncovered {
+            if sr <= ul || sl >= ur {
+                next.push((ul, ur));
+            } else {
+                if ul < sl {
+                    next.push((ul, sl));
+                }
+                if sr < ur {
+                    next.push((sr, ur));
+                }
+            }
+        }
+        uncovered = next;
+        if uncovered.is_empty() {
+            break;
+        }
+    }
+    uncovered
+}
+
 /// Whether the placed line `line` stands on the page being laid out: a line of a cell that goes
 /// on to a later page waits for it there ([`FirstItem::Carried`]).
 pub(super) fn stays_here(_: usize, line: &PlacedLine) -> bool {
@@ -1212,12 +1238,13 @@ impl Layout<'_> {
                 prev_slot.left.min(prev_slot.right),
                 prev_slot.left.max(prev_slot.right),
             );
-            let covered = slots.iter().any(|slot| {
-                let (sl, sr) = (slot.left.min(slot.right), slot.left.max(slot.right));
-                sl < pr && sr > pl
-            });
-            if !covered {
+            let uncovered = uncovered_intervals((pl, pr), slots);
+            if matches!(uncovered.as_slice(), &[only] if only == (pl, pr)) {
                 self.inner_bottom_line(prev_slot, top);
+            } else {
+                for (ul, ur) in uncovered {
+                    self.inner_bottom_span(prev_slot, ul, ur, top);
+                }
             }
         }
     }

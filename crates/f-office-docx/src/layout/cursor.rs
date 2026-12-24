@@ -526,8 +526,8 @@ impl Layout<'_> {
                     Some(whole) => whole.rows.extend(table.rows.iter().cloned()),
                     None if more => *joined = Some(Table::clone(table)),
                     None => {
-                        let join = self.begin_joined_table(table, next, after);
-                        self.table_with_join(table, rest, join);
+                        let (join, tail_plans) = self.begin_joined_table(table, next, after);
+                        self.table_with_join(table, rest, join, tail_plans);
                     }
                 }
                 if let Some(whole) = joined.take_if(|_| !more) {
