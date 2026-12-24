@@ -35,7 +35,7 @@ use crate::quirks::PropertyDateZone;
 use crate::quirks::SmallGapBorders;
 use crate::quirks::StoryMarginArea;
 use crate::quirks::ThreeDBorders;
-use crate::quirks::{BalloonShape, CommentBracket, CommentLabel, FormatBalloons};
+use crate::quirks::{BalloonShape, CommentBracket, CommentLabel, FormatBalloons, WaveBorders};
 use crate::text_map::{BreakText, BreakTexts};
 
 use super::line::height::WholeDots;
@@ -1905,6 +1905,17 @@ pub(in crate::layout) fn white_page_border_gaps(quirks: &Quirks) -> bool {
         PageBorderGaps::Empty => false,
         // quirk: PageBorderGaps::White (src/quirks.rs)
         PageBorderGaps::White => true,
+    }
+}
+
+/// Whether the target shows a page border's side of `wave`, `doubleWave` or `dashDotStroked` as
+/// its waves or its strokes (`WaveBorders::Waves`), so that a side whose masks the caller does
+/// not give is drawn so.
+pub(in crate::layout) fn page_border_waves(quirks: &Quirks) -> bool {
+    match quirks.wave_borders {
+        WaveBorders::OneLine => false,
+        // quirk: WaveBorders::Waves (src/quirks.rs)
+        WaveBorders::Waves => true,
     }
 }
 

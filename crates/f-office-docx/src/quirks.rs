@@ -2116,7 +2116,8 @@ pub enum ArtPageBorders {
 quirk!(ArtPageBorders: NotDrawn, Pictures);
 
 /// How Word draws a line of the style `wave`, `doubleWave` or `dashDotStroked` of a table, a cell
-/// or a paragraph.
+/// or a paragraph, and a page border's side of such a style whose masks the caller does not give
+/// (`PicturePageBorders::Pieces`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WaveBorders {
     /// The line is one line of its width, with a warning that its style is not supported. This
