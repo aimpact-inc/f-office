@@ -3458,7 +3458,8 @@ fn shape_text_turn(drawing: &Floating) -> Option<Turn> {
 /// at `x` and `y`, lies when the box is drawn `drawn` high in place of its `declared` height. Word
 /// turns the declared box about its center; a box on its side then grows or shrinks to the height
 /// of its text from the top left corner that it has on the page, not about its center. Another
-/// box keeps its place. Only a DrawingML text box that fits its text is known to do so.
+/// box keeps its place. Only a DrawingML text box that fits its text is known to do so, and not
+/// one that cuts its text off or keeps it upright, whose shape is not `drawn` high.
 fn sideways_fitted_place(
     drawing: &Floating,
     (x, y): (Length, Length),
@@ -3470,7 +3471,10 @@ fn sideways_fitted_place(
         .look
         .as_ref()
         .is_some_and(|look| text_path::swaps_sides(look.text_rotation()));
+    let has_other_height = matches!(drawing.text_turn, TextTurn::UprightSwapped(_))
+        || drawing.vertical_overflow == crate::floating::VerticalOverflow::Clipped;
     if !drawing.fits_text
+        || has_other_height
         || !by_offsets
         || !sideways
         || drawing.written_in == crate::floating::DrawingMarkup::Vml

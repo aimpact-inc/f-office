@@ -492,3 +492,15 @@ fn a_text_box_on_its_side_that_fits_its_text_keeps_its_corner_on_the_page() {
         "{left:?}"
     );
 }
+
+/// A box that cuts its text off is drawn as high as the lines that it keeps, so the height of its
+/// whole text does not move it: it turns about the same point as at another angle.
+#[test]
+fn a_text_box_on_its_side_that_cuts_its_text_off_keeps_its_place() {
+    let body = r#"<wps:bodyPr vertOverflow="clip"><a:spAutoFit/></wps:bodyPr>"#;
+    let center = |degrees| {
+        let turn = line_of_turned_box(degrees, body).turn;
+        turn.expect("the turn of the line").from
+    };
+    assert_eq!(center(90), center(30));
+}
