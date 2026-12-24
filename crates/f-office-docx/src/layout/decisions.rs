@@ -35,7 +35,10 @@ use crate::quirks::PropertyDateZone;
 use crate::quirks::SmallGapBorders;
 use crate::quirks::StoryMarginArea;
 use crate::quirks::ThreeDBorders;
-use crate::quirks::{BalloonShape, CommentBracket, CommentLabel, FormatBalloons, WaveBorders};
+use crate::quirks::{
+    BalloonShape, BoxSideReach, CellParagraphBorders, CommentBracket, CommentLabel, FormatBalloons,
+    WaveBorders,
+};
 use crate::text_map::{BreakText, BreakTexts};
 
 use super::line::height::WholeDots;
@@ -1905,6 +1908,26 @@ pub(in crate::layout) fn white_page_border_gaps(quirks: &Quirks) -> bool {
         PageBorderGaps::Empty => false,
         // quirk: PageBorderGaps::White (src/quirks.rs)
         PageBorderGaps::White => true,
+    }
+}
+
+/// Whether the side lines of a paragraph's box run through the paragraph's own space where it
+/// draws no top or no bottom line (`BoxSideReach::Spacing`).
+pub(in crate::layout) fn box_sides_take_spacing(quirks: &Quirks) -> bool {
+    match quirks.box_side_reach {
+        BoxSideReach::Lines => false,
+        // quirk: BoxSideReach::Spacing (src/quirks.rs)
+        BoxSideReach::Spacing => true,
+    }
+}
+
+/// Whether no cell clip cuts the border lines of a cell's paragraph
+/// (`CellParagraphBorders::Whole`).
+pub(in crate::layout) fn whole_cell_paragraph_borders(quirks: &Quirks) -> bool {
+    match quirks.cell_paragraph_borders {
+        CellParagraphBorders::Clipped => false,
+        // quirk: CellParagraphBorders::Whole (src/quirks.rs)
+        CellParagraphBorders::Whole => true,
     }
 }
 

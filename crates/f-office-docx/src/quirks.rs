@@ -2139,6 +2139,48 @@ pub enum WaveBorders {
 }
 quirk!(WaveBorders: OneLine, Waves);
 
+/// How far the side lines of a paragraph's box reach where the paragraph draws no top or no
+/// bottom line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoxSideReach {
+    /// From the top of the paragraph's first line to the bottom of its last line, and through the
+    /// space between two paragraphs that share a box. This is F-Office's own layout.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    Lines,
+    /// Also through the paragraph's own space: without a top line from the end of the space after
+    /// of the paragraph before, and without a bottom line down to the end of the paragraph's space
+    /// after. A shaded paragraph takes that space only on the side of a paragraph that shares its
+    /// box.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    Spacing,
+}
+quirk!(BoxSideReach: Lines, Spacing);
+
+/// Whether the clip of a table cell cuts the border lines of the cell's paragraphs, where the
+/// target clips what a cell draws ([`CellClip`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CellParagraphBorders {
+    /// The cell's clip cuts them, as it cuts the text and the shading. This is F-Office's own
+    /// layout.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    Clipped,
+    /// They are drawn whole, over the cell's margins and beyond its edges, also below a row of an
+    /// exact height. The shading stays cut.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    Whole,
+}
+quirk!(CellParagraphBorders: Clipped, Whole);
+
 /// How Word draws a page border's side of `wave`, `doubleWave` or `dashDotStroked`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PicturePageBorders {
@@ -9443,6 +9485,10 @@ pub struct Quirks {
     pub(crate) art_page_borders: ArtPageBorders,
     /// See [`WaveBorders`].
     pub(crate) wave_borders: WaveBorders,
+    /// See [`BoxSideReach`].
+    pub(crate) box_side_reach: BoxSideReach,
+    /// See [`CellParagraphBorders`].
+    pub(crate) cell_paragraph_borders: CellParagraphBorders,
     /// See [`PicturePageBorders`].
     pub(crate) picture_page_borders: PicturePageBorders,
     /// See [`PageBorderLines`].
@@ -10208,6 +10254,8 @@ pub const NAMES: &[&str] = &[
     LargeGapBorders::NAME,
     ArtPageBorders::NAME,
     WaveBorders::NAME,
+    BoxSideReach::NAME,
+    CellParagraphBorders::NAME,
     PicturePageBorders::NAME,
     PageBorderLines::NAME,
     CellTextRoom::NAME,
@@ -10648,6 +10696,8 @@ impl Quirks {
             large_gap_borders: one(variant)?,
             art_page_borders: one(variant)?,
             wave_borders: one(variant)?,
+            box_side_reach: one(variant)?,
+            cell_paragraph_borders: one(variant)?,
             picture_page_borders: one(variant)?,
             page_border_lines: one(variant)?,
             cell_text_room: one(variant)?,
@@ -11056,6 +11106,8 @@ impl Quirks {
             chosen(self.large_gap_borders),
             chosen(self.art_page_borders),
             chosen(self.wave_borders),
+            chosen(self.box_side_reach),
+            chosen(self.cell_paragraph_borders),
             chosen(self.picture_page_borders),
             chosen(self.page_border_lines),
             chosen(self.cell_text_room),

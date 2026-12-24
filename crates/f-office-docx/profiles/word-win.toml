@@ -630,6 +630,15 @@ value = "Pictures"
 [quirks.WaveBorders]
 value = "Waves"
 
+# The side lines of a paragraph's box run through its space before and after where it draws no top
+# or no bottom line there.
+[quirks.BoxSideReach]
+value = "Spacing"
+
+# No cell clip cuts the border lines of a paragraph.
+[quirks.CellParagraphBorders]
+value = "Whole"
+
 # A page border's side of wave, doubleWave or dashDotStroked is a row of pieces, small pictures
 # of the side's color with masks of one bit a pixel, in a band of a fixed width.
 [quirks.PicturePageBorders]

@@ -338,6 +338,14 @@ value = "NotDrawn"
 [quirks.WaveBorders]
 value = "OneLine"
 
+# The side lines of a paragraph's box run from its first line to its last.
+[quirks.BoxSideReach]
+value = "Lines"
+
+# A cell's clip cuts the border lines of its paragraphs.
+[quirks.CellParagraphBorders]
+value = "Clipped"
+
 # A page border's side of wave, doubleWave or dashDotStroked is one line of its width.
 [quirks.PicturePageBorders]
 value = "OneLine"

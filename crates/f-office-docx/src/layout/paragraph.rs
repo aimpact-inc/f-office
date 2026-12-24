@@ -641,6 +641,15 @@ impl Group {
         }
     }
 
+    /// Whether the side lines of a paragraph with `props` that draws no line on the side of its
+    /// box towards the paragraph `neighbor`, the one before or after it, run through its own
+    /// space there, on a target whose side lines take that space
+    /// ([`super::decisions::box_sides_take_spacing`]): not those of a shaded paragraph, except
+    /// towards a paragraph of the same box.
+    fn sides_take_space(neighbor: Option<&BorderKey>, props: &ParaProps) -> bool {
+        paragraph_fill(props).is_none() || neighbor == BorderKey::of(props).as_ref()
+    }
+
     /// The line between this paragraph and the one before it that a paragraph with `props`
     /// draws: the side between the paragraphs of its borders, when it does not start its group.
     /// A target that does not draw that side has dropped it from the borders.
@@ -693,6 +702,12 @@ struct BoxFrom {
     /// the shading starts below that line: the line's top edge as drawn, and in a table cell, a
     /// frame or a text box the end of the space after of the paragraph before.
     line_between: Option<Length>,
+    /// Whether the side lines run through the paragraph's space after where it draws no bottom
+    /// line ([`Group::sides_take_space`]).
+    takes_space: bool,
+    /// The part of a cell of a row that splits in which the box started
+    /// ([`Layout::part_step`]). In a later part, the side lines start at the top of that part.
+    part: Option<usize>,
 }
 
 /// Whether a paragraph starts a page with `w:pageBreakBefore`, so that a chain of kept blocks
@@ -2306,7 +2321,11 @@ impl Layout<'_> {
     ) {
         self.flush_paragraph_pictures();
         self.warn_of_paragraph_features(lines, props, features);
-        let (sides, fill) = self.last_part_start((from.sides, from.fill), from.framed);
+        let sides = match self.part_top() {
+            Some(top) if self.part_step() != from.part => (from.sides.0, top, None),
+            _ => from.sides,
+        };
+        let (sides, fill) = self.last_part_start((sides, from.fill), from.framed);
         let above = above.map(|meet| FillMeet {
             line_between: from.line_between,
             ..meet
@@ -2315,7 +2334,7 @@ impl Layout<'_> {
             (lines, mark_face),
             (props, bottom),
             (sides, fill, above),
-            (dropped_end, paragraph.id),
+            (dropped_end, paragraph.id, from.takes_space),
         );
         self.page_after_end(paragraph, resolved, lines);
     }
@@ -2371,12 +2390,14 @@ impl Layout<'_> {
         (sides, fill): (&mut SidesFrom, &mut FillFrom),
     ) {
         let Some(border) = top else { return };
+        let first = self.items.len();
         let entry = self.open_box_line();
         let (line_top, inner) = self.top_border((lines, mark_face), props, border);
         let drawn = entry.map(|(entry, first)| DrawnLine {
             entry,
             places: (first, self.items.len()),
         });
+        self.free_cell_borders(first);
         sides.1 = line_top.unwrap_or(sides.1);
         sides.2 = drawn_edge(border, inner, drawn);
         fill.2 = self.device.fill_edge(inner).unwrap_or(fill.2);
@@ -2413,6 +2434,11 @@ impl Layout<'_> {
         };
         let sides_top = if moved_below_wrap {
             self.y
+        } else if super::decisions::box_sides_take_spacing(&self.context.quirks)
+            && top.is_none()
+            && Group::sides_take_space(group.previous.as_ref(), opening)
+        {
+            self.y - self.own_space_before
         } else {
             group.sides_top(opening, (start, self.y))
         };
@@ -2425,7 +2451,9 @@ impl Layout<'_> {
         let mut line_between = None;
         if let Some(border) = between {
             let space_end = self.device.snap(self.y - self.own_space_before);
+            let first = self.items.len();
             let (line_top, inner) = self.between_line(props, border, moved_below_wrap);
+            self.free_cell_borders(first);
             if let Some(edge) = self.device.fill_edge(inner) {
                 fill.2 = edge;
                 line_between = Some(if self.in_cell_frame_or_text_box() {
@@ -2442,6 +2470,9 @@ impl Layout<'_> {
             fill,
             framed,
             line_between,
+            takes_space: super::decisions::box_sides_take_spacing(&self.context.quirks)
+                && Group::sides_take_space(group.next.as_ref(), props),
+            part: self.part_step(),
         }
     }
 
@@ -2507,6 +2538,8 @@ impl Layout<'_> {
             fill,
             framed,
             line_between: None,
+            takes_space: from.takes_space,
+            part: from.part,
         };
     }
 
@@ -2569,13 +2602,14 @@ impl Layout<'_> {
     /// Closes a paragraph's bottom border, side lines, fill and trailing spacing state. The box
     /// of a frame's last paragraph that reaches down to the frame's bottom stays open for the
     /// frame to close ([`Self::leave_frame_last_box_open`]). The fill meets the fill of the
-    /// shaded paragraph right before as `above` says, and the next paragraph learns of it.
+    /// shaded paragraph right before as `above` says, and the next paragraph learns of it. With
+    /// `takes_space`, side lines without a bottom line run on through the space after.
     fn finish_paragraph_frame(
         &mut self,
         (lines, mark_face): (&[Line], Option<FaceIndex>),
         (props, bottom): (&ParaProps, Option<crate::props::Border>),
         (sides_from, fill_from, above): (SidesFrom, FillFrom, Option<FillMeet>),
-        (dropped_end, paragraph_id): (bool, crate::body::ParagraphId),
+        (dropped_end, paragraph_id, takes_space): (bool, crate::body::ParagraphId, bool),
     ) {
         self.held_borders = HeldBorders::NONE;
         if self.leave_frame_last_box_open((paragraph_id, props, bottom), (sides_from, fill_from)) {
@@ -2588,6 +2622,7 @@ impl Layout<'_> {
         let last = lines
             .last()
             .map(|line| self.line_box_of(line, (mark_face, true), props));
+        let first = self.items.len();
         let bottom_inner = bottom.map(|border| {
             let entry = self.open_box_line();
             let inner = self.bottom_border(props, border, last);
@@ -2602,11 +2637,29 @@ impl Layout<'_> {
         let bottom_line =
             bottom_inner.and_then(|(border, inner, drawn)| drawn_edge(border, inner, drawn));
         let bottom_drawn = bottom_line.is_some();
+        let end = self.y;
+        if bottom.is_none() && takes_space {
+            let broken = lines.last().is_some_and(Line::breaks_page_or_column);
+            self.y += self.kept_after(props, !broken);
+        }
         self.side_lines(sides_from, props, bottom_line);
+        self.y = end;
+        self.free_cell_borders(first);
         let fill = self.fill_paragraph(fill_from, (fill_to, above), props);
         self.finish_paragraph_spacing(lines, props, dropped_end, paragraph_id);
         if let Some(previous) = self.previous.as_mut() {
             previous.fill = fill.filter(|_| !bottom_drawn);
+        }
+    }
+
+    /// Lets no cell clip cut the border lines of a paragraph in a table cell, the page items from
+    /// the place `first` on, where the target draws them whole
+    /// ([`super::decisions::whole_cell_paragraph_borders`]).
+    fn free_cell_borders(&mut self, first: usize) {
+        if self.column.cell.is_some()
+            && super::decisions::whole_cell_paragraph_borders(&self.context.quirks)
+        {
+            self.items.stand_alone(first);
         }
     }
 

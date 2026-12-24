@@ -1480,6 +1480,12 @@ impl Layout<'_> {
         (step > 0).then(|| self.fragment_top_at(&fragment.limits, step))
     }
 
+    /// The number of the part that the layout fills now of a cell of a row that splits; none
+    /// elsewhere.
+    pub(in crate::layout) fn part_step(&self) -> Option<usize> {
+        self.fragment.as_ref().map(|fragment| fragment.step())
+    }
+
     /// Places a line inside a splitting cell's fragment, keeping its footnotes on the part
     /// where the line lands and splitting the last footnote when part of it fits.
     pub(in crate::layout) fn carry_line_with_notes(
