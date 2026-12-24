@@ -8769,8 +8769,8 @@ pub enum BoxCorners {
 }
 quirk!(BoxCorners: Crossed, Nested);
 
-/// How the lines of a table's sides meet at a joint where one of the two sides, a top or bottom
-/// line and a vertical line of the cells, has more than one line (`layout/table/borders.rs`).
+/// How the lines of a table's sides meet in the box where the lines across cross the vertical
+/// lines of the cells (`layout/table/borders/crossings.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableJoints {
     /// Each line of a side runs through the joint, across the lines and the gaps of the other
@@ -8779,18 +8779,25 @@ pub enum TableJoints {
     /// - class: undocumented
     /// - status: derived
     Crossed,
-    /// Two sides that draw the same lines (one width and one style, a thick and thin style
-    /// counting as its thin and thick turn) nest: each quarter of the joint between an arm
-    /// across and an arm down, where both sides run on, claims the lines of the two sides that
-    /// lie nearer to it, the middle line of an odd number to both, and there the two lines of
-    /// the same depth from the quarter's corner meet, each running to the far edge of the
-    /// other; a line that meets none runs through the joint. Two sides that differ meet with
-    /// one side over, whose lines run through the joint while the other side's lines stop at
-    /// its edge: at a T the side that runs on through the joint, at a cross the side whose
-    /// lines span more across the joint and the horizontal side where both span the same, and
-    /// at a corner the horizontal side. Dashed sides cross. Where single solid lines meet, one
-    /// color covers the whole crossing: that of the upper vertical line where the vertical line
-    /// runs on in one width and is the heavier, else that of the heavier line across.
+    /// One side covers the box where a vertical side and the sides across meet, and the other
+    /// sides stop at the box. Of two sides, the heavier one is the one that a cell draws where
+    /// two cells meet (`CellLineTies::Weight`). Two sides draw the same lines where they have
+    /// one width and one style, a thick and thin style counting as its thin and thick turn.
+    ///
+    /// Where the vertical side and the side across both go on past the box as the same lines,
+    /// the heavier one covers it, the side across of two as heavy. Where only the vertical side
+    /// does, it covers the box, unless an arm across is as heavy and darker. Else an arm across
+    /// covers it: the left arm where it looks as the heavier vertical arm does, for that line
+    /// turns there, and else the heavier one. On the table's top and bottom line, that is the
+    /// right arm unless the left one turns down or up there, and of two arms as heavy the darker.
+    ///
+    /// Where the side that covers the box has several lines and an arm of the other direction
+    /// draws the same lines, the lines nest: each quarter of the box between an arm across and an
+    /// arm down claims the lines that lie nearer to it, the middle line of an odd number to both,
+    /// and there the two lines of the same depth from the quarter's corner meet, each running to
+    /// the far edge of the other; a line that meets none runs through the box. Every other side
+    /// runs through the box. A thick side from the left between two rows ends as far right of the
+    /// vertical line's left edge as it is high, under a thinner line on its right.
     ///
     /// - class: undocumented
     /// - status: derived

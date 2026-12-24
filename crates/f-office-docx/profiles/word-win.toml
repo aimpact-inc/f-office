@@ -2005,8 +2005,8 @@ value = "AfterBreakLine"
 [quirks.BoxCorners]
 value = "Nested"
 
-# Where a table's side of more than one line meets another side, two sides that draw the same
-# lines nest at the joint, and of two that differ the side that runs on is over.
+# Where the lines of a table's sides meet, one side covers the box, the one that runs on or the
+# heavier one, and sides of several lines that draw the same lines nest.
 [quirks.TableJoints]
 value = "Nested"
 

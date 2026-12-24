@@ -14,9 +14,10 @@ use crate::layout::{Layout, decisions};
 use crate::props::{Border, DashStyle};
 
 mod crossings;
-mod joints;
+mod nested;
 
-pub(super) use crossings::LineAbove;
+use crossings::Ink;
+pub(super) use crossings::{LineAbove, RowLines};
 
 /// Where the table's own outline ends below a row of a table with cell spacing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1485,7 +1486,13 @@ impl Layout<'_> {
             for slot in slots {
                 self.foot_line_ends(slot, y, &mut above);
             }
-            self.split_lines_at_junctions((from, ends, None), &above, part);
+            let row = RowLines {
+                above: &above,
+                band: None,
+                foot: true,
+                first: false,
+            };
+            self.split_lines_at_junctions((from, ends), row, part);
         }
     }
 
@@ -1510,6 +1517,7 @@ impl Layout<'_> {
         ] {
             let Some(border) = border else { continue };
             let number = self.items.len();
+            let run_on = above.len();
             for (index, &line) in slot.sides.parts(side).iter().enumerate() {
                 let found = self.run_on_to((border, index), line, (start, top));
                 let at = Point {
@@ -1517,13 +1525,8 @@ impl Layout<'_> {
                     y: found.unwrap_or(start),
                 };
                 if found.is_some() {
-                    above.push(LineAbove {
-                        at,
-                        width: line.thick,
-                        color: part_color(border, index),
-                        waves: None,
-                        whole: false,
-                    });
+                    let look = (line.thick, part_color(border, index));
+                    above.push(LineAbove::run_on(at, look, (run_on, border)));
                 }
                 self.push_line(
                     (border, number),
@@ -1569,19 +1572,17 @@ impl Layout<'_> {
     }
 
     /// Cuts the lines that a row, or a part of a row, drew from item `from` on at their
-    /// junctions ([`Self::split_at_junctions`]), with the vertical lines of the row above
-    /// `above` that run on into it, unless cell spacing gives each of its cells `slots` a box
-    /// of its own. The band of the row's top lines ends at `band` on the device, where it is
-    /// known. Gives the row's vertical lines for the row below, or none.
+    /// junctions ([`Self::split_at_junctions`]) at their place `row` in the table, unless cell
+    /// spacing gives each of its cells `slots` a box of its own. Gives the row's vertical lines for the row below, or none.
     pub(super) fn cut_at_junctions(
         &mut self,
-        (from, band): (usize, Option<Length>),
-        above: &[LineAbove],
+        from: usize,
+        row: RowLines<'_>,
         slots: &[Slot],
         part: &f_office_warnings::Name,
     ) -> Vec<LineAbove> {
         if slots.iter().all(|slot| slot.gaps.is_none()) {
-            self.split_at_junctions((from, band), above, part)
+            self.split_at_junctions(from, row, part)
         } else {
             self.draw_waves(from, part);
             Vec::new()
@@ -1606,8 +1607,15 @@ impl Layout<'_> {
         for slot in slots {
             self.cell_borders(slot, span, last);
         }
-        decisions::page_part_junctions(&self.context.quirks)
-            .then(|| self.cut_at_junctions((from, None), above, slots, part))
+        decisions::page_part_junctions(&self.context.quirks).then(|| {
+            let row = RowLines {
+                above,
+                band: None,
+                foot: false,
+                first: above.is_empty(),
+            };
+            self.cut_at_junctions(from, row, slots, part)
+        })
     }
 
     /// Takes back the bottom border line that [`Self::bottom_line`] drew below `slot`'s cell
@@ -1685,46 +1693,30 @@ impl Layout<'_> {
     /// row whose edges a length does not reach ([`drawn_lines`]).
     pub(super) fn split_at_junctions(
         &mut self,
-        (from, band): (usize, Option<Length>),
-        above: &[LineAbove],
+        from: usize,
+        row: RowLines<'_>,
         part: &f_office_warnings::Name,
     ) -> Vec<LineAbove> {
         let all = self.items.len();
-        self.split_lines_at_junctions((from, all, band), above, part)
+        self.split_lines_at_junctions((from, all), row, part)
     }
 
-    /// The joints of the lines `horizontal` across and `vertical` down whose sides have more
-    /// than one line, on a target whose lines nest at such a joint; none on another target.
-    fn nested_joints(
-        &self,
-        horizontal: &[DrawnLine],
-        vertical: &[DrawnLine],
-        above: &[Point],
-    ) -> Vec<joints::Joint> {
-        if decisions::nested_table_joints(&self.context.quirks) {
-            joints::joints(horizontal, vertical, above)
-        } else {
-            Vec::new()
-        }
-    }
-
-    /// The squares where the lines `horizontal` across and `vertical` down of a row meet, below
-    /// the vertical lines `above` of the row above, and the joints of the sides of more than one
-    /// line, where the band of the row's top lines ends at `band` on the device. On a target
-    /// whose lines nest, one line covers each crossing of single lines
-    /// ([`crossings::cover_crossings`]).
+    /// The squares where the lines `horizontal` across and `vertical` down of a row meet at the
+    /// place `row`, and, on a target whose lines nest, what the crossings draw that show more
+    /// than one rectangle ([`crossings::cover_crossings`]).
     fn crossings(
         &self,
         (horizontal, vertical): (&[DrawnLine], &[DrawnLine]),
-        (above, band): (&[LineAbove], Option<Length>),
-    ) -> (Vec<Junction>, Vec<joints::Joint>) {
-        let points: Vec<Point> = above.iter().map(|line| line.at).collect();
+        row: RowLines<'_>,
+    ) -> (Vec<Junction>, Vec<crossings::Drawn>) {
+        let points: Vec<Point> = row.above.iter().map(|line| line.at).collect();
         let mut squares = junctions(horizontal, vertical, &points);
-        let joints = self.nested_joints(horizontal, vertical, &points);
-        if decisions::nested_table_joints(&self.context.quirks) {
-            crossings::cover_crossings((horizontal, vertical), (above, band), &mut squares);
-        }
-        (squares, joints)
+        let drawn = if decisions::nested_table_joints(&self.context.quirks) {
+            crossings::cover_crossings((horizontal, vertical), row, &mut squares)
+        } else {
+            Vec::new()
+        };
+        (squares, drawn)
     }
 
     /// Splits the lines from item `from` on at their junctions, as
@@ -1732,8 +1724,8 @@ impl Layout<'_> {
     /// lines through a line across, which run down whatever their shape ([`by_direction`]).
     fn split_lines_at_junctions(
         &mut self,
-        (from, down, band): (usize, usize, Option<Length>),
-        above: &[LineAbove],
+        (from, down): (usize, usize),
+        row: RowLines<'_>,
         part: &f_office_warnings::Name,
     ) -> Vec<LineAbove> {
         let items = self.items.placed(from..self.items.len());
@@ -1750,16 +1742,22 @@ impl Layout<'_> {
             .map_or_else(Vec::new, |()| cell_cuts(&horizontal, &vertical, lead));
         let horizontal = joined(horizontal);
         let drawn = drawn_once(&vertical);
-        let (squares, joints) = self.crossings((&horizontal, &drawn), (above, band));
-        let order = SquareOrder::of(&squares);
-        let rooms: Vec<Junction> = cell_cuts.iter().map(|cell_cut| cell_cut.room).collect();
-        let dashed_order = SquareOrder::of(&[squares.as_slice(), &rooms].concat());
+        let (squares, crossings) = self.crossings((&horizontal, &drawn), row);
+        let mut boxes: Vec<_> = squares.iter().map(|square| square.edges).collect();
+        boxes.extend(crossings.iter().map(|crossing| crossing.edges));
+        let order = SquareOrder::of(boxes.clone());
+        boxes.extend(cell_cuts.iter().map(|cell_cut| cell_cut.room.edges));
+        let dashed_order = SquareOrder::of(boxes);
         // The items of the page before the row's lines, for the limit of the dashes.
         let held = self.items.count_before(from);
         let mut pieces: Vec<Item> = Vec::new();
         // The items that the pieces so far paint, for the limit of the dashes.
         let mut painted_so_far = 0;
         let mut whole = false;
+        // The lines that run on past a crossing show under the other lines, and the pieces of a
+        // crossing's box in their order after all of them.
+        let under = crossings.iter().flat_map(|crossing| &crossing.past);
+        whole |= ink(under, (held, &mut painted_so_far), &mut pieces);
         for (lines, direction) in [(&horizontal, Direction::Across), (&drawn, Direction::Down)] {
             for line in lines {
                 let order = if line.breaks() && direction == Direction::Across {
@@ -1767,11 +1765,7 @@ impl Layout<'_> {
                 } else {
                     &order
                 };
-                let side = line.side.map(|(number, _)| number);
-                let kept = cut(line.edges, order, direction)
-                    .into_iter()
-                    .filter(|&piece| joints::keeps(&joints, side, piece));
-                for piece in kept {
+                for piece in cut(line.edges, order, direction) {
                     let piece = started(piece, (line, direction), (&cell_cuts, lead));
                     let (item, limited) = drawn_piece(
                         piece,
@@ -1785,6 +1779,8 @@ impl Layout<'_> {
                 }
             }
         }
+        let inked = crossings.iter().flat_map(|crossing| &crossing.inked);
+        whole |= ink(inked, (held, &mut painted_so_far), &mut pieces);
         if whole {
             self.output.warnings.push(crate::Warning::LimitReached {
                 part: part.clone(),
@@ -1797,20 +1793,18 @@ impl Layout<'_> {
             .iter()
             .chain(cell_cuts.iter().map(|cell_cut| &cell_cut.square))
         {
-            if let Some(color) = joints::square_color(&joints, square) {
-                let (waves, direction) = square.waves.unzip();
-                let (item, _) = drawn_piece(
-                    square.edges,
-                    (waves, color),
-                    direction.unwrap_or(Direction::Across),
-                    held + painted_so_far,
-                );
-                pieces.extend(std::iter::repeat_n(item, square.count));
-            }
+            let (waves, direction) = square.waves.unzip();
+            let (item, _) = drawn_piece(
+                square.edges,
+                (waves, square.color),
+                direction.unwrap_or(Direction::Across),
+                held + painted_so_far,
+            );
+            pieces.extend(std::iter::repeat_n(item, square.count));
         }
         self.items.cut(from);
         self.items.extend_lines(pieces);
-        vertical.iter().map(LineAbove::of).collect()
+        LineAbove::all(&vertical)
     }
 
     /// Draws the lines from item `from` on that show waves as their waves, each in its place, in
@@ -1849,8 +1843,8 @@ impl Layout<'_> {
     /// between them, and Word draws it once. Only the border lines on the items being filled
     /// count ([`PageItems`]). The line keeps the dashes of the border's style where the
     /// target draws a table's lines of a dash style as their dashes, and the side `number` of
-    /// the lines that one side of a cell's border draws together, which the joints of the
-    /// lines read ([`joints`]).
+    /// the lines that one side of a cell's border draws together, which the crossings of the
+    /// lines read ([`crossings`]).
     fn push_line(&mut self, (border, number): (Border, usize), line: Rect) {
         self.push_marked_line((border, number), line, false);
     }
@@ -1872,6 +1866,30 @@ impl Layout<'_> {
             );
         }
     }
+}
+
+/// Adds the items of the pieces `inks` of the crossings of a row to `pieces`, on a page with
+/// `held` items before the row's lines, whose pieces so far paint `painted_so_far` items, which
+/// it counts on. Says whether the limit of the page's dashes made a piece whole.
+fn ink<'i>(
+    inks: impl Iterator<Item = &'i Ink>,
+    (held, painted_so_far): (usize, &mut usize),
+    pieces: &mut Vec<Item>,
+) -> bool {
+    let mut whole = false;
+    for ink in inks {
+        let (dash, direction) = ink.dash.unzip();
+        let (item, limited) = drawn_piece(
+            ink.edges,
+            (dash, ink.color),
+            direction.unwrap_or(Direction::Across),
+            held + *painted_so_far,
+        );
+        whole |= limited;
+        *painted_so_far += painted(&item);
+        pieces.push(item);
+    }
+    whole
 }
 
 /// The filled rectangle of a border line from `at`, `width` across and `height` down, in the
@@ -2149,15 +2167,13 @@ struct CellCut {
 }
 
 /// A junction square: its edges, its color, the style and the direction of the waves of the line
-/// that it belongs to, if that line shows any, how many times it is drawn, and the numbers of the
-/// sides of its horizontal and its vertical line, if any.
+/// that it belongs to, if that line shows any, and how many times it is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Junction {
     edges: Edges<Length>,
     color: Rgb,
     waves: Option<(DashStyle, Direction)>,
     count: usize,
-    sides: (Option<usize>, Option<usize>),
 }
 
 /// The lines across and the lines down of `lines`, the rectangles of the items from `from` on
@@ -2210,9 +2226,16 @@ fn drawn_lines<'i>(
 }
 
 /// Joins the horizontal lines that continue each other, as the top lines of cells side by
-/// side do, into one line.
+/// side do, into one line. A line of a side of several lines joins only one of a side that draws
+/// the same lines, so that the lines of a side stay as long as each other.
 fn joined(mut lines: Vec<DrawnLine>) -> Vec<DrawnLine> {
     lines.sort_by_key(|line| (line.edges.top, line.edges.bottom, line.edges.left));
+    let alike = |one: &DrawnLine, other: &DrawnLine| match (one.side, other.side) {
+        (Some((_, one)), Some((_, other))) => {
+            one.draws_like(&other) || [one, other].iter().all(|side| side.lines().len() == 1)
+        }
+        _ => true,
+    };
     let mut out: Vec<DrawnLine> = Vec::new();
     for line in lines {
         let b = line.edges;
@@ -2221,7 +2244,8 @@ fn joined(mut lines: Vec<DrawnLine>) -> Vec<DrawnLine> {
                 if (last.color, last.dash, last.closing)
                     == (line.color, line.dash, line.closing)
                     && (last.edges.top, last.edges.bottom) == (b.top, b.bottom)
-                    && b.left <= last.edges.right =>
+                    && b.left <= last.edges.right
+                    && alike(last, &line) =>
             {
                 last.edges.right = last.edges.right.max(b.right);
             }
@@ -2350,7 +2374,6 @@ fn cell_cuts(
                 color: after.color,
                 waves: None,
                 count: 1,
-                sides: (None, None),
             };
             let shift = lead.filter(|_| after.closing).unwrap_or(Length::ZERO);
             let square = Junction {
@@ -2435,10 +2458,6 @@ fn junctions(horizontal: &[DrawnLine], vertical: &[DrawnLine], above: &[Point]) 
                     (style, direction)
                 }),
                 count: ends.max(1),
-                sides: (
-                    line.side.map(|(number, _)| number),
-                    down.side.map(|(number, _)| number),
-                ),
             });
         }
     }
@@ -2455,8 +2474,7 @@ struct SquareOrder {
 }
 
 impl SquareOrder {
-    fn of(squares: &[Junction]) -> Self {
-        let mut down: Vec<_> = squares.iter().map(|square| square.edges).collect();
+    fn of(mut down: Vec<Edges<Length>>) -> Self {
         let mut across = down.clone();
         down.sort_unstable_by_key(|j| j.top);
         across.sort_unstable_by_key(|j| j.left);

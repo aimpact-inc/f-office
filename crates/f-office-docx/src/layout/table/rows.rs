@@ -5,7 +5,7 @@ use std::ops::Range;
 use f_office_paint::{Item, Rect, Rgb};
 use f_office_units::{Edges, Length};
 
-use super::borders::{OutlineEnd, OutlinePart, RowTop};
+use super::borders::{OutlineEnd, OutlinePart, RowLines, RowTop};
 use super::cell_slots::{RowCell, RowPlace};
 use super::merges::{Carried, Merges, Open, RegionStart, Regions};
 use super::shape::{Above, HeaderRoom, PageEdges};
@@ -882,9 +882,14 @@ impl Layout<'_> {
         // The lines of the cells meet at junctions, unless cell spacing gives each cell a box
         // of its own.
         let above = std::mem::take(&mut merges.lines);
-        let band = self.top_line_dot(place.top, place.inner - top);
+        let row = RowLines {
+            above: &above,
+            band: Some(self.top_line_dot(place.top, place.inner - top)),
+            foot: false,
+            first: index == 0 || place.edges.above == Above::Nothing,
+        };
         let part = &shape.grid.table.part;
-        merges.lines = self.cut_at_junctions((lines_from, Some(band)), &above, slots, part);
+        merges.lines = self.cut_at_junctions(lines_from, row, slots, part);
         // Word paints each filled cell's top margin again after the row's borders.
         self.top_bands(slots, (place.top, place.inner), lines_from);
         self.table_outline(shape, (index, slots), outline, closing, rest);
