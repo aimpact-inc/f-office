@@ -964,6 +964,7 @@ pub(crate) use face::{
 };
 pub(crate) use script::complex_script as is_complex_script;
 pub(crate) use script::invisible_kind;
+pub(crate) use script::is_east_asian_text;
 pub(crate) use substitute::PanoseClass;
 
 /// Whether `glyph` is a variation selector's, which the shaper writes only for one that opens

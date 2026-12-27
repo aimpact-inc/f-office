@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- **Text in SVG pictures**: drew characters that the named font does not have, such as the Chinese labels of a chart, with the document's fallback fonts; read the whole `font-family` list and `inherit`; placed, scaled and clipped the text of nested `<svg>` elements; and laid `<tspan>` elements without a position, and `dx`/`dy` shifts, after the text before them.
+
 ## [0.15.0] - 2026-12-26
 
 ### Added

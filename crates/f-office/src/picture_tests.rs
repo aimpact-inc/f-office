@@ -167,6 +167,36 @@ fn places_each_picture_inside_its_effect_extent() {
 }
 
 #[test]
+fn draws_the_east_asian_text_of_an_svg_with_a_font_that_has_it() {
+    let mut fonts = f_office_fonts::FontDb::new();
+    for (family, chars) in [("Arial", "A"), ("Microsoft JhengHei", "圖表")] {
+        let font = crate::text_extraction_tests::synthetic_ttf(family, chars);
+        fonts.add_font(font).unwrap();
+    }
+    // The second list names no East Asian font: Word's fallback order finds the one there is.
+    for families in ["Arial, Microsoft JhengHei", "Arial"] {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50" font-family="{families}"><text x="10" y="30">A圖表</text></svg>"#
+        );
+        let file = docx_with_image(&picture_paragraph("rId1", ""), "body.svg", svg.into_bytes());
+        let opened = Document::open(&file, &fonts, &Options::default()).unwrap();
+        let runs: Vec<(u32, Vec<u32>)> = opened.value.pages()[0]
+            .painted()
+            .into_iter()
+            .filter_map(|item| match item {
+                // The text of an SVG is drawn without document text.
+                Painted::Glyphs(run) if run.text.is_empty() => Some((
+                    run.font.index(),
+                    run.glyphs.iter().map(|glyph| glyph.id).collect(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(runs, [(0, vec![1]), (1, vec![1, 2])], "{families}");
+    }
+}
+
+#[test]
 fn draws_pictures_as_pixels_and_into_pdf() {
     let fonts = carlito();
     let document = Document::open(&docx(), &fonts, &Options::base())

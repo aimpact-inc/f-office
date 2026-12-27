@@ -103,6 +103,11 @@ impl Affine {
         })
     }
 
+    /// Approximate horizontal scale factor (for the moves of text spans).
+    pub(crate) fn horizontal_scale(self) -> f64 {
+        self.xx.hypot(self.yx)
+    }
+
     /// Approximate vertical scale factor (for font sizing).
     pub(crate) fn vertical_scale(self) -> f64 {
         self.xy.hypot(self.yy)
