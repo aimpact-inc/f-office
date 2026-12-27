@@ -362,6 +362,11 @@ pub(super) fn numeric_at(chars: &[char], index: usize) -> bool {
     }
 }
 
+/// Whether a run without a hint draws `ch` with its East Asian face.
+pub(crate) fn is_east_asian_text(ch: char) -> bool {
+    takes_east_asian_face(ch, None)
+}
+
 /// Whether a character takes the East Asian face: a character of the class of the East Asian
 /// font, and also a character of the set `hint` that a run's East Asian hint moves. It is the one check of both questions: whether a run gets an East Asian face, which
 /// one character of its text that takes it decides, and whether a character is drawn with it,

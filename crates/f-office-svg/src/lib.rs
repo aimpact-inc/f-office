@@ -147,30 +147,43 @@ pub enum TextAnchor {
     End,
 }
 
-/// A text run extracted from an SVG `<text>` element for the format crate to shape with its fonts.
+/// A text chunk of an SVG `<text>` element for the format crate to shape with its fonts: the
+/// spans that follow one another from one anchor point.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SvgText {
-    /// UTF-8 text content.
-    pub text: String,
-    /// Requested font family name (first family in `font-family`).
-    pub family: String,
-    /// Font size in display-list units.
-    pub size: Length,
-    /// Whether the run requests bold weight (`>= 600` or `bold`).
-    pub bold: bool,
-    /// Whether the run requests italic or oblique style.
-    pub italic: bool,
-    /// Fill color after opacity and color effects.
-    pub color: Rgb,
+    /// The spans of the chunk in reading order, each drawn where the one before it ends.
+    pub spans: Vec<SvgSpan>,
     /// Baseline anchor x coordinate in display-list units.
     pub x: Length,
     /// Baseline anchor y coordinate in display-list units.
     pub y: Length,
-    /// Horizontal alignment relative to `(x, y)`.
+    /// Horizontal alignment of the whole chunk relative to `(x, y)`.
     pub anchor: TextAnchor,
-    /// Optional rotation/flip applied to the glyph run.
+    /// Optional rotation/flip applied to the glyph runs.
     pub turn: Option<Turn>,
+}
+
+/// A piece of an [`SvgText`] in one style.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SvgSpan {
+    /// UTF-8 text content.
+    pub text: String,
+    /// The families of `font-family` in the order of preference, never empty.
+    pub families: Vec<String>,
+    /// Font size in display-list units.
+    pub size: Length,
+    /// Whether the span requests bold weight (`>= 600` or `bold`).
+    pub bold: bool,
+    /// Whether the span requests italic or oblique style.
+    pub italic: bool,
+    /// Fill color after opacity and color effects.
+    pub color: Rgb,
+    /// How far the span moves from the end of the one before it (`dx`), in display-list units.
+    pub dx: Length,
+    /// How far the span and the ones after it move down (`dy`), in display-list units.
+    pub dy: Length,
 }
 
 /// One lowered drawing produced from an SVG tree.
@@ -179,7 +192,7 @@ pub struct SvgText {
 pub enum Drawing {
     /// A display-list item (`Path`, `Gradient`, or `Image`).
     Item(Item),
-    /// A text run to be shaped by the format crate.
+    /// A text chunk to be shaped by the format crate.
     Text(SvgText),
     /// Child drawings clipped to `clip`.
     Clipped(Clipped),
@@ -546,7 +559,7 @@ mod tests {
         drawings
             .iter()
             .filter_map(|drawing| match drawing {
-                Drawing::Text(text) => Some(text.text.as_str()),
+                Drawing::Text(text) => Some(text.spans[0].text.as_str()),
                 _ => None,
             })
             .collect()
@@ -632,17 +645,28 @@ mod tests {
                 _ => None,
             })
             .unwrap();
+        let [span] = text.spans.as_slice() else {
+            panic!("one span, got {:?}", text.spans);
+        };
         assert_eq!(
             (
                 has_clip,
-                text.text.as_str(),
-                text.family.as_str(),
-                text.bold,
+                span.text.as_str(),
+                span.families.as_slice(),
+                span.bold,
                 text.anchor,
-                text.color.r == text.color.g && text.color.g == text.color.b,
-                text.color != Rgb::BLACK,
+                span.color.r == span.color.g && span.color.g == span.color.b,
+                span.color != Rgb::BLACK,
             ),
-            (true, "Hi", "Calibri", true, TextAnchor::Middle, true, true)
+            (
+                true,
+                "Hi",
+                ["Calibri".to_owned()].as_slice(),
+                true,
+                TextAnchor::Middle,
+                true,
+                true
+            )
         );
     }
 
@@ -848,5 +872,68 @@ mod tests {
         assert_eq!(texts(&played.value), ["Near"]);
         assert_eq!(played.warnings.count(&Warning::TextNotPlaced), 1);
         assert_eq!(played.warnings.len(), 1);
+    }
+
+    /// The chunks of `drawings`, also those in a clip, as (span texts, x, y) in units of a
+    /// `viewBox` of 100 by 100 that fills [`one_inch_frame`].
+    fn chunks(drawings: &[Drawing]) -> Vec<(Vec<&str>, i64, i64)> {
+        let unit = one_inch_frame().width.units() / 100;
+        drawings
+            .iter()
+            .flat_map(|drawing| match drawing {
+                Drawing::Text(text) => vec![(
+                    text.spans.iter().map(|span| span.text.as_str()).collect(),
+                    text.x.units() / unit,
+                    text.y.units() / unit,
+                )],
+                Drawing::Clipped(clipped) => chunks(&clipped.drawings),
+                Drawing::Item(_) => Vec::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_nested_svg_places_scales_and_clips_its_text() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+            <svg x="10" y="40" width="50" height="20"><text x="2" y="12">Moved</text></svg>
+            <svg x="0" y="60" width="50" height="20" viewBox="0 0 100 40"><text x="20" y="20">Scaled</text></svg>
+            <svg y="80" overflow="visible" width="50" height="20"><text y="10">Shown</text></svg>
+        </svg>"#;
+        let drawings = play(svg, one_inch_frame(), &PlayOptions::new())
+            .unwrap()
+            .value;
+        assert_eq!(
+            chunks(&drawings),
+            [
+                (vec!["Moved"], 12, 52),
+                (vec!["Scaled"], 10, 70),
+                (vec!["Shown"], 0, 90),
+            ]
+        );
+        let clipped = drawings
+            .iter()
+            .map(|drawing| matches!(drawing, Drawing::Clipped(_)))
+            .collect::<Vec<_>>();
+        assert_eq!(clipped, [true, true, false]);
+    }
+
+    #[test]
+    fn a_span_without_a_place_follows_the_text_before_it() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100" font-family="A, 'B C'">
+            <text x="10" y="20" font-family="inherit">Up <tspan dx="4" fill="#008932">9%</tspan><tspan x="50" y="30">Far </tspan></text>
+        </svg>"##;
+        let drawings = play(svg, one_inch_frame(), &PlayOptions::new())
+            .unwrap()
+            .value;
+        assert_eq!(
+            chunks(&drawings),
+            [(vec!["Up ", "9%"], 10, 20), (vec!["Far"], 50, 30)]
+        );
+        let Drawing::Text(first) = &drawings[0] else {
+            panic!("a text, got {:?}", drawings[0]);
+        };
+        let unit = one_inch_frame().width.units() / 100;
+        assert_eq!(first.spans[1].dx.units() / unit, 4);
+        assert_eq!(first.spans[1].families, ["A", "B C"]);
     }
 }

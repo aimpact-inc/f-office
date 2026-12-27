@@ -5,16 +5,18 @@
 //! dual-blip SVG fails to parse or uses an unsupported feature (such as filters, masks, or
 //! patterns), layout falls back cleanly to the paired raster image in `a:blip`.
 
+use f_office_fonts::FamilyName;
 use f_office_paint::{
     FillRule, Glyph as PaintGlyph, GlyphRun, Group, GroupClip, GroupPlaces, ImageFormat, Item,
     PathCommand, Point,
 };
-use f_office_svg::{Drawing, Frame, PlayOptions, SvgText, TextAnchor};
+use f_office_svg::{Drawing, Frame, PlayOptions, SvgSpan, SvgText, TextAnchor};
 use f_office_units::{Length, div_round};
 
 use super::Layout;
 use crate::picture::Picture;
 use crate::props::{FontRef, RunProps};
+use crate::text::is_east_asian_text;
 
 impl Layout<'_> {
     /// Plays an SVG picture (`asvg:svgBlip` or bare `.svg`) into a display-list group, or returns
@@ -96,11 +98,7 @@ impl Layout<'_> {
         for drawing in drawings {
             match drawing {
                 Drawing::Item(item) => items.push(item),
-                Drawing::Text(text) => {
-                    if let Some(item) = self.svg_text(&text) {
-                        items.push(item);
-                    }
-                }
+                Drawing::Text(text) => items.extend(self.svg_text(&text)),
                 Drawing::Clipped(clipped) => {
                     let inner = self.svg_drawings(clipped.drawings);
                     if !inner.is_empty() {
@@ -118,65 +116,110 @@ impl Layout<'_> {
         items
     }
 
-    /// Shapes one [`SvgText`] run using the document's font database and shaper.
-    fn svg_text(&mut self, text: &SvgText) -> Option<Item> {
-        if text.text.is_empty() || text.size <= Length::ZERO {
-            return None;
+    /// Shapes one [`SvgText`] chunk with the document's fonts: one item for each face that its
+    /// spans take.
+    fn svg_text(&mut self, text: &SvgText) -> Vec<Item> {
+        let mut runs: Vec<GlyphRun> = Vec::new();
+        let mut pen = (Length::ZERO, text.y);
+        for span in &text.spans {
+            pen = (pen.0 + span.dx, pen.1 + span.dy);
+            self.svg_span(span, text, &mut pen, &mut runs);
         }
-        let props = RunProps {
-            font_ascii: Some(FontRef::Name(text.family.clone())),
-            font_hansi: Some(FontRef::Name(text.family.clone())),
-            bold: Some(text.bold),
-            italic: Some(text.italic),
-            size: Some(1),
-            ..RunProps::default()
-        };
-        let face_idx = self.shaper.line_face(&props)?;
-        let &found = self.shaper.faces().get(face_idx)?;
-        let per_em = i64::from(found.metrics.units_per_em.max(1));
-        let em = text.size.units();
+        let start = text.x
+            + match text.anchor {
+                TextAnchor::Middle => -pen.0.div_round(2),
+                TextAnchor::End => -pen.0,
+                _ => Length::ZERO,
+            };
+        for glyph in runs.iter_mut().flat_map(|run| &mut run.glyphs) {
+            glyph.x += start;
+        }
+        runs.into_iter().map(Item::Glyphs).collect()
+    }
+
+    /// Appends the glyph runs of one span from `pen`, which moves to the span's end. A character
+    /// that the span's font lacks takes the face that it takes in a run of the document.
+    fn svg_span(
+        &mut self,
+        span: &SvgSpan,
+        text: &SvgText,
+        pen: &mut (Length, Length),
+        runs: &mut Vec<GlyphRun>,
+    ) {
+        let props = self.svg_span_props(span);
+        let mut measured = Vec::new();
+        self.shaper.measure(&props, &span.text, &mut measured);
         let fonts = self.shaper.fonts();
-        let mut raw_glyphs: Vec<(u32, Length)> = Vec::new();
-        let mut total = Length::ZERO;
-        for ch in text.text.chars() {
-            let gid = fonts.glyph(found.font, ch).unwrap_or(0);
-            let adv_units = i64::from(fonts.advance(found.font, gid).unwrap_or(0));
-            let adv = Length::from_units(div_round(adv_units * em, per_em));
-            raw_glyphs.push((gid, total));
-            total += adv;
-        }
-        if raw_glyphs.is_empty() {
-            return None;
-        }
-        let anchor_shift = match text.anchor {
-            TextAnchor::Middle => -total.div_round(2),
-            TextAnchor::End => -total,
-            _ => Length::ZERO,
-        };
-        let start_x = text.x + anchor_shift;
-        let glyphs = raw_glyphs
-            .into_iter()
-            .map(|(id, offset)| PaintGlyph {
-                id,
-                x: start_x + offset,
-                y: text.y,
+        let em = span.size.units();
+        let first = runs.len();
+        for glyph in &measured {
+            let Some(face) = self.shaper.faces().get(glyph.face).copied() else {
+                continue;
+            };
+            let per_em = i64::from(face.metrics.units_per_em.max(1));
+            let advance = i64::from(fonts.advance(face.font, glyph.id).unwrap_or(0));
+            let placed = PaintGlyph {
+                id: glyph.id,
+                x: pen.0,
+                y: pen.1,
                 text_start: 0,
                 text_end: 0,
+            };
+            pen.0 += Length::from_units(div_round(advance * em, per_em));
+            if let Some(run) = runs.get_mut(first..).and_then(<[_]>::last_mut)
+                && run.font == face.font
+            {
+                run.glyphs.push(placed);
+                continue;
+            }
+            // Word converts SVG <text> through its metafile path with space-only ToUnicode
+            // entries, keeping the glyphs graphic-only rather than adding document text lines.
+            runs.push(GlyphRun {
+                font: face.font,
+                size: span.size,
+                color: span.color,
+                text: String::new(),
+                glyphs: vec![placed],
+                outline: None,
+                filled: true,
+                effect: false,
+                turn: text.turn,
+            });
+        }
+    }
+
+    /// The run properties that give a span its faces: the first listed family that the fonts
+    /// have, and for East Asian text the first one that also has its characters. A list that
+    /// the fonts have nothing of keeps its first name, for which the run's rules find a stand-in.
+    fn svg_span_props(&self, span: &SvgSpan) -> RunProps {
+        let fonts = self.shaper.fonts();
+        let face = |family: &str| fonts.face(&FamilyName::new(family), span.bold, span.italic);
+        let first = span.families.first().cloned().unwrap_or_default();
+        let latin = span
+            .families
+            .iter()
+            .find(|family| face(family).is_some())
+            .unwrap_or(&first);
+        let east_asian = span
+            .text
+            .chars()
+            .find(|ch| is_east_asian_text(*ch))
+            .and_then(|ch| {
+                span.families.iter().find(|family| {
+                    face(family).is_some_and(|chosen| fonts.glyph(chosen.font, ch).is_some())
+                })
             })
-            .collect();
-        // Word converts SVG <text> through its metafile path with space-only ToUnicode entries,
-        // keeping the glyphs graphic-only rather than adding document text lines.
-        Some(Item::Glyphs(GlyphRun {
-            font: found.font,
-            size: text.size,
-            color: text.color,
-            text: String::new(),
-            glyphs,
-            outline: None,
-            filled: true,
-            effect: false,
-            turn: text.turn,
-        }))
+            .unwrap_or(latin);
+        let named = |family: &String| FontRef::Name(family.clone());
+        RunProps {
+            font_ascii: Some(named(latin)),
+            font_hansi: Some(named(latin)),
+            font_east_asia: Some(Box::new(named(east_asian))),
+            bold: Some(span.bold),
+            italic: Some(span.italic),
+            size: Some(1),
+            ..RunProps::default()
+        }
     }
 }
 
