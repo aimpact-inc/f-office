@@ -457,6 +457,41 @@ fn the_lines_of_a_turned_text_box_are_in_the_text_map() {
     }
 }
 
+/// The lines of a text box whose body turns its text are in the text map: they keep their places
+/// of the frame before the turn, with the turn onto the box, and with that of the shape after it.
+#[test]
+fn the_lines_of_a_text_box_with_vertical_text_are_in_the_text_map() {
+    // The box is 100 points wide and 50 high, at 360 and 72, and its insets are 7.2 at the sides
+    // and 3.6 above and below.
+    let points = |length: Length| length.points_f64();
+    let start_on_page = |line: &crate::text_map::TextLine| {
+        let turn = line.turn.expect("the turn of the line");
+        let part = |part: i32| f64::from(part) / f64::from(f_office_paint::Turn::SCALE);
+        let (x, y) = (
+            points(line.left - turn.from.0),
+            points(line.top - turn.from.1),
+        );
+        (
+            points(turn.to.0) + x * part(turn.turn.xx) + y * part(turn.turn.xy),
+            points(turn.to.1) + x * part(turn.turn.yx) + y * part(turn.turn.yy),
+        )
+    };
+    for (vert, degrees, corner) in [
+        ("vert", 0, (460.0 - 7.2, 72.0 + 3.6)),
+        ("eaVert", 0, (460.0 - 7.2, 72.0 + 3.6)),
+        ("vert270", 0, (360.0 + 7.2, 122.0 - 3.6)),
+        // Half a turn about the center (410, 97) takes the start to the opposite corner.
+        ("vert", 180, (360.0 + 7.2, 122.0 - 3.6)),
+    ] {
+        let line = line_of_turned_box(degrees, &format!(r#"<wps:bodyPr vert="{vert}"/>"#));
+        let (x, y) = start_on_page(&line);
+        assert!(
+            (x - corner.0).abs() < 1.0 && (y - corner.1).abs() < 1.0,
+            "{vert} {degrees}: ({x}, {y})"
+        );
+    }
+}
+
 /// A box that is as high as its text turns about the center of the box that it draws.
 #[test]
 fn the_lines_of_a_turned_text_box_that_fits_its_text_turn_about_its_drawn_center() {

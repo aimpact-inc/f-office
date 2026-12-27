@@ -1717,7 +1717,8 @@ impl Layout<'_> {
     /// first line by its text anchor, and turned onto the box. The insets keep to the box's
     /// sides: for text that runs down, the top inset lies before its lines, the bottom inset
     /// after them and the right inset beside its first line; for text that runs up, the other
-    /// way round. The box keeps its size, and the turned lines keep no line records.
+    /// way round. The box keeps its size. The records of the lines keep the places of the frame,
+    /// with the turn of the body, and that of the shape after it, onto the page.
     fn turned_text_box(
         &mut self,
         (drawing, size): (&Floating, Size),
@@ -1754,7 +1755,8 @@ impl Layout<'_> {
             };
         }
         let mut items = self.shape_and_picture_items(drawing, (x, y), size);
-        let (mut text, ..) = self.placed_story(&section, &drawing.blocks, text_top, story);
+        let (mut text, _, mut lines) =
+            self.placed_story(&section, &drawing.blocks, text_top, story);
         // The frame's top side turns to the side of the first line, and its start to the start
         // of the lines.
         let origin = if turn == DOWN {
@@ -1762,18 +1764,20 @@ impl Layout<'_> {
         } else {
             (x + first, y + size.height - start)
         };
+        let places = ((section.left, y), origin);
         for item in &mut text {
-            turn_item(
-                item,
-                ((section.left, y), origin),
-                turn,
-                TurnedImages::MoveUpright,
-            );
+            turn_item(item, places, turn, TurnedImages::MoveUpright);
         }
+        turn_lines(&mut lines, places, turn);
         let along = (y + insets.top, y + size.height - insets.bottom);
-        let (mut cut, _) = self.cut_text(drawing, text, (x, size.width), along);
-        apply_shape_turn(drawing, (x, y), size, &mut cut);
+        let (mut cut, empty_clip) = self.cut_text(drawing, text, (x, size.width), along);
+        if let Some((places, turn)) = apply_shape_turn(drawing, (x, y), size, &mut cut) {
+            turn_lines(&mut lines, places, turn);
+        }
         items.extend(cut);
+        if !empty_clip {
+            self.output.placed.extend(lines);
+        }
         items
     }
 
