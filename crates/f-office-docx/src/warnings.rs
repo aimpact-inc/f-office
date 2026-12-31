@@ -482,6 +482,15 @@ pub enum Feature {
     /// `w:type="continuationNotice"`) for a note that splits across pages: F-Office does not draw
     /// the notice below the split note. Empty boilerplate notices give no warning.
     ContinuationNotice,
+    /// A trendline of a chart's series (`c:trendline`) that F-Office does not draw: the chart is
+    /// drawn without it. One warning for each such chart.
+    Trendline,
+    /// The label of a trendline (`c:trendlineLbl`), its equation or R², that F-Office does not
+    /// draw: the trendline is drawn without it. One warning for each such chart.
+    TrendlineLabel,
+    /// The error bars of a chart's series (`c:errBars`) that F-Office does not draw: the chart is
+    /// drawn without them. One warning for each such chart.
+    ErrorBars,
 }
 
 /// What F-Office does not draw of a drawing group's own **group transform**.
@@ -504,7 +513,7 @@ impl GroupTransform {
 impl Feature {
     /// Every feature, in the order of their declaration, each kind once: a feature that says
     /// what is not drawn takes its first value, such as [`GroupTransform::Turn`].
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 44] = [
         Self::VmlGeometry,
         Self::VmlRotation,
         Self::VmlPictureColors,
@@ -546,6 +555,9 @@ impl Feature {
         Self::DisplayUnits,
         Self::DisplayUnitLabel,
         Self::ContinuationNotice,
+        Self::Trendline,
+        Self::TrendlineLabel,
+        Self::ErrorBars,
     ];
 
     /// The kind of the warning of the feature, as [`Warning::kind`] gives it.
@@ -593,6 +605,9 @@ impl Feature {
             Self::DisplayUnits => "display-units-not-supported",
             Self::DisplayUnitLabel => "display-unit-label-not-supported",
             Self::ContinuationNotice => "continuation-notice-not-supported",
+            Self::Trendline => "trendline-not-supported",
+            Self::TrendlineLabel => "trendline-label-not-supported",
+            Self::ErrorBars => "error-bars-not-supported",
         }
     }
 }
@@ -756,6 +771,16 @@ impl fmt::Display for Feature {
                 "a continuation notice for a split footnote or endnote is not supported, and it \
                  is not drawn"
             }
+            Self::Trendline => {
+                "a trendline of a chart is not supported, and the chart is drawn without it"
+            }
+            Self::TrendlineLabel => {
+                "the label of a chart's trendline is not supported, and the trendline is drawn \
+                 without it"
+            }
+            Self::ErrorBars => {
+                "a set of error bars of a chart is not supported, and the chart is drawn without it"
+            }
         })
     }
 }
@@ -915,7 +940,7 @@ pub enum ChartReason {
     /// The scatter group lets the colors of its points vary (`c:varyColors` not off).
     VariedColors,
     /// A series of the scatter group adds a trendline or error bars (`c:trendline`,
-    /// `c:errBars`).
+    /// `c:errBars`), on a target that does not draw them.
     SeriesExtras,
     /// The scatter chart has not one value axis at the bottom (`c:axPos val="b"`), its x axis,
     /// and one at the left (`l`).
@@ -1686,7 +1711,7 @@ impl fmt::Display for ChartReason {
             Self::Scatter => "of scatter points on this target",
             Self::ScatterStyle => "of scatter points in a style other than lines and markers",
             Self::VariedColors => "of scatter points whose colors vary",
-            Self::SeriesExtras => "with a trendline or error bars",
+            Self::SeriesExtras => "with a trendline or error bars on this target",
             Self::ScatterAxes => {
                 "of scatter points without one value axis below and one at the left"
             }

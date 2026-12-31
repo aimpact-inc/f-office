@@ -861,6 +861,10 @@ fn radial_part(
             series_outlines: Vec::new(),
             series_shadows,
             series_error_bars: Vec::new(),
+            x_error_bars: Vec::new(),
+            trendlines: Vec::new(),
+            category_places: super::CategoryPlaces::default(),
+            left_out: super::LeftOutExtras::default(),
             empty_date_slots: Vec::new(),
         },
     };

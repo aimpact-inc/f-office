@@ -269,6 +269,16 @@ pub struct Columns {
     /// Per-series resolved error bars (`<c:ser><c:errBars>`), in series order, drawn under
     /// `ChartStyleLook::StyleTwo`.
     pub series_error_bars: Vec<Option<ErrorBars>>,
+    /// The error bars along the x axis of each series of a scatter chart, in series order; empty
+    /// for a chart without them.
+    pub x_error_bars: Vec<Option<ErrorBars>>,
+    /// The trendlines of the series, in the legend's order.
+    pub trendlines: Vec<Trendline>,
+    /// The x values of the categories, from which the trendlines of a chart that is not a
+    /// scatter chart count.
+    pub category_places: CategoryPlaces,
+    /// Which trendlines and error bars of the part the chart leaves out.
+    pub left_out: LeftOutExtras,
     /// Per-series mask of unpopulated calendar slots expanded from a serial numeric `<c:dateAx>`,
     /// used so line series connect across calendar gaps while still breaking on explicit blank
     /// values. Empty for non-date axes.
@@ -365,6 +375,9 @@ impl Columns {
             if let Some(Some(eb)) = chart.series_error_bars.get_mut(index) {
                 eb.divide_by(unit)?;
             }
+            (chart.trendlines.iter_mut())
+                .filter(|line| line.series == index)
+                .try_for_each(|line| line.divide_by(unit))?;
         }
         chart.divide_axes_by(primary, secondary)?;
         Some(chart)
@@ -768,6 +781,9 @@ pub enum ChartGroup {
         /// The x values of each series (`c:xVal`), one for each of its values, in the order of
         /// the series.
         x_values: Vec<Vec<Decimal>>,
+        /// The x values of each series as the labels of its points write them, nothing for a
+        /// label that does not show its x value; no text for a series without labels.
+        x_texts: Vec<Vec<String>>,
         /// What the x value axis sets of its scale (`c:min`, `c:max` and `c:majorUnit`).
         x_scale: SetScale,
     },
@@ -1712,6 +1728,9 @@ struct MarkupPointSpec {
     /// Whether the label shows the bubble size (`c:showBubbleSize`), which a drawn chart does
     /// not have.
     bubble_size: bool,
+    /// Whether the label writes that its number format is its source's (`c:numFmt` with
+    /// `sourceLinked`).
+    source_linked: bool,
     /// The labels' own number format (`c:numFmt` of the series' `c:dLbls`), which the point's
     /// percent takes where the target's rules say so ([`PlotRules::point_label_defaults`]).
     labels_format: Option<FormatCode>,
@@ -1719,6 +1738,21 @@ struct MarkupPointSpec {
     rich_lines: Option<Vec<RichLabelParagraph>>,
     layout: PointLabelLayout,
     box_look: Option<DataLabelBox>,
+}
+
+impl MarkupPointSpec {
+    /// Whether the label of a scatter chart's point shows the x value, and the number format in
+    /// which it writes it: its own, else the labels', or `None` for the format of the x cache.
+    fn x_format(&self) -> (bool, Option<&FormatCode>) {
+        let shown = self
+            .rich_lines
+            .as_ref()
+            .map_or(self.parts.show_cat_name, |lines| {
+                (lines.iter()).any(|line| line.parts.contains(&RichLabelPart::CategoryName))
+            });
+        let labels = self.labels_format.as_ref().filter(|_| !self.source_linked);
+        (shown, self.parts.own_format.as_ref().or(labels))
+    }
 }
 
 /// Whether a chart element's text is bold and italic (`b` and `i` of its `a:defRPr`), each
@@ -1814,6 +1848,47 @@ enum LabelMarkup {
 }
 
 impl LabelMarkup {
+    /// The x value of each point of a scatter series, `x_values`, as the point's label writes
+    /// it: in the number format of the label, else in that of the point in the x cache
+    /// (`source`), and nothing for a label that does not show it. `None` when a format is not
+    /// one that `rules` write.
+    fn x_texts(
+        &self,
+        x_values: &[Decimal],
+        (source, point_sources): (&FormatCode, &[(usize, FormatCode)]),
+        rules: PlotRules,
+    ) -> Option<Vec<String>> {
+        let Self::Values {
+            show_default,
+            parts,
+            point_overrides,
+            ..
+        } = self
+        else {
+            return Some(Vec::new());
+        };
+        let text = |(index, x): (usize, &Decimal)| {
+            let own = point_overrides.iter().find(|(point, _)| *point == index);
+            let (shown, format) = match own {
+                Some((_, MarkupPointLabel::Deleted)) => (false, None),
+                Some((_, MarkupPointLabel::Custom(spec))) => spec.x_format(),
+                None => (
+                    *show_default && parts.show_cat_name,
+                    parts.own_format.as_ref(),
+                ),
+            };
+            if !shown {
+                return Some(String::new());
+            }
+            let of_point = || point_sources.iter().find(|(point, _)| *point == index);
+            let format = format
+                .or_else(|| of_point().map(|(_, format)| format))
+                .unwrap_or(source);
+            plain_written(&format.decided(rules, LabelPlace::Data)?.write(*x)?)
+        };
+        x_values.iter().enumerate().map(text).collect()
+    }
+
     /// The series' labels in a drawn chart, with the size and the font that `text` gives
     /// where their own text leaves them open, the label format that `rules` give their format
     /// code, and the warnings of their fill in `warnings`. F-Office draws the labels only at
@@ -2213,8 +2288,8 @@ enum RichTextRead {
 
 /// Reads `<c:tx>` on a per-point `<c:dLbl>`: `Absent` when missing, `Lines` for `<c:tx><c:rich>`
 /// with one [`RichLabelParagraph`] per `<a:p>` (supporting `<a:r>`, `<a:br/>`, and dynamic
-/// `<a:fld>` of types `VALUE`, `CATEGORYNAME`, `PERCENTAGE`, `SERIESNAME`), and `Unsupported`
-/// for any other `<c:tx>` or unknown field type.
+/// `<a:fld>` of types `VALUE`, `CATEGORYNAME`, `PERCENTAGE`, `SERIESNAME`, and a scatter
+/// chart's `YVALUE` and `XVALUE`), and `Unsupported` for any other `<c:tx>` or unknown field type.
 fn read_point_rich_lines(doc: &Document, point: NodeId) -> RichTextRead {
     let Some(tx) = doc.child(point, C, "tx") else {
         return RichTextRead::Absent;
@@ -2228,8 +2303,8 @@ fn read_point_rich_lines(doc: &Document, point: NodeId) -> RichTextRead {
         for child in doc.child_elements(para) {
             if doc.is(child, A, "fld") {
                 let part = match doc.attribute(child, None, "type") {
-                    Some("VALUE") => RichLabelPart::Value,
-                    Some("CATEGORYNAME") => RichLabelPart::CategoryName,
+                    Some("VALUE" | "YVALUE") => RichLabelPart::Value,
+                    Some("CATEGORYNAME" | "XVALUE") => RichLabelPart::CategoryName,
                     Some("PERCENTAGE") => RichLabelPart::Percentage,
                     Some("SERIESNAME") => RichLabelPart::SeriesName,
                     _ => return RichTextRead::Unsupported,
@@ -2427,6 +2502,7 @@ fn read_point_label(
                 own_format,
             },
             bubble_size,
+            source_linked: explicitly_linked,
             labels_format: series.own_format.cloned(),
             emphasis: Emphasis::read(doc, point).or(series.emphasis),
             rich_lines,
@@ -2567,31 +2643,53 @@ fn label_markup(
 /// fill, linear gradient fill, perimeter outline, and optional outer shadow. Returns `None` when
 /// `<c:spPr>` paints neither a fill nor a border (such as `<a:noFill/><a:ln><a:noFill/></a:ln>`).
 fn read_label_box(doc: &Document, sp_pr: NodeId) -> Option<DataLabelBox> {
-    let look = columns_area(ShapeLook::read(
-        doc,
-        (Some(sp_pr), None),
-        &mut Warnings::new(),
-    ));
+    let (found, visible) = read_text_box(doc, sp_pr, &mut Warnings::new());
+    visible.then_some(found)
+}
+
+/// Reads the visible shape box (`c:spPr`) of a title as [`read_label_box`] reads a label's. A
+/// gradient that F-Office does not draw in a chart's box, such as one along a path, gives the
+/// color of its first stop, with a warning.
+fn read_title_box(
+    doc: &Document,
+    sp_pr: NodeId,
+    warnings: &mut Warnings<DrawingMlWarning>,
+) -> Option<DataLabelBox> {
+    let (found, visible) = read_text_box(doc, sp_pr, warnings);
+    let first_stop = doc.child(sp_pr, A, "gradFill").is_some() && found.gradient.is_none();
+    if first_stop {
+        warnings.push(DrawingMlWarning::FeatureNotSupported {
+            feature: f_office_drawingml::Feature::GradientFill,
+        });
+    }
+    (visible || first_stop).then_some(found)
+}
+
+/// Reads the shape box (`c:spPr`) of a chart's text, and whether it paints a fill or a border.
+fn read_text_box(
+    doc: &Document,
+    sp_pr: NodeId,
+    warnings: &mut Warnings<DrawingMlWarning>,
+) -> (DataLabelBox, bool) {
+    let look = columns_area(ShapeLook::read(doc, (Some(sp_pr), None), warnings));
     let has_solid = doc.child(sp_pr, A, "solidFill").is_some();
     let gradient = (!has_solid)
         .then(|| {
             doc.child(sp_pr, A, "gradFill")
-                .and_then(|grad| LinearGradient::read(doc, grad, &mut Warnings::new()))
+                .and_then(|grad| LinearGradient::read(doc, grad, warnings))
         })
         .flatten();
     let has_fill = has_solid || look.pattern().is_some() || gradient.is_some();
     let has_line = doc.child(sp_pr, A, "ln").is_some_and(|ln| {
         doc.child(ln, A, "solidFill").is_some() || doc.child(ln, A, "pattFill").is_some()
     });
-    if !has_fill && !has_line {
-        return None;
-    }
     let shadow = f_office_drawingml::effect::effects(doc, sp_pr, &mut Warnings::new());
-    Some(DataLabelBox {
+    let found = DataLabelBox {
         look,
         gradient,
         shadow,
-    })
+    };
+    (found, has_fill || has_line)
 }
 
 /// The leader lines that the extension of the data labels `labels` (`c:dLbls/c:extLst/c:ext`)
@@ -2880,6 +2978,8 @@ pub struct TitleText {
     pub(crate) styled_lines: Option<Vec<TitleParagraph>>,
     /// What its first place that says so writes of its complex script text.
     pub(crate) complex: ComplexText,
+    /// The fill and the outline of the box around its lines (`c:spPr` of the title).
+    pub(crate) box_look: Option<Box<DataLabelBox>>,
 }
 
 /// What the text properties of a chart element's text write of its complex script text: the
@@ -3207,9 +3307,10 @@ pub enum PointLabelOverride {
 pub enum RichLabelPart {
     /// Literal run text (`a:r/a:t` or `a:br`).
     Text(String),
-    /// Dynamic `<a:fld type="VALUE"/>` — point value in its effective number format.
+    /// Dynamic `<a:fld type="VALUE"/>` or `"YVALUE"` — point value in its effective number format.
     Value,
-    /// Dynamic `<a:fld type="CATEGORYNAME"/>` — point category name (or 1-based index).
+    /// Dynamic `<a:fld type="CATEGORYNAME"/>` or `"XVALUE"` — point category name (or 1-based
+    /// index), or its x value in a scatter chart.
     CategoryName,
     /// Dynamic `<a:fld type="PERCENTAGE"/>` — pie/doughnut slice percentage.
     Percentage,
@@ -3764,7 +3865,9 @@ struct OwnTitle {
     turn: TitleTurn,
     /// Whether `<c:overlay>` lays the title over the plot area without reserving room.
     overlay: bool,
-    /// The warnings of the fills of its places.
+    /// The fill and the outline of its box (`c:spPr`).
+    box_look: Option<Box<DataLabelBox>>,
+    /// The warnings of the fills of its places and of its box.
     warnings: Warnings<DrawingMlWarning>,
 }
 
@@ -4021,6 +4124,7 @@ impl OwnTitle {
             corner,
             turn: _,
             overlay,
+            box_look,
             warnings,
         } = self;
         let [run, _, own] = &places;
@@ -4064,6 +4168,7 @@ impl OwnTitle {
                 kern: text.title_kern(places.iter().find_map(|place| place.kern)),
                 styled_lines,
                 complex: text.complex_text(&places),
+                box_look,
             }),
             corner,
             overlay,
@@ -4093,6 +4198,7 @@ impl OwnTitle {
             corner,
             turn: written,
             overlay,
+            box_look,
             warnings: own,
         } = self;
         if !(written == TitleTurn::Default || written == turn) {
@@ -4125,6 +4231,7 @@ impl OwnTitle {
                 kern: text.title_kern(places.iter().find_map(|place| place.kern)),
                 styled_lines,
                 complex: text.complex_text(&places),
+                box_look,
             },
             corner,
             along: TitleAlong::Middle,
@@ -4261,8 +4368,6 @@ struct Scatter {
     /// Whether the group writes that the colors of its points do not vary
     /// (`c:varyColors` of `0` or `false`).
     uniform_colors: bool,
-    /// Whether a series adds a trendline or error bars (`c:trendline`, `c:errBars`).
-    extras: bool,
     /// The series' lines and markers, read as those of a standard line chart that shows the
     /// chart style's markers, with each series' y values (`c:yVal`) as its values.
     lines: Lines,
@@ -4270,7 +4375,7 @@ struct Scatter {
     /// order of the series.
     x_values: Vec<Option<Vec<Decimal>>>,
     /// The format code of each series' cached x values, General without one.
-    x_formats: Vec<FormatCode>,
+    x_formats: Vec<(FormatCode, Vec<(usize, FormatCode)>)>,
 }
 
 /// `ST_ScatterStyle`, what a scatter chart draws of its series.
@@ -4614,7 +4719,9 @@ struct ChartSeries {
     /// when it is not skewed.
     shadow: Option<OuterShadow>,
     /// Unresolved `<c:errBars>` children on this series.
-    error_bars: Vec<error_bars::ErrorBarsMarkup>,
+    error_bars: Vec<Option<error_bars::ErrorBarsMarkup>>,
+    /// Unresolved `<c:trendline>` children on this series.
+    trendlines: Vec<trendlines::TrendlineMarkup>,
     /// Its name, as [`series_name`] reads it.
     name: Option<String>,
     /// Its cached values (`c:numCache` of `c:val`), as [`cached_values`] reads them.
@@ -5471,14 +5578,13 @@ impl Scatter {
         (series, group_labels): (Vec<NodeId>, Option<NodeId>),
     ) -> Self {
         let doc = reader.doc;
-        let extras = series.iter().any(|&ser| {
-            ["trendline", "errBars"]
-                .iter()
-                .any(|name| doc.child(ser, C, name).is_some())
-        });
         let x_formats = series
             .iter()
-            .map(|&ser| cache_format(doc, ser, "xVal"))
+            .map(|&ser| {
+                let format = cache_format(doc, ser, "xVal");
+                let points = cache_point_formats(doc, ser, "xVal", &format);
+                (format, points)
+            })
             .collect();
         let x_values = series
             .iter()
@@ -5496,7 +5602,6 @@ impl Scatter {
             style: val_case(reader, node, "scatterStyle", SCATTER_STYLE),
             uniform_colors: !Flag::of(reader.doc, node, "varyColors")
                 .reads_on(reader.missing_chart_flags(), true),
-            extras,
             lines: Lines {
                 grouping: Some(BarStacking::Clustered),
                 extras: LineExtrasMarkup::default(),
@@ -5513,12 +5618,12 @@ impl Scatter {
     /// The group and the series of a drawn case, with the format of the series' cached x
     /// values, General only when every series' is, or why the group is not a drawn case's: a
     /// style other than straight lines and markers, or than smooth lines and markers on a target
-    /// that draws smooth lines (`rules`), colors that vary, a trendline or error
-    /// bars, a series without an x value for each of its values or with one below zero, or
+    /// that draws smooth lines (`rules`), colors that vary, a trendline or error bars on a
+    /// target that draws none, a series without an x value for each of its values or with one below zero, or
     /// lines that are not a drawn case's ([`Lines::drawn`]), where a series whose line has no
     /// fill draws its markers alone.
     fn drawn(
-        self,
+        mut self,
         palette: Option<StylePalette>,
         rules: PlotRules,
     ) -> Result<(ChartGroup, Vec<ChartSeries>, FormatCode), ChartReason> {
@@ -5532,7 +5637,13 @@ impl Scatter {
                 ChartReason::ScatterStyle,
             ),
             (self.uniform_colors, ChartReason::VariedColors),
-            (!self.extras, ChartReason::SeriesExtras),
+            (
+                self.lines.series.iter().all(|series| {
+                    (series.trendlines.is_empty() || rules.draws_trendlines())
+                        && (series.error_bars.is_empty() || rules.draws_style_look())
+                }),
+                ChartReason::SeriesExtras,
+            ),
         ])?;
         let x_values: Vec<Vec<Decimal>> = self
             .x_values
@@ -5555,9 +5666,21 @@ impl Scatter {
                 ChartReason::NegativeValue,
             ),
         ])?;
+        let sources = self.x_formats.iter();
+        let x_texts = (self.lines.series.iter_mut().zip(&x_values).zip(sources))
+            .filter(|_| rules.draws_scatter_labels())
+            .map(|((series, xs), (format, points))| {
+                let texts = series.labels.x_texts(xs, (format, points), rules);
+                if texts.is_none() {
+                    series.labels = LabelMarkup::Other;
+                }
+                texts.unwrap_or_default()
+            })
+            .collect();
         let x_format = self
             .x_formats
             .into_iter()
+            .map(|(format, _)| format)
             .find(|format| !format.is_general())
             .unwrap_or_else(FormatCode::general);
         let mut unused = Warnings::new();
@@ -5568,6 +5691,7 @@ impl Scatter {
             ChartGroup::Scatter {
                 looks,
                 x_values,
+                x_texts,
                 x_scale: SetScale::default(),
             },
             series,
@@ -5646,6 +5770,7 @@ impl ChartSeries {
             outline,
             shadow,
             error_bars: error_bars::ErrorBarsMarkup::read_all(reader, ser),
+            trendlines: trendlines::TrendlineMarkup::read_all(reader, ser),
             name: series_name(doc, ser),
             values: cached_values(reader, ser, values),
             format,
@@ -6450,7 +6575,11 @@ impl Part {
                 legend_box_look: box_look_when(axis_lines, legend.box_look),
                 series_outlines: resolved.series_outlines,
                 series_shadows: resolved.series_shadows,
-                series_error_bars: resolved.series_error_bars,
+                series_error_bars: resolved.error_bars.values,
+                x_error_bars: resolved.error_bars.across,
+                trendlines: resolved.trendlines,
+                category_places: resolved.category_places,
+                left_out: resolved.left_out,
                 empty_date_slots: resolved.empty_date_slots,
             },
         };
@@ -6464,7 +6593,10 @@ struct ResolvedSeries {
     other_labels: bool,
     series_outlines: Vec<Option<ShapeLook>>,
     series_shadows: Vec<SeriesShadows>,
-    series_error_bars: Vec<Option<ErrorBars>>,
+    error_bars: error_bars::SeriesErrorBars,
+    trendlines: Vec<Trendline>,
+    category_places: CategoryPlaces,
+    left_out: LeftOutExtras,
     categories: usize,
     data_table: Option<Box<DataTable>>,
     category_names: Option<Vec<String>>,
@@ -6510,8 +6642,19 @@ fn resolve_series_table(
             .map(|s| SeriesShadows::of(s.shadow.clone(), &s.point_fills))
             .collect(),
     );
-    let mut series_error_bars =
-        error_bars::resolve_series_error_bars(group, &mut drawn_series, rules, warnings);
+    let mut left_out = LeftOutExtras::default();
+    let mut error_bars = error_bars::resolve_series_error_bars(
+        group,
+        &mut drawn_series,
+        rules,
+        (&mut left_out, warnings),
+    );
+    let mut trendlines = trendlines::resolve_trendlines(
+        (group, data_table_markup.is_some()),
+        &mut drawn_series,
+        (rules, text),
+        (&mut left_out, warnings),
+    );
     let mut series = drawn_series_of(
         drawn_series,
         vary_by_category,
@@ -6523,7 +6666,8 @@ fn resolve_series_table(
             category_axis,
             &raw_categories,
             &mut series,
-            &mut series_error_bars,
+            &mut error_bars.values,
+            (&mut trendlines, &mut left_out),
             (date_1904, rules),
         )?)
     } else {
@@ -6535,26 +6679,42 @@ fn resolve_series_table(
         (rules, plot_place, group, text, style),
         warnings,
     )?;
-    let (category_names, category_levels, date_label_skip, empty_date_slots) =
-        if let Some(expanded) = date_expanded {
+    let (labels, (categories, category_places)) = if let Some(expanded) = date_expanded {
+        (
             (
                 Some(expanded.category_names),
                 None,
                 expanded.label_skip,
                 expanded.empty_date_slots,
-            )
+            ),
+            (categories, expanded.places),
+        )
+    } else {
+        let (mut names, levels) =
+            category_names_and_levels(first_categories, category_axis, categories, rules);
+        let extended = if matches!(group, ChartGroup::Scatter { .. }) {
+            (categories, CategoryPlaces::default())
         } else {
-            let (names, levels) =
-                category_names_and_levels(first_categories, category_axis, categories, rules);
-            (names, levels, None, Vec::new())
+            trendlines::extend_categories(
+                &mut trendlines,
+                categories,
+                (&mut series, &mut error_bars.values, &mut names),
+                (levels.as_ref(), &mut left_out),
+            )
         };
+        ((names, levels, None, Vec::new()), extended)
+    };
+    let (category_names, category_levels, date_label_skip, empty_date_slots) = labels;
     let other_labels = series.iter().any(|s| s.labels == SeriesLabels::Other);
     Ok(ResolvedSeries {
         series,
         other_labels,
         series_outlines,
         series_shadows,
-        series_error_bars,
+        error_bars,
+        trendlines,
+        category_places,
+        left_out,
         categories,
         data_table,
         category_names,
@@ -6985,7 +7145,9 @@ fn drawn_group(
     // In the style look, a series without a fill of its own takes the chart style's color of
     // its place (or per-category colors for a single-series bar chart whose colors vary).
     let vary_by_category = if let Some(palette) = style_palette {
-        match rules.bar_color_mode(bars.uniform_colors, series.len()) {
+        // The colors of the points do not vary beside a trendline.
+        let trendline = rules.draws_trendlines() && series.iter().any(|s| !s.trendlines.is_empty());
+        match rules.bar_color_mode(bars.uniform_colors || trendline, series.len()) {
             BarColorMode::BySeries => {
                 let count = series.len();
                 for (index, one) in series.iter_mut().enumerate() {
@@ -7436,7 +7598,7 @@ fn drawn_series_of(
             | ChartGroup::Pie { .. }
             | ChartGroup::Doughnut { .. } => false,
         };
-        let drawn_at = drawn_label_positions(group, is_bar);
+        let drawn_at = drawn_label_positions(group, is_bar, rules);
         let labels = labels.drawn((drawn_at, false, is_bar, rules), text, warnings);
         let values = values.drawn((group.has_blank_points(), blanks), rules)?;
         let fill = resolve_series_fill(
@@ -7469,7 +7631,11 @@ fn drawn_series_of(
 
 /// Data label positions supported for a series in `group` (`is_bar` distinguishes bar series
 /// from line series in a combo chart).
-const fn drawn_label_positions(group: &ChartGroup, is_bar: bool) -> &'static [DataLabelPosition] {
+const fn drawn_label_positions(
+    group: &ChartGroup,
+    is_bar: bool,
+    rules: PlotRules,
+) -> &'static [DataLabelPosition] {
     if matches!(
         group,
         ChartGroup::Columns3D { .. } | ChartGroup::Areas { .. }
@@ -7481,7 +7647,9 @@ const fn drawn_label_positions(group: &ChartGroup, is_bar: bool) -> &'static [Da
             Some(BarStacking::Stacked | BarStacking::PercentStacked) => &STACKED_LABEL_POSITIONS,
             None => &[],
         }
-    } else if matches!(group, ChartGroup::Lines { .. } | ChartGroup::Combo { .. }) {
+    } else if matches!(group, ChartGroup::Lines { .. } | ChartGroup::Combo { .. })
+        || (matches!(group, ChartGroup::Scatter { .. }) && rules.draws_scatter_labels())
+    {
         &LINE_LABEL_POSITIONS
     } else {
         &[]
@@ -8588,6 +8756,9 @@ fn shown_title(reader: &mut PartReader, node: NodeId, placeholder: OwnText) -> O
         OwnText::Styled(lines) => lines.len().max(1),
         OwnText::Placeholder(_) | OwnText::Undrawn => paragraphs.len().max(1),
     };
+    let box_look = doc
+        .child(node, C, "spPr")
+        .and_then(|props| read_title_box(doc, props, &mut warnings));
     OwnTitle {
         lines: line_count,
         places,
@@ -8595,6 +8766,7 @@ fn shown_title(reader: &mut PartReader, node: NodeId, placeholder: OwnText) -> O
         corner,
         turn: TitleTurn::of(doc, node),
         overlay,
+        box_look: box_look.map(Box::new),
         warnings,
     }
 }
@@ -8813,6 +8985,10 @@ impl Columns {
             series_outlines: Vec::new(),
             series_shadows: Vec::new(),
             series_error_bars: Vec::new(),
+            x_error_bars: Vec::new(),
+            trendlines: Vec::new(),
+            category_places: CategoryPlaces::default(),
+            left_out: LeftOutExtras::default(),
             empty_date_slots: Vec::new(),
         }
     }
@@ -8823,11 +8999,15 @@ mod date_axis;
 mod error_bars;
 mod label_format;
 mod pie;
+mod trendlines;
 pub(crate) mod user_shapes;
 
 pub(crate) use columns_3d::{BarShape, ColumnView, WallLook};
 pub use error_bars::{ErrorBarType, ErrorBarValue, ErrorBars};
 pub(crate) use pie::PieView;
+pub use trendlines::{
+    CategoryPlaces, LeftOutExtras, Trendline, TrendlineKind, TrendlineLabel, TrendlineText,
+};
 
 pub(crate) use label_format::all_digits;
 pub use label_format::{LabelFormat, LabelPiece, LabelPlace, WrittenLabel};

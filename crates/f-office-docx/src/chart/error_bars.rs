@@ -1,5 +1,6 @@
 //! Chart error bars (`<c:errBars>`, ECMA-376 Part 1, 21.2.2.55): parsing and style resolution for
-//! vertical (`Columns`, `Lines`, `Combo`) and horizontal (`Bars`) 2-D series.
+//! vertical (`Columns`, `Lines`, `Combo`) and horizontal (`Bars`) 2-D series, and for both
+//! directions of `Scatter` series.
 
 use f_office_drawingml::shape::{Geometry, ShapeLook};
 use f_office_paint::Rgb;
@@ -9,7 +10,7 @@ use f_office_xml::enumeration::{Values, own};
 use f_office_xml::{Document, NodeId};
 
 use super::{
-    BarStacking, CachedValues, ChartGroup, ChartSeries, Decimal, ElementLook, FILLS, Flag,
+    CachedValues, ChartGroup, ChartSeries, Decimal, ElementLook, FILLS, Flag, LeftOutExtras,
     StyleLineMode, cached_values, line_look, val_case, value,
 };
 use crate::ns::{A, C};
@@ -124,8 +125,9 @@ pub(super) struct ErrorBarsMarkup {
 }
 
 impl ErrorBarsMarkup {
-    /// Reads all valid `<c:errBars>` children of `ser`.
-    pub(super) fn read_all(reader: &mut PartReader, ser: NodeId) -> Vec<Self> {
+    /// Reads the `<c:errBars>` children of `ser`, each `None` when it gives no error amount that
+    /// F-Office reads.
+    pub(super) fn read_all(reader: &mut PartReader, ser: NodeId) -> Vec<Option<Self>> {
         let nodes: Vec<NodeId> = reader
             .doc
             .child_elements(ser)
@@ -133,7 +135,7 @@ impl ErrorBarsMarkup {
             .collect();
         nodes
             .into_iter()
-            .filter_map(|node| Self::read_one(reader, node))
+            .map(|node| Self::read_one(reader, node))
             .collect()
     }
 
@@ -171,50 +173,53 @@ impl ErrorBarsMarkup {
     }
 }
 
-/// Resolves per-series `<c:errBars>` for unstacked 2-D Cartesian groups under
-/// `ChartStyleLook::StyleTwo`, selecting `y`/omitted error bars on vertical groups and
-/// `x`/omitted error bars on horizontal bars.
+/// The error bars of the series of a chart, one slot for each series, and no slot in a chart
+/// without them.
+#[derive(Default)]
+pub(super) struct SeriesErrorBars {
+    /// Those along the value axis.
+    pub(super) values: Vec<Option<ErrorBars>>,
+    /// Those along the x axis of a scatter chart.
+    pub(super) across: Vec<Option<ErrorBars>>,
+}
+
+/// Resolves the `<c:errBars>` of the series of a chart of `group` under
+/// `ChartStyleLook::StyleTwo`, and sets in `left_out` whether the chart draws not all of them. A
+/// scatter series takes one along each axis, the value axis for one that names none; a series of
+/// another kind takes one along its value axis, whatever axis it names.
 pub(super) fn resolve_series_error_bars(
     group: &ChartGroup,
     series: &mut [ChartSeries],
     rules: PlotRules,
-    warnings: &mut Warnings<DrawingMlWarning>,
-) -> Vec<Option<ErrorBars>> {
-    if !rules.draws_style_look() {
-        return Vec::new();
+    (left_out, warnings): (&mut LeftOutExtras, &mut Warnings<DrawingMlWarning>),
+) -> SeriesErrorBars {
+    let mut resolved = SeriesErrorBars::default();
+    let scatter = matches!(group, ChartGroup::Scatter { .. });
+    for (index, one) in series.iter_mut().enumerate() {
+        let (mut value, mut across) = (None, None);
+        for markup in std::mem::take(&mut one.error_bars) {
+            let Some(markup) =
+                markup.filter(|_| rules.draws_style_look() && group.takes_extras(index))
+            else {
+                left_out.error_bars = true;
+                continue;
+            };
+            let slot = if scatter && markup.dir == Some(ErrorDir::X) {
+                &mut across
+            } else {
+                &mut value
+            };
+            if slot.is_none() {
+                *slot = Some(markup.resolve(warnings));
+            }
+        }
+        resolved.values.push(value);
+        resolved.across.push(across);
     }
-    let expected = match group {
-        ChartGroup::Columns {
-            stacking: BarStacking::Clustered,
-            ..
+    for slots in [&mut resolved.values, &mut resolved.across] {
+        if slots.iter().all(Option::is_none) {
+            slots.clear();
         }
-        | ChartGroup::Lines {
-            stacking: BarStacking::Clustered,
-            secondary: None | Some((_, BarStacking::Clustered)),
-            ..
-        }
-        | ChartGroup::Combo {
-            stacking: BarStacking::Clustered,
-            line_stacking: BarStacking::Clustered,
-            ..
-        } => ErrorDir::Y,
-        ChartGroup::Bars {
-            stacking: BarStacking::Clustered,
-            ..
-        } => ErrorDir::X,
-        _ => return Vec::new(),
-    };
-    let mut resolved: Vec<Option<ErrorBars>> = series
-        .iter_mut()
-        .map(|one| {
-            let list = std::mem::take(&mut one.error_bars);
-            list.into_iter()
-                .find(|eb| eb.dir.is_none() || eb.dir == Some(expected))
-                .map(|eb| eb.resolve(warnings))
-        })
-        .collect();
-    if resolved.iter().all(Option::is_none) {
-        resolved.clear();
     }
     resolved
 }
@@ -255,7 +260,9 @@ fn read_custom_side(reader: &mut PartReader, node: NodeId, name: &str) -> Vec<Op
     }
 }
 
-fn read_error_look(doc: &Document, node: NodeId) -> ElementLook {
+/// The line of the error bars or of the trendline `node`: its own, black in its own width when it
+/// writes no fill, and the chart style's when it writes no line.
+pub(super) fn read_error_look(doc: &Document, node: NodeId) -> ElementLook {
     let Some(props) = doc.child(node, C, "spPr") else {
         return style_look();
     };
@@ -272,14 +279,36 @@ fn read_error_look(doc: &Document, node: NodeId) -> ElementLook {
             return ElementLook {
                 look: Warned::new(
                     ShapeLook::plain(Geometry::Line, None, Some((Rgb::BLACK, width))),
-                    Warnings::new(),
+                    end_warnings(doc, ln),
                 ),
                 written: true,
             };
         }
         return style_look();
     }
-    line_look(doc, node)
+    let mut found = line_look(doc, node);
+    found
+        .look
+        .warnings
+        .extend(end_warnings(doc, ln), std::convert::identity);
+    found
+}
+
+/// The warning of the arrowheads of the line `ln` (`a:headEnd`, `a:tailEnd`), which F-Office does
+/// not draw on a trendline or an error bar.
+fn end_warnings(doc: &Document, ln: NodeId) -> Warnings<DrawingMlWarning> {
+    let mut warnings = Warnings::new();
+    let drawn = |name: &str| {
+        doc.child(ln, A, name)
+            .and_then(|end| doc.attribute(end, None, "type"))
+            .is_some_and(|kind| kind != "none")
+    };
+    if drawn("headEnd") || drawn("tailEnd") {
+        warnings.push(DrawingMlWarning::FeatureNotSupported {
+            feature: f_office_drawingml::Feature::LineEnd,
+        });
+    }
+    warnings
 }
 
 fn style_look() -> ElementLook {

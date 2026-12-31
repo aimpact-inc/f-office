@@ -46,8 +46,8 @@ use super::{
     holds_all_data_labels, layout_edges, room_units, share,
 };
 use crate::chart::{
-    BarShape, BarStacking, ColumnView, Columns, LegendPlace, PlotPlace, Series, SeriesLabels,
-    WallLook,
+    BarShape, BarStacking, ColumnView, Columns, LeftOutExtras, LegendPlace, PlotPlace, Series,
+    SeriesLabels, WallLook,
 };
 use crate::layout::{Layout, decisions};
 use crate::params::{
@@ -130,6 +130,7 @@ impl Layout<'_> {
                 data_labels: all_data_labels,
                 slice_outlines: true,
                 units: UnitParts::ALL,
+                extras: LeftOutExtras::default(),
             },
         ))
     }

@@ -490,6 +490,9 @@ fn docx_feature_label(feature: DocxFeature) -> &'static str {
         DocxFeature::DisplayUnits => "Chart axis display units",
         DocxFeature::DisplayUnitLabel => "Chart display unit label",
         DocxFeature::ContinuationNotice => "Split footnote or endnote continuation notice",
+        DocxFeature::Trendline => "Chart trendline",
+        DocxFeature::TrendlineLabel => "Chart trendline label",
+        DocxFeature::ErrorBars => "Chart error bars",
         _ => "Unsupported document feature",
     }
 }

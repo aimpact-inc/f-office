@@ -7,6 +7,8 @@ use f_office_paint::{GroupClip, Item, Rgb};
 use f_office_units::scale::TENTHS;
 use f_office_units::{Edges, Length};
 
+use super::error_bars::x_error_bar_axis_values;
+use super::trendlines::trend_x_values;
 use super::{LabelLines, ValueAxis, category_props};
 use crate::chart::{Columns, Decimal, LabelFormat, PlotPlace, SetScale, all_digits};
 use crate::layout::Layout;
@@ -18,7 +20,7 @@ use crate::props::RunProps;
 impl Layout<'_> {
     /// The x axis of a scatter chart whose series' x values are `x_values`, in its frame
     /// `frame`, and the right edge of its plot area from `plot`, its line chart twin's: the
-    /// automatic axis of the x values that takes at most [`x_units`] units for the frame's width
+    /// automatic axis of the x values and those of the trendlines and error bars that takes at most [`x_units`] units for the frame's width
     /// and the advance of the labels' zero, and the twin's right edge less half the width of
     /// the last x label. `None` when a number leaves the digits of a decimal or a label has no
     /// width in one face.
@@ -31,7 +33,10 @@ impl Layout<'_> {
         let props = category_props(chart, chart.label_size);
         let zero = self.chart_text(&props, "0")?.width();
         let most = x_units(frame.right - frame.left, zero);
-        let axis = ValueAxis::over(x_values.iter().flatten().copied(), x_scale, most)?;
+        let mut values: Vec<Decimal> = x_values.iter().flatten().copied().collect();
+        values.extend(trend_x_values(chart));
+        values.extend(x_error_bar_axis_values(chart));
+        let axis = ValueAxis::over(values.into_iter(), x_scale, most)?;
         if axis.low.digits.is_negative() {
             return None;
         }

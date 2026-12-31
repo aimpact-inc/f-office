@@ -729,6 +729,7 @@ fn shown(lines: &[&str], bold: bool) -> super::TitleText {
         fill: None,
         kern: crate::params::CHART_TITLE_KERN,
         styled_lines: None,
+        box_look: None,
     }
 }
 
@@ -2137,6 +2138,7 @@ fn reads_a_scatter_chart_with_its_x_values_where_the_target_draws_it() {
         looks,
         x_values,
         x_scale,
+        ..
     } = found.columns.group
     else {
         panic!("not a scatter group");
@@ -7628,4 +7630,324 @@ fn point_label_sppr_replaces_series_box_wholesale() {
     assert_eq!(grad_box.look.line(&theme), None);
     assert_eq!(grad_box.shadow, None);
     assert_eq!(point_box(2), None);
+}
+
+/// The chart of `xml` on a target that draws trendlines and error bars, or that draws neither.
+fn read_extras(xml: &str, drawn: bool) -> Result<Part, ChartReason> {
+    use crate::quirks::{ChartScatter, ChartStyleLook, ChartTrendlines};
+    let doc = parse(xml);
+    let rules = crate::reader::settings::PlotRules::with_area(ChartPlotArea::FontLines)
+        .with_scatter(ChartScatter::Drawn)
+        .with_stacked_bars(crate::quirks::ChartStackedBars::Stacked);
+    let rules = if drawn {
+        rules
+            .with_style_look(ChartStyleLook::StyleTwo)
+            .with_trendlines(ChartTrendlines::LeastSquares)
+    } else {
+        rules
+    };
+    super::read(&mut PartReader::new(&doc), doc.root().unwrap(), rules)
+}
+
+#[test]
+fn reads_the_trendlines_of_a_series_where_the_target_draws_them() {
+    use super::{LeftOutExtras, TrendlineKind};
+    // A linear trendline that shows R², and a moving average.
+    let lines = concat!(
+        r#"<c:trendline><c:name>Fit</c:name><c:spPr><a:ln w="19050"/></c:spPr>"#,
+        r#"<c:trendlineType val="linear"/><c:forward val="1"/><c:intercept val="2.5"/>"#,
+        r#"<c:dispRSqr val="1"/><c:dispEq val="0"/></c:trendline>"#,
+        r#"<c:trendline><c:trendlineType val="movingAvg"/><c:period val="3"/></c:trendline>"#,
+    );
+    let xml = default_chart("b", TITLE)
+        .replacen("<c:chart>", r#"<c:style val="2"/><c:chart>"#, 1)
+        .replacen("<c:val>", &format!("{lines}<c:val>"), 1);
+    let columns = read_extras(&xml, true).unwrap().columns;
+    let read: Vec<_> = (columns.trendlines.iter())
+        .map(|line| (line.kind, line.intercept, line.label.as_deref()))
+        .map(|(kind, intercept, label)| (kind, intercept, label.map(|label| label.text.clone())))
+        .collect();
+    let shown = super::TrendlineText::Computed {
+        equation: false,
+        r_squared: true,
+    };
+    let expected = [
+        (TrendlineKind::Linear, Decimal::parse("2.5"), Some(shown)),
+        (TrendlineKind::MovingAverage(3), None, None),
+    ];
+    assert_eq!(read, expected);
+    // The one names itself, the other after its series, which has no name here.
+    let names: Vec<&str> = (columns.trendlines.iter())
+        .map(|line| line.name.as_str())
+        .collect();
+    assert_eq!(names, ["Fit", "3 per. Mov. Avg. ()"]);
+    // The line runs a category beyond the two of the series.
+    assert_eq!(columns.categories, 3);
+    assert_eq!(columns.left_out, LeftOutExtras::default());
+
+    // Another target draws the chart without them, and says so.
+    let other = read_extras(&xml, false).unwrap().columns;
+    assert_eq!((other.trendlines.len(), other.categories), (0, 2));
+    assert!(other.left_out.trendlines);
+}
+
+#[test]
+fn adds_the_categories_over_which_a_trendline_runs_as_word_does() {
+    // The periods that a line runs forward and back, and the first and the last of the two
+    // categories of the series among those of Word's axis.
+    for (forward, backward, first, count) in [
+        ("0.5", "0.5", 0, 2),
+        ("0.7", "0.7", 0, 3),
+        ("1.5", "1", 1, 4),
+        ("1.7", "1.5", 1, 5),
+    ] {
+        let line = format!(
+            r#"<c:trendline><c:trendlineType val="linear"/><c:forward val="{forward}"/><c:backward val="{backward}"/></c:trendline>"#
+        );
+        let xml = default_chart("b", TITLE).replacen("<c:val>", &format!("{line}<c:val>"), 1);
+        let columns = read_extras(&xml, true).unwrap().columns;
+        assert_eq!(columns.categories, count, "{forward} {backward}");
+        let place = columns.series[0].values.iter().position(Option::is_some);
+        assert_eq!(place, Some(first), "{forward} {backward}");
+        assert_eq!(columns.trendlines.len(), 1);
+    }
+    // Two categories back would stand the value axis inside the plot area, which F-Office does
+    // not draw.
+    let line = r#"<c:trendline><c:trendlineType val="linear"/><c:backward val="2"/></c:trendline>"#;
+    let xml = default_chart("b", TITLE).replacen("<c:val>", &format!("{line}<c:val>"), 1);
+    let columns = read_extras(&xml, true).unwrap().columns;
+    assert_eq!((columns.categories, columns.trendlines.len()), (2, 0));
+    assert!(columns.left_out.trendlines);
+}
+
+#[test]
+fn reads_the_error_bars_of_a_scatter_series_along_the_axis_that_they_name() {
+    use super::ErrorBarValue;
+    let bars = |direction: &str, value: u8| {
+        format!(
+            r#"<c:errBars>{direction}<c:errBarType val="both"/><c:errValType val="fixedVal"/><c:val val="{value}"/></c:errBars>"#
+        )
+    };
+    // Bars that name no direction stand along the y axis, as in Word.
+    for (direction, across) in [
+        (r#"<c:errDir val="x"/>"#, true),
+        (r#"<c:errDir val="y"/>"#, false),
+        ("", false),
+    ] {
+        let xml =
+            scatter_chart().replacen("</c:yVal>", &format!("</c:yVal>{}", bars(direction, 2)), 1);
+        let columns = read_extras(&xml, true).unwrap().columns;
+        let (found, other) = if across {
+            (&columns.x_error_bars, &columns.series_error_bars)
+        } else {
+            (&columns.series_error_bars, &columns.x_error_bars)
+        };
+        let value = found[0].as_ref().map(|bars| bars.value.clone());
+        assert_eq!(value, Decimal::parse("2").map(ErrorBarValue::Fixed));
+        assert!(other.iter().all(Option::is_none), "{direction}");
+    }
+}
+
+#[test]
+fn names_the_error_bars_of_a_percent_stacked_series_that_it_leaves_out() {
+    let bars = r#"<c:errBars><c:errBarType val="both"/><c:errValType val="fixedVal"/><c:val val="1"/></c:errBars>"#;
+    let xml = default_chart("b", TITLE).replacen("<c:val>", &format!("{bars}<c:val>"), 1);
+    for (grouping, left_out) in [("stacked", false), ("percentStacked", true)] {
+        let grouped = xml.replacen(
+            r#"<c:grouping val="clustered"/>"#,
+            &format!(r#"<c:grouping val="{grouping}"/>"#),
+            1,
+        );
+        let grouped = grouped.replacen(r#"<c:overlap val="-27"/>"#, r#"<c:overlap val="100"/>"#, 1);
+        let columns = read_extras(&grouped, true).unwrap().columns;
+        assert_eq!(columns.left_out.error_bars, left_out, "{grouping}");
+        assert_eq!(
+            columns.series_error_bars.iter().flatten().count(),
+            usize::from(!left_out)
+        );
+    }
+}
+
+#[test]
+fn reads_the_fill_and_the_outline_of_a_title() {
+    let red = r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#;
+    let gradient = r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0" scaled="0"/></a:gradFill>"#;
+    let dashed = format!(r#"<a:noFill/><a:ln w="12700">{red}<a:prstDash val="dash"/></a:ln>"#);
+    let none = "<a:noFill/><a:ln><a:noFill/></a:ln>";
+    // A gradient along a path, which charts do not draw, gives its first color with a warning.
+    let round = gradient.replacen(
+        r#"<a:lin ang="0" scaled="0"/>"#,
+        r#"<a:path path="circle"/>"#,
+        1,
+    );
+    // Whether the box is drawn, with a gradient, and in a dash.
+    for (props, expected) in [
+        (red, Some((false, false))),
+        (gradient, Some((true, false))),
+        (&round, Some((false, false))),
+        (&dashed, Some((false, true))),
+        (none, None),
+        (r#"<a:ln w="12700"/>"#, None),
+    ] {
+        let title = format!(
+            r#"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:rPr sz="1400"/><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx><c:spPr>{props}</c:spPr></c:title>"#
+        );
+        let doc = parse(&default_chart("b", &title));
+        let rules = crate::reader::settings::PlotRules::with_area(ChartPlotArea::FontLines)
+            .with_title_text(crate::quirks::ChartTitleText::Drawn);
+        let part = super::read(&mut PartReader::new(&doc), doc.root().unwrap(), rules).unwrap();
+        let text = part.columns.title.unwrap().text.unwrap();
+        let found = text
+            .box_look
+            .map(|look| (look.gradient.is_some(), look.look.has_dash()));
+        assert_eq!(found, expected, "{props}");
+    }
+}
+
+#[test]
+fn reads_the_x_values_of_the_labels_of_a_scatter_chart_in_their_formats() {
+    use crate::quirks::{ChartScatter, ChartScatterLabels};
+    let flags = r#"<c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="1"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/>"#;
+    let three = r#"<c:numFmt formatCode="0.000" sourceLinked="0"/>"#;
+    let none = |labels: &SeriesLabels| *labels == SeriesLabels::Other;
+    let read =
+        |labels: &str, formats: (&str, &str), quirk| {
+            let xml = scatter_chart()
+            .replacen("<c:xVal>", &format!("<c:dLbls>{labels}</c:dLbls><c:xVal>"), 1)
+            .replacen(
+                r#"<c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1">"#,
+                &format!(
+                    r#"{}<c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"{}>"#,
+                    formats.0, formats.1
+                ),
+                1,
+            );
+            let doc = parse(&xml);
+            let rules = crate::reader::settings::PlotRules::with_area(ChartPlotArea::FontLines)
+                .with_scatter(ChartScatter::Drawn)
+                .with_scatter_labels(quirk)
+                .with_label_formats(
+                    crate::quirks::ChartLabelFormats::Codes,
+                    crate::NumberSeparators::new('.', ',').ok(),
+                );
+            let found =
+                super::read(&mut PartReader::new(&doc), doc.root().unwrap(), rules).unwrap();
+            let ChartGroup::Scatter { x_texts, .. } = &found.columns.group else {
+                panic!("not a scatter group");
+            };
+            (
+                x_texts.first().cloned(),
+                none(&found.columns.series[0].labels),
+            )
+        };
+    let beside = ChartScatterLabels::BesidePoints;
+    let texts = |first: &str, second: &str| Some(vec![first.to_owned(), second.to_owned()]);
+    let point = r#" formatCode="0.00""#;
+    // Word writes an x value in the format of its cache or of its point there, ...
+    assert_eq!(read(flags, ("", ""), beside), (texts("1", "3"), false));
+    assert_eq!(
+        read(flags, ("", point), beside),
+        (texts("1", "3.00"), false)
+    );
+    // ... or in the labels' own, which a point's own label takes too.
+    let own = format!("{three}{flags}");
+    assert_eq!(
+        read(&own, ("", point), beside),
+        (texts("1.000", "3.000"), false)
+    );
+    let one = format!(r#"<c:dLbl><c:idx val="0"/>{flags}</c:dLbl>{own}"#);
+    assert_eq!(
+        read(&one, ("", ""), beside),
+        (texts("1.000", "3.000"), false)
+    );
+    // A label of custom text shows the x value in its field.
+    let field = r#"<c:tx><c:rich><a:bodyPr/><a:p><a:fld id="{1}" type="XVALUE"><a:t>[X]</a:t></a:fld></a:p></c:rich></c:tx>"#;
+    let hidden = r#"<c:showLegendKey val="0"/><c:showVal val="0"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/>"#;
+    let rich = format!(r#"<c:dLbl><c:idx val="1"/>{field}{flags}</c:dLbl>{hidden}"#);
+    assert_eq!(read(&rich, ("", ""), beside), (texts("", "3"), false));
+    // A target that is not known to draw the labels leaves them out.
+    assert_eq!(
+        read(flags, ("", ""), ChartScatterLabels::Unknown),
+        (None, true)
+    );
+}
+
+#[test]
+fn reads_the_curves_of_trendlines_and_leaves_out_those_without_a_known_line() {
+    use super::TrendlineKind::{Exponential, Logarithmic, Polynomial, Power};
+    let read = |scatter: bool, written: &str, rest: &str| {
+        let line =
+            format!(r#"<c:trendline><c:trendlineType val="{written}"/>{rest}</c:trendline>"#);
+        let xml = if scatter {
+            scatter_chart().replacen("<c:xVal>", &format!("{line}<c:xVal>"), 1)
+        } else {
+            default_chart("b", TITLE).replacen("<c:val>", &format!("{line}<c:val>"), 1)
+        };
+        let columns = read_extras(&xml, true).unwrap().columns;
+        let kind = columns.trendlines.first().map(|line| line.kind);
+        assert_eq!(columns.left_out.trendlines, kind.is_none());
+        kind
+    };
+    for (written, rest, expected) in [
+        ("exp", "", Some(Exponential)),
+        ("log", "", Some(Logarithmic)),
+        ("power", "", Some(Power)),
+        ("poly", r#"<c:order val="6"/>"#, Some(Polynomial(6))),
+        // A power and a factor that the format does not hold.
+        ("poly", r#"<c:order val="7"/>"#, None),
+        ("exp", r#"<c:intercept val="0"/>"#, None),
+    ] {
+        assert_eq!(read(false, written, rest), expected, "{written} {rest}");
+    }
+    // The first point stands at x = 1, and a logarithm has no value at 0.
+    for (backward, expected) in [("0.5", Some(Logarithmic)), ("1", None)] {
+        let rest = format!(r#"<c:backward val="{backward}"/>"#);
+        assert_eq!(read(false, "log", &rest), expected);
+        assert_eq!(read(true, "log", &rest), expected);
+    }
+}
+
+#[test]
+fn takes_the_look_of_a_trendline_labels_own_text_from_its_runs() {
+    let read = |runs: &str| {
+        let line = format!(
+            r#"<c:trendline><c:trendlineType val="linear"/><c:dispRSqr val="0"/><c:dispEq val="1"/><c:trendlineLbl><c:tx><c:rich><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1200" b="1"/></a:pPr>{runs}</a:p></c:rich></c:tx></c:trendlineLbl></c:trendline>"#
+        );
+        let xml = default_chart("b", TITLE).replacen("<c:val>", &format!("{line}<c:val>"), 1);
+        let columns = read_extras(&xml, true).unwrap().columns;
+        let label = columns.trendlines[0].label.clone();
+        assert_eq!(columns.left_out.trendline_labels, label.is_none());
+        label.map(|label| (label.text, label.size, label.bold))
+    };
+    let run = |props: &str, text: &str| format!("<a:r><a:rPr {props}/><a:t>{text}</a:t></a:r>");
+    let own = |text: &str| super::TrendlineText::Own(vec![text.to_owned()]);
+    // A run without a size takes its paragraph's.
+    assert_eq!(read(&run("", "Fit")), Some((own("Fit"), 24, true)));
+    let two = run(r#"sz="900" b="0""#, "Fit ") + &run(r#"sz="900" b="0""#, "line");
+    assert_eq!(read(&two), Some((own("Fit line"), 18, false)));
+    // Text in several looks is left out, and named.
+    let mixed = run("", "Fit ") + &run(r#"sz="900""#, "line");
+    assert_eq!(read(&mixed), None);
+}
+
+#[test]
+fn names_the_arrowheads_of_a_trendline_that_it_leaves_out() {
+    for (end, warned) in [("triangle", true), ("none", false)] {
+        let line = format!(
+            r#"<c:trendline><c:spPr><a:ln w="19050"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:tailEnd type="{end}"/></a:ln></c:spPr><c:trendlineType val="linear"/></c:trendline>"#
+        );
+        let xml = default_chart("b", TITLE).replacen("<c:val>", &format!("{line}<c:val>"), 1);
+        let doc = parse(&xml);
+        let rules = crate::reader::settings::PlotRules::with_area(ChartPlotArea::FontLines)
+            .with_trendlines(crate::quirks::ChartTrendlines::LeastSquares);
+        let mut reader = PartReader::new(&doc);
+        let part = super::read(&mut reader, doc.root().unwrap(), rules).unwrap();
+        assert_eq!(part.columns.trendlines.len(), 1);
+        // The chart gives no other warning.
+        assert_eq!(
+            reader.drawing_warnings().len(),
+            usize::from(warned),
+            "{end}"
+        );
+    }
 }

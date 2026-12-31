@@ -45,10 +45,8 @@ fn is_down(rect: &Rect) -> bool {
 
 /// A paragraph with the border lines `sides` and `more` properties, below a plain one.
 fn boxed(sides: &[&str], more: &str) -> String {
-    let lines: String = sides
-        .iter()
-        .map(|side| format!(r#"<w:{side} w:val="single" w:sz="8" w:space="1"/>"#))
-        .collect();
+    let line = |side: &&str| format!(r#"<w:{side} w:val="single" w:sz="8" w:space="1"/>"#);
+    let lines = sides.iter().map(line).collect::<Vec<_>>().concat();
     let (before, after) = SPACES;
     format!(
         r#"<w:p><w:pPr><w:pBdr>{lines}</w:pBdr>{more}<w:spacing w:before="{before}" w:after="{after}"/></w:pPr><w:r><w:t>B</w:t></w:r></w:p>"#
@@ -143,7 +141,7 @@ fn starts_the_side_line_of_a_paragraph_that_moved_to_a_later_part_of_its_cell_at
             _ => None,
         })
         .collect();
-    assert!(!lines.is_empty());
+    assert_ne!(lines.len(), 0);
     assert!(lines.iter().all(|line| line.height > Length::ZERO));
     for pair in lines.windows(2) {
         assert_eq!(pair[0].y + pair[0].height, pair[1].y);

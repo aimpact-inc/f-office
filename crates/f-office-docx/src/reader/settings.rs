@@ -39,15 +39,15 @@ use crate::quirks::{
     ChartColumns3D, ChartComboCharts, ChartCompoundLines, ChartDeletedAxis, ChartDoughnuts,
     ChartHorizontalBars, ChartLabelFormats, ChartLabelKeys, ChartLineStrokes, ChartLowLabels,
     ChartMarkerLooks, ChartMissingFlags, ChartPieExplosion, ChartPies, ChartPies3D, ChartPlotArea,
-    ChartPointLabels, ChartScatter, ChartSmoothLines, ChartStackedBars, ChartStyleLook,
-    ChartTitlePlaceholder, ChartTitleText, ChartViewAngles, CommentBuffer, ContinuousSectionEnd,
-    ElementsInText, EmphasisMarks, FieldBuffer, FourComponentInks, HeaderFieldResults,
-    InlineVmlSize, InsertionRevision, LargeGapBorders, LinkedStyles, ListLevelReading, Markup,
-    MoveMarks, NumberForms, OwnSeparatorSpacing, PageWithoutSection, ParagraphStyleReference,
-    ParagraphsInText, PictureAspect, PicturePageBorders, PictureTurns, Quirks, RepeatedNoteId,
-    RunStyleReference, SavedDateWithoutPicture, SectionEndFoot, SmallPageSides, TemplateTheme,
-    TocLinkStyle, UnderlineForms, VmlPictureRoom, VmlPreviewRoom, VmlTextPath, WaveBorders,
-    ZeroFontSize,
+    ChartPointLabels, ChartScatter, ChartScatterLabels, ChartSmoothLines, ChartStackedBars,
+    ChartStyleLook, ChartTitlePlaceholder, ChartTitleText, ChartTrendlines, ChartViewAngles,
+    CommentBuffer, ContinuousSectionEnd, ElementsInText, EmphasisMarks, FieldBuffer,
+    FourComponentInks, HeaderFieldResults, InlineVmlSize, InsertionRevision, LargeGapBorders,
+    LinkedStyles, ListLevelReading, Markup, MoveMarks, NumberForms, OwnSeparatorSpacing,
+    PageWithoutSection, ParagraphStyleReference, ParagraphsInText, PictureAspect,
+    PicturePageBorders, PictureTurns, Quirks, RepeatedNoteId, RunStyleReference,
+    SavedDateWithoutPicture, SectionEndFoot, SmallPageSides, TemplateTheme, TocLinkStyle,
+    UnderlineForms, VmlPictureRoom, VmlPreviewRoom, VmlTextPath, WaveBorders, ZeroFontSize,
 };
 use crate::reader::PartReader;
 use crate::styles::{Styles, TemplateStyles, Theme};
@@ -818,11 +818,14 @@ pub(crate) struct PlotRules {
     title_text: ChartTitleText,
     title_placeholder: ChartTitlePlaceholder,
     scatter: ChartScatter,
+    /// The data labels of a scatter chart.
+    scatter_labels: ChartScatterLabels,
     horizontal_bars: ChartHorizontalBars,
     pies: ChartPies,
     pies_3d: ChartPies3D,
     columns_3d: ChartColumns3D,
     smooth_lines: ChartSmoothLines,
+    trendlines: ChartTrendlines,
     line_strokes: ChartLineStrokes,
     compound_lines: ChartCompoundLines,
     marker_looks: ChartMarkerLooks,
@@ -860,11 +863,13 @@ impl PlotRules {
             title_text: quirks.chart_title_text,
             title_placeholder: quirks.chart_title_placeholder,
             scatter: quirks.chart_scatter,
+            scatter_labels: quirks.chart_scatter_labels,
             horizontal_bars: quirks.chart_horizontal_bars,
             pies: quirks.chart_pies,
             pies_3d: quirks.chart_pies_3d,
             columns_3d: quirks.chart_columns_3d,
             smooth_lines: quirks.chart_smooth_lines,
+            trendlines: quirks.chart_trendlines,
             line_strokes: quirks.chart_line_strokes,
             compound_lines: quirks.chart_compound_lines,
             marker_looks: quirks.chart_marker_looks,
@@ -899,11 +904,13 @@ impl PlotRules {
             title_text: ChartTitleText::Unknown,
             title_placeholder: ChartTitlePlaceholder::Unknown,
             scatter: ChartScatter::Unknown,
+            scatter_labels: ChartScatterLabels::Unknown,
             horizontal_bars: ChartHorizontalBars::Unknown,
             pies: ChartPies::Unknown,
             pies_3d: ChartPies3D::Unknown,
             columns_3d: ChartColumns3D::Unknown,
             smooth_lines: ChartSmoothLines::Unknown,
+            trendlines: ChartTrendlines::Unknown,
             line_strokes: ChartLineStrokes::Unknown,
             compound_lines: ChartCompoundLines::Unknown,
             marker_looks: ChartMarkerLooks::Unknown,
@@ -1003,6 +1010,22 @@ impl PlotRules {
             smooth_lines,
             ..self
         }
+    }
+
+    /// These rules with the quirk `ChartScatterLabels` at `scatter_labels`, as the tests choose
+    /// it.
+    #[cfg(test)]
+    pub(crate) const fn with_scatter_labels(self, scatter_labels: ChartScatterLabels) -> Self {
+        Self {
+            scatter_labels,
+            ..self
+        }
+    }
+
+    /// These rules with the quirk `ChartTrendlines` at `trendlines`, as the tests choose it.
+    #[cfg(test)]
+    pub(crate) const fn with_trendlines(self, trendlines: ChartTrendlines) -> Self {
+        Self { trendlines, ..self }
     }
 
     /// These rules with the quirk `ChartLineStrokes` at `line_strokes`, as the tests choose it.
@@ -1497,6 +1520,26 @@ impl PlotRules {
             ChartSmoothLines::Unknown => false,
             // quirk: ChartSmoothLines::Curves (src/quirks.rs)
             ChartSmoothLines::Curves => true,
+        }
+    }
+
+    /// Whether the target draws the trendlines of a chart's series: never under
+    /// `ChartTrendlines::Unknown`, always under `LeastSquares`.
+    pub(crate) const fn draws_trendlines(self) -> bool {
+        match self.trendlines {
+            ChartTrendlines::Unknown => false,
+            // quirk: ChartTrendlines::LeastSquares (src/quirks.rs)
+            ChartTrendlines::LeastSquares => true,
+        }
+    }
+
+    /// Whether the target draws the data labels of a scatter chart: never under
+    /// `ChartScatterLabels::Unknown`, always under `BesidePoints`.
+    pub(crate) const fn draws_scatter_labels(self) -> bool {
+        match self.scatter_labels {
+            ChartScatterLabels::Unknown => false,
+            // quirk: ChartScatterLabels::BesidePoints (src/quirks.rs)
+            ChartScatterLabels::BesidePoints => true,
         }
     }
 

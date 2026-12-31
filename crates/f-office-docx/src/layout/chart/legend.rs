@@ -16,6 +16,7 @@ use f_office_drawingml::gradient::LinearGradient;
 use f_office_drawingml::pattern::PatternFill;
 use f_office_drawingml::shape::ShapeLook;
 use f_office_drawingml::theme::ShapeTheme;
+use f_office_paint::stroke::StrokeCap;
 use f_office_paint::{Item, Point, Rect, Rgb};
 use f_office_units::scale::THOUSANDTHS;
 use f_office_units::{Edges, Length};
@@ -41,7 +42,7 @@ use crate::params::{
     CHART_LEGEND_ROW_INSET, CHART_LEGEND_ROW_LEAD, CHART_LEGEND_ROW_LINES, CHART_LEGEND_ROW_PAD,
     CHART_LEGEND_SIDE_START, CHART_LINE_KEY_AREA, CHART_LINE_KEY_DASHED_AREA,
     CHART_LINE_KEY_MARKER_SHARE, CHART_LINE_KEY_STROKE, CHART_LINES_LEGEND_ROOM,
-    CHART_LINES_SIDE_LEGEND, CHART_STYLE_LINE_STYLES,
+    CHART_LINES_SIDE_LEGEND, CHART_STYLE_LINE_STYLES, CHART_TRENDLINE_KEY_WIDTH,
 };
 use crate::quirks::Quirks;
 
@@ -59,8 +60,31 @@ impl Keys {
     /// The keys of the legend of `chart`: for a line, combination, or lined scatter chart, areas
     /// of [`CHART_LINE_KEY_AREA`], or of [`CHART_LINE_KEY_DASHED_AREA`] when a series' line has
     /// a dash; for a markers-alone scatter chart (all series without lines), square-sized areas
-    /// holding each series' marker.
+    /// holding each series' marker. A legend that lists a trendline has line-key areas in a chart
+    /// of any kind, dashed ones when a listed trendline has a dash.
     pub(super) fn of(chart: &Columns) -> Self {
+        if !chart.trendlines.is_empty() {
+            let mut listed = legend_entries(chart)
+                .into_iter()
+                .filter_map(|entry| match entry.fill {
+                    KeyFill::Stroke(look) => Some(look.has_dash()),
+                    _ => None,
+                })
+                .peekable();
+            if listed.peek().is_some() {
+                let looks = match &chart.group {
+                    ChartGroup::Lines { looks, .. }
+                    | ChartGroup::Combo { looks, .. }
+                    | ChartGroup::Scatter { looks, .. } => looks.as_slice(),
+                    _ => &[],
+                };
+                return if listed.any(|dashed| dashed) {
+                    Self::Lines(CHART_LINE_KEY_DASHED_AREA)
+                } else {
+                    Self::line_keys(looks)
+                };
+            }
+        }
         match &chart.group {
             ChartGroup::Lines { looks, .. }
             | ChartGroup::Combo { looks, .. }
@@ -448,6 +472,10 @@ impl Layout<'_> {
         (kind, side, font_size): (Keys, Length, Length),
         items: &mut Vec<Item>,
     ) -> Option<()> {
+        if let (Keys::Lines(area), KeyFill::Stroke(look)) = (kind, fill) {
+            items.extend(self.trendline_key(look, (left, middle), (area, side))?);
+            return Some(());
+        }
         match kind {
             Keys::Squares => self.push_square_key(
                 chart,
@@ -464,6 +492,29 @@ impl Layout<'_> {
                 items,
             ),
         }
+    }
+
+    /// The key of a trendline whose line has the look `look`, in an area `area` wide of the entry
+    /// whose square key would have its left edge at `left`, its middle at `middle` and the side
+    /// `side`: a stroke as long as a line key's ([`Self::line_key`]) in the line's look, at most
+    /// [`CHART_TRENDLINE_KEY_WIDTH`] thick.
+    fn trendline_key(
+        &self,
+        look: &ShapeLook,
+        (left, middle): (Length, Length),
+        (area, side): (Length, Length),
+    ) -> Option<Vec<Item>> {
+        let theme = &self.shaper.theme().shapes;
+        let Some((rgb, opacity, width)) = look.line(theme) else {
+            return Some(Vec::new());
+        };
+        let half = key_stroke(area)?.div_toward_zero(2);
+        let center = left - side.div_toward_zero(2) + area.div_toward_zero(2);
+        let ends = [center - half, center + half].map(|x| Point { x, y: middle });
+        let width = width.min(CHART_TRENDLINE_KEY_WIDTH);
+        let paint = decisions::translucent_paint(&self.context.quirks, (rgb, opacity));
+        let commands = look.polyline(&ends, width, (StrokeCap::Round, theme));
+        Some(vec![paint.layered_item(path(commands, paint.color))])
     }
 
     /// Appends a square-area swatch or marker-only key for legend entry `index`.
@@ -533,11 +584,7 @@ impl Layout<'_> {
                 items,
             ),
             KeyEntry::WideBar => {
-                let width = Length::from_units(
-                    area.units()
-                        .checked_mul(CHART_LINE_KEY_STROKE.units())?
-                        .checked_div(CHART_LINE_KEY_AREA.units())?,
-                );
+                let width = key_stroke(area)?;
                 let x = center - width.div_toward_zero(2);
                 if !matches!(fill, KeyFill::None) {
                     items.push(filled_key_item(
@@ -606,11 +653,7 @@ impl Layout<'_> {
         };
         let mut items = Vec::new();
         if let Some(width) = width {
-            let stroke = area
-                .units()
-                .checked_mul(CHART_LINE_KEY_STROKE.units())?
-                .checked_div(CHART_LINE_KEY_AREA.units())?;
-            let half = Length::from_units(stroke).div_toward_zero(2);
+            let half = key_stroke(area)?.div_toward_zero(2);
             let ends = [
                 Point {
                     x: center.x - half,
@@ -641,6 +684,16 @@ impl Layout<'_> {
         }
         Some(items)
     }
+}
+
+/// The length of a line key's stroke in an area `area` wide: as much of it as
+/// [`CHART_LINE_KEY_STROKE`] is of [`CHART_LINE_KEY_AREA`].
+fn key_stroke(area: Length) -> Option<Length> {
+    let stroke = area
+        .units()
+        .checked_mul(CHART_LINE_KEY_STROKE.units())?
+        .checked_div(CHART_LINE_KEY_AREA.units())?;
+    Some(Length::from_units(stroke))
 }
 
 /// Explicit series outline (`<c:ser><c:spPr><a:ln>`) for legend entry `index`, matching the
@@ -723,11 +776,12 @@ fn horizontal_legend_box(
 enum KeyEntry<'a> {
     /// A line series key.
     Line(&'a LineLook),
-    /// A bar series key in a combination chart.
+    /// A bar series key in a combination chart, or beside a trendline's.
     WideBar,
 }
 
-/// Resolves the key entry at legend position `index` for a line, scatter, or combination chart.
+/// Resolves the key entry at legend position `index` for a line, scatter, combination, column or
+/// bar chart.
 fn line_key_entry(chart: &Columns, index: usize) -> Option<KeyEntry<'_>> {
     match &chart.group {
         ChartGroup::Lines { looks, .. } => {
@@ -748,6 +802,7 @@ fn line_key_entry(chart: &Columns, index: usize) -> Option<KeyEntry<'_>> {
                 looks.get(index - *bar_count).map(KeyEntry::Line)
             }
         }
+        ChartGroup::Columns { .. } | ChartGroup::Bars { .. } => Some(KeyEntry::WideBar),
         _ => None,
     }
 }
@@ -791,7 +846,7 @@ pub(super) fn filled_key_item(
             pattern,
             theme,
         ),
-        KeyFill::None => None,
+        KeyFill::Stroke(_) | KeyFill::None => None,
     }
 }
 
@@ -819,6 +874,8 @@ pub(super) enum KeyFill<'a> {
     Gradient(&'a LinearGradient),
     /// A bar series' or point's preset pattern fill (`<a:pattFill>`).
     Pattern(&'a PatternFill),
+    /// The line of a trendline, whose key is a stroke in its look.
+    Stroke(&'a ShapeLook),
     /// Transparent / no fill (`a:noFill`), keeping the legend entry's text without a swatch.
     None,
 }
@@ -930,8 +987,8 @@ pub(super) struct ShownLegendEntry<'a> {
 
 /// The surviving entries of the chart's legend, in its display order: a pie's points or a varied
 /// single-series bar chart's categories named by their categories in their fills, and every other
-/// chart's series in the legend's order ([`legend_order`]), with `<c:legendEntry>` deletions
-/// removed and per-entry `<c:txPr>` style overrides attached.
+/// chart's series in the legend's order ([`legend_order`]) and after them its trendlines, with
+/// `<c:legendEntry>` deletions removed and per-entry `<c:txPr>` style overrides attached.
 pub(super) fn legend_entries(chart: &Columns) -> Vec<ShownLegendEntry<'_>> {
     let raw: Vec<(Option<&str>, KeyFill<'_>)> = if let Some(fills) = category_legend_fills(chart) {
         let names = chart.category_names.as_deref().unwrap_or_default();
@@ -945,7 +1002,10 @@ pub(super) fn legend_entries(chart: &Columns) -> Vec<ShownLegendEntry<'_>> {
             .filter_map(|series| Some((series.name.as_deref(), KeyFill::of(&series.fill)?)))
             .collect()
     };
+    let trendlines = (chart.trendlines.iter())
+        .map(|line| (Some(line.name.as_str()), KeyFill::Stroke(&line.look)));
     raw.into_iter()
+        .chain(trendlines)
         .enumerate()
         .filter_map(|(raw_index, (name, fill))| {
             let override_entry = chart.legend_text.entry(raw_index);

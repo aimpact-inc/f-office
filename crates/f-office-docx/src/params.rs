@@ -1715,6 +1715,48 @@ pub const MAX_CHART_MINOR_GRIDLINES: i64 = 200;
 /// - status: measured
 pub const CHART_ERROR_BAR_CAP_HALF: Length = point_parts(9, 4);
 
+/// The most categories that a trendline running back (`c:backward`) adds before the first one:
+/// with two, Word stands the value axis inside the plot area, which F-Office does not place.
+///
+/// - unit: categories
+/// - status: measured
+pub const MAX_TRENDLINE_CATEGORIES_BEFORE: usize = 1;
+/// The length along the plot area of one straight piece of a trendline that is a curve: 0.75 pt,
+/// a pixel at 96 to the inch. The curve takes as many equal pieces as the length holds whole.
+///
+/// - unit: hundredths of a point
+/// - status: measured
+pub const CHART_TRENDLINE_PIECE: Length = point_parts(75, PERCENT);
+/// The gap from the last point of a trendline back to the right side of its label's box, and the
+/// least gap from the plot area's top down to the box: 6 pt.
+///
+/// - unit: points
+/// - status: measured
+pub const CHART_TRENDLINE_LABEL_GAP: Length = points(6);
+/// The most characters in which a trendline's label in General writes a number: 1.1371, 113714
+/// and 9E-05. A minus sign counts where the number holds it and not between two terms.
+///
+/// - unit: characters
+/// - status: measured
+pub const CHART_TRENDLINE_GENERAL_CHARACTERS: usize = 6;
+/// The size of an exponent in the equation of a trendline's label, as a part of the label's: two
+/// thirds.
+///
+/// - unit: ratio
+/// - status: measured
+pub const CHART_TRENDLINE_EXPONENT_SIZE: (i64, i64) = (2, 3);
+/// How far an exponent in the equation of a trendline's label stands above its line, as a part of
+/// the label's size: three tenths.
+///
+/// - unit: ratio
+/// - status: measured
+pub const CHART_TRENDLINE_EXPONENT_RISE: (i64, i64) = (3, 10);
+/// The most that a trendline's stroke is thick in its legend key: 4 pt.
+///
+/// - unit: points
+/// - status: measured
+pub const CHART_TRENDLINE_KEY_WIDTH: Length = points(4);
+
 // Justified lines.
 
 /// The most that each space of a justified line may shrink: a quarter of its width.

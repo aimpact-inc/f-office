@@ -8,21 +8,24 @@ use f_office_drawingml::gradient::LinearGradient;
 use f_office_drawingml::pattern::PatternFill;
 use f_office_drawingml::shape::{CompoundLine, ShapeLook};
 use f_office_drawingml::theme::ShapeTheme;
+use f_office_paint::stroke::StrokeCap;
 use f_office_paint::{
     FillRule, Group, GroupClip, Item, Opacity, PathCommand, PathItem, Point, Rect, Rgb, stroke,
 };
 use f_office_units::scale::{PERCENT, TENTHS, THOUSANDTHS};
 use f_office_units::{Edges, Length};
 use std::borrow::Cow;
+use std::ops::Range;
 
 use super::decisions::{self, ChartUnits, SolidPaint};
 use super::floating::compound_parts;
 use super::{Layout, shadow};
 use crate::chart::{
     AxisForms, AxisTitles, BarPointFill, BarStacking, CategoryCrossing, ChartGroup, Columns,
-    DataLabelBox, Decimal, LabelFormat, LabelPiece, LayoutBox, LayoutCorner, LegendPlace, LineDash,
-    LineExtras, LineLook, Marker, MarkerSymbol, PlotLayout, PlotPlace, PlotRule,
-    SecondaryValueAxis, SeriesFill, SeriesLabels, SetScale, StyleWidth, ValueLabels, WrittenLabel,
+    DataLabelBox, Decimal, LabelFormat, LabelPiece, LayoutBox, LayoutCorner, LeftOutExtras,
+    LegendPlace, LineDash, LineExtras, LineLook, Marker, MarkerSymbol, PlotLayout, PlotPlace,
+    PlotRule, SecondaryValueAxis, SeriesFill, SeriesLabels, SetScale, StyleWidth, ValueLabels,
+    WrittenLabel,
 };
 use crate::grid::{Device, Rounding};
 use crate::params::{
@@ -229,12 +232,7 @@ impl ValueAxis {
             {
                 let stacked = is_stacked(Some(stacking));
                 let clamp_unit = stacking == BarStacking::PercentStacked;
-                let vals = line_slice_axis_values(
-                    chart.series.get(..start).unwrap_or_default(),
-                    chart.series_error_bars.get(..start).unwrap_or(&[]),
-                    stacking,
-                    chart.categories,
-                )?;
+                let vals = line_slice_axis_values((chart, 0..start), stacking)?;
                 return Self::over_with(
                     vals.into_iter(),
                     chart.scale,
@@ -254,10 +252,7 @@ impl ValueAxis {
         let stacked_lines = is_stacked(chart.group.line_stacking());
         if !stacked_bars && !stacked_lines {
             let mut all: Vec<Decimal> = values(chart).collect();
-            all.extend(error_bars::error_bar_axis_values(
-                &chart.series,
-                &chart.series_error_bars,
-            ));
+            all.extend(extra_axis_values(chart, &(0..chart.series.len())));
             return Self::over(all.into_iter(), chart.scale, most);
         }
         let clamp_unit = [chart.group.stacking(), chart.group.line_stacking()]
@@ -276,12 +271,7 @@ impl ValueAxis {
         {
             let stacked = matches!(stacking, BarStacking::Stacked | BarStacking::PercentStacked);
             let clamp_unit = stacking == BarStacking::PercentStacked;
-            let vals = line_slice_axis_values(
-                chart.series.get(start..).unwrap_or_default(),
-                chart.series_error_bars.get(start..).unwrap_or(&[]),
-                stacking,
-                chart.categories,
-            )?;
+            let vals = line_slice_axis_values((chart, start..chart.series.len()), stacking)?;
             return Self::over_with(vals.into_iter(), sec.scale, most, (clamp_unit, !stacked));
         }
         let stacked = matches!(
@@ -732,6 +722,42 @@ pub(super) fn push_box_border(
     }
 }
 
+/// How the border of a text's box is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BoxBorder {
+    /// As one line, whatever its dash.
+    Undashed,
+    /// In its dash.
+    Dashed,
+}
+
+/// Appends the border of [`push_box_border`] in the dash of the line of `look`, whose first dash
+/// starts at the bottom left corner and runs along the bottom.
+fn push_dashed_border(
+    look: &ShapeLook,
+    rect: Edges<Length>,
+    (theme, quirks): (&ShapeTheme, &Quirks),
+    items: &mut Vec<Item>,
+) {
+    if !look.has_dash() {
+        return push_box_border(look, rect, (theme, quirks), items);
+    }
+    let Some((rgb, opacity, width)) = look.line(theme) else {
+        return;
+    };
+    let around = [
+        (rect.left, rect.bottom),
+        (rect.right, rect.bottom),
+        (rect.right, rect.top),
+        (rect.left, rect.top),
+        (rect.left, rect.bottom),
+    ]
+    .map(|(x, y)| Point { x, y });
+    let paint = decisions::translucent_paint(quirks, (rgb, opacity));
+    let commands = look.polyline(&around, width, (StrokeCap::Flat, theme));
+    items.push(paint.layered_item(path(commands, paint.color)));
+}
+
 /// The path of `commands` filled with `pattern` as a shape's pattern fill is, with its colors
 /// resolved against `theme`, or `None` when a color does not resolve.
 pub(super) fn pattern_item(
@@ -1012,43 +1038,47 @@ fn values(chart: &Columns) -> impl Iterator<Item = Decimal> + Clone + '_ {
 /// The value-axis inputs from `chart`'s bar series: stacked outer ends when `stacked` is set,
 /// else raw non-blank bar values.
 fn axis_bar_values(chart: &Columns, stacked: bool) -> Option<Vec<Decimal>> {
-    if stacked {
-        return Some(bars::stacked_segments(chart)?.outer_ends().collect());
-    }
-    let mut vals: Vec<Decimal> = chart
-        .bar_series()
-        .iter()
-        .flat_map(|s| s.values.iter().copied().flatten())
-        .collect();
-    vals.extend(error_bars::error_bar_axis_values(
-        chart.bar_series(),
-        &chart.series_error_bars,
-    ));
+    let mut vals: Vec<Decimal> = if stacked {
+        bars::stacked_segments(chart)?.outer_ends().collect()
+    } else {
+        chart
+            .bar_series()
+            .iter()
+            .flat_map(|s| s.values.iter().copied().flatten())
+            .collect()
+    };
+    vals.extend(extra_axis_values(chart, &(0..chart.bar_series().len())));
     Some(vals)
 }
 
-/// Value-axis inputs for a slice of line series under `stacking`: stacked cumulative values when
-/// stacked, else raw non-blank values plus error-bar endpoints.
+/// The values that the error bars and the trendlines of the series `series` of `chart` add to
+/// those of their value axis.
+fn extra_axis_values(chart: &Columns, series: &Range<usize>) -> Vec<Decimal> {
+    let mut values = error_bars::error_bar_axis_values(chart, series);
+    values.extend(trendlines::trend_axis_values(chart, series));
+    values
+}
+
+/// Value-axis inputs for the line series `range` of `chart` under `stacking`: stacked cumulative
+/// values when stacked, else raw non-blank values, and those of their error bars and trendlines.
 fn line_slice_axis_values(
-    series: &[crate::chart::Series],
-    error_bars: &[Option<crate::chart::ErrorBars>],
+    (chart, range): (&Columns, Range<usize>),
     stacking: BarStacking,
-    categories: usize,
 ) -> Option<Vec<Decimal>> {
-    if stacking != BarStacking::Clustered {
-        return Some(
-            bars::group_stacked_line_values(series, stacking, categories)?
-                .into_iter()
-                .flatten()
-                .flatten()
-                .collect(),
-        );
-    }
-    let mut vals: Vec<Decimal> = series
-        .iter()
-        .flat_map(|s| s.values.iter().copied().flatten())
-        .collect();
-    vals.extend(error_bars::error_bar_axis_values(series, error_bars));
+    let series = chart.series.get(range.clone()).unwrap_or_default();
+    let mut vals: Vec<Decimal> = if stacking == BarStacking::Clustered {
+        series
+            .iter()
+            .flat_map(|s| s.values.iter().copied().flatten())
+            .collect()
+    } else {
+        bars::group_stacked_line_values(series, stacking, chart.categories)?
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect()
+    };
+    vals.extend(extra_axis_values(chart, &range));
     Some(vals)
 }
 
@@ -1070,31 +1100,23 @@ pub(super) fn line_axis_for<'a>(
 }
 
 /// The value-axis inputs from `chart`'s line series: cumulative stacked values when `stacked` is
-/// set, else raw non-blank line values.
+/// set, else raw non-blank line values, and those of their error bars and trendlines.
 fn axis_line_values(chart: &Columns, stacked: bool) -> Option<Vec<Decimal>> {
-    if stacked {
-        return Some(
-            bars::stacked_line_values(chart)?
-                .into_iter()
-                .flatten()
-                .flatten()
-                .collect(),
-        );
-    }
-    let offset = match chart.group {
-        ChartGroup::Combo { bar_count, .. } => bar_count,
-        _ => 0,
+    let mut vals: Vec<Decimal> = if stacked {
+        bars::stacked_line_values(chart)?
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect()
+    } else {
+        chart
+            .line_series()
+            .iter()
+            .flat_map(|s| s.values.iter().copied().flatten())
+            .collect()
     };
-    let err_slice = chart.series_error_bars.get(offset..).unwrap_or(&[]);
-    let mut vals: Vec<Decimal> = chart
-        .line_series()
-        .iter()
-        .flat_map(|s| s.values.iter().copied().flatten())
-        .collect();
-    vals.extend(error_bars::error_bar_axis_values(
-        chart.line_series(),
-        err_slice,
-    ));
+    let offset = chart.bar_series().len();
+    vals.extend(extra_axis_values(chart, &(offset..chart.series.len())));
     Some(vals)
 }
 
@@ -1799,6 +1821,8 @@ pub(super) struct DrawnParts {
     pub(super) slice_outlines: bool,
     /// What they show of the display units of the value axes.
     pub(super) units: UnitParts,
+    /// Which trendlines and error bars of the series they leave out.
+    pub(super) extras: LeftOutExtras,
 }
 
 impl DrawnParts {
@@ -1810,6 +1834,12 @@ impl DrawnParts {
             (self.slice_outlines, crate::Feature::SliceOutline),
             (self.units.values, crate::Feature::DisplayUnits),
             (self.units.labels, crate::Feature::DisplayUnitLabel),
+            (!self.extras.trendlines, crate::Feature::Trendline),
+            (
+                !self.extras.trendline_labels,
+                crate::Feature::TrendlineLabel,
+            ),
+            (!self.extras.error_bars, crate::Feature::ErrorBars),
         ]
         .into_iter()
         .filter(|&(drawn, _)| !drawn)
@@ -1894,9 +1924,41 @@ impl Layout<'_> {
             ChartUnits::Whole => (Cow::Borrowed(chart), true),
             ChartUnits::LeftOut => (Cow::Borrowed(chart), !chart.shows_unit_label()),
         };
-        let (items, mut drawn) = self.columns_in_units(&shown, frame)?;
+        let (items, mut drawn) = self.columns_with_extras(&shown, frame)?;
         drawn.units = UnitParts { values, labels };
         Some((items, drawn))
+    }
+
+    /// The items of `chart` with its trendlines and error bars, or without those for which its
+    /// axes have no place, such as an x axis that they carry below zero: without the error bars
+    /// along the x axis, without the trendlines, or without both ([`LeftOutExtras`]).
+    fn columns_with_extras(
+        &mut self,
+        chart: &Columns,
+        frame: Edges<Length>,
+    ) -> Option<(Vec<Item>, DrawnParts)> {
+        let (across, lines) = (!chart.x_error_bars.is_empty(), !chart.trendlines.is_empty());
+        [(false, false), (true, false), (false, true), (true, true)]
+            .into_iter()
+            .filter(|&(no_across, no_lines)| (across || !no_across) && (lines || !no_lines))
+            .find_map(|(no_across, no_lines)| {
+                let mut shown = Cow::Borrowed(chart);
+                if no_across {
+                    let shown = shown.to_mut();
+                    shown.x_error_bars.clear();
+                    shown.left_out.error_bars = true;
+                }
+                if no_lines {
+                    let shown = shown.to_mut();
+                    shown.trendlines.clear();
+                    shown.left_out.trendlines = true;
+                }
+                let (items, mut drawn) = self.columns_in_units(&shown, frame)?;
+                drawn.extras.trendlines |= shown.left_out.trendlines;
+                drawn.extras.trendline_labels |= shown.left_out.trendline_labels;
+                drawn.extras.error_bars |= shown.left_out.error_bars;
+                Some((items, drawn))
+            })
     }
 
     /// The items of the clustered column chart `chart`, whose values are those that it shows,
@@ -1949,8 +2011,18 @@ impl Layout<'_> {
         )?;
         items.extend(group);
         items.extend(self.ticks_across(chart, across, plot, crossing));
+        let trends = trendlines::TrendAxes {
+            value: &axis,
+            secondary: chart.group.secondary_start().zip(secondary.as_ref()),
+            across,
+            direction: up,
+            plot,
+        };
+        items.extend(self.trendlines(chart, trends));
         let all_data_labels = holds_all_data_labels(chart, data_labels.is_some());
         items.extend(data_labels.into_iter().flatten());
+        let (labels, all_trendline_labels) = self.trendline_labels(chart, trends, frame);
+        items.extend(labels);
         // Only the plot area of the font's lines draws the axis labels, the title and the
         // legend.
         // quirk: ChartPlotArea::FontLines (src/quirks.rs)
@@ -1968,6 +2040,10 @@ impl Layout<'_> {
                 data_labels: all_data_labels,
                 slice_outlines: true,
                 units: UnitParts::ALL,
+                extras: LeftOutExtras {
+                    trendline_labels: !all_trendline_labels,
+                    ..LeftOutExtras::default()
+                },
             },
         ))
     }
@@ -2107,7 +2183,7 @@ impl Layout<'_> {
                 }
                 let context = self.context;
                 let data_labels = decisions::chart_data_labels(&context.quirks, || {
-                    self.line_data_labels(chart, looks, (axis, secondary), (plot, frame))
+                    self.line_data_labels(chart, looks, (axis, secondary, across), (plot, frame))
                 });
                 Some((items, data_labels))
             }
@@ -2132,9 +2208,14 @@ impl Layout<'_> {
                 Some((items, data_labels))
             }
             ChartGroup::Scatter { looks, .. } => {
-                let lines = self.series_lines(chart, looks, (axis, None, across), plot)?;
+                let mut lines = self.line_error_bars(chart, (axis, None, across), plot);
+                lines.extend(self.series_lines(chart, looks, (axis, None, across), plot)?);
                 self.append_lines_and_axes(chart, axis, plot, (lines, axis_line), &mut items);
-                Some((items, None))
+                let context = self.context;
+                let data_labels = decisions::chart_data_labels(&context.quirks, || {
+                    self.line_data_labels(chart, looks, (axis, None, across), (plot, frame))
+                });
+                Some((items, data_labels))
             }
             ChartGroup::Combo {
                 gap,
@@ -2152,7 +2233,7 @@ impl Layout<'_> {
                     all.extend(self.line_data_labels(
                         chart,
                         looks,
-                        (line_axis, None),
+                        (line_axis, None, across),
                         (plot, frame),
                     )?);
                     Some(all)
@@ -3085,6 +3166,18 @@ impl Layout<'_> {
         frame: Edges<Length>,
         items: &mut Vec<Item>,
     ) {
+        self.push_text_box(box_look, (rect, frame), BoxBorder::Undashed, items);
+    }
+
+    /// Appends the painted shape box of a data label ([`Self::push_label_box`]) or of another
+    /// text at `rect` inside the chart's `frame`, with the border `border`.
+    pub(super) fn push_text_box(
+        &self,
+        box_look: &DataLabelBox,
+        (rect, frame): (Edges<Length>, Edges<Length>),
+        border: BoxBorder,
+        items: &mut Vec<Item>,
+    ) {
         if rect.right <= rect.left || rect.bottom <= rect.top {
             return;
         }
@@ -3105,7 +3198,10 @@ impl Layout<'_> {
         } else {
             push_box_fill(&box_look.look, rect, looks, &mut box_items);
         }
-        push_box_border(&box_look.look, rect, looks, &mut box_items);
+        match border {
+            BoxBorder::Undashed => push_box_border(&box_look.look, rect, looks, &mut box_items),
+            BoxBorder::Dashed => push_dashed_border(&box_look.look, rect, looks, &mut box_items),
+        }
         if box_items.is_empty() {
             return;
         }
@@ -4075,6 +4171,7 @@ pub(crate) fn chart_text_looks(
         data_table::data_table_looks(chart, table, &mut each);
     }
     labels::data_label_looks(chart, &mut each);
+    trendlines::trendline_looks(chart, &mut each);
 }
 
 /// Gives `visit` each line of `text` in the look of each of its pieces in `props`
@@ -4246,9 +4343,11 @@ mod legend;
 mod legend_wraps;
 mod order;
 mod pie;
+mod regression;
 mod scatter;
 mod smooth;
 #[cfg(test)]
 mod tests;
 mod title;
+mod trendlines;
 mod wrap;

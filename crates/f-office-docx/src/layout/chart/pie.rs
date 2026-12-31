@@ -32,8 +32,9 @@ use super::{
 };
 use crate::chart::{
     Columns, DataLabelPosition, DataLabelText, DataLabelTurn, Decimal, LabelFormat, LeaderLines,
-    LegendPlace, PercentMode, PieExplosion, PieLabelPlace, PieView, PlotPlace, PointLabelLayout,
-    Series, SeriesFill, SeriesLabels, SeriesShadows, SliceFill, SliceOutline, Title,
+    LeftOutExtras, LegendPlace, PercentMode, PieExplosion, PieLabelPlace, PieView, PlotPlace,
+    PointLabelLayout, Series, SeriesFill, SeriesLabels, SeriesShadows, SliceFill, SliceOutline,
+    Title,
 };
 use crate::configuration::NumberSeparators;
 use crate::layout::Layout;
@@ -157,6 +158,7 @@ impl Layout<'_> {
                 data_labels,
                 slice_outlines,
                 units: UnitParts::ALL,
+                extras: LeftOutExtras::default(),
             },
         ))
     }
@@ -288,6 +290,7 @@ impl Layout<'_> {
                 data_labels,
                 slice_outlines: true,
                 units: UnitParts::ALL,
+                extras: LeftOutExtras::default(),
             },
         ))
     }

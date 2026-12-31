@@ -26,8 +26,8 @@ use super::{
     marker_size, share, styled_props,
 };
 use crate::chart::{
-    Columns, DataLabelPosition, DataLabelText, DataLabelTurn, Decimal, LabelFormat, LabelPiece,
-    LineLook, PointLabelLayout, PointLabelOverride, RichLabelParagraph, RichLabelPart,
+    ChartGroup, Columns, DataLabelPosition, DataLabelText, DataLabelTurn, Decimal, LabelFormat,
+    LabelPiece, LineLook, PointLabelLayout, PointLabelOverride, RichLabelParagraph, RichLabelPart,
     SecondaryValueAxis, SeriesLabels,
 };
 use crate::layout::{Layout, decisions};
@@ -348,14 +348,17 @@ impl Layout<'_> {
     /// The data labels of the line series of a line or combo chart whose data labels show their
     /// values ([`SeriesLabels::Values`]): placed relative to each point `(x, y)` at `ctr`, `t`,
     /// `b`, `l`, or `r` (`Default` = `r`), offset by half of `max(marker_size,
-    /// CHART_LINE_DATA_LABEL_MARKER_MIN)` plus [`CHART_DATA_LABEL_GAP`].
+    /// CHART_LINE_DATA_LABEL_MARKER_MIN)` plus [`CHART_DATA_LABEL_GAP`]. The points of a scatter
+    /// chart, whose x values stand on the axis `across`, have labels beyond the plot area too,
+    /// and the text box of each keeps inside the chart frame `frame`.
     pub(super) fn line_data_labels(
         &mut self,
         chart: &Columns,
         looks: &[LineLook],
-        (axis, secondary): (&ValueAxis, Option<&ValueAxis>),
+        (axis, secondary, across): (&ValueAxis, Option<&ValueAxis>, Across<'_>),
         (plot, frame): (Edges<Length>, Edges<Length>),
     ) -> Option<Vec<Item>> {
+        let scatter = matches!(across, Across::Values(..));
         let stacked = stacked_line_values(chart)?;
         let offset = chart.bar_series().len();
         let mut items = Vec::new();
@@ -380,12 +383,16 @@ impl Layout<'_> {
                 else {
                     continue;
                 };
-                let (_, x) =
-                    self.point_across(chart, Across::Bands, plot, (offset + index, category))?;
-                let y = series_axis.along((plot.bottom, plot.top), place_value)?;
+                let (_, x) = self.point_across(chart, across, plot, (offset + index, category))?;
+                let span = (plot.bottom, plot.top);
+                let y = if scatter {
+                    series_axis.along_unclamped(span, place_value)?
+                } else {
+                    series_axis.along(span, place_value)?
+                };
                 let point = LabelPoint {
                     series_name: one.name.as_deref(),
-                    category_name: category_name_at(chart, cat_idx),
+                    category_name: point_category(chart, index, cat_idx),
                     category_index: cat_idx,
                     value,
                     percent: None,
@@ -404,12 +411,19 @@ impl Layout<'_> {
                     (labels, &point, None),
                     (layout, frame, leader),
                     |max_width, line_count, lines| {
-                        line_data_label_place(
+                        let size = (max_width, line_count);
+                        let place = line_data_label_place(
                             (x, y),
                             (labels.position, labels.turn, clearance),
-                            (max_width, line_count),
+                            size,
                             (labels.insets, lines),
-                        )
+                        )?;
+                        if !scatter || labels.turn != DataLabelTurn::None {
+                            return Some(place);
+                        }
+                        let text_box = label_text_box(place, size, (labels.insets, lines))?;
+                        let (_, (right, down)) = kept_in_frame(text_box, frame);
+                        Some((place.0 + right, place.1 + down))
                     },
                 )?;
             }
@@ -759,7 +773,7 @@ fn complex_props(theme: &Theme, props: &RunProps, script: LetterScript) -> RunPr
 /// shows ([`resolve_point_label`]) in its look ([`data_label_props`]) with its texts
 /// ([`point_label_texts`]), its percent as a pie's labels write it ([`SlicePercents`]).
 pub(super) fn data_label_looks(chart: &Columns, visit: &mut dyn FnMut(&RunProps, Option<&str>)) {
-    for series in &chart.series {
+    for (series_index, series) in chart.series.iter().enumerate() {
         let SeriesLabels::Values(series_labels) = &series.labels else {
             continue;
         };
@@ -774,7 +788,7 @@ pub(super) fn data_label_looks(chart: &Columns, visit: &mut dyn FnMut(&RunProps,
             let modes = (&labels.parts.percent, &series_labels.parts.percent);
             let point = LabelPoint {
                 series_name: series.name.as_deref(),
-                category_name: category_name_at(chart, idx),
+                category_name: point_category(chart, series_index, idx),
                 category_index: idx,
                 value,
                 percent: percents.at(modes, (&series.values, idx)).ok().flatten(),
@@ -877,7 +891,7 @@ pub(super) fn apply_point_layout(
 /// The box `text_box` of a moved data label moved the least way that keeps it inside the chart
 /// frame `frame`, its left and top sides first when it is wider or taller than the frame, and
 /// the `(across, down)` shift that takes a place of the label along.
-fn kept_in_frame(
+pub(super) fn kept_in_frame(
     text_box: Edges<Length>,
     frame: Edges<Length>,
 ) -> (Edges<Length>, (Length, Length)) {
@@ -897,6 +911,15 @@ fn kept_in_frame(
         },
         shift,
     )
+}
+
+/// What a data label of the point `index` of the series `series` writes as its category name:
+/// the x value of a scatter chart's point, else the cached name ([`category_name_at`]).
+fn point_category(chart: &Columns, series: usize, index: usize) -> Option<&str> {
+    if let ChartGroup::Scatter { x_texts, .. } = &chart.group {
+        return x_texts.get(series)?.get(index).map(String::as_str);
+    }
+    category_name_at(chart, index)
 }
 
 /// Returns the cached category name at `index`, if present.

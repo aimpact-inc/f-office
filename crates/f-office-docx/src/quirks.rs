@@ -6812,6 +6812,28 @@ pub enum ChartScatter {
 }
 quirk!(ChartScatter: Unknown, Drawn);
 
+/// The **data labels** of a scatter chart's points (`c:dLbls`): whether they are drawn, and
+/// where.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChartScatterLabels {
+    /// Not known: a scatter chart is drawn without its data labels.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    Unknown,
+    /// They stand beside their points as a line chart's: right of them without a position. The
+    /// category name of a label is the x value of its point. Without a number format of the
+    /// label's own, each value is written in the format of its own cache; a label's own format
+    /// writes both. A point outside the plot area keeps its label, and each label's text box
+    /// moves the least way that keeps it inside the chart.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    BesidePoints,
+}
+quirk!(ChartScatterLabels: Unknown, BesidePoints);
+
 /// The **horizontal bar charts**: whether a chart whose plot area holds a bar group of
 /// horizontal bars (`c:barChart` with `c:barDir val="bar"`) is drawn, and how.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -7269,6 +7291,54 @@ pub enum ChartSmoothLines {
     Curves,
 }
 quirk!(ChartSmoothLines: Unknown, Curves);
+
+/// The **boxes** of a chart's title, its axis titles and its unit labels (`c:spPr`): whether their
+/// fill and their outline are drawn, and where.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChartTitleBoxes {
+    /// Not known: a title is drawn without its fill and its outline.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    Unknown,
+    /// The box stands around the lines of the title, `CHART_TITLE_CORNER_LEFT` past the ends of
+    /// the widest one and `CHART_TITLE_CORNER_TOP` past the first and the last one, and turns
+    /// with them. Its outline is centered on its edges, in its dash. The box takes no room: the
+    /// title and the plot area stand as without it.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    AroundText,
+}
+quirk!(ChartTitleBoxes: Unknown, AroundText);
+
+/// The **trendlines** of a chart's series (`c:trendline`): whether they are drawn, and where.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChartTrendlines {
+    /// Not known: a scatter chart with a trendline gives no chart, and another chart is drawn
+    /// without its trendlines, with a warning.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    Unknown,
+    /// The trendlines of a series of columns, bars, lines or scatter points are drawn over all
+    /// series, each by the least squares of the points that are not blank, stacked ones at their
+    /// sums. A series on a category axis counts its categories 1, 2, 3 and on, and on a date axis
+    /// its days. The line runs from the first x value less `c:backward` to the last one and
+    /// `c:forward`, to which the axes grow, and shows only inside the plot area. A curve is cut
+    /// into pieces of `CHART_TRENDLINE_PIECE`. An exponential curve and a power count the
+    /// logarithms of the values, a power and a logarithm those of x, and a point without one
+    /// leaves no line. A moving average stands on the bars of its series. The label stands
+    /// `CHART_TRENDLINE_LABEL_GAP` left of the line's end, and its legend entry after those of all
+    /// series.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    LeastSquares,
+}
+quirk!(ChartTrendlines: Unknown, LeastSquares);
 
 /// The **strokes of a line chart's series lines**: which caps, joins, widths and dashes of a
 /// series' line (`a:ln` of its `c:spPr`) are drawn, and how.
@@ -10222,6 +10292,12 @@ pub struct Quirks {
     pub(crate) chart_unit_label: ChartUnitLabel,
     /// See [`ChartSmoothLines`].
     pub(crate) chart_smooth_lines: ChartSmoothLines,
+    /// See [`ChartScatterLabels`].
+    pub(crate) chart_scatter_labels: ChartScatterLabels,
+    /// See [`ChartTitleBoxes`].
+    pub(crate) chart_title_boxes: ChartTitleBoxes,
+    /// See [`ChartTrendlines`].
+    pub(crate) chart_trendlines: ChartTrendlines,
     /// See [`ChartLineClip`].
     pub(crate) chart_line_clip: ChartLineClip,
     /// See [`AlignedTabOverrun`].
@@ -10681,6 +10757,9 @@ pub const NAMES: &[&str] = &[
     ChartDisplayUnits::NAME,
     ChartUnitLabel::NAME,
     ChartSmoothLines::NAME,
+    ChartScatterLabels::NAME,
+    ChartTitleBoxes::NAME,
+    ChartTrendlines::NAME,
     ChartLineClip::NAME,
     AlignedTabOverrun::NAME,
     NoteReferenceBreak::NAME,
@@ -11127,6 +11206,9 @@ impl Quirks {
             chart_display_units: one(variant)?,
             chart_unit_label: one(variant)?,
             chart_smooth_lines: one(variant)?,
+            chart_scatter_labels: one(variant)?,
+            chart_title_boxes: one(variant)?,
+            chart_trendlines: one(variant)?,
             chart_line_clip: one(variant)?,
             aligned_tab_overrun: one(variant)?,
             note_reference_break: one(variant)?,
@@ -11541,6 +11623,9 @@ impl Quirks {
             chosen(self.chart_display_units),
             chosen(self.chart_unit_label),
             chosen(self.chart_smooth_lines),
+            chosen(self.chart_scatter_labels),
+            chosen(self.chart_title_boxes),
+            chosen(self.chart_trendlines),
             chosen(self.chart_line_clip),
             chosen(self.aligned_tab_overrun),
             chosen(self.note_reference_break),

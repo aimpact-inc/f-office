@@ -16,7 +16,7 @@ use crate::chart::{
     AxisTitle, Columns, LayoutCorner, LegendPlace, PlotPlace, Title, TitleAlong, TitleParagraph,
     TitleRun, TitleText,
 };
-use crate::layout::Layout;
+use crate::layout::{Layout, decisions};
 use crate::params::{
     CHART_AXIS_TITLE_GAP, CHART_CATEGORY_TITLE_BOTTOM, CHART_LINES_LABEL_START,
     CHART_TITLE_CORNER_LEFT, CHART_TITLE_CORNER_TOP, CHART_TITLE_LINE_INSET,
@@ -27,7 +27,7 @@ use crate::props::RunProps;
 use super::categories::{DOWNWARD, UPWARD};
 use super::labels::ChartText;
 use super::wrap::wrap_word_spans;
-use super::{LabelLines, RightLabels, ValueAxis, layout_corner};
+use super::{BoxBorder, LabelLines, RightLabels, ValueAxis, layout_corner};
 
 impl Layout<'_> {
     /// The lines of the chart's title `title` in the frame `frame`, or `None` when F-Office does
@@ -58,7 +58,10 @@ impl Layout<'_> {
             Some(corner) => corner_place(frame, corner, &lines)?,
         };
         let mut box_top = top;
-        let mut items = Vec::with_capacity(lines.len());
+        let widest = (lines.iter().flatten().map(ChartText::width).max()).unwrap_or_default();
+        let height = |shaped: &Option<ChartText>| title_line(shaped, (line - descent, line)).1;
+        let block = centered_block(middle, top, (widest, lines.iter().map(height).sum()));
+        let mut items = self.title_box(text, block, frame);
         for shaped in lines {
             let (line_top, height) = title_line(shaped.iter(), (line - descent, line));
             if let Some(shaped) = shaped {
@@ -92,12 +95,12 @@ impl Layout<'_> {
             Some(corner) => corner_place_width(frame, corner, widest)?,
         };
         let mut box_top = top;
-        let mut items = Vec::with_capacity(lines.len());
+        let height = lines.iter().map(|line| line.top_and_height().1).sum();
+        let block = centered_block(middle, top, (widest, height));
+        let mut items =
+            (title.text.as_ref()).map_or_default(|text| self.title_box(text, block, frame));
         for line in lines {
-            let (line_top, height) = title_line(
-                line.runs.iter().map(|run| &run.text),
-                (line.height - line.descent, line.height),
-            );
+            let (line_top, height) = line.top_and_height();
             let baseline = box_top + line_top;
             let mut cursor = middle - line.width.div_toward_zero(2);
             for run in line.runs {
@@ -109,6 +112,34 @@ impl Layout<'_> {
             box_top += height;
         }
         Some(items)
+    }
+
+    /// The fill and the outline of the box around `block`, the block of the lines of the title
+    /// `text`, which read as `turn`, in the chart's frame `frame`, where the target draws them
+    /// ([`decisions::chart_title_boxes`]).
+    fn title_box(
+        &self,
+        text: &TitleText,
+        (block, turn): (Edges<Length>, BoxTurn),
+        frame: Edges<Length>,
+    ) -> Vec<Item> {
+        let mut items = Vec::new();
+        if let Some(look) = text.box_look.as_deref()
+            && decisions::chart_title_boxes(&self.context.quirks)
+        {
+            let (across, down) = match turn {
+                BoxTurn::Level => (CHART_TITLE_CORNER_LEFT, CHART_TITLE_CORNER_TOP),
+                BoxTurn::Vertical => (CHART_TITLE_CORNER_TOP, CHART_TITLE_CORNER_LEFT),
+            };
+            let around = Edges {
+                left: block.left - across,
+                top: block.top - down,
+                right: block.right + across,
+                bottom: block.bottom + down,
+            };
+            self.push_text_box(look, (around, frame), BoxBorder::Dashed, &mut items);
+        }
+        items
     }
 
     /// The rooms that the chart's axis titles (and any enabled primary left display unit label)
@@ -219,12 +250,22 @@ impl Layout<'_> {
         } else {
             box_left - inset
         };
-        paint_vertical_axis_title(
+        // Both turns center the widest line at the same place.
+        let along = if upward {
+            title.along
+        } else {
+            TitleAlong::Middle
+        };
+        let start = left_title_along(along, plot, corner_top, (max_width, max_width));
+        let around = upward_block(placed_left, start, (block, max_width));
+        let mut items = self.title_box(&title.text, around, frame);
+        items.extend(paint_vertical_axis_title(
             lines,
             (placed_left, block, max_width),
             (plot, corner_top),
             (upward, title.along),
-        )
+        )?);
+        Some(items)
     }
 
     /// Computes `(box_left, manual_box_top)` for a secondary right value-axis title.
@@ -371,7 +412,9 @@ impl Layout<'_> {
         } else {
             box_left + inset
         };
-        let mut items = Vec::with_capacity(shaped_lines.len());
+        let start = left_title_along(title.along, plot, corner_top, (max_width, max_width));
+        let around = upward_block(placed_left, start, (block, max_width));
+        let mut items = self.title_box(&title.text, around, frame);
         let mut baseline_x = placed_left + lines.single_top;
         for shaped in shaped_lines {
             if let Some(shaped) = shaped {
@@ -411,7 +454,9 @@ impl Layout<'_> {
         } else {
             box_left + inset
         };
-        let mut items = Vec::with_capacity(lines.len());
+        let start = left_title_along(title.along, plot, corner_top, (max_width, max_width));
+        let around = upward_block(box_x, start, (block, max_width));
+        let mut items = self.title_box(&title.text, around, frame);
         for line in lines {
             let baseline_x = box_x + line.height - line.descent;
             let mut cursor_y =
@@ -494,7 +539,10 @@ impl Layout<'_> {
             (axis, plot, frame),
             (max_width, block),
         )?;
-        let mut items = Vec::with_capacity(shaped_lines.len());
+        let start = bottom_title_start(plot, corner_left, (max_width, max_width));
+        let middle = start + max_width.div_toward_zero(2);
+        let around = centered_block(middle, box_top, (max_width, block));
+        let mut items = self.title_box(&title.text, around, frame);
         let mut baseline = box_top + lines.single_top;
         for shaped in shaped_lines {
             if let Some(shaped) = shaped {
@@ -524,7 +572,10 @@ impl Layout<'_> {
             (axis, plot, frame),
             (max_width, block),
         )?;
-        let mut items = Vec::with_capacity(lines.len());
+        let start = bottom_title_start(plot, corner_left, (max_width, max_width));
+        let middle = start + max_width.div_toward_zero(2);
+        let around = centered_block(middle, box_y, (max_width, block));
+        let mut items = self.title_box(&title.text, around, frame);
         for line in lines {
             let baseline = box_y + line.height - line.descent;
             let mut cursor_x = bottom_title_start(plot, corner_left, (max_width, line.width));
@@ -611,10 +662,7 @@ impl Layout<'_> {
             && let Some(lines) = self.styled_title_lines(title, styled, frame)
         {
             return lines.iter().try_fold(Length::ZERO, |acc, line| {
-                let (_, height) = title_line(
-                    line.runs.iter().map(|run| &run.text),
-                    (line.height - line.descent, line.height),
-                );
+                let (_, height) = line.top_and_height();
                 acc.checked_add(line_for_size(self, line.max_size)? + height - line.height)
             });
         }
@@ -1002,6 +1050,57 @@ struct StyledTitleLine {
     height: Length,
     descent: Length,
     max_size: Length,
+}
+
+impl StyledTitleLine {
+    /// The top and the height of a line of the chart's own title ([`title_line`]).
+    fn top_and_height(&self) -> (Length, Length) {
+        title_line(
+            self.runs.iter().map(|run| &run.text),
+            (self.height - self.descent, self.height),
+        )
+    }
+}
+
+/// How the lines of a title in a box read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BoxTurn {
+    /// From left to right.
+    Level,
+    /// Upward or downward.
+    Vertical,
+}
+
+/// The level block of the lines of a title, `width` × `height` large, centered on `middle` below `top`.
+fn centered_block(
+    middle: Length,
+    top: Length,
+    (width, height): (Length, Length),
+) -> (Edges<Length>, BoxTurn) {
+    let left = middle - width.div_toward_zero(2);
+    let block = Edges {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    };
+    (block, BoxTurn::Level)
+}
+
+/// The block of the lines of a vertical axis title, `block` wide from `left`, whose widest line
+/// is `width` long and starts, read upward, at `start`.
+fn upward_block(
+    left: Length,
+    start: Length,
+    (block, width): (Length, Length),
+) -> (Edges<Length>, BoxTurn) {
+    let block = Edges {
+        left,
+        top: start - width,
+        right: left + block,
+        bottom: start,
+    };
+    (block, BoxTurn::Vertical)
 }
 
 /// Concatenates the texts of `runs` and returns a parallel per-byte run index vector.

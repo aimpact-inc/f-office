@@ -1695,6 +1695,7 @@ fn centers_each_line_of_a_title_and_steps_its_baselines_by_the_single_line() {
         italic: false,
         fill: None,
         styled_lines: None,
+        box_look: None,
     };
     let title = |lines: &[&str]| Title {
         lines: lines.len(),
@@ -1933,6 +1934,7 @@ fn takes_the_line_of_an_arabic_title_from_its_faces_and_the_title_face() {
             italic: false,
             fill: None,
             styled_lines: None,
+            box_look: None,
         }),
         corner: None,
         overlay: false,
@@ -2045,6 +2047,7 @@ fn puts_a_title_at_the_corner_of_its_manual_layout_centered_on_its_widest_line()
             italic: false,
             fill: None,
             styled_lines: None,
+            box_look: None,
         }),
         corner: Some(LayoutCorner {
             x: part(x),
@@ -2114,6 +2117,7 @@ fn breaks_a_title_wider_than_its_share_of_the_frame_at_its_spaces() {
             italic: false,
             fill: None,
             styled_lines: None,
+            box_look: None,
         }),
         corner: None,
         overlay: false,
@@ -2171,7 +2175,6 @@ fn breaks_a_title_wider_than_its_share_of_the_frame_at_its_spaces() {
 
 #[test]
 fn keeps_leading_and_double_spaces_and_trims_trailing_in_chart_titles() {
-    use crate::chart::TitleText;
     use crate::params::{CHART_TITLE_LINE_INSET, CHART_TITLE_LINE_SHARE};
 
     fn glyph_runs(items: Vec<Item>) -> Vec<f_office_paint::GlyphRun> {
@@ -2189,7 +2192,7 @@ fn keeps_leading_and_double_spaces_and_trims_trailing_in_chart_titles() {
         size: 28,
         exact_size: None,
         font: FontRef::MinorLatin,
-        text: Some(TitleText {
+        text: Some(crate::chart::TitleText {
             kern: 0,
             lines: lines.iter().map(|s| (*s).to_owned()).collect(),
             font: FontRef::MinorLatin,
@@ -2198,6 +2201,7 @@ fn keeps_leading_and_double_spaces_and_trims_trailing_in_chart_titles() {
             italic: false,
             fill: None,
             styled_lines: None,
+            box_look: None,
         }),
         corner: None,
         overlay: false,
@@ -2308,6 +2312,7 @@ fn lays_out_mixed_format_chart_and_axis_titles() {
         italic: false,
         fill: None,
         styled_lines: Some(styled),
+        box_look: None,
     };
     let styled_title = Title {
         lines: 2,
@@ -2469,6 +2474,7 @@ fn draws_a_compound_series_line_as_its_bands_with_a_half_disc_at_each_end() {
 fn ends_a_scatter_charts_plot_area_half_its_last_x_label_left_of_its_twins() {
     use super::scatter::x_units;
     let scatter = five_points(ChartGroup::Scatter {
+        x_texts: Vec::new(),
         looks: vec![plain_look()],
         x_values: quarter_x_values(),
         x_scale: SetScale::default(),
@@ -2522,6 +2528,7 @@ fn draws_a_scatter_chart_with_its_line_chart_twins_value_labels_and_its_x_labels
         secondary: None,
     });
     let scatter = five_points(ChartGroup::Scatter {
+        x_texts: Vec::new(),
         looks: vec![plain_look()],
         x_values: quarter_x_values(),
         x_scale: SetScale::default(),
@@ -2600,6 +2607,7 @@ fn groups_of(chart: &Columns) -> Vec<(bool, usize)> {
 #[test]
 fn draws_each_scatter_line_alone_in_a_clip_and_a_line_charts_without_one() {
     let scatter = five_points(ChartGroup::Scatter {
+        x_texts: Vec::new(),
         looks: vec![plain_look()],
         x_values: quarter_x_values(),
         x_scale: SetScale::default(),
@@ -2650,6 +2658,7 @@ fn axis_and_first_line(chart: &Columns, order: ChartAxisOrder) -> (Option<usize>
 #[test]
 fn paints_the_axis_line_across_before_the_series_lines_where_the_target_does() {
     let scatter = five_points(ChartGroup::Scatter {
+        x_texts: Vec::new(),
         looks: vec![plain_look()],
         x_values: quarter_x_values(),
         x_scale: SetScale::default(),
@@ -4448,6 +4457,7 @@ fn axis_title_charts() -> (Columns, Columns, Columns) {
                 italic: false,
                 fill: None,
                 styled_lines: None,
+                box_look: None,
             },
             corner: None,
             along: TitleAlong::Middle,
@@ -4627,6 +4637,7 @@ fn draws_multiline_and_trailing_empty_axis_titles() {
                 italic: false,
                 fill: None,
                 styled_lines: None,
+                box_look: None,
             },
             corner: None,
             along: TitleAlong::Middle,
@@ -4899,6 +4910,7 @@ fn places_manual_axis_titles_and_keeps_scatter_manual_inner_right() {
                 italic: false,
                 fill: None,
                 styled_lines: None,
+                box_look: None,
             },
             corner: Some(c),
             along: crate::chart::TitleAlong::Middle,
@@ -4917,6 +4929,7 @@ fn places_manual_axis_titles_and_keeps_scatter_manual_inner_right() {
         ..columns(219, -27)
     };
     let mut sc = five_points(ChartGroup::Scatter {
+        x_texts: Vec::new(),
         looks: vec![LineLook {
             width: Some(crate::chart::StyleWidth::Automatic),
             dash: None,
@@ -5017,6 +5030,7 @@ fn applies_explicit_scatter_x_scale_and_keeps_unclamped_clipped_slope() {
         decimal("10"),
     ]];
     let scatter = five_points(ChartGroup::Scatter {
+        x_texts: Vec::new(),
         looks: vec![plain_look()],
         x_values: xs.clone(),
         x_scale,
@@ -5166,6 +5180,7 @@ fn draws_scatter_legends_with_line_or_square_marker_keys_beside_twin_plot() {
 
     let make = |looks: Vec<LineLook>, legend: LegendPlace| {
         let mut chart = five_points(ChartGroup::Scatter {
+            x_texts: Vec::new(),
             looks,
             x_values: quarter_x_values(),
             x_scale: SetScale::default(),
@@ -6116,6 +6131,7 @@ fn skips_room_for_overlay_chart_and_axis_titles_while_drawing_them() {
         italic: false,
         fill: None,
         styled_lines: None,
+        box_look: None,
     };
     let mk_title = |overlay| Title {
         lines: 1,
@@ -7622,6 +7638,7 @@ fn secondary_title(
                 italic: false,
                 fill: None,
                 styled_lines: None,
+                box_look: None,
             },
             corner,
             along: crate::chart::TitleAlong::Middle,
@@ -7772,6 +7789,7 @@ fn sizes_chart_title_at_sub_half_point_exact_length() {
             italic: false,
             fill: None,
             styled_lines: None,
+            box_look: None,
         }),
         corner: None,
         overlay: false,
@@ -9231,6 +9249,7 @@ fn places_left_axis_title_after_non_overlay_left_legend() {
                     italic: false,
                     fill: None,
                     styled_lines: None,
+                    box_look: None,
                 },
                 corner: None,
                 along: TitleAlong::Middle,
@@ -9710,6 +9729,7 @@ fn draws_coexisting_primary_and_secondary_display_unit_labels() {
                 italic: false,
                 fill: None,
                 styled_lines: None,
+                box_look: None,
             },
             corner: None,
             along,
@@ -9910,6 +9930,7 @@ fn wraps_data_table_category_headers_on_2d_and_3d_charts() {
 #[test]
 fn places_scatter_x_labels_at_zero_crossing_when_y_spans_negative_values() {
     let mut scatter = five_points(ChartGroup::Scatter {
+        x_texts: Vec::new(),
         x_values: vec![vec![
             decimal("1"),
             decimal("2"),
@@ -9957,6 +9978,7 @@ fn scatter_x_gridlines_suppresses_crossing_only_when_value_axis_drawn() {
     let red = Rgb::from_hex("C00000").unwrap();
     let gray = Rgb::from_hex("868686").unwrap();
     let mut scatter = five_points(ChartGroup::Scatter {
+        x_texts: Vec::new(),
         x_values: vec![vec![
             decimal("1"),
             decimal("2"),
@@ -11040,4 +11062,815 @@ fn boxed_pie_best_fit_places_full_box_inward_relative_to_plain_label() {
     // Boxed pie bestFit fits the full box + insets inside the top-right slice, shifting inward
     // (to the left) relative to bare line-span fitting.
     assert!(boxed_pos.0 < plain_pos.0);
+}
+
+/// The six values of the series `Alpha` in the documents from which Word's places of trendlines
+/// and error bars come.
+const ALPHA: [&str; 6] = ["2.1", "3.9", "3.2", "6.4", "5.1", "8.7"];
+
+/// The chart of those documents: the series `Alpha` of `values` in a chart of `group`, in a frame
+/// of 432 pt × 252 pt at (72, 72), with its inner plot area at a tenth of the frame's sides and
+/// 0.8 × 0.75 of them large, and its value axis from 0 to 12.
+fn word_chart(group: ChartGroup, values: &[&str]) -> Columns {
+    let alpha = Series {
+        name: Some("Alpha".to_owned()),
+        values: values.iter().map(|value| Decimal::parse(value)).collect(),
+        ..black_series(&[])
+    };
+    let last = i64::try_from(values.len()).unwrap();
+    Columns {
+        legend: None,
+        plot_place: PlotPlace::Manual(PlotLayout {
+            inner: true,
+            edges: LayoutBox {
+                x: decimal("0.1"),
+                y: decimal("0.1"),
+                w: decimal("0.8"),
+                h: decimal("0.75"),
+            },
+        }),
+        scale: set_scale("0", "12"),
+        category_places: crate::chart::CategoryPlaces {
+            origin: 1,
+            first: 1,
+            last,
+        },
+        category_names: Some((1..=last).map(|x| x.to_string()).collect()),
+        ..Columns::plain(vec![alpha], values.len(), group, None)
+    }
+}
+
+/// The scale from `min` to `max`.
+fn set_scale(min: &str, max: &str) -> SetScale {
+    SetScale {
+        min: Decimal::parse(min),
+        max: Decimal::parse(max),
+        major_unit: None,
+        minor_unit: None,
+    }
+}
+
+/// The groups of the charts of [`word_chart`]: clustered columns, horizontal bars, lines, and a
+/// scatter chart whose x values count from 1 on an x axis from 0 to 10.
+fn word_columns() -> ChartGroup {
+    ChartGroup::Columns {
+        gap: 150,
+        overlap: 0,
+        stacking: BarStacking::Clustered,
+    }
+}
+
+fn word_scatter() -> ChartGroup {
+    ChartGroup::Scatter {
+        x_texts: Vec::new(),
+        looks: vec![plain_look()],
+        x_values: vec![["1", "2", "3", "4", "5", "6"].map(decimal).to_vec()],
+        x_scale: set_scale("0", "10"),
+    }
+}
+
+/// The color of the trendlines and error bars of these tests.
+const EXTRA: Rgb = Rgb { r: 255, g: 0, b: 0 };
+
+/// A trendline of the first series in a line of 1.5 pt without a dash.
+fn trendline(kind: crate::chart::TrendlineKind) -> crate::chart::Trendline {
+    crate::chart::Trendline {
+        series: 0,
+        kind,
+        name: "Trend".to_owned(),
+        forward: Decimal::ZERO,
+        backward: Decimal::ZERO,
+        intercept: None,
+        unit: None,
+        look: ShapeLook::plain(Geometry::Line, None, Some((EXTRA, hundredths(150)))),
+        label: None,
+    }
+}
+
+/// The items of `chart` in the frame of [`word_chart`], with what they show.
+fn word_items(chart: &Columns) -> (Vec<Item>, super::DrawnParts) {
+    let mut out = None;
+    with_layout_on(
+        |p| p.with_variant(ChartPlotArea::FontLines),
+        |layout| {
+            let frame = Edges {
+                left: points(72),
+                top: points(72),
+                right: points(504),
+                bottom: points(324),
+            };
+            out = layout.columns(chart, frame);
+        },
+    );
+    out.unwrap()
+}
+
+/// The box of the marks in [`EXTRA`] among `items`, in hundredths of a point, and whether a
+/// group clips them.
+fn extra_box(items: &[Item]) -> Option<([i64; 4], bool)> {
+    let clipped =
+        |item: &Item| matches!(item, Item::Group(group) if box_in(&group.items).is_some());
+    let bounds = items.iter().find_map(|item| match item {
+        Item::Group(group) => box_in(&group.items),
+        _ => None,
+    });
+    let bounds = bounds.or_else(|| box_in(items))?;
+    let part = |length: Length| length.units().div_euclid(254);
+    Some((bounds.map(part), items.iter().any(clipped)))
+}
+
+/// The left, top, right and bottom of the marks in [`EXTRA`] among `items` themselves.
+fn box_in(items: &[Item]) -> Option<[Length; 4]> {
+    let boxes: Vec<Edges<Length>> = items
+        .iter()
+        .flat_map(|item| match item {
+            Item::Path(path) if path.color == EXTRA => path_boxes(std::slice::from_ref(item)),
+            Item::Rect(rect) if rect.color == EXTRA => vec![Edges {
+                left: rect.x,
+                top: rect.y,
+                right: rect.x + rect.width,
+                bottom: rect.y + rect.height,
+            }],
+            _ => Vec::new(),
+        })
+        .collect();
+    Some([
+        boxes.iter().map(|b| b.left).min()?,
+        boxes.iter().map(|b| b.top).min()?,
+        boxes.iter().map(|b| b.right).max()?,
+        boxes.iter().map(|b| b.bottom).max()?,
+    ])
+}
+
+/// Asserts that the marks in [`EXTRA`] of `chart` cover the box `expected`, in hundredths of a
+/// point, to 0.4 pt: Word strokes a line of 0.75 pt that ours fills on the grid of its device.
+#[track_caller]
+fn assert_extra_box(chart: &Columns, expected: [i64; 4], clipped: bool) {
+    let (found, in_clip) = extra_box(&word_items(chart).0).unwrap();
+    let far = (found.iter().zip(expected)).any(|(found, expected)| (found - expected).abs() > 40);
+    assert!(!far, "{found:?} is not {expected:?}");
+    assert_eq!(in_clip, clipped);
+}
+
+/// The box that Word's line of 1.5 pt with round caps from the first to the second point covers.
+fn stroked([left, top, right, bottom]: [i64; 4]) -> [i64; 4] {
+    [left - 75, top - 75, right + 75, bottom + 75]
+}
+
+#[test]
+fn draws_a_linear_trendline_and_a_moving_average_at_words_places() {
+    use crate::chart::TrendlineKind::{Linear, MovingAverage};
+    // Word 16's exported lines, each from the first point to the last.
+    let mut chart = word_chart(word_columns(), &ALPHA);
+    chart.trendlines = vec![trendline(Linear)];
+    assert_extra_box(&chart, stroked([14400, 16425, 43200, 25380]), false);
+    chart.trendlines = vec![trendline(MovingAverage(2))];
+    assert_extra_box(&chart, stroked([20160, 17752, 43200, 23895]), false);
+
+    // A scatter chart's line stands on the x values and runs on by the x units it is told.
+    let mut scatter = word_chart(word_scatter(), &ALPHA);
+    scatter.trendlines = vec![trendline(Linear)];
+    assert_extra_box(&scatter, stroked([14976, 16425, 32256, 25380]), false);
+    scatter.trendlines[0].forward = decimal("2");
+    scatter.trendlines[0].backward = decimal("1");
+    assert_extra_box(&scatter, stroked([11520, 12843, 39168, 27171]), false);
+
+    // Horizontal bars turn the line: x runs up the plot area.
+    let mut bars = word_chart(
+        ChartGroup::Bars {
+            gap: 150,
+            overlap: 0,
+            stacking: BarStacking::Clustered,
+        },
+        &ALPHA,
+    );
+    bars.trendlines = vec![trendline(Linear)];
+    assert_extra_box(&bars, stroked([17445, 11295, 33819, 27045]), false);
+
+    // Half a category back adds none, so the line runs to the plot area's edge.
+    chart.trendlines = vec![crate::chart::Trendline {
+        backward: decimal("0.5"),
+        ..trendline(Linear)
+    }];
+    assert_extra_box(&chart, stroked([11520, 16425, 43200, 26276]), false);
+    // A line that leaves the plot area keeps its slope inside the clip of the area.
+    chart.trendlines[0].backward = decimal("0.7");
+    let (_, clipped) = extra_box(&word_items(&chart).0).unwrap();
+    assert!(clipped);
+}
+
+#[test]
+fn leaves_a_trendline_out_whose_points_give_none() {
+    use crate::chart::TrendlineKind::{Exponential, Linear, MovingAverage, Power};
+    for (values, kind) in [
+        (&["2"][..], Linear),
+        // No logarithm of 0, and Word draws no curve through points of one value.
+        (&["2", "0", "3", "4", "5", "6"], Exponential),
+        (&["2", "0", "3", "4", "5", "6"], Power),
+        (&["5", "5", "5"], Exponential),
+        (&["2", "", "", ""], Linear),
+        (&ALPHA[..], MovingAverage(6)),
+        (&ALPHA, MovingAverage(8)),
+    ] {
+        let mut chart = word_chart(word_columns(), values);
+        chart.trendlines = vec![trendline(kind)];
+        assert_eq!(
+            extra_box(&word_items(&chart).0),
+            None,
+            "{values:?} {kind:?}"
+        );
+    }
+}
+
+#[test]
+fn counts_blank_points_and_stacked_sums_in_a_trendline_as_word_does() {
+    use crate::chart::TrendlineKind::Linear;
+    // Blank points are left out of the fit, and the line runs over their categories too.
+    let mut blank = word_chart(word_columns(), &["", "2", "4", "5", ""]);
+    blank.scale = SetScale::default();
+    blank.trendlines = vec![trendline(Linear)];
+    // Its end at 20/3 leaves the automatic axis at 7.
+    assert_extra_box(&blank, stroked([14976, 10620, 42624, 26820]), false);
+
+    // The line of a stacked series follows the sums with the series below it.
+    let mut stacked = word_chart(
+        ChartGroup::Columns {
+            gap: 150,
+            overlap: 100,
+            stacking: BarStacking::Stacked,
+        },
+        &["2", "4", "6"],
+    );
+    let beta = black_series(&["1", "1", "1"]);
+    stacked.series.push(beta);
+    stacked.trendlines = vec![crate::chart::Trendline {
+        series: 1,
+        ..trendline(Linear)
+    }];
+    // From the sum 3 in the middle of the first of three bands to 7 in that of the last.
+    assert_extra_box(&stacked, stroked([17280, 17595, 40320, 23895]), false);
+}
+
+/// The label of a trendline that shows its equation and R² in the General format, 9 pt high.
+fn trendline_label() -> crate::chart::TrendlineLabel {
+    use crate::chart::LabelPlace;
+    let format =
+        |place| LabelFormat::general(crate::configuration::NumberSeparators::default(), place);
+    crate::chart::TrendlineLabel {
+        text: crate::chart::TrendlineText::Computed {
+            equation: true,
+            r_squared: true,
+        },
+        format: format(LabelPlace::Coefficient),
+        signed_format: format(LabelPlace::SignedCoefficient),
+        size: 18,
+        font: FontRef::MinorLatin,
+        bold: false,
+        italic: false,
+        fill: None,
+        insets: Edges {
+            left: points(3),
+            top: hundredths(150),
+            right: points(3),
+            bottom: hundredths(150),
+        },
+        layout: crate::chart::PointLabelLayout::Automatic,
+        box_look: None,
+    }
+}
+
+#[test]
+fn writes_a_linear_equation_and_r_squared_as_word_does() {
+    use crate::chart::{Trendline, TrendlineKind::Linear};
+    let label = Some(Box::new(trendline_label()));
+    let texts = |chart: &Columns| -> Vec<String> {
+        runs_of(&word_items(chart).0)
+            .into_iter()
+            .map(|(text, _, _)| text.to_owned())
+            .filter(|text| text.starts_with(['y', 'R']))
+            .collect()
+    };
+    let y = |values: &[&str], intercept: Option<&str>| {
+        let mut chart = word_chart(word_scatter(), values);
+        chart.scale = SetScale::default();
+        chart.trendlines = vec![Trendline {
+            intercept: intercept.map(decimal),
+            label: label.clone(),
+            ..trendline(Linear)
+        }];
+        texts(&chart)
+    };
+    // Word 16's labels of these values at x = 1 to 6.
+    for (values, intercept, expected) in [
+        (&ALPHA[..], None, ["y = 1.1371x + 0.92", "R² = 0.7951"]),
+        (
+            &["2100", "3900", "3200", "6400", "5100", "8700"],
+            None,
+            ["y = 1137.1x + 920", "R² = 0.7951"],
+        ),
+        (
+            &["210000", "390000", "320000", "640000", "510000", "870000"],
+            None,
+            ["y = 113714x + 92000", "R² = 0.7951"],
+        ),
+        (
+            &[
+                "0.00021", "0.00039", "0.00032", "0.00064", "0.00051", "0.00087",
+            ],
+            None,
+            ["y = 0.0001x + 9E-05", "R² = 0.7951"],
+        ),
+        (&["1", "2", "3", "4", "5", "6"], None, ["y = x", "R² = 1"]),
+        (
+            &["2", "4", "6", "8", "10", "12"],
+            None,
+            ["y = 2x", "R² = 1"],
+        ),
+    ] {
+        assert_eq!(y(values, intercept), expected);
+    }
+    // R² is the square of the correlation of the values with the line's, whatever its intercept.
+    assert_eq!(y(&ALPHA, Some("2"))[1], "R² = 0.7951");
+    assert_eq!(y(&["3"; 6], None), ["y = 3", "R² = #N/A"]);
+}
+
+#[test]
+fn stands_a_trendlines_label_left_of_its_end_and_inside_the_plot_area() {
+    use crate::chart::{Trendline, TrendlineKind::Linear};
+    let end_and_middle = |forward: &str| {
+        let mut chart = word_chart(word_scatter(), &ALPHA);
+        chart.trendlines = vec![Trendline {
+            forward: decimal(forward),
+            label: Some(Box::new(crate::chart::TrendlineLabel {
+                text: crate::chart::TrendlineText::Computed {
+                    equation: true,
+                    r_squared: false,
+                },
+                ..trendline_label()
+            })),
+            ..trendline(Linear)
+        }];
+        let (items, drawn) = word_items(&chart);
+        assert!(!drawn.extras.trendline_labels);
+        items.into_iter().find_map(|item| match item {
+            Item::Glyphs(run) if run.text.starts_with('y') => {
+                let last = run.glyphs.last().unwrap().clone();
+                Some((last.x, last.y))
+            }
+            _ => None,
+        })
+    };
+    let (x, y) = end_and_middle("0").unwrap();
+    // The label's box ends 6 pt before the line's end at 322.56 pt, and its text 3 pt before it.
+    assert!(x < hundredths(31356) && x > hundredths(30600), "{x:?}");
+    // Its middle is at the height of the line's end, 164.25 pt.
+    assert!(y > hundredths(16425) && y < hundredths(17025), "{y:?}");
+    // The line runs on to 97.2 pt and above, where the label stops below the plot area's top.
+    let (_, high) = end_and_middle("4").unwrap();
+    assert!(high > hundredths(9720 + 600), "{high:?}");
+}
+
+#[test]
+fn lists_trendlines_after_the_series_with_line_keys() {
+    use crate::chart::TrendlineKind::Linear;
+    let mut chart = word_chart(word_columns(), &ALPHA);
+    chart.legend = Some(LegendPlace::Right);
+    chart.trendlines = vec![trendline(Linear)];
+    let (items, _) = word_items(&chart);
+    let names: Vec<&str> = runs_of(&items).into_iter().map(|run| run.0).collect();
+    assert_eq!(names[names.len() - 2..], ["Alpha", "Trend"]);
+    // Word's keys: a swatch 19.2 pt wide, and a stroke of 19.2 pt with round caps.
+    let key = path_boxes(&items)
+        .into_iter()
+        .find(|b| b.right - b.left == hundredths(1920 + 150));
+    let key = key.expect("the trendline has a line key");
+    let swatch = items.iter().find_map(|item| match item {
+        Item::Rect(rect) if rect.width == hundredths(1920) => Some(rect.height),
+        _ => None,
+    });
+    assert!(swatch.is_some());
+    // A line of 4.5 pt is 4 pt thick in its key.
+    chart.trendlines[0].look =
+        ShapeLook::plain(Geometry::Line, None, Some((EXTRA, hundredths(450))));
+    let thick = path_boxes(&word_items(&chart).0)
+        .into_iter()
+        .find(|b| b.right - b.left == hundredths(1920 + 400))
+        .expect("the thick trendline has a line key");
+    assert_eq!(thick.bottom - thick.top, points(4));
+    assert_eq!(key.bottom - key.top, hundredths(150));
+
+    // Without the trendline's entry the series has its square key again.
+    chart.legend_text.entries = vec![crate::chart::LegendEntry {
+        index: 1,
+        deleted: true,
+        style: None,
+    }];
+    let (items, _) = word_items(&chart);
+    assert!(
+        !items
+            .iter()
+            .any(|item| { matches!(item, Item::Rect(rect) if rect.width == hundredths(1920)) })
+    );
+}
+
+/// Error bars of 1 on both sides with end caps in a line of 0.75 pt.
+fn error_bars() -> crate::chart::ErrorBars {
+    use crate::chart::{ErrorBarType, ErrorBarValue, ErrorBars};
+    ErrorBars {
+        bar_type: ErrorBarType::Both,
+        value: ErrorBarValue::Fixed(decimal("1")),
+        end_cap: true,
+        look: ShapeLook::plain(Geometry::Line, None, Some((EXTRA, hundredths(75)))),
+    }
+}
+
+#[test]
+fn draws_the_error_bars_of_a_scatter_chart_along_both_axes() {
+    let mut chart = word_chart(word_scatter(), &ALPHA);
+    chart.series_error_bars = vec![Some(error_bars())];
+    // Word's stems from 133.43 pt to 268.87 pt and caps of 2.25 pt to each side.
+    assert_extra_box(&chart, [14751, 13306, 32481, 26925], false);
+    // Those of the x values from 0 to 7 alone, at the heights of the points.
+    chart.series_error_bars = Vec::new();
+    chart.x_error_bars = vec![Some(error_bars())];
+    assert_extra_box(&chart, [11482, 14653, 35750, 25571], false);
+    // The automatic x axis would start below zero, so they are left out and named.
+    chart.x_error_bars[0].as_mut().unwrap().value =
+        crate::chart::ErrorBarValue::Fixed(decimal("2"));
+    if let ChartGroup::Scatter { x_scale, .. } = &mut chart.group {
+        *x_scale = SetScale::default();
+    }
+    let (items, drawn) = word_items(&chart);
+    assert_eq!(extra_box(&items), None);
+    assert!(drawn.extras.error_bars);
+}
+
+#[test]
+fn centers_the_error_bars_of_a_stacked_series_on_its_sums() {
+    let mut chart = word_chart(
+        ChartGroup::Columns {
+            gap: 150,
+            overlap: 100,
+            stacking: BarStacking::Stacked,
+        },
+        &["2", "4", "6"],
+    );
+    chart.series.push(black_series(&["1", "1", "1"]));
+    chart.series_error_bars = vec![
+        None,
+        Some(crate::chart::ErrorBars {
+            value: crate::chart::ErrorBarValue::Percentage(decimal("50")),
+            ..error_bars()
+        }),
+    ];
+    // Half of the own value 1 to both sides of the sums 3, 5 and 7, from 2.5 to 7.5.
+    assert_extra_box(&chart, [17055, 16808, 40545, 24683], false);
+}
+
+#[test]
+fn clips_and_dashes_error_bars_as_word_does() {
+    let mut chart = word_chart(word_columns(), &ALPHA);
+    chart.scale = set_scale("0", "8");
+    chart.series_error_bars = vec![Some(error_bars())];
+    // The last tip at 9.7 lies above the axis' end and keeps its place inside the clip.
+    let (_, clipped) = extra_box(&word_items(&chart).0).unwrap();
+    assert!(clipped);
+
+    let props = r#"<c:spPr xmlns:c="urn:c" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:ln w="28575"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:prstDash val="dash"/></a:ln></c:spPr>"#;
+    let doc = Document::parse(props.as_bytes(), &Limits::default()).unwrap();
+    let dashed = ShapeLook::read_line(&doc, doc.root().ok(), &mut Warnings::new());
+    chart.scale = set_scale("0", "12");
+    chart.series_error_bars = vec![Some(crate::chart::ErrorBars {
+        look: dashed,
+        end_cap: false,
+        ..error_bars()
+    })];
+    // A dash of 9 pt and a gap of 6.75 pt from each point outward: each half of 15.75 pt holds
+    // one dash, so the marks reach 9 pt beyond the outer points.
+    assert_extra_box(&chart, [14288, 14016, 43313, 26208], false);
+}
+
+#[test]
+fn draws_the_box_of_a_title_around_its_lines_without_moving_them() {
+    use crate::chart::{ComplexText, DataLabelBox, TitleText};
+    use crate::params::{CHART_TITLE_CORNER_LEFT, CHART_TITLE_CORNER_TOP};
+    use crate::quirks::ChartTitleBoxes;
+
+    let blue = Rgb { r: 0, g: 0, b: 255 };
+    let text = |lines: &[&str], box_look: bool| TitleText {
+        lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+        font: FontRef::MinorLatin,
+        bold: false,
+        italic: false,
+        fill: None,
+        kern: 0,
+        styled_lines: None,
+        complex: ComplexText::default(),
+        box_look: box_look.then(|| {
+            Box::new(DataLabelBox {
+                look: ShapeLook::plain(Geometry::Rect, Some(EXTRA), Some((blue, points(1)))),
+                gradient: None,
+                shadow: None,
+            })
+        }),
+    };
+    let axis_title = |line: &str, boxed| {
+        Some(Box::new(crate::chart::AxisTitle {
+            size: 20,
+            text: text(&[line], boxed),
+            corner: None,
+            along: crate::chart::TitleAlong::Middle,
+            overlay: false,
+        }))
+    };
+    let render = |boxed: bool, quirk: ChartTitleBoxes| {
+        let mut chart = word_chart(word_columns(), &ALPHA);
+        chart.plot_place = PlotPlace::Automatic;
+        chart.title = Some(Title {
+            lines: 2,
+            size: 28,
+            exact_size: None,
+            font: FontRef::MinorLatin,
+            text: Some(text(&["Two lines", "of title"], boxed)),
+            corner: None,
+            overlay: false,
+        });
+        chart.axis_titles = crate::chart::AxisTitles::Drawn {
+            value: axis_title("Values", boxed),
+            category: axis_title("Category", boxed),
+        };
+        let mut out = None;
+        with_layout_on(
+            |p| p.with_variant(ChartPlotArea::FontLines).with_variant(quirk),
+            |layout| out = layout.columns(&chart, test_frame()),
+        );
+        out.unwrap().0
+    };
+    let plain = render(false, ChartTitleBoxes::AroundText);
+    // A target that is not known to draw the boxes leaves them out.
+    assert_eq!(render(true, ChartTitleBoxes::Unknown), plain);
+
+    let items = render(true, ChartTitleBoxes::AroundText);
+    let boxes: Vec<_> = rects_of_color(&items, EXTRA)
+        .into_iter()
+        .map(|(_, rect)| rect.clone())
+        .collect();
+    assert_eq!(boxes.len(), 3);
+    // The boxes take no room, so the rest of the chart stays as it is.
+    assert_eq!(runs_of(&items), runs_of(&plain));
+    let place = |text: &str| {
+        let runs = runs_of(&items);
+        let found = runs.iter().find(|run| run.0 == text).unwrap();
+        (found.1, found.2)
+    };
+    // Word starts the box of a title 6 pt below the frame's top, 3 pt left of its widest line.
+    let below = |rect: &f_office_paint::Rect| (rect.y - test_frame().top - points(6)).units();
+    let title = (boxes.iter()).find(|rect| below(rect).abs() < 254);
+    let title = title.expect("the title's box");
+    let widest = place("Two lines").0.min(place("of title").0);
+    assert_eq!(title.x, widest - CHART_TITLE_CORNER_LEFT);
+    // The value axis' title reads upward, so its box is higher than wide and starts 3 pt below
+    // the first letter.
+    let upward = boxes.iter().find(|rect| rect.height > rect.width).unwrap();
+    assert_eq!(
+        upward.y + upward.height,
+        place("Values").1 + CHART_TITLE_CORNER_LEFT
+    );
+    // The category axis' title has a box of its one line and 1.5 pt above and below it.
+    let level = (boxes.iter()).find(|rect| rect.x == place("Category").0 - CHART_TITLE_CORNER_LEFT);
+    assert_eq!(level.unwrap().height, upward.width);
+    let line = upward.width - CHART_TITLE_CORNER_TOP - CHART_TITLE_CORNER_TOP;
+    assert!((points(10)..points(15)).contains(&line), "{line:?}");
+}
+
+/// The texts of the labels of [`scatter_label_places`]: the last two are the same.
+const POINT_TEXTS: [&str; 6] = ["a", "b", "c", "d", "e", "e"];
+
+/// Where the labels of [`word_scatter`]'s points start that show [`POINT_TEXTS`] at `position`,
+/// on axes from 0 to `x_max` and to `y_max`.
+fn scatter_label_places(
+    position: crate::chart::DataLabelPosition,
+    x_max: &str,
+    y_max: &str,
+) -> Vec<(Length, Length)> {
+    let (across, down) = crate::params::CHART_DATA_LABEL_INSETS;
+    let mut group = word_scatter();
+    if let ChartGroup::Scatter {
+        x_texts, x_scale, ..
+    } = &mut group
+    {
+        *x_texts = vec![POINT_TEXTS.map(str::to_owned).to_vec()];
+        *x_scale = set_scale("0", x_max);
+    }
+    let mut chart = word_chart(group, &ALPHA);
+    chart.scale = set_scale("0", y_max);
+    chart.series[0].labels = SeriesLabels::Values(Box::new(DataLabelText {
+        position,
+        turn: crate::chart::DataLabelTurn::None,
+        size: 18,
+        font: FontRef::MinorLatin,
+        bold: false,
+        italic: false,
+        fill: None,
+        insets: Edges {
+            left: across,
+            top: down,
+            right: across,
+            bottom: down,
+        },
+        format: LabelFormat::all_digits(),
+        parts: crate::chart::DataLabelParts {
+            show_cat_name: true,
+            show_val: false,
+            ..crate::chart::DataLabelParts::default()
+        },
+        show_default: true,
+        point_formats: Vec::new(),
+        point_overrides: Vec::new(),
+        leader_lines: None,
+        box_look: None,
+    }));
+    let mut out = None;
+    with_layout_on(
+        |p| {
+            p.with_variant(ChartPlotArea::FontLines)
+                .with_variant(crate::quirks::ChartDataLabels::OuterEnd)
+        },
+        |layout| {
+            let frame = Edges {
+                left: points(72),
+                top: points(72),
+                right: points(504),
+                bottom: points(324),
+            };
+            out = layout.columns(&chart, frame);
+        },
+    );
+    let (items, parts) = out.unwrap();
+    assert!(parts.data_labels);
+    runs_of(&items)
+        .into_iter()
+        .filter(|(text, ..)| POINT_TEXTS.contains(text))
+        .map(|(_, x, y)| (x, y))
+        .collect()
+}
+
+#[test]
+fn draws_the_labels_of_scatter_points_beside_them() {
+    use crate::chart::DataLabelPosition;
+    // Word starts a label without a position 8.5 pt right of its point, which stands at one
+    // tenth of the plot area for each unit across: 115.2 pt and 34.56 pt a unit.
+    let right = scatter_label_places(DataLabelPosition::Default, "10", "12");
+    assert_eq!(right.len(), 6);
+    for (unit, (x, _)) in (1..).zip(&right) {
+        let gap = *x - hundredths(11_520 + 3_456 * unit);
+        assert!((gap - hundredths(850)).units().abs() < 1_500, "{gap:?}");
+    }
+    // The others stand on the other sides of the point, or on it.
+    let at = |position| scatter_label_places(position, "10", "12")[0];
+    assert_eq!(at(DataLabelPosition::Right), right[0]);
+    let (center, left) = (at(DataLabelPosition::Center), at(DataLabelPosition::Left));
+    let (top, bottom) = (at(DataLabelPosition::Top), at(DataLabelPosition::Bottom));
+    assert_eq!(
+        [left.1, center.1, top.0, bottom.0],
+        [right[0].1, right[0].1, center.0, center.0]
+    );
+    let across = [left.0, center.0, right[0].0];
+    let down = [top.1, center.1, bottom.1];
+    assert!(
+        across.is_sorted() && down.is_sorted(),
+        "{across:?} {down:?}"
+    );
+}
+
+#[test]
+fn keeps_the_labels_of_scatter_points_beyond_the_plot_area_inside_the_chart() {
+    use crate::chart::DataLabelPosition;
+    // The points at 5 and 6 lie right of an axis up to 4, and Word draws their labels at the
+    // right side of the chart. The points at 6.4 and 8.7 lie above an axis up to 5.
+    let beyond = scatter_label_places(DataLabelPosition::Right, "4", "12");
+    assert_eq!(beyond.len(), 6);
+    assert_eq!(beyond[4].0, beyond[5].0);
+    assert!((points(490)..points(504)).contains(&beyond[5].0));
+    let above = scatter_label_places(DataLabelPosition::Right, "10", "5");
+    assert_eq!(above[3].1, above[5].1);
+    assert!((points(72)..points(90)).contains(&above[5].1));
+}
+
+#[test]
+fn draws_the_curves_of_trendlines_at_words_places() {
+    use crate::chart::TrendlineKind::{self, Exponential, Logarithmic, Polynomial, Power};
+    let assert_curve = |group: ChartGroup, kind: TrendlineKind, expected: [i64; 4]| {
+        let mut chart = word_chart(group, &ALPHA);
+        chart.trendlines = vec![trendline(kind)];
+        assert_extra_box(&chart, stroked(expected), false);
+    };
+    // The boxes of Word 16's exported curves.
+    for (kind, top, bottom) in [
+        (Exponential, 15752, 24856),
+        (Logarithmic, 17586, 26133),
+        (Power, 17368, 25358),
+        (Polynomial(2), 15806, 24761),
+    ] {
+        assert_curve(word_columns(), kind, [14400, top, 43200, bottom]);
+    }
+    // More powers than the points give are the most that they give.
+    for order in [5, 6] {
+        let expected = [14976, 14917, 32256, 25312];
+        assert_curve(word_scatter(), Polynomial(order), expected);
+    }
+    let bars = ChartGroup::Bars {
+        gap: 150,
+        overlap: 0,
+        stacking: BarStacking::Clustered,
+    };
+    assert_curve(bars, Exponential, [18402, 11295, 35049, 27045]);
+}
+
+#[test]
+fn writes_the_equations_of_curves_as_word_does() {
+    use crate::chart::TrendlineKind::{self, Exponential, Logarithmic, Polynomial, Power};
+    // The pieces of the equation, an exponent apart, and R² below it.
+    let label = |values: &[&str], kind: TrendlineKind, intercept: Option<&str>| {
+        let mut chart = word_chart(word_scatter(), values);
+        chart.scale = SetScale::default();
+        chart.trendlines = vec![crate::chart::Trendline {
+            intercept: intercept.map(decimal),
+            label: Some(Box::new(trendline_label())),
+            ..trendline(kind)
+        }];
+        let (items, _) = word_items(&chart);
+        let runs = runs_of(&items);
+        let start = runs.iter().position(|run| run.0.starts_with("y ="));
+        let end = runs.iter().position(|run| run.0.starts_with('R'));
+        let texts: Vec<&str> = runs[start.unwrap()..=end.unwrap()]
+            .iter()
+            .map(|run| run.0)
+            .collect();
+        texts.join("|")
+    };
+    // Word 16's labels of the values at x = 1, 2, 3 and on.
+    let falling = ["6.9", "5.1", "5.8", "2.6", "3.9", "0.3"];
+    let squares = ["1", "4", "9", "16"];
+    for (values, kind, intercept, expected) in [
+        (
+            &ALPHA[..],
+            Exponential,
+            None,
+            "y = 1.8689e|0.2459x|R² = 0.8184",
+        ),
+        (&ALPHA, Exponential, Some("1"), "y = e|0.3902x|R² = 0.8149"),
+        (
+            &ALPHA,
+            Logarithmic,
+            None,
+            "y = 3.0286ln(x) + 1.579|R² = 0.7076",
+        ),
+        (
+            &ALPHA,
+            Logarithmic,
+            Some("0"),
+            "y = 4.1326ln(x)|R² = 0.7076",
+        ),
+        (
+            &ALPHA,
+            Polynomial(2),
+            None,
+            "y = 0.1179x|2| + 0.3121x + 2.02|R² = 0.8133",
+        ),
+        (&["2", "4", "6"], Power, None, "y = 2x|R² = 1"),
+        (&squares, Power, None, "y = x|2|R² = 1"),
+        (&["5", "5", "5"], Exponential, None, "y = 5|R² = #N/A"),
+    ] {
+        assert_eq!(label(values, kind, intercept), expected, "{kind:?}");
+    }
+    // A factor and an exponent hold their sign in the characters of General.
+    for (kind, expected) in [
+        (Exponential, "y = 16.45e|-0.494x|"),
+        (Logarithmic, "y = -3.029ln(x) + 7.421|"),
+        (Power, "y = 10.884x|-1.2|"),
+    ] {
+        let found = label(&falling, kind, None);
+        assert!(found.starts_with(expected), "{found} {expected}");
+    }
+}
+
+#[test]
+fn stands_a_moving_average_on_the_bars_of_its_series() {
+    use crate::chart::TrendlineKind::{Linear, MovingAverage};
+    let group = ChartGroup::Columns {
+        gap: 100,
+        overlap: 0,
+        stacking: BarStacking::Clustered,
+    };
+    let mut chart = word_chart(group, &ALPHA);
+    chart.series.push(chart.series[0].clone());
+    // Two bars and a gap of one fill a category of 57.6 pt. Word stands the line of the first
+    // series 9.6 pt left of the middles, where the line of the least squares stands.
+    chart.trendlines = vec![trendline(MovingAverage(2))];
+    assert_extra_box(&chart, stroked([19200, 17752, 42240, 23895]), false);
+    chart.trendlines[0].series = 1;
+    assert_extra_box(&chart, stroked([21120, 17752, 44160, 23895]), false);
+    chart.trendlines[0].kind = Linear;
+    assert_extra_box(&chart, stroked([14400, 16425, 43200, 25380]), false);
 }
