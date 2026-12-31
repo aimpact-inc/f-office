@@ -2138,6 +2138,7 @@ fn reads_a_scatter_chart_with_its_x_values_where_the_target_draws_it() {
         looks,
         x_values,
         x_scale,
+        ..
     } = found.columns.group
     else {
         panic!("not a scatter group");
@@ -7801,4 +7802,72 @@ fn reads_the_fill_and_the_outline_of_a_title() {
             .map(|look| (look.gradient.is_some(), look.look.has_dash()));
         assert_eq!(found, expected, "{props}");
     }
+}
+
+#[test]
+fn reads_the_x_values_of_the_labels_of_a_scatter_chart_in_their_formats() {
+    use crate::quirks::{ChartScatter, ChartScatterLabels};
+    let flags = r#"<c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="1"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/>"#;
+    let three = r#"<c:numFmt formatCode="0.000" sourceLinked="0"/>"#;
+    let none = |labels: &SeriesLabels| *labels == SeriesLabels::Other;
+    let read =
+        |labels: &str, formats: (&str, &str), quirk| {
+            let xml = scatter_chart()
+            .replacen("<c:xVal>", &format!("<c:dLbls>{labels}</c:dLbls><c:xVal>"), 1)
+            .replacen(
+                r#"<c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1">"#,
+                &format!(
+                    r#"{}<c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"{}>"#,
+                    formats.0, formats.1
+                ),
+                1,
+            );
+            let doc = parse(&xml);
+            let rules = crate::reader::settings::PlotRules::with_area(ChartPlotArea::FontLines)
+                .with_scatter(ChartScatter::Drawn)
+                .with_scatter_labels(quirk)
+                .with_label_formats(
+                    crate::quirks::ChartLabelFormats::Codes,
+                    crate::NumberSeparators::new('.', ',').ok(),
+                );
+            let found =
+                super::read(&mut PartReader::new(&doc), doc.root().unwrap(), rules).unwrap();
+            let ChartGroup::Scatter { x_texts, .. } = &found.columns.group else {
+                panic!("not a scatter group");
+            };
+            (
+                x_texts.first().cloned(),
+                none(&found.columns.series[0].labels),
+            )
+        };
+    let beside = ChartScatterLabels::BesidePoints;
+    let texts = |first: &str, second: &str| Some(vec![first.to_owned(), second.to_owned()]);
+    let point = r#" formatCode="0.00""#;
+    // Word writes an x value in the format of its cache or of its point there, ...
+    assert_eq!(read(flags, ("", ""), beside), (texts("1", "3"), false));
+    assert_eq!(
+        read(flags, ("", point), beside),
+        (texts("1", "3.00"), false)
+    );
+    // ... or in the labels' own, which a point's own label takes too.
+    let own = format!("{three}{flags}");
+    assert_eq!(
+        read(&own, ("", point), beside),
+        (texts("1.000", "3.000"), false)
+    );
+    let one = format!(r#"<c:dLbl><c:idx val="0"/>{flags}</c:dLbl>{own}"#);
+    assert_eq!(
+        read(&one, ("", ""), beside),
+        (texts("1.000", "3.000"), false)
+    );
+    // A label of custom text shows the x value in its field.
+    let field = r#"<c:tx><c:rich><a:bodyPr/><a:p><a:fld id="{1}" type="XVALUE"><a:t>[X]</a:t></a:fld></a:p></c:rich></c:tx>"#;
+    let hidden = r#"<c:showLegendKey val="0"/><c:showVal val="0"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/>"#;
+    let rich = format!(r#"<c:dLbl><c:idx val="1"/>{field}{flags}</c:dLbl>{hidden}"#);
+    assert_eq!(read(&rich, ("", ""), beside), (texts("", "3"), false));
+    // A target that is not known to draw the labels leaves them out.
+    assert_eq!(
+        read(flags, ("", ""), ChartScatterLabels::Unknown),
+        (None, true)
+    );
 }

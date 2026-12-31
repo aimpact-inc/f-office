@@ -6812,6 +6812,28 @@ pub enum ChartScatter {
 }
 quirk!(ChartScatter: Unknown, Drawn);
 
+/// The **data labels** of a scatter chart's points (`c:dLbls`): whether they are drawn, and
+/// where.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChartScatterLabels {
+    /// Not known: a scatter chart is drawn without its data labels.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    Unknown,
+    /// They stand beside their points as a line chart's: right of them without a position. The
+    /// category name of a label is the x value of its point. Without a number format of the
+    /// label's own, each value is written in the format of its own cache; a label's own format
+    /// writes both. A point outside the plot area keeps its label, and each label's text box
+    /// moves the least way that keeps it inside the chart.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    BesidePoints,
+}
+quirk!(ChartScatterLabels: Unknown, BesidePoints);
+
 /// The **horizontal bar charts**: whether a chart whose plot area holds a bar group of
 /// horizontal bars (`c:barChart` with `c:barDir val="bar"`) is drawn, and how.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -10267,6 +10289,8 @@ pub struct Quirks {
     pub(crate) chart_unit_label: ChartUnitLabel,
     /// See [`ChartSmoothLines`].
     pub(crate) chart_smooth_lines: ChartSmoothLines,
+    /// See [`ChartScatterLabels`].
+    pub(crate) chart_scatter_labels: ChartScatterLabels,
     /// See [`ChartTitleBoxes`].
     pub(crate) chart_title_boxes: ChartTitleBoxes,
     /// See [`ChartTrendlines`].
@@ -10730,6 +10754,7 @@ pub const NAMES: &[&str] = &[
     ChartDisplayUnits::NAME,
     ChartUnitLabel::NAME,
     ChartSmoothLines::NAME,
+    ChartScatterLabels::NAME,
     ChartTitleBoxes::NAME,
     ChartTrendlines::NAME,
     ChartLineClip::NAME,
@@ -11178,6 +11203,7 @@ impl Quirks {
             chart_display_units: one(variant)?,
             chart_unit_label: one(variant)?,
             chart_smooth_lines: one(variant)?,
+            chart_scatter_labels: one(variant)?,
             chart_title_boxes: one(variant)?,
             chart_trendlines: one(variant)?,
             chart_line_clip: one(variant)?,
@@ -11594,6 +11620,7 @@ impl Quirks {
             chosen(self.chart_display_units),
             chosen(self.chart_unit_label),
             chosen(self.chart_smooth_lines),
+            chosen(self.chart_scatter_labels),
             chosen(self.chart_title_boxes),
             chosen(self.chart_trendlines),
             chosen(self.chart_line_clip),

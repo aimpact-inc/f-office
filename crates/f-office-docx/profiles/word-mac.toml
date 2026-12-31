@@ -1397,6 +1397,10 @@ value = "Unknown"
 [quirks.ChartSmoothLines]
 value = "Unknown"
 
+# A scatter chart is drawn without its data labels.
+[quirks.ChartScatterLabels]
+value = "Unknown"
+
 # The chart's title and the axis titles are drawn without their fill and outline.
 [quirks.ChartTitleBoxes]
 value = "Unknown"

@@ -2474,6 +2474,7 @@ fn draws_a_compound_series_line_as_its_bands_with_a_half_disc_at_each_end() {
 fn ends_a_scatter_charts_plot_area_half_its_last_x_label_left_of_its_twins() {
     use super::scatter::x_units;
     let scatter = five_points(ChartGroup::Scatter {
+        x_texts: Vec::new(),
         looks: vec![plain_look()],
         x_values: quarter_x_values(),
         x_scale: SetScale::default(),
@@ -2527,6 +2528,7 @@ fn draws_a_scatter_chart_with_its_line_chart_twins_value_labels_and_its_x_labels
         secondary: None,
     });
     let scatter = five_points(ChartGroup::Scatter {
+        x_texts: Vec::new(),
         looks: vec![plain_look()],
         x_values: quarter_x_values(),
         x_scale: SetScale::default(),
@@ -2605,6 +2607,7 @@ fn groups_of(chart: &Columns) -> Vec<(bool, usize)> {
 #[test]
 fn draws_each_scatter_line_alone_in_a_clip_and_a_line_charts_without_one() {
     let scatter = five_points(ChartGroup::Scatter {
+        x_texts: Vec::new(),
         looks: vec![plain_look()],
         x_values: quarter_x_values(),
         x_scale: SetScale::default(),
@@ -2655,6 +2658,7 @@ fn axis_and_first_line(chart: &Columns, order: ChartAxisOrder) -> (Option<usize>
 #[test]
 fn paints_the_axis_line_across_before_the_series_lines_where_the_target_does() {
     let scatter = five_points(ChartGroup::Scatter {
+        x_texts: Vec::new(),
         looks: vec![plain_look()],
         x_values: quarter_x_values(),
         x_scale: SetScale::default(),
@@ -4925,6 +4929,7 @@ fn places_manual_axis_titles_and_keeps_scatter_manual_inner_right() {
         ..columns(219, -27)
     };
     let mut sc = five_points(ChartGroup::Scatter {
+        x_texts: Vec::new(),
         looks: vec![LineLook {
             width: Some(crate::chart::StyleWidth::Automatic),
             dash: None,
@@ -5025,6 +5030,7 @@ fn applies_explicit_scatter_x_scale_and_keeps_unclamped_clipped_slope() {
         decimal("10"),
     ]];
     let scatter = five_points(ChartGroup::Scatter {
+        x_texts: Vec::new(),
         looks: vec![plain_look()],
         x_values: xs.clone(),
         x_scale,
@@ -5174,6 +5180,7 @@ fn draws_scatter_legends_with_line_or_square_marker_keys_beside_twin_plot() {
 
     let make = |looks: Vec<LineLook>, legend: LegendPlace| {
         let mut chart = five_points(ChartGroup::Scatter {
+            x_texts: Vec::new(),
             looks,
             x_values: quarter_x_values(),
             x_scale: SetScale::default(),
@@ -9923,6 +9930,7 @@ fn wraps_data_table_category_headers_on_2d_and_3d_charts() {
 #[test]
 fn places_scatter_x_labels_at_zero_crossing_when_y_spans_negative_values() {
     let mut scatter = five_points(ChartGroup::Scatter {
+        x_texts: Vec::new(),
         x_values: vec![vec![
             decimal("1"),
             decimal("2"),
@@ -9970,6 +9978,7 @@ fn scatter_x_gridlines_suppresses_crossing_only_when_value_axis_drawn() {
     let red = Rgb::from_hex("C00000").unwrap();
     let gray = Rgb::from_hex("868686").unwrap();
     let mut scatter = five_points(ChartGroup::Scatter {
+        x_texts: Vec::new(),
         x_values: vec![vec![
             decimal("1"),
             decimal("2"),
@@ -11113,6 +11122,7 @@ fn word_columns() -> ChartGroup {
 
 fn word_scatter() -> ChartGroup {
     ChartGroup::Scatter {
+        x_texts: Vec::new(),
         looks: vec![plain_look()],
         x_values: vec![["1", "2", "3", "4", "5", "6"].map(decimal).to_vec()],
         x_scale: set_scale("0", "10"),
@@ -11627,4 +11637,118 @@ fn draws_the_box_of_a_title_around_its_lines_without_moving_them() {
     assert_eq!(level.unwrap().height, upward.width);
     let line = upward.width - CHART_TITLE_CORNER_TOP - CHART_TITLE_CORNER_TOP;
     assert!((points(10)..points(15)).contains(&line), "{line:?}");
+}
+
+/// The texts of the labels of [`scatter_label_places`]: the last two are the same.
+const POINT_TEXTS: [&str; 6] = ["a", "b", "c", "d", "e", "e"];
+
+/// Where the labels of [`word_scatter`]'s points start that show [`POINT_TEXTS`] at `position`,
+/// on axes from 0 to `x_max` and to `y_max`.
+fn scatter_label_places(
+    position: crate::chart::DataLabelPosition,
+    x_max: &str,
+    y_max: &str,
+) -> Vec<(Length, Length)> {
+    let (across, down) = crate::params::CHART_DATA_LABEL_INSETS;
+    let mut group = word_scatter();
+    if let ChartGroup::Scatter {
+        x_texts, x_scale, ..
+    } = &mut group
+    {
+        *x_texts = vec![POINT_TEXTS.map(str::to_owned).to_vec()];
+        *x_scale = set_scale("0", x_max);
+    }
+    let mut chart = word_chart(group, &ALPHA);
+    chart.scale = set_scale("0", y_max);
+    chart.series[0].labels = SeriesLabels::Values(Box::new(DataLabelText {
+        position,
+        turn: crate::chart::DataLabelTurn::None,
+        size: 18,
+        font: FontRef::MinorLatin,
+        bold: false,
+        italic: false,
+        fill: None,
+        insets: Edges {
+            left: across,
+            top: down,
+            right: across,
+            bottom: down,
+        },
+        format: LabelFormat::all_digits(),
+        parts: crate::chart::DataLabelParts {
+            show_cat_name: true,
+            show_val: false,
+            ..crate::chart::DataLabelParts::default()
+        },
+        show_default: true,
+        point_formats: Vec::new(),
+        point_overrides: Vec::new(),
+        leader_lines: None,
+        box_look: None,
+    }));
+    let mut out = None;
+    with_layout_on(
+        |p| {
+            p.with_variant(ChartPlotArea::FontLines)
+                .with_variant(crate::quirks::ChartDataLabels::OuterEnd)
+        },
+        |layout| {
+            let frame = Edges {
+                left: points(72),
+                top: points(72),
+                right: points(504),
+                bottom: points(324),
+            };
+            out = layout.columns(&chart, frame);
+        },
+    );
+    let (items, parts) = out.unwrap();
+    assert!(parts.data_labels);
+    runs_of(&items)
+        .into_iter()
+        .filter(|(text, ..)| POINT_TEXTS.contains(text))
+        .map(|(_, x, y)| (x, y))
+        .collect()
+}
+
+#[test]
+fn draws_the_labels_of_scatter_points_beside_them() {
+    use crate::chart::DataLabelPosition;
+    // Word starts a label without a position 8.5 pt right of its point, which stands at one
+    // tenth of the plot area for each unit across: 115.2 pt and 34.56 pt a unit.
+    let right = scatter_label_places(DataLabelPosition::Default, "10", "12");
+    assert_eq!(right.len(), 6);
+    for (unit, (x, _)) in (1..).zip(&right) {
+        let gap = *x - hundredths(11_520 + 3_456 * unit);
+        assert!((gap - hundredths(850)).units().abs() < 1_500, "{gap:?}");
+    }
+    // The others stand on the other sides of the point, or on it.
+    let at = |position| scatter_label_places(position, "10", "12")[0];
+    assert_eq!(at(DataLabelPosition::Right), right[0]);
+    let (center, left) = (at(DataLabelPosition::Center), at(DataLabelPosition::Left));
+    let (top, bottom) = (at(DataLabelPosition::Top), at(DataLabelPosition::Bottom));
+    assert_eq!(
+        [left.1, center.1, top.0, bottom.0],
+        [right[0].1, right[0].1, center.0, center.0]
+    );
+    let across = [left.0, center.0, right[0].0];
+    let down = [top.1, center.1, bottom.1];
+    assert!(
+        across.is_sorted() && down.is_sorted(),
+        "{across:?} {down:?}"
+    );
+}
+
+#[test]
+fn keeps_the_labels_of_scatter_points_beyond_the_plot_area_inside_the_chart() {
+    use crate::chart::DataLabelPosition;
+    // The points at 5 and 6 lie right of an axis up to 4, and Word draws their labels at the
+    // right side of the chart. The points at 6.4 and 8.7 lie above an axis up to 5.
+    let beyond = scatter_label_places(DataLabelPosition::Right, "4", "12");
+    assert_eq!(beyond.len(), 6);
+    assert_eq!(beyond[4].0, beyond[5].0);
+    assert!((points(490)..points(504)).contains(&beyond[5].0));
+    let above = scatter_label_places(DataLabelPosition::Right, "10", "5");
+    assert_eq!(above[3].1, above[5].1);
+    assert!((points(72)..points(90)).contains(&above[5].1));
 }

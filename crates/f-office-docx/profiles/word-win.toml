@@ -1580,6 +1580,11 @@ value = "TopOfAxis"
 [quirks.ChartSmoothLines]
 value = "Curves"
 
+# The data labels of a scatter chart stand beside its points, as a line chart's do, and each
+# writes its values in the formats of their caches.
+[quirks.ChartScatterLabels]
+value = "BesidePoints"
+
 # The fill and the outline of the chart's title, of the axis titles and of the unit labels are
 # drawn around their lines, and take no room.
 [quirks.ChartTitleBoxes]

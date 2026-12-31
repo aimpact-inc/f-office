@@ -781,6 +781,9 @@ pub enum ChartGroup {
         /// The x values of each series (`c:xVal`), one for each of its values, in the order of
         /// the series.
         x_values: Vec<Vec<Decimal>>,
+        /// The x values of each series as the labels of its points write them, nothing for a
+        /// label that does not show its x value; no text for a series without labels.
+        x_texts: Vec<Vec<String>>,
         /// What the x value axis sets of its scale (`c:min`, `c:max` and `c:majorUnit`).
         x_scale: SetScale,
     },
@@ -1725,6 +1728,9 @@ struct MarkupPointSpec {
     /// Whether the label shows the bubble size (`c:showBubbleSize`), which a drawn chart does
     /// not have.
     bubble_size: bool,
+    /// Whether the label writes that its number format is its source's (`c:numFmt` with
+    /// `sourceLinked`).
+    source_linked: bool,
     /// The labels' own number format (`c:numFmt` of the series' `c:dLbls`), which the point's
     /// percent takes where the target's rules say so ([`PlotRules::point_label_defaults`]).
     labels_format: Option<FormatCode>,
@@ -1732,6 +1738,21 @@ struct MarkupPointSpec {
     rich_lines: Option<Vec<RichLabelParagraph>>,
     layout: PointLabelLayout,
     box_look: Option<DataLabelBox>,
+}
+
+impl MarkupPointSpec {
+    /// Whether the label of a scatter chart's point shows the x value, and the number format in
+    /// which it writes it: its own, else the labels', or `None` for the format of the x cache.
+    fn x_format(&self) -> (bool, Option<&FormatCode>) {
+        let shown = self
+            .rich_lines
+            .as_ref()
+            .map_or(self.parts.show_cat_name, |lines| {
+                (lines.iter()).any(|line| line.parts.contains(&RichLabelPart::CategoryName))
+            });
+        let labels = self.labels_format.as_ref().filter(|_| !self.source_linked);
+        (shown, self.parts.own_format.as_ref().or(labels))
+    }
 }
 
 /// Whether a chart element's text is bold and italic (`b` and `i` of its `a:defRPr`), each
@@ -1827,6 +1848,47 @@ enum LabelMarkup {
 }
 
 impl LabelMarkup {
+    /// The x value of each point of a scatter series, `x_values`, as the point's label writes
+    /// it: in the number format of the label, else in that of the point in the x cache
+    /// (`source`), and nothing for a label that does not show it. `None` when a format is not
+    /// one that `rules` write.
+    fn x_texts(
+        &self,
+        x_values: &[Decimal],
+        (source, point_sources): (&FormatCode, &[(usize, FormatCode)]),
+        rules: PlotRules,
+    ) -> Option<Vec<String>> {
+        let Self::Values {
+            show_default,
+            parts,
+            point_overrides,
+            ..
+        } = self
+        else {
+            return Some(Vec::new());
+        };
+        let text = |(index, x): (usize, &Decimal)| {
+            let own = point_overrides.iter().find(|(point, _)| *point == index);
+            let (shown, format) = match own {
+                Some((_, MarkupPointLabel::Deleted)) => (false, None),
+                Some((_, MarkupPointLabel::Custom(spec))) => spec.x_format(),
+                None => (
+                    *show_default && parts.show_cat_name,
+                    parts.own_format.as_ref(),
+                ),
+            };
+            if !shown {
+                return Some(String::new());
+            }
+            let of_point = || point_sources.iter().find(|(point, _)| *point == index);
+            let format = format
+                .or_else(|| of_point().map(|(_, format)| format))
+                .unwrap_or(source);
+            plain_written(&format.decided(rules, LabelPlace::Data)?.write(*x)?)
+        };
+        x_values.iter().enumerate().map(text).collect()
+    }
+
     /// The series' labels in a drawn chart, with the size and the font that `text` gives
     /// where their own text leaves them open, the label format that `rules` give their format
     /// code, and the warnings of their fill in `warnings`. F-Office draws the labels only at
@@ -2226,8 +2288,8 @@ enum RichTextRead {
 
 /// Reads `<c:tx>` on a per-point `<c:dLbl>`: `Absent` when missing, `Lines` for `<c:tx><c:rich>`
 /// with one [`RichLabelParagraph`] per `<a:p>` (supporting `<a:r>`, `<a:br/>`, and dynamic
-/// `<a:fld>` of types `VALUE`, `CATEGORYNAME`, `PERCENTAGE`, `SERIESNAME`), and `Unsupported`
-/// for any other `<c:tx>` or unknown field type.
+/// `<a:fld>` of types `VALUE`, `CATEGORYNAME`, `PERCENTAGE`, `SERIESNAME`, and a scatter
+/// chart's `YVALUE` and `XVALUE`), and `Unsupported` for any other `<c:tx>` or unknown field type.
 fn read_point_rich_lines(doc: &Document, point: NodeId) -> RichTextRead {
     let Some(tx) = doc.child(point, C, "tx") else {
         return RichTextRead::Absent;
@@ -2241,8 +2303,8 @@ fn read_point_rich_lines(doc: &Document, point: NodeId) -> RichTextRead {
         for child in doc.child_elements(para) {
             if doc.is(child, A, "fld") {
                 let part = match doc.attribute(child, None, "type") {
-                    Some("VALUE") => RichLabelPart::Value,
-                    Some("CATEGORYNAME") => RichLabelPart::CategoryName,
+                    Some("VALUE" | "YVALUE") => RichLabelPart::Value,
+                    Some("CATEGORYNAME" | "XVALUE") => RichLabelPart::CategoryName,
                     Some("PERCENTAGE") => RichLabelPart::Percentage,
                     Some("SERIESNAME") => RichLabelPart::SeriesName,
                     _ => return RichTextRead::Unsupported,
@@ -2440,6 +2502,7 @@ fn read_point_label(
                 own_format,
             },
             bubble_size,
+            source_linked: explicitly_linked,
             labels_format: series.own_format.cloned(),
             emphasis: Emphasis::read(doc, point).or(series.emphasis),
             rich_lines,
@@ -3244,9 +3307,10 @@ pub enum PointLabelOverride {
 pub enum RichLabelPart {
     /// Literal run text (`a:r/a:t` or `a:br`).
     Text(String),
-    /// Dynamic `<a:fld type="VALUE"/>` — point value in its effective number format.
+    /// Dynamic `<a:fld type="VALUE"/>` or `"YVALUE"` — point value in its effective number format.
     Value,
-    /// Dynamic `<a:fld type="CATEGORYNAME"/>` — point category name (or 1-based index).
+    /// Dynamic `<a:fld type="CATEGORYNAME"/>` or `"XVALUE"` — point category name (or 1-based
+    /// index), or its x value in a scatter chart.
     CategoryName,
     /// Dynamic `<a:fld type="PERCENTAGE"/>` — pie/doughnut slice percentage.
     Percentage,
@@ -4311,7 +4375,7 @@ struct Scatter {
     /// order of the series.
     x_values: Vec<Option<Vec<Decimal>>>,
     /// The format code of each series' cached x values, General without one.
-    x_formats: Vec<FormatCode>,
+    x_formats: Vec<(FormatCode, Vec<(usize, FormatCode)>)>,
 }
 
 /// `ST_ScatterStyle`, what a scatter chart draws of its series.
@@ -5516,7 +5580,11 @@ impl Scatter {
         let doc = reader.doc;
         let x_formats = series
             .iter()
-            .map(|&ser| cache_format(doc, ser, "xVal"))
+            .map(|&ser| {
+                let format = cache_format(doc, ser, "xVal");
+                let points = cache_point_formats(doc, ser, "xVal", &format);
+                (format, points)
+            })
             .collect();
         let x_values = series
             .iter()
@@ -5555,7 +5623,7 @@ impl Scatter {
     /// lines that are not a drawn case's ([`Lines::drawn`]), where a series whose line has no
     /// fill draws its markers alone.
     fn drawn(
-        self,
+        mut self,
         palette: Option<StylePalette>,
         rules: PlotRules,
     ) -> Result<(ChartGroup, Vec<ChartSeries>, FormatCode), ChartReason> {
@@ -5598,9 +5666,21 @@ impl Scatter {
                 ChartReason::NegativeValue,
             ),
         ])?;
+        let sources = self.x_formats.iter();
+        let x_texts = (self.lines.series.iter_mut().zip(&x_values).zip(sources))
+            .filter(|_| rules.draws_scatter_labels())
+            .map(|((series, xs), (format, points))| {
+                let texts = series.labels.x_texts(xs, (format, points), rules);
+                if texts.is_none() {
+                    series.labels = LabelMarkup::Other;
+                }
+                texts.unwrap_or_default()
+            })
+            .collect();
         let x_format = self
             .x_formats
             .into_iter()
+            .map(|(format, _)| format)
             .find(|format| !format.is_general())
             .unwrap_or_else(FormatCode::general);
         let mut unused = Warnings::new();
@@ -5611,6 +5691,7 @@ impl Scatter {
             ChartGroup::Scatter {
                 looks,
                 x_values,
+                x_texts,
                 x_scale: SetScale::default(),
             },
             series,
@@ -7517,7 +7598,7 @@ fn drawn_series_of(
             | ChartGroup::Pie { .. }
             | ChartGroup::Doughnut { .. } => false,
         };
-        let drawn_at = drawn_label_positions(group, is_bar);
+        let drawn_at = drawn_label_positions(group, is_bar, rules);
         let labels = labels.drawn((drawn_at, false, is_bar, rules), text, warnings);
         let values = values.drawn((group.has_blank_points(), blanks), rules)?;
         let fill = resolve_series_fill(
@@ -7550,7 +7631,11 @@ fn drawn_series_of(
 
 /// Data label positions supported for a series in `group` (`is_bar` distinguishes bar series
 /// from line series in a combo chart).
-const fn drawn_label_positions(group: &ChartGroup, is_bar: bool) -> &'static [DataLabelPosition] {
+const fn drawn_label_positions(
+    group: &ChartGroup,
+    is_bar: bool,
+    rules: PlotRules,
+) -> &'static [DataLabelPosition] {
     if matches!(
         group,
         ChartGroup::Columns3D { .. } | ChartGroup::Areas { .. }
@@ -7562,7 +7647,9 @@ const fn drawn_label_positions(group: &ChartGroup, is_bar: bool) -> &'static [Da
             Some(BarStacking::Stacked | BarStacking::PercentStacked) => &STACKED_LABEL_POSITIONS,
             None => &[],
         }
-    } else if matches!(group, ChartGroup::Lines { .. } | ChartGroup::Combo { .. }) {
+    } else if matches!(group, ChartGroup::Lines { .. } | ChartGroup::Combo { .. })
+        || (matches!(group, ChartGroup::Scatter { .. }) && rules.draws_scatter_labels())
+    {
         &LINE_LABEL_POSITIONS
     } else {
         &[]

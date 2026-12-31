@@ -2183,7 +2183,7 @@ impl Layout<'_> {
                 }
                 let context = self.context;
                 let data_labels = decisions::chart_data_labels(&context.quirks, || {
-                    self.line_data_labels(chart, looks, (axis, secondary), (plot, frame))
+                    self.line_data_labels(chart, looks, (axis, secondary, across), (plot, frame))
                 });
                 Some((items, data_labels))
             }
@@ -2211,7 +2211,11 @@ impl Layout<'_> {
                 let mut lines = self.line_error_bars(chart, (axis, None, across), plot);
                 lines.extend(self.series_lines(chart, looks, (axis, None, across), plot)?);
                 self.append_lines_and_axes(chart, axis, plot, (lines, axis_line), &mut items);
-                Some((items, None))
+                let context = self.context;
+                let data_labels = decisions::chart_data_labels(&context.quirks, || {
+                    self.line_data_labels(chart, looks, (axis, None, across), (plot, frame))
+                });
+                Some((items, data_labels))
             }
             ChartGroup::Combo {
                 gap,
@@ -2229,7 +2233,7 @@ impl Layout<'_> {
                     all.extend(self.line_data_labels(
                         chart,
                         looks,
-                        (line_axis, None),
+                        (line_axis, None, across),
                         (plot, frame),
                     )?);
                     Some(all)
