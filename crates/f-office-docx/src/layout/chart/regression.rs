@@ -6,10 +6,177 @@
     reason = "a least squares fit has no exact form in the layout's integers"
 )]
 
+/// What a trendline's line is of x.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Curve {
+    /// A polynomial of this power.
+    Polynomial(usize),
+    /// A factor times e to the power of a multiple of x.
+    Exponential,
+    /// A multiple of the logarithm of x and a constant.
+    Logarithmic,
+    /// A factor times a power of x.
+    Power,
+}
+
+impl Curve {
+    /// Whether the least squares count the logarithms of the x values.
+    const fn of_log_x(self) -> bool {
+        matches!(self, Self::Logarithmic | Self::Power)
+    }
+
+    /// Whether the least squares count the logarithms of the values.
+    const fn of_log_y(self) -> bool {
+        matches!(self, Self::Exponential | Self::Power)
+    }
+}
+
+/// The line of a trendline: a [`Curve`] by the least squares of what it makes straight.
+#[derive(Clone, Debug)]
+pub(super) struct Fit {
+    curve: Curve,
+    /// The line through the points as the curve counts them.
+    line: Regression,
+    /// The points as the curve counts them.
+    points: Vec<(f64, f64)>,
+}
+
+impl Fit {
+    /// The curve `curve` nearest to `points`, with the constant or the factor `intercept` when it
+    /// is given ([`Regression::of`]). `None` when the points leave no line, or when one of them
+    /// has no logarithm that the curve needs.
+    pub(super) fn of(points: &[(f64, f64)], curve: Curve, intercept: Option<f64>) -> Option<Self> {
+        let logarithm = |value: f64, needed: bool| {
+            let given = !needed || value > 0.0;
+            given.then(|| if needed { value.ln() } else { value })
+        };
+        let points: Vec<(f64, f64)> = points
+            .iter()
+            .map(|&(x, y)| {
+                Some((
+                    logarithm(x, curve.of_log_x())?,
+                    logarithm(y, curve.of_log_y())?,
+                ))
+            })
+            .collect::<Option<_>>()?;
+        let intercept = match intercept {
+            Some(value) => Some(logarithm(value, curve.of_log_y())?),
+            None => None,
+        };
+        let order = match curve {
+            Curve::Polynomial(order) => order,
+            Curve::Exponential | Curve::Logarithmic | Curve::Power => 1,
+        };
+        Some(Self {
+            curve,
+            line: Regression::of(&points, order, intercept)?,
+            points,
+        })
+    }
+
+    /// The value of the curve at `x`.
+    pub(super) fn at(&self, x: f64) -> f64 {
+        let value = self.line.at(if self.curve.of_log_x() { x.ln() } else { x });
+        if self.curve.of_log_y() {
+            value.exp()
+        } else {
+            value
+        }
+    }
+
+    /// Whether the target draws the curve between the x values `ends`: always a polynomial, and
+    /// another curve when its points do not all have one value, and when its factor and what it
+    /// multiplies are numbers of double precision above 0, which the exponential curve over the
+    /// serial days of a date axis leaves.
+    pub(super) fn is_drawn(&self, ends: [f64; 2]) -> bool {
+        if let Curve::Polynomial(_) = self.curve {
+            return true;
+        }
+        let first = self.points.first().map(|&(_, y)| y);
+        if self.points.iter().all(|&(_, y)| Some(y) == first) {
+            return false;
+        }
+        let (factor, power) = self.factor_and_power();
+        let grown = |x: f64| (power * if self.curve.of_log_x() { x.ln() } else { x }).exp();
+        !self.curve.of_log_y() || (factor.is_normal() && ends.iter().all(|&x| grown(x).is_finite()))
+    }
+
+    /// The points of the curve at the ends of `pieces` equal steps from the first x value of
+    /// `ends` to the last.
+    pub(super) fn samples(&self, [first, last]: [f64; 2], pieces: u32) -> Vec<(f64, f64)> {
+        (0..=pieces)
+            .map(|step| {
+                let x = if step == pieces {
+                    last
+                } else {
+                    first + (last - first) * f64::from(step) / f64::from(pieces)
+                };
+                (x, self.at(x))
+            })
+            .collect()
+    }
+
+    /// The curve's equation, without what is only rounding in it.
+    pub(super) fn equation(&self) -> Equation {
+        let terms = self.line.terms(&self.points);
+        let factor_of = |power: usize| {
+            let term = terms.iter().find(|term| term.0 == power);
+            term.map(|&(_, factor)| factor)
+        };
+        match self.curve {
+            Curve::Polynomial(_) => Equation::Terms(terms),
+            Curve::Logarithmic => Equation::Logarithm(factor_of(1), factor_of(0)),
+            Curve::Exponential | Curve::Power => {
+                let (factor, power) = self.factor_and_power();
+                Equation::Growth {
+                    factor: unit_or(factor),
+                    power: factor_of(1).map(|_| unit_or(power)),
+                    of_power: self.curve == Curve::Power,
+                }
+            }
+        }
+    }
+
+    /// The factor of an exponential curve or a power, and the multiple of x or the power of it.
+    fn factor_and_power(&self) -> (f64, f64) {
+        let factors = self.line.factors();
+        let of = |power: usize| factors.get(power).copied().unwrap_or(0.0);
+        (of(0).exp(), of(1))
+    }
+}
+
+/// The equation of a trendline.
+#[derive(Clone, Debug)]
+pub(super) enum Equation {
+    /// A sum of powers of x with their factors, from the highest.
+    Terms(Vec<(usize, f64)>),
+    /// A factor of the logarithm of x and a constant, each when the equation has it.
+    Logarithm(Option<f64>, Option<f64>),
+    /// A factor times what grows with x.
+    Growth {
+        /// The factor.
+        factor: f64,
+        /// The multiple of x to which e is raised, or the power to which x is, or `None` for a
+        /// constant.
+        power: Option<f64>,
+        /// Whether x is raised to the power.
+        of_power: bool,
+    },
+}
+
+/// `value`, or 1 or -1 when it is that but for its rounding.
+fn unit_or(value: f64) -> f64 {
+    if (value.abs() - 1.0).abs() <= ROUNDING_PART {
+        value.signum()
+    } else {
+        value
+    }
+}
+
 /// A line of the least squares: a sum of powers of a centered and scaled x, which keeps the
 /// digits of x values that lie far from 0, such as the serial days of a date axis.
 #[derive(Clone, Debug)]
-pub(super) struct Regression {
+struct Regression {
     /// The x value that counts as 0.
     center: f64,
     /// The distance from [`Self::center`] that counts as 1.
@@ -23,7 +190,7 @@ impl Regression {
     /// where x is 0 when it is given. The power is at most one less than the count of different
     /// x values, or than that count with an intercept besides. `None` when the points leave no
     /// line: fewer than two, or all at one x value.
-    pub(super) fn of(points: &[(f64, f64)], order: usize, intercept: Option<f64>) -> Option<Self> {
+    fn of(points: &[(f64, f64)], order: usize, intercept: Option<f64>) -> Option<Self> {
         let mut places: Vec<f64> = points.iter().map(|&(x, _)| x).collect();
         places.sort_by(f64::total_cmp);
         places.dedup();
@@ -58,7 +225,7 @@ impl Regression {
     }
 
     /// The value of the line at `x`.
-    pub(super) fn at(&self, x: f64) -> f64 {
+    fn at(&self, x: f64) -> f64 {
         let scaled = (x - self.center) / self.scale;
         self.weights
             .iter()
@@ -69,7 +236,7 @@ impl Regression {
     /// The terms of the line's equation, each a power of x with its factor, from the highest:
     /// without those that are only the rounding of the others beside `points`, and with 1 for a
     /// factor that is 1 but for its rounding.
-    pub(super) fn terms(&self, points: &[(f64, f64)]) -> Vec<(usize, f64)> {
+    fn terms(&self, points: &[(f64, f64)]) -> Vec<(usize, f64)> {
         let largest = |side: fn(&(f64, f64)) -> f64| points.iter().map(side).fold(0.0, f64::max);
         let (most_x, most_y) = (largest(|p| p.0.abs()), largest(|p| p.1.abs()));
         let mut terms: Vec<(usize, f64)> = self.factors().into_iter().enumerate().collect();
@@ -77,9 +244,7 @@ impl Regression {
             factor.abs() * power_of(most_x, power) > most_y * ROUNDING_PART
         });
         for (_, factor) in &mut terms {
-            if (factor.abs() - 1.0).abs() <= ROUNDING_PART {
-                *factor = factor.signum();
-            }
+            *factor = unit_or(*factor);
         }
         terms.reverse();
         terms

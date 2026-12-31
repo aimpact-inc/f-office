@@ -7328,7 +7328,9 @@ pub enum ChartTrendlines {
     /// sums. A series on a category axis counts its categories 1, 2, 3 and on, and on a date axis
     /// its days. The line runs from the first x value less `c:backward` to the last one and
     /// `c:forward`, to which the axes grow, and shows only inside the plot area. A curve is cut
-    /// into pieces of `CHART_TRENDLINE_PIECE`. Its label stands `CHART_TRENDLINE_LABEL_GAP` left
+    /// into pieces of `CHART_TRENDLINE_PIECE`. An exponential curve and a power count the
+    /// logarithms of the values, a power and a logarithm those of x, and a point without one
+    /// leaves no line. A moving average stands on the bars of its series. The label stands `CHART_TRENDLINE_LABEL_GAP` left
     /// of the line's end, and its legend entry after those of all series.
     ///
     /// - class: undocumented

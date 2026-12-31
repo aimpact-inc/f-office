@@ -7871,3 +7871,61 @@ fn reads_the_x_values_of_the_labels_of_a_scatter_chart_in_their_formats() {
         (None, true)
     );
 }
+
+#[test]
+fn reads_the_curves_of_trendlines_and_leaves_out_those_without_a_known_line() {
+    use super::TrendlineKind::{Exponential, Logarithmic, Polynomial, Power};
+    let read = |scatter: bool, written: &str, rest: &str| {
+        let line =
+            format!(r#"<c:trendline><c:trendlineType val="{written}"/>{rest}</c:trendline>"#);
+        let xml = if scatter {
+            scatter_chart().replacen("<c:xVal>", &format!("{line}<c:xVal>"), 1)
+        } else {
+            default_chart("b", TITLE).replacen("<c:val>", &format!("{line}<c:val>"), 1)
+        };
+        let columns = read_extras(&xml, true).unwrap().columns;
+        let kind = columns.trendlines.first().map(|line| line.kind);
+        assert_eq!(columns.left_out.trendlines, kind.is_none());
+        kind
+    };
+    for (written, rest, expected) in [
+        ("exp", "", Some(Exponential)),
+        ("log", "", Some(Logarithmic)),
+        ("power", "", Some(Power)),
+        ("poly", r#"<c:order val="6"/>"#, Some(Polynomial(6))),
+        // A power and a factor that the format does not hold.
+        ("poly", r#"<c:order val="7"/>"#, None),
+        ("exp", r#"<c:intercept val="0"/>"#, None),
+    ] {
+        assert_eq!(read(false, written, rest), expected, "{written} {rest}");
+    }
+    // The first point stands at x = 1, and a logarithm has no value at 0.
+    for (backward, expected) in [("0.5", Some(Logarithmic)), ("1", None)] {
+        let rest = format!(r#"<c:backward val="{backward}"/>"#);
+        assert_eq!(read(false, "log", &rest), expected);
+        assert_eq!(read(true, "log", &rest), expected);
+    }
+}
+
+#[test]
+fn takes_the_look_of_a_trendline_labels_own_text_from_its_runs() {
+    let read = |runs: &str| {
+        let line = format!(
+            r#"<c:trendline><c:trendlineType val="linear"/><c:dispRSqr val="0"/><c:dispEq val="1"/><c:trendlineLbl><c:tx><c:rich><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1200" b="1"/></a:pPr>{runs}</a:p></c:rich></c:tx></c:trendlineLbl></c:trendline>"#
+        );
+        let xml = default_chart("b", TITLE).replacen("<c:val>", &format!("{line}<c:val>"), 1);
+        let columns = read_extras(&xml, true).unwrap().columns;
+        let label = columns.trendlines[0].label.clone();
+        assert_eq!(columns.left_out.trendline_labels, label.is_none());
+        label.map(|label| (label.text, label.size, label.bold))
+    };
+    let run = |props: &str, text: &str| format!("<a:r><a:rPr {props}/><a:t>{text}</a:t></a:r>");
+    let own = |text: &str| super::TrendlineText::Own(vec![text.to_owned()]);
+    // A run without a size takes its paragraph's.
+    assert_eq!(read(&run("", "Fit")), Some((own("Fit"), 24, true)));
+    let two = run(r#"sz="900" b="0""#, "Fit ") + &run(r#"sz="900" b="0""#, "line");
+    assert_eq!(read(&two), Some((own("Fit line"), 18, false)));
+    // Text in several looks is left out, and named.
+    let mixed = run("", "Fit ") + &run(r#"sz="900""#, "line");
+    assert_eq!(read(&mixed), None);
+}

@@ -11261,9 +11261,13 @@ fn draws_a_linear_trendline_and_a_moving_average_at_words_places() {
 
 #[test]
 fn leaves_a_trendline_out_whose_points_give_none() {
-    use crate::chart::TrendlineKind::{Linear, MovingAverage};
+    use crate::chart::TrendlineKind::{Exponential, Linear, MovingAverage, Power};
     for (values, kind) in [
         (&["2"][..], Linear),
+        // No logarithm of 0, and Word draws no curve through points of one value.
+        (&["2", "0", "3", "4", "5", "6"], Exponential),
+        (&["2", "0", "3", "4", "5", "6"], Power),
+        (&["5", "5", "5"], Exponential),
         (&["2", "", "", ""], Linear),
         (&ALPHA[..], MovingAverage(6)),
         (&ALPHA, MovingAverage(8)),
@@ -11751,4 +11755,122 @@ fn keeps_the_labels_of_scatter_points_beyond_the_plot_area_inside_the_chart() {
     let above = scatter_label_places(DataLabelPosition::Right, "10", "5");
     assert_eq!(above[3].1, above[5].1);
     assert!((points(72)..points(90)).contains(&above[5].1));
+}
+
+#[test]
+fn draws_the_curves_of_trendlines_at_words_places() {
+    use crate::chart::TrendlineKind::{self, Exponential, Logarithmic, Polynomial, Power};
+    let assert_curve = |group: ChartGroup, kind: TrendlineKind, expected: [i64; 4]| {
+        let mut chart = word_chart(group, &ALPHA);
+        chart.trendlines = vec![trendline(kind)];
+        assert_extra_box(&chart, stroked(expected), false);
+    };
+    // The boxes of Word 16's exported curves.
+    for (kind, top, bottom) in [
+        (Exponential, 15752, 24856),
+        (Logarithmic, 17586, 26133),
+        (Power, 17368, 25358),
+        (Polynomial(2), 15806, 24761),
+    ] {
+        assert_curve(word_columns(), kind, [14400, top, 43200, bottom]);
+    }
+    // More powers than the points give are the most that they give.
+    for order in [5, 6] {
+        let expected = [14976, 14917, 32256, 25312];
+        assert_curve(word_scatter(), Polynomial(order), expected);
+    }
+    let bars = ChartGroup::Bars {
+        gap: 150,
+        overlap: 0,
+        stacking: BarStacking::Clustered,
+    };
+    assert_curve(bars, Exponential, [18402, 11295, 35049, 27045]);
+}
+
+#[test]
+fn writes_the_equations_of_curves_as_word_does() {
+    use crate::chart::TrendlineKind::{self, Exponential, Logarithmic, Polynomial, Power};
+    // The pieces of the equation, an exponent apart, and R² below it.
+    let label = |values: &[&str], kind: TrendlineKind, intercept: Option<&str>| {
+        let mut chart = word_chart(word_scatter(), values);
+        chart.scale = SetScale::default();
+        chart.trendlines = vec![crate::chart::Trendline {
+            intercept: intercept.map(decimal),
+            label: Some(Box::new(trendline_label())),
+            ..trendline(kind)
+        }];
+        let (items, _) = word_items(&chart);
+        let runs = runs_of(&items);
+        let start = runs.iter().position(|run| run.0.starts_with("y ="));
+        let end = runs.iter().position(|run| run.0.starts_with('R'));
+        let texts: Vec<&str> = runs[start.unwrap()..=end.unwrap()]
+            .iter()
+            .map(|run| run.0)
+            .collect();
+        texts.join("|")
+    };
+    // Word 16's labels of the values at x = 1, 2, 3 and on.
+    let falling = ["6.9", "5.1", "5.8", "2.6", "3.9", "0.3"];
+    let squares = ["1", "4", "9", "16"];
+    for (values, kind, intercept, expected) in [
+        (
+            &ALPHA[..],
+            Exponential,
+            None,
+            "y = 1.8689e|0.2459x|R² = 0.8184",
+        ),
+        (&ALPHA, Exponential, Some("1"), "y = e|0.3902x|R² = 0.8149"),
+        (
+            &ALPHA,
+            Logarithmic,
+            None,
+            "y = 3.0286ln(x) + 1.579|R² = 0.7076",
+        ),
+        (
+            &ALPHA,
+            Logarithmic,
+            Some("0"),
+            "y = 4.1326ln(x)|R² = 0.7076",
+        ),
+        (
+            &ALPHA,
+            Polynomial(2),
+            None,
+            "y = 0.1179x|2| + 0.3121x + 2.02|R² = 0.8133",
+        ),
+        (&["2", "4", "6"], Power, None, "y = 2x|R² = 1"),
+        (&squares, Power, None, "y = x|2|R² = 1"),
+        (&["5", "5", "5"], Exponential, None, "y = 5|R² = #N/A"),
+    ] {
+        assert_eq!(label(values, kind, intercept), expected, "{kind:?}");
+    }
+    // A factor and an exponent hold their sign in the characters of General.
+    for (kind, expected) in [
+        (Exponential, "y = 16.45e|-0.494x|"),
+        (Logarithmic, "y = -3.029ln(x) + 7.421|"),
+        (Power, "y = 10.884x|-1.2|"),
+    ] {
+        let found = label(&falling, kind, None);
+        assert!(found.starts_with(expected), "{found} {expected}");
+    }
+}
+
+#[test]
+fn stands_a_moving_average_on_the_bars_of_its_series() {
+    use crate::chart::TrendlineKind::{Linear, MovingAverage};
+    let group = ChartGroup::Columns {
+        gap: 100,
+        overlap: 0,
+        stacking: BarStacking::Clustered,
+    };
+    let mut chart = word_chart(group, &ALPHA);
+    chart.series.push(chart.series[0].clone());
+    // Two bars and a gap of one fill a category of 57.6 pt. Word stands the line of the first
+    // series 9.6 pt left of the middles, where the line of the least squares stands.
+    chart.trendlines = vec![trendline(MovingAverage(2))];
+    assert_extra_box(&chart, stroked([19200, 17752, 42240, 23895]), false);
+    chart.trendlines[0].series = 1;
+    assert_extra_box(&chart, stroked([21120, 17752, 44160, 23895]), false);
+    chart.trendlines[0].kind = Linear;
+    assert_extra_box(&chart, stroked([14400, 16425, 43200, 25380]), false);
 }

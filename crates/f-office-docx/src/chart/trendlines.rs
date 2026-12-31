@@ -3,7 +3,7 @@
 
 use f_office_drawingml::color::DrawColor;
 use f_office_drawingml::shape::{Geometry, ShapeLook};
-use f_office_units::scale::TENTHS;
+use f_office_units::scale::{HALF_POINTS_PER_POINT, PERCENT, TENTHS};
 use f_office_units::{Edges, Length};
 use f_office_warnings::Warnings;
 use f_office_xml::enumeration::{Values, own};
@@ -30,6 +30,14 @@ use crate::warnings::DrawingMlWarning;
 pub enum TrendlineKind {
     /// The straight line of the least squares (`linear`).
     Linear,
+    /// The polynomial of the least squares of this power, 2 to 6 (`poly` with `<c:order>`).
+    Polynomial(usize),
+    /// `a` times e to the power `b` x (`exp`), the least squares of the values' logarithms.
+    Exponential,
+    /// `a` times the logarithm of x and a constant (`log`), the least squares.
+    Logarithmic,
+    /// `a` times x to the power `b` (`power`), the least squares of both logarithms.
+    Power,
     /// The mean of each point and the points before it, this many together (`movingAvg` with
     /// `<c:period>`).
     MovingAverage(usize),
@@ -43,11 +51,20 @@ impl TrendlineKind {
         !matches!(self, Self::MovingAverage(_))
     }
 
+    /// Whether the line has no value at or before x = 0.
+    const fn needs_positive_x(self) -> bool {
+        matches!(self, Self::Logarithmic | Self::Power)
+    }
+
     /// The name of a trendline of this kind of the series `series` that writes no `<c:name>`,
     /// as Office in English writes it.
     fn automatic_name(self, series: &str) -> String {
         match self {
             Self::Linear => format!("Linear ({series})"),
+            Self::Polynomial(_) => format!("Poly. ({series})"),
+            Self::Exponential => format!("Expon. ({series})"),
+            Self::Logarithmic => format!("Log. ({series})"),
+            Self::Power => format!("Power ({series})"),
             Self::MovingAverage(period) => format!("{period} per. Mov. Avg. ({series})"),
         }
     }
@@ -66,7 +83,8 @@ pub struct Trendline {
     pub forward: Decimal,
     /// How far it runs before the first x value (`c:backward`).
     pub backward: Decimal,
-    /// The value that it takes where x is 0 (`c:intercept`), in the units that the axis shows.
+    /// The value that it takes where x is 0, or where x is 1 for the line of a logarithm or a
+    /// power (`c:intercept`), in the units that the axis shows.
     pub intercept: Option<Decimal>,
     /// The display unit by which the values of its series are divided; its equation is that of
     /// the undivided values.
@@ -196,12 +214,20 @@ impl ChartGroup {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WrittenKind {
     Linear,
+    Polynomial,
+    Exponential,
+    Logarithmic,
+    Power,
     MovingAverage,
 }
 
 const TRENDLINE_TYPE: &Values<WrittenKind> = &Values::new(&[
+    own("exp", WrittenKind::Exponential),
     own("linear", WrittenKind::Linear),
+    own("log", WrittenKind::Logarithmic),
     own("movingAvg", WrittenKind::MovingAverage),
+    own("poly", WrittenKind::Polynomial),
+    own("power", WrittenKind::Power),
 ]);
 
 /// A `<c:trendline>` of a series as the part writes it.
@@ -272,8 +298,8 @@ impl TrendlineMarkup {
     }
 
     /// The trendline of the series `series`, named `series_name`, of a drawn chart whose text is
-    /// `text`, or `None` for one of a kind that F-Office does not draw or that runs back by less
-    /// than nothing. A label that F-Office does not draw sets `labels_left_out`.
+    /// `text`, or `None` for one of a kind that F-Office does not draw, that runs back by less
+    /// than nothing, or whose factor is given as no more than nothing. A label that F-Office does not draw sets `labels_left_out`.
     fn drawn(
         self,
         (series, series_name): (usize, &str),
@@ -281,7 +307,9 @@ impl TrendlineMarkup {
         (labels_left_out, warnings): (&mut bool, &mut Warnings<DrawingMlWarning>),
     ) -> Option<Trendline> {
         let kind = self.kind?;
-        if self.forward.digits < 0 || self.backward.digits < 0 {
+        let factor = matches!(kind, TrendlineKind::Exponential | TrendlineKind::Power);
+        let no_factor = factor && self.intercept.is_some_and(|value| value.digits <= 0);
+        if self.forward.digits < 0 || self.backward.digits < 0 || no_factor {
             return None;
         }
         let look = self
@@ -321,6 +349,13 @@ impl WrittenKind {
     fn counted(self, reader: &mut PartReader, node: NodeId) -> Option<TrendlineKind> {
         match self {
             Self::Linear => Some(TrendlineKind::Linear),
+            Self::Exponential => Some(TrendlineKind::Exponential),
+            Self::Logarithmic => Some(TrendlineKind::Logarithmic),
+            Self::Power => Some(TrendlineKind::Power),
+            Self::Polynomial => read_value(reader, node, "order", f_office_drawingml::integer)
+                .map_or(Some(LEAST_ORDER), |order| usize::try_from(order).ok())
+                .filter(|order| (LEAST_ORDER..=MOST_ORDER).contains(order))
+                .map(TrendlineKind::Polynomial),
             Self::MovingAverage => {
                 let period = read_value(reader, node, "period", f_office_drawingml::integer)
                     .unwrap_or(LEAST_PERIOD);
@@ -332,6 +367,10 @@ impl WrittenKind {
         }
     }
 }
+
+/// The least and the default `ST_Order` (ECMA-376 Part 1, 21.2.3.31), and the greatest.
+const LEAST_ORDER: usize = 2;
+const MOST_ORDER: usize = 6;
 
 /// The least and the default `ST_Period` (ECMA-376 Part 1, 21.2.3.32).
 const LEAST_PERIOD: i64 = 2;
@@ -357,8 +396,8 @@ impl LabelRead {
 
 impl LabelMarkup {
     /// Reads the label `node` of a trendline that says `computed` unless it has a text of its
-    /// own, or `None` for a turned label, a text with fields or a place that F-Office does not
-    /// read.
+    /// own, or `None` for a turned label, a text with fields or in several looks, or a place that
+    /// F-Office does not read.
     fn read(
         reader: &mut PartReader,
         node: Option<NodeId>,
@@ -384,13 +423,23 @@ impl LabelMarkup {
         if DataLabelTurn::of_body(doc, body).unwrap_or_default() != DataLabelTurn::None {
             return None;
         }
+        let text = label_text(doc, node, computed)?;
+        let look = match text {
+            TrendlineText::Own(_) => TextLook::of_own_text(doc, node)?,
+            TrendlineText::Computed { .. } => TextLook {
+                size: text_size(reader, node),
+                font: text_font(doc, node),
+                emphasis: Emphasis::read(doc, node),
+                fill: text_fill(doc, node),
+            },
+        };
         Some(Self {
-            text: label_text(doc, node, computed)?,
+            text,
             format: own_num_fmt(doc, node).unwrap_or_else(FormatCode::general),
-            size: text_size(reader, node),
-            font: text_font(doc, node),
-            emphasis: Emphasis::read(doc, node),
-            fill: text_fill(doc, node),
+            size: look.size,
+            font: look.font,
+            emphasis: look.emphasis,
+            fill: look.fill,
             insets: body_insets(reader, body, CHART_DATA_LABEL_INSETS),
             layout: read_point_layout(reader, node)?,
             box_look: doc
@@ -425,6 +474,61 @@ impl LabelMarkup {
     }
 }
 
+/// The look of the text of a label, where it says so.
+#[derive(PartialEq)]
+struct TextLook {
+    size: Option<i64>,
+    font: Option<FontRef>,
+    emphasis: Emphasis,
+    fill: Look<Option<DrawColor>>,
+}
+
+impl TextLook {
+    /// The one look of the runs of the own text (`c:tx`) of the label `node`: what each run
+    /// (`a:rPr`) or else its paragraph (`a:defRPr`) sets. `None` when they have several looks,
+    /// or when neither sets the size, for which the target takes one that is not the chart's.
+    fn of_own_text(doc: &Document, node: NodeId) -> Option<Self> {
+        let rich = doc.child(doc.child(node, C, "tx")?, C, "rich")?;
+        let mut found: Option<Self> = None;
+        for paragraph in doc.child_elements(rich).filter(|&p| doc.is(p, A, "p")) {
+            let defaults = doc
+                .child(paragraph, A, "pPr")
+                .and_then(|props| doc.child(props, A, "defRPr"));
+            for run in (doc.child_elements(paragraph)).filter(|&run| doc.is(run, A, "r")) {
+                let look = Self::of_run(doc, [doc.child(run, A, "rPr"), defaults])?;
+                if found.as_ref().is_some_and(|found| *found != look) {
+                    return None;
+                }
+                found = Some(look);
+            }
+        }
+        found
+    }
+
+    /// The look of a run with the properties `places`, the first that sets a part first.
+    fn of_run(doc: &Document, places: [Option<NodeId>; 2]) -> Option<Self> {
+        let set = |name: &str| {
+            (places.iter().flatten()).find_map(|&props| doc.attribute(props, None, name))
+        };
+        let holder =
+            |name: &str| (places.iter().flatten()).find_map(|&props| doc.child(props, A, name));
+        let hundredths = set("sz").and_then(f_office_drawingml::integer)?;
+        let mut warnings = Warnings::new();
+        let fill = holder("solidFill").and_then(|solid| DrawColor::read(doc, solid, &mut warnings));
+        Some(Self {
+            size: Some(hundredths * HALF_POINTS_PER_POINT / PERCENT),
+            font: holder("latin")
+                .and_then(|latin| doc.attribute(latin, None, "typeface"))
+                .map(FontRef::of_typeface),
+            emphasis: Emphasis {
+                bold: set("b").map(f_office_drawingml::boolean),
+                italic: set("i").map(f_office_drawingml::boolean),
+            },
+            fill: Look::new(fill, warnings),
+        })
+    }
+}
+
 /// The own text of the trendline label `node`, or `computed` without one; `None` for a text that
 /// holds a field.
 fn label_text(doc: &Document, node: NodeId, computed: TrendlineText) -> Option<TrendlineText> {
@@ -450,7 +554,8 @@ fn label_text(doc: &Document, node: NodeId, computed: TrendlineText) -> Option<T
 /// Resolves the trendlines of the series `series` of a chart of `group`, in the legend's order,
 /// and sets in `left_out` what the target does not draw of them: every trendline without
 /// [`PlotRules::draws_trendlines`], one of a chart with a data table (`has_table`) or of a series
-/// that is not [`ChartGroup::takes_extras`], and one of another form.
+/// that is not [`ChartGroup::takes_extras`], one of another form, and one of a scatter chart that
+/// [`runs_back_to_zero`].
 pub(super) fn resolve_trendlines(
     (group, has_table): (&ChartGroup, bool),
     series: &mut [ChartSeries],
@@ -470,12 +575,25 @@ pub(super) fn resolve_trendlines(
                         (&mut left_out.trendline_labels, warnings),
                     )
                 })
-                .flatten();
+                .flatten()
+                .filter(|line| {
+                    let ChartGroup::Scatter { x_values, .. } = group else {
+                        return true;
+                    };
+                    let first = x_values.get(index).and_then(|xs| xs.iter().min());
+                    !first.is_some_and(|&first| runs_back_to_zero(line, first))
+                });
             left_out.trendlines |= line.is_none();
             drawn.extend(line);
         }
     }
     drawn
+}
+
+/// Whether the trendline `line` of points from the x value `first` on, above 0, runs back to
+/// where it has no value. The target draws a part of such a line, whose rule is not known.
+fn runs_back_to_zero(line: &Trendline, first: Decimal) -> bool {
+    line.kind.needs_positive_x() && first > Decimal::ZERO && line.backward >= first
 }
 
 /// Leaves out of `trendlines` those that run farther beyond a chart's `count` categories than it
@@ -549,6 +667,15 @@ pub(super) fn extend_categories(
     } else {
         (MAX_TRENDLINE_CATEGORIES_BEFORE, MAX_CHART_POINTS)
     };
+    let first = Decimal {
+        digits: 1,
+        exponent: 0,
+    };
+    trendlines.retain(|line| {
+        let back = runs_back_to_zero(line, first);
+        left_out.trendlines |= back;
+        !back
+    });
     let (before, after) = added_categories(trendlines, categories, limits, left_out);
     let count = categories + before + after;
     if before > 0 {

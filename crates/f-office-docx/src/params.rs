@@ -1721,6 +1721,12 @@ pub const CHART_ERROR_BAR_CAP_HALF: Length = point_parts(9, 4);
 /// - unit: categories
 /// - status: measured
 pub const MAX_TRENDLINE_CATEGORIES_BEFORE: usize = 1;
+/// The length along the plot area of one straight piece of a trendline that is a curve: 0.75 pt,
+/// a pixel at 96 to the inch. The curve takes as many equal pieces as the length holds whole.
+///
+/// - unit: hundredths of a point
+/// - status: measured
+pub const CHART_TRENDLINE_PIECE: Length = point_parts(75, PERCENT);
 /// The gap from the last point of a trendline back to the right side of its label's box, and the
 /// least gap from the plot area's top down to the box: 6 pt.
 ///
