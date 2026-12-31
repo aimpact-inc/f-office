@@ -279,14 +279,36 @@ pub(super) fn read_error_look(doc: &Document, node: NodeId) -> ElementLook {
             return ElementLook {
                 look: Warned::new(
                     ShapeLook::plain(Geometry::Line, None, Some((Rgb::BLACK, width))),
-                    Warnings::new(),
+                    end_warnings(doc, ln),
                 ),
                 written: true,
             };
         }
         return style_look();
     }
-    line_look(doc, node)
+    let mut found = line_look(doc, node);
+    found
+        .look
+        .warnings
+        .extend(end_warnings(doc, ln), std::convert::identity);
+    found
+}
+
+/// The warning of the arrowheads of the line `ln` (`a:headEnd`, `a:tailEnd`), which F-Office does
+/// not draw on a trendline or an error bar.
+fn end_warnings(doc: &Document, ln: NodeId) -> Warnings<DrawingMlWarning> {
+    let mut warnings = Warnings::new();
+    let drawn = |name: &str| {
+        doc.child(ln, A, name)
+            .and_then(|end| doc.attribute(end, None, "type"))
+            .is_some_and(|kind| kind != "none")
+    };
+    if drawn("headEnd") || drawn("tailEnd") {
+        warnings.push(DrawingMlWarning::FeatureNotSupported {
+            feature: f_office_drawingml::Feature::LineEnd,
+        });
+    }
+    warnings
 }
 
 fn style_look() -> ElementLook {

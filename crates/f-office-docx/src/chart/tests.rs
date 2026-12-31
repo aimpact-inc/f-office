@@ -7929,3 +7929,25 @@ fn takes_the_look_of_a_trendline_labels_own_text_from_its_runs() {
     let mixed = run("", "Fit ") + &run(r#"sz="900""#, "line");
     assert_eq!(read(&mixed), None);
 }
+
+#[test]
+fn names_the_arrowheads_of_a_trendline_that_it_leaves_out() {
+    for (end, warned) in [("triangle", true), ("none", false)] {
+        let line = format!(
+            r#"<c:trendline><c:spPr><a:ln w="19050"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:tailEnd type="{end}"/></a:ln></c:spPr><c:trendlineType val="linear"/></c:trendline>"#
+        );
+        let xml = default_chart("b", TITLE).replacen("<c:val>", &format!("{line}<c:val>"), 1);
+        let doc = parse(&xml);
+        let rules = crate::reader::settings::PlotRules::with_area(ChartPlotArea::FontLines)
+            .with_trendlines(crate::quirks::ChartTrendlines::LeastSquares);
+        let mut reader = PartReader::new(&doc);
+        let part = super::read(&mut reader, doc.root().unwrap(), rules).unwrap();
+        assert_eq!(part.columns.trendlines.len(), 1);
+        // The chart gives no other warning.
+        assert_eq!(
+            reader.drawing_warnings().len(),
+            usize::from(warned),
+            "{end}"
+        );
+    }
+}
