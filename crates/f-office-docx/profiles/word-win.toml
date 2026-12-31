@@ -1580,6 +1580,11 @@ value = "TopOfAxis"
 [quirks.ChartSmoothLines]
 value = "Curves"
 
+# The fill and the outline of the chart's title, of the axis titles and of the unit labels are
+# drawn around their lines, and take no room.
+[quirks.ChartTitleBoxes]
+value = "AroundText"
+
 # The trendlines of a series of columns, bars, lines or scatter points are drawn over all series
 # by the least squares of its points, with their labels and their legend entries. The axes grow to
 # the line, and it shows only inside the plot area.

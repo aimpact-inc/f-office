@@ -7270,6 +7270,27 @@ pub enum ChartSmoothLines {
 }
 quirk!(ChartSmoothLines: Unknown, Curves);
 
+/// The **boxes** of a chart's title, its axis titles and its unit labels (`c:spPr`): whether their
+/// fill and their outline are drawn, and where.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChartTitleBoxes {
+    /// Not known: a title is drawn without its fill and its outline.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    Unknown,
+    /// The box stands around the lines of the title, `CHART_TITLE_CORNER_LEFT` past the ends of
+    /// the widest one and `CHART_TITLE_CORNER_TOP` past the first and the last one, and turns
+    /// with them. Its outline is centered on its edges, in its dash. The box takes no room: the
+    /// title and the plot area stand as without it.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    AroundText,
+}
+quirk!(ChartTitleBoxes: Unknown, AroundText);
+
 /// The **trendlines** of a chart's series (`c:trendline`): whether they are drawn, and where.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ChartTrendlines {
@@ -10246,6 +10267,8 @@ pub struct Quirks {
     pub(crate) chart_unit_label: ChartUnitLabel,
     /// See [`ChartSmoothLines`].
     pub(crate) chart_smooth_lines: ChartSmoothLines,
+    /// See [`ChartTitleBoxes`].
+    pub(crate) chart_title_boxes: ChartTitleBoxes,
     /// See [`ChartTrendlines`].
     pub(crate) chart_trendlines: ChartTrendlines,
     /// See [`ChartLineClip`].
@@ -10707,6 +10730,7 @@ pub const NAMES: &[&str] = &[
     ChartDisplayUnits::NAME,
     ChartUnitLabel::NAME,
     ChartSmoothLines::NAME,
+    ChartTitleBoxes::NAME,
     ChartTrendlines::NAME,
     ChartLineClip::NAME,
     AlignedTabOverrun::NAME,
@@ -11154,6 +11178,7 @@ impl Quirks {
             chart_display_units: one(variant)?,
             chart_unit_label: one(variant)?,
             chart_smooth_lines: one(variant)?,
+            chart_title_boxes: one(variant)?,
             chart_trendlines: one(variant)?,
             chart_line_clip: one(variant)?,
             aligned_tab_overrun: one(variant)?,
@@ -11569,6 +11594,7 @@ impl Quirks {
             chosen(self.chart_display_units),
             chosen(self.chart_unit_label),
             chosen(self.chart_smooth_lines),
+            chosen(self.chart_title_boxes),
             chosen(self.chart_trendlines),
             chosen(self.chart_line_clip),
             chosen(self.aligned_tab_overrun),

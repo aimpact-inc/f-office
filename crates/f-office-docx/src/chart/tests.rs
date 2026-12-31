@@ -729,6 +729,7 @@ fn shown(lines: &[&str], bold: bool) -> super::TitleText {
         fill: None,
         kern: crate::params::CHART_TITLE_KERN,
         styled_lines: None,
+        box_look: None,
     }
 }
 
@@ -7763,5 +7764,41 @@ fn names_the_error_bars_of_a_percent_stacked_series_that_it_leaves_out() {
             columns.series_error_bars.iter().flatten().count(),
             usize::from(!left_out)
         );
+    }
+}
+
+#[test]
+fn reads_the_fill_and_the_outline_of_a_title() {
+    let red = r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#;
+    let gradient = r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0" scaled="0"/></a:gradFill>"#;
+    let dashed = format!(r#"<a:noFill/><a:ln w="12700">{red}<a:prstDash val="dash"/></a:ln>"#);
+    let none = "<a:noFill/><a:ln><a:noFill/></a:ln>";
+    // A gradient along a path, which charts do not draw, gives its first color with a warning.
+    let round = gradient.replacen(
+        r#"<a:lin ang="0" scaled="0"/>"#,
+        r#"<a:path path="circle"/>"#,
+        1,
+    );
+    // Whether the box is drawn, with a gradient, and in a dash.
+    for (props, expected) in [
+        (red, Some((false, false))),
+        (gradient, Some((true, false))),
+        (&round, Some((false, false))),
+        (&dashed, Some((false, true))),
+        (none, None),
+        (r#"<a:ln w="12700"/>"#, None),
+    ] {
+        let title = format!(
+            r#"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:rPr sz="1400"/><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx><c:spPr>{props}</c:spPr></c:title>"#
+        );
+        let doc = parse(&default_chart("b", &title));
+        let rules = crate::reader::settings::PlotRules::with_area(ChartPlotArea::FontLines)
+            .with_title_text(crate::quirks::ChartTitleText::Drawn);
+        let part = super::read(&mut PartReader::new(&doc), doc.root().unwrap(), rules).unwrap();
+        let text = part.columns.title.unwrap().text.unwrap();
+        let found = text
+            .box_look
+            .map(|look| (look.gradient.is_some(), look.look.has_dash()));
+        assert_eq!(found, expected, "{props}");
     }
 }

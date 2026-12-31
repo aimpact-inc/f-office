@@ -1695,6 +1695,7 @@ fn centers_each_line_of_a_title_and_steps_its_baselines_by_the_single_line() {
         italic: false,
         fill: None,
         styled_lines: None,
+        box_look: None,
     };
     let title = |lines: &[&str]| Title {
         lines: lines.len(),
@@ -1933,6 +1934,7 @@ fn takes_the_line_of_an_arabic_title_from_its_faces_and_the_title_face() {
             italic: false,
             fill: None,
             styled_lines: None,
+            box_look: None,
         }),
         corner: None,
         overlay: false,
@@ -2045,6 +2047,7 @@ fn puts_a_title_at_the_corner_of_its_manual_layout_centered_on_its_widest_line()
             italic: false,
             fill: None,
             styled_lines: None,
+            box_look: None,
         }),
         corner: Some(LayoutCorner {
             x: part(x),
@@ -2114,6 +2117,7 @@ fn breaks_a_title_wider_than_its_share_of_the_frame_at_its_spaces() {
             italic: false,
             fill: None,
             styled_lines: None,
+            box_look: None,
         }),
         corner: None,
         overlay: false,
@@ -2171,7 +2175,6 @@ fn breaks_a_title_wider_than_its_share_of_the_frame_at_its_spaces() {
 
 #[test]
 fn keeps_leading_and_double_spaces_and_trims_trailing_in_chart_titles() {
-    use crate::chart::TitleText;
     use crate::params::{CHART_TITLE_LINE_INSET, CHART_TITLE_LINE_SHARE};
 
     fn glyph_runs(items: Vec<Item>) -> Vec<f_office_paint::GlyphRun> {
@@ -2189,7 +2192,7 @@ fn keeps_leading_and_double_spaces_and_trims_trailing_in_chart_titles() {
         size: 28,
         exact_size: None,
         font: FontRef::MinorLatin,
-        text: Some(TitleText {
+        text: Some(crate::chart::TitleText {
             kern: 0,
             lines: lines.iter().map(|s| (*s).to_owned()).collect(),
             font: FontRef::MinorLatin,
@@ -2198,6 +2201,7 @@ fn keeps_leading_and_double_spaces_and_trims_trailing_in_chart_titles() {
             italic: false,
             fill: None,
             styled_lines: None,
+            box_look: None,
         }),
         corner: None,
         overlay: false,
@@ -2308,6 +2312,7 @@ fn lays_out_mixed_format_chart_and_axis_titles() {
         italic: false,
         fill: None,
         styled_lines: Some(styled),
+        box_look: None,
     };
     let styled_title = Title {
         lines: 2,
@@ -4448,6 +4453,7 @@ fn axis_title_charts() -> (Columns, Columns, Columns) {
                 italic: false,
                 fill: None,
                 styled_lines: None,
+                box_look: None,
             },
             corner: None,
             along: TitleAlong::Middle,
@@ -4627,6 +4633,7 @@ fn draws_multiline_and_trailing_empty_axis_titles() {
                 italic: false,
                 fill: None,
                 styled_lines: None,
+                box_look: None,
             },
             corner: None,
             along: TitleAlong::Middle,
@@ -4899,6 +4906,7 @@ fn places_manual_axis_titles_and_keeps_scatter_manual_inner_right() {
                 italic: false,
                 fill: None,
                 styled_lines: None,
+                box_look: None,
             },
             corner: Some(c),
             along: crate::chart::TitleAlong::Middle,
@@ -6116,6 +6124,7 @@ fn skips_room_for_overlay_chart_and_axis_titles_while_drawing_them() {
         italic: false,
         fill: None,
         styled_lines: None,
+        box_look: None,
     };
     let mk_title = |overlay| Title {
         lines: 1,
@@ -7622,6 +7631,7 @@ fn secondary_title(
                 italic: false,
                 fill: None,
                 styled_lines: None,
+                box_look: None,
             },
             corner,
             along: crate::chart::TitleAlong::Middle,
@@ -7772,6 +7782,7 @@ fn sizes_chart_title_at_sub_half_point_exact_length() {
             italic: false,
             fill: None,
             styled_lines: None,
+            box_look: None,
         }),
         corner: None,
         overlay: false,
@@ -9231,6 +9242,7 @@ fn places_left_axis_title_after_non_overlay_left_legend() {
                     italic: false,
                     fill: None,
                     styled_lines: None,
+                    box_look: None,
                 },
                 corner: None,
                 along: TitleAlong::Middle,
@@ -9710,6 +9722,7 @@ fn draws_coexisting_primary_and_secondary_display_unit_labels() {
                 italic: false,
                 fill: None,
                 styled_lines: None,
+                box_look: None,
             },
             corner: None,
             along,
@@ -11521,4 +11534,97 @@ fn clips_and_dashes_error_bars_as_word_does() {
     // A dash of 9 pt and a gap of 6.75 pt from each point outward: each half of 15.75 pt holds
     // one dash, so the marks reach 9 pt beyond the outer points.
     assert_extra_box(&chart, [14288, 14016, 43313, 26208], false);
+}
+
+#[test]
+fn draws_the_box_of_a_title_around_its_lines_without_moving_them() {
+    use crate::chart::{ComplexText, DataLabelBox, TitleText};
+    use crate::params::{CHART_TITLE_CORNER_LEFT, CHART_TITLE_CORNER_TOP};
+    use crate::quirks::ChartTitleBoxes;
+
+    let blue = Rgb { r: 0, g: 0, b: 255 };
+    let text = |lines: &[&str], box_look: bool| TitleText {
+        lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+        font: FontRef::MinorLatin,
+        bold: false,
+        italic: false,
+        fill: None,
+        kern: 0,
+        styled_lines: None,
+        complex: ComplexText::default(),
+        box_look: box_look.then(|| {
+            Box::new(DataLabelBox {
+                look: ShapeLook::plain(Geometry::Rect, Some(EXTRA), Some((blue, points(1)))),
+                gradient: None,
+                shadow: None,
+            })
+        }),
+    };
+    let axis_title = |line: &str, boxed| {
+        Some(Box::new(crate::chart::AxisTitle {
+            size: 20,
+            text: text(&[line], boxed),
+            corner: None,
+            along: crate::chart::TitleAlong::Middle,
+            overlay: false,
+        }))
+    };
+    let render = |boxed: bool, quirk: ChartTitleBoxes| {
+        let mut chart = word_chart(word_columns(), &ALPHA);
+        chart.plot_place = PlotPlace::Automatic;
+        chart.title = Some(Title {
+            lines: 2,
+            size: 28,
+            exact_size: None,
+            font: FontRef::MinorLatin,
+            text: Some(text(&["Two lines", "of title"], boxed)),
+            corner: None,
+            overlay: false,
+        });
+        chart.axis_titles = crate::chart::AxisTitles::Drawn {
+            value: axis_title("Values", boxed),
+            category: axis_title("Category", boxed),
+        };
+        let mut out = None;
+        with_layout_on(
+            |p| p.with_variant(ChartPlotArea::FontLines).with_variant(quirk),
+            |layout| out = layout.columns(&chart, test_frame()),
+        );
+        out.unwrap().0
+    };
+    let plain = render(false, ChartTitleBoxes::AroundText);
+    // A target that is not known to draw the boxes leaves them out.
+    assert_eq!(render(true, ChartTitleBoxes::Unknown), plain);
+
+    let items = render(true, ChartTitleBoxes::AroundText);
+    let boxes: Vec<_> = rects_of_color(&items, EXTRA)
+        .into_iter()
+        .map(|(_, rect)| rect.clone())
+        .collect();
+    assert_eq!(boxes.len(), 3);
+    // The boxes take no room, so the rest of the chart stays as it is.
+    assert_eq!(runs_of(&items), runs_of(&plain));
+    let place = |text: &str| {
+        let runs = runs_of(&items);
+        let found = runs.iter().find(|run| run.0 == text).unwrap();
+        (found.1, found.2)
+    };
+    // Word starts the box of a title 6 pt below the frame's top, 3 pt left of its widest line.
+    let below = |rect: &f_office_paint::Rect| (rect.y - test_frame().top - points(6)).units();
+    let title = (boxes.iter()).find(|rect| below(rect).abs() < 254);
+    let title = title.expect("the title's box");
+    let widest = place("Two lines").0.min(place("of title").0);
+    assert_eq!(title.x, widest - CHART_TITLE_CORNER_LEFT);
+    // The value axis' title reads upward, so its box is higher than wide and starts 3 pt below
+    // the first letter.
+    let upward = boxes.iter().find(|rect| rect.height > rect.width).unwrap();
+    assert_eq!(
+        upward.y + upward.height,
+        place("Values").1 + CHART_TITLE_CORNER_LEFT
+    );
+    // The category axis' title has a box of its one line and 1.5 pt above and below it.
+    let level = (boxes.iter()).find(|rect| rect.x == place("Category").0 - CHART_TITLE_CORNER_LEFT);
+    assert_eq!(level.unwrap().height, upward.width);
+    let line = upward.width - CHART_TITLE_CORNER_TOP - CHART_TITLE_CORNER_TOP;
+    assert!((points(10)..points(15)).contains(&line), "{line:?}");
 }

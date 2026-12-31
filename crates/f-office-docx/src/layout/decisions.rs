@@ -22,6 +22,7 @@ use crate::props::{
     ParaProps, RunProps, WHITE,
 };
 use crate::quirks::CellShadingOverride;
+use crate::quirks::ChartTitleBoxes;
 use crate::quirks::ClosingDashStart;
 use crate::quirks::EndnoteSeparatorKeep;
 use crate::quirks::EquationEndItalic;
@@ -864,6 +865,16 @@ pub(in crate::layout) const fn chart_shadows(quirks: &Quirks) -> bool {
         ChartShadows::Unknown => false,
         // quirk: ChartShadows::Picture (src/quirks.rs)
         ChartShadows::Picture => true,
+    }
+}
+
+/// Whether the target draws the fill and the outline of a chart's titles
+/// (`ChartTitleBoxes::AroundText`); where it does not, they are left out.
+pub(in crate::layout) const fn chart_title_boxes(quirks: &Quirks) -> bool {
+    match quirks.chart_title_boxes {
+        ChartTitleBoxes::Unknown => false,
+        // quirk: ChartTitleBoxes::AroundText (src/quirks.rs)
+        ChartTitleBoxes::AroundText => true,
     }
 }
 

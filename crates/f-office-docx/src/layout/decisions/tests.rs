@@ -307,6 +307,7 @@ fn unit_label() -> Box<crate::chart::AxisTitle> {
             italic: false,
             fill: None,
             styled_lines: None,
+            box_look: None,
         },
         corner: None,
         along: crate::chart::TitleAlong::BelowTop,

@@ -2580,31 +2580,53 @@ fn label_markup(
 /// fill, linear gradient fill, perimeter outline, and optional outer shadow. Returns `None` when
 /// `<c:spPr>` paints neither a fill nor a border (such as `<a:noFill/><a:ln><a:noFill/></a:ln>`).
 fn read_label_box(doc: &Document, sp_pr: NodeId) -> Option<DataLabelBox> {
-    let look = columns_area(ShapeLook::read(
-        doc,
-        (Some(sp_pr), None),
-        &mut Warnings::new(),
-    ));
+    let (found, visible) = read_text_box(doc, sp_pr, &mut Warnings::new());
+    visible.then_some(found)
+}
+
+/// Reads the visible shape box (`c:spPr`) of a title as [`read_label_box`] reads a label's. A
+/// gradient that F-Office does not draw in a chart's box, such as one along a path, gives the
+/// color of its first stop, with a warning.
+fn read_title_box(
+    doc: &Document,
+    sp_pr: NodeId,
+    warnings: &mut Warnings<DrawingMlWarning>,
+) -> Option<DataLabelBox> {
+    let (found, visible) = read_text_box(doc, sp_pr, warnings);
+    let first_stop = doc.child(sp_pr, A, "gradFill").is_some() && found.gradient.is_none();
+    if first_stop {
+        warnings.push(DrawingMlWarning::FeatureNotSupported {
+            feature: f_office_drawingml::Feature::GradientFill,
+        });
+    }
+    (visible || first_stop).then_some(found)
+}
+
+/// Reads the shape box (`c:spPr`) of a chart's text, and whether it paints a fill or a border.
+fn read_text_box(
+    doc: &Document,
+    sp_pr: NodeId,
+    warnings: &mut Warnings<DrawingMlWarning>,
+) -> (DataLabelBox, bool) {
+    let look = columns_area(ShapeLook::read(doc, (Some(sp_pr), None), warnings));
     let has_solid = doc.child(sp_pr, A, "solidFill").is_some();
     let gradient = (!has_solid)
         .then(|| {
             doc.child(sp_pr, A, "gradFill")
-                .and_then(|grad| LinearGradient::read(doc, grad, &mut Warnings::new()))
+                .and_then(|grad| LinearGradient::read(doc, grad, warnings))
         })
         .flatten();
     let has_fill = has_solid || look.pattern().is_some() || gradient.is_some();
     let has_line = doc.child(sp_pr, A, "ln").is_some_and(|ln| {
         doc.child(ln, A, "solidFill").is_some() || doc.child(ln, A, "pattFill").is_some()
     });
-    if !has_fill && !has_line {
-        return None;
-    }
     let shadow = f_office_drawingml::effect::effects(doc, sp_pr, &mut Warnings::new());
-    Some(DataLabelBox {
+    let found = DataLabelBox {
         look,
         gradient,
         shadow,
-    })
+    };
+    (found, has_fill || has_line)
 }
 
 /// The leader lines that the extension of the data labels `labels` (`c:dLbls/c:extLst/c:ext`)
@@ -2893,6 +2915,8 @@ pub struct TitleText {
     pub(crate) styled_lines: Option<Vec<TitleParagraph>>,
     /// What its first place that says so writes of its complex script text.
     pub(crate) complex: ComplexText,
+    /// The fill and the outline of the box around its lines (`c:spPr` of the title).
+    pub(crate) box_look: Option<Box<DataLabelBox>>,
 }
 
 /// What the text properties of a chart element's text write of its complex script text: the
@@ -3777,7 +3801,9 @@ struct OwnTitle {
     turn: TitleTurn,
     /// Whether `<c:overlay>` lays the title over the plot area without reserving room.
     overlay: bool,
-    /// The warnings of the fills of its places.
+    /// The fill and the outline of its box (`c:spPr`).
+    box_look: Option<Box<DataLabelBox>>,
+    /// The warnings of the fills of its places and of its box.
     warnings: Warnings<DrawingMlWarning>,
 }
 
@@ -4034,6 +4060,7 @@ impl OwnTitle {
             corner,
             turn: _,
             overlay,
+            box_look,
             warnings,
         } = self;
         let [run, _, own] = &places;
@@ -4077,6 +4104,7 @@ impl OwnTitle {
                 kern: text.title_kern(places.iter().find_map(|place| place.kern)),
                 styled_lines,
                 complex: text.complex_text(&places),
+                box_look,
             }),
             corner,
             overlay,
@@ -4106,6 +4134,7 @@ impl OwnTitle {
             corner,
             turn: written,
             overlay,
+            box_look,
             warnings: own,
         } = self;
         if !(written == TitleTurn::Default || written == turn) {
@@ -4138,6 +4167,7 @@ impl OwnTitle {
                 kern: text.title_kern(places.iter().find_map(|place| place.kern)),
                 styled_lines,
                 complex: text.complex_text(&places),
+                box_look,
             },
             corner,
             along: TitleAlong::Middle,
@@ -8639,6 +8669,9 @@ fn shown_title(reader: &mut PartReader, node: NodeId, placeholder: OwnText) -> O
         OwnText::Styled(lines) => lines.len().max(1),
         OwnText::Placeholder(_) | OwnText::Undrawn => paragraphs.len().max(1),
     };
+    let box_look = doc
+        .child(node, C, "spPr")
+        .and_then(|props| read_title_box(doc, props, &mut warnings));
     OwnTitle {
         lines: line_count,
         places,
@@ -8646,6 +8679,7 @@ fn shown_title(reader: &mut PartReader, node: NodeId, placeholder: OwnText) -> O
         corner,
         turn: TitleTurn::of(doc, node),
         overlay,
+        box_look: box_look.map(Box::new),
         warnings,
     }
 }

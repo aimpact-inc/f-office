@@ -11,7 +11,7 @@ use f_office_units::{Edges, Length};
 use super::bars::plotted_values;
 use super::labels::{ChartText, apply_point_layout, kept_in_frame, written_plain_text};
 use super::regression::{Regression, correlation_squared, in_units, mean};
-use super::{Across, BarDirection, LabelLines, ValueAxis, negated, path, share, sum};
+use super::{Across, BarDirection, BoxBorder, LabelLines, ValueAxis, negated, path, share, sum};
 use crate::chart::{
     ChartGroup, Columns, DataLabelTurn, Decimal, LabelFormat, Trendline, TrendlineKind,
     TrendlineLabel, TrendlineText,
@@ -310,7 +310,7 @@ impl Layout<'_> {
         let (corner, text_box) = text.placed(label, end, (plot, frame))?;
         let mut items = Vec::new();
         if let Some(look) = label.box_look.as_deref() {
-            self.push_label_box(look, text_box, frame, &mut items);
+            self.push_text_box(look, (text_box, frame), BoxBorder::Dashed, &mut items);
         }
         text.push_items(corner, self.label_color(label.fill.as_ref()), &mut items)?;
         Some(items)

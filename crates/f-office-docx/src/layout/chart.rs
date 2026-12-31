@@ -8,6 +8,7 @@ use f_office_drawingml::gradient::LinearGradient;
 use f_office_drawingml::pattern::PatternFill;
 use f_office_drawingml::shape::{CompoundLine, ShapeLook};
 use f_office_drawingml::theme::ShapeTheme;
+use f_office_paint::stroke::StrokeCap;
 use f_office_paint::{
     FillRule, Group, GroupClip, Item, Opacity, PathCommand, PathItem, Point, Rect, Rgb, stroke,
 };
@@ -719,6 +720,42 @@ pub(super) fn push_box_border(
         let paint = decisions::translucent_paint(quirks, (rgb, opacity));
         push_rect_outline(rect, paint, width, items);
     }
+}
+
+/// How the border of a text's box is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BoxBorder {
+    /// As one line, whatever its dash.
+    Undashed,
+    /// In its dash.
+    Dashed,
+}
+
+/// Appends the border of [`push_box_border`] in the dash of the line of `look`, whose first dash
+/// starts at the bottom left corner and runs along the bottom.
+fn push_dashed_border(
+    look: &ShapeLook,
+    rect: Edges<Length>,
+    (theme, quirks): (&ShapeTheme, &Quirks),
+    items: &mut Vec<Item>,
+) {
+    if !look.has_dash() {
+        return push_box_border(look, rect, (theme, quirks), items);
+    }
+    let Some((rgb, opacity, width)) = look.line(theme) else {
+        return;
+    };
+    let around = [
+        (rect.left, rect.bottom),
+        (rect.right, rect.bottom),
+        (rect.right, rect.top),
+        (rect.left, rect.top),
+        (rect.left, rect.bottom),
+    ]
+    .map(|(x, y)| Point { x, y });
+    let paint = decisions::translucent_paint(quirks, (rgb, opacity));
+    let commands = look.polyline(&around, width, (StrokeCap::Flat, theme));
+    items.push(paint.layered_item(path(commands, paint.color)));
 }
 
 /// The path of `commands` filled with `pattern` as a shape's pattern fill is, with its colors
@@ -3125,6 +3162,18 @@ impl Layout<'_> {
         frame: Edges<Length>,
         items: &mut Vec<Item>,
     ) {
+        self.push_text_box(box_look, (rect, frame), BoxBorder::Undashed, items);
+    }
+
+    /// Appends the painted shape box of a data label ([`Self::push_label_box`]) or of another
+    /// text at `rect` inside the chart's `frame`, with the border `border`.
+    pub(super) fn push_text_box(
+        &self,
+        box_look: &DataLabelBox,
+        (rect, frame): (Edges<Length>, Edges<Length>),
+        border: BoxBorder,
+        items: &mut Vec<Item>,
+    ) {
         if rect.right <= rect.left || rect.bottom <= rect.top {
             return;
         }
@@ -3145,7 +3194,10 @@ impl Layout<'_> {
         } else {
             push_box_fill(&box_look.look, rect, looks, &mut box_items);
         }
-        push_box_border(&box_look.look, rect, looks, &mut box_items);
+        match border {
+            BoxBorder::Undashed => push_box_border(&box_look.look, rect, looks, &mut box_items),
+            BoxBorder::Dashed => push_dashed_border(&box_look.look, rect, looks, &mut box_items),
+        }
         if box_items.is_empty() {
             return;
         }

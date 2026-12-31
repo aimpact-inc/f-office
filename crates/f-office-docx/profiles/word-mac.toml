@@ -1397,6 +1397,10 @@ value = "Unknown"
 [quirks.ChartSmoothLines]
 value = "Unknown"
 
+# The chart's title and the axis titles are drawn without their fill and outline.
+[quirks.ChartTitleBoxes]
+value = "Unknown"
+
 # A scatter chart with a trendline gives no chart, and another chart is drawn without its
 # trendlines.
 [quirks.ChartTrendlines]
