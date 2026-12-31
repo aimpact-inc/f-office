@@ -7330,8 +7330,9 @@ pub enum ChartTrendlines {
     /// `c:forward`, to which the axes grow, and shows only inside the plot area. A curve is cut
     /// into pieces of `CHART_TRENDLINE_PIECE`. An exponential curve and a power count the
     /// logarithms of the values, a power and a logarithm those of x, and a point without one
-    /// leaves no line. A moving average stands on the bars of its series. The label stands `CHART_TRENDLINE_LABEL_GAP` left
-    /// of the line's end, and its legend entry after those of all series.
+    /// leaves no line. A moving average stands on the bars of its series. The label stands
+    /// `CHART_TRENDLINE_LABEL_GAP` left of the line's end, and its legend entry after those of all
+    /// series.
     ///
     /// - class: undocumented
     /// - status: measured

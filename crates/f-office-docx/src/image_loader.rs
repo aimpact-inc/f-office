@@ -28,7 +28,7 @@ fn package_store_id(package: &Package) -> u64 {
     let mut h = FNV_OFFSET;
     for name in package.part_names() {
         let lower = name.to_ascii_lowercase();
-        if lower.ends_with(".xml") || lower.ends_with(".rels") {
+        if matches!(lower.rsplit_once('.'), Some((_, "xml" | "rels"))) {
             continue;
         }
         h = feed(h, lower.as_bytes());

@@ -4508,33 +4508,28 @@ fn fits_a_nine_column_content_autofit_table_end_to_end() {
     .concat();
     let props = r#"<w:tblW w:w="0" w:type="auto"/><w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar>"#;
     let body = format!(
-        r#"<w:tbl><w:tblPr>{props}</w:tblPr><w:tblGrid>{grid}</w:tblGrid><w:tr>{row0}</w:tr></w:tbl>"#
+        r"<w:tbl><w:tblPr>{props}</w:tblPr><w:tblGrid>{grid}</w:tblGrid><w:tr>{row0}</w:tr></w:tbl>"
     );
     let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), on_base()).list;
-    let a = find_all(&list, 'A');
-    let b = find_all(&list, 'B');
-    let c = find(&list, 'C');
-    let e = find(&list, 'E');
-    let f = find(&list, 'F');
+    let first = find_all(&list, 'A');
+    let second = find_all(&list, 'B');
+    let [seventh, eighth, ninth] = ['C', 'E', 'F'].map(|start| find(&list, start).1);
     // Fake font is 100 twips per glyph plus 200 twips left+right margin per cell:
     // col 1,3,5 = "AAA" (500 twips), col 2,4 = "BBBB" (600 twips), col 7 = "EE" (400), col 8 = "FF" (400).
     let twip = 1270;
-    let col_a0 = a[0].1;
-    let col_b0 = b[0].1;
-    let col_a1 = a[3].1;
-    let col_b1 = b[4].1;
-    let col_a2 = a[6].1;
+    let widths = [
+        (first[0].1, second[0].1, 500),
+        (second[0].1, first[3].1, 600),
+        (first[3].1, second[4].1, 500),
+        (second[4].1, first[6].1, 600),
+        (first[6].1, seventh, 500),
+        (eighth, ninth, 400),
+    ];
     // Device-dot snapping (1 dot = 2.4 twips at 600 dpi) can shift a column edge by up to 3 twips.
-    assert!(((col_b0 - col_a0) / twip - 500).abs() <= 3);
-    assert!(((col_a1 - col_b0) / twip - 600).abs() <= 3);
-    assert!(((col_b1 - col_a1) / twip - 500).abs() <= 3);
-    assert!(((col_a2 - col_b1) / twip - 600).abs() <= 3);
-    assert!(((c.1 - col_a2) / twip - 500).abs() <= 3);
-    assert!(
-        ((f.1 - e.1) / twip - 400).abs() <= 3,
-        "f.1 - e.1 = {} twips (e={e:?}, f={f:?})",
-        (f.1 - e.1) / twip
-    );
-    assert!(a.iter().all(|g| g.2 == a[0].2));
-    assert!(b.iter().all(|g| g.2 == b[0].2));
+    for (from, to, width) in widths {
+        let found = (to - from) / twip;
+        assert!((found - width).abs() <= 3, "{found} twips, not {width}");
+    }
+    assert!(first.iter().all(|glyph| glyph.2 == first[0].2));
+    assert!(second.iter().all(|glyph| glyph.2 == second[0].2));
 }
