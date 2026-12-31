@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- **Trendlines and error bars of charts, for Word for Windows (`f-office-docx`)**: F-Office drew column, bar and line charts without their trendlines, without a warning, and left out a scatter chart with a trendline or error bars altogether. It now draws `linear` and `movingAvg` trendlines of column, bar, line and scatter charts as Word 16 for Windows does (quirk `ChartTrendlines::LeastSquares`): forward and backward with the categories that they add, a set intercept, their part in the automatic scale, the equation and R² with their number format, box and manual place, and their entries in the legend. Error bars are now also drawn along both axes of scatter charts and on stacked bars and lines, with the dashes of their line, and those that run beyond the axis are cut at the plot area. What is still left out has a warning of its own: `trendline-not-supported`, `trendline-label-not-supported` or `error-bars-not-supported`, on every target.
+
 ### Fixed
 
 - **The preset shape `upArrow` (`f-office-drawingml`)**: The shape definitions of ECMA-376 leave out `upArrow`, so F-Office drew an up arrow as nothing, with a warning. F-Office now draws it as the mirror image of `downArrow`, with its adjust values and its text rectangle.

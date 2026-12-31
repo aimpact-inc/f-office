@@ -1,21 +1,28 @@
-//! Layout and painting of chart error bars (`<c:errBars>`) on unstacked 2-D Cartesian charts
-//! (`Columns`, `Bars`, `Lines`, `Combo`), computed in exact integer [`Decimal`] arithmetic.
+//! Layout and painting of chart error bars (`<c:errBars>`) on 2-D Cartesian charts (`Columns`,
+//! `Bars`, `Lines`, `Combo`, `Scatter`), computed in exact integer [`Decimal`] arithmetic.
 
-use f_office_paint::Item;
+use std::ops::Range;
+
+use f_office_drawingml::shape::ShapeLook;
+use f_office_paint::stroke::StrokeCap;
+use f_office_paint::{Group, Item, Point};
 use f_office_units::scale::PERCENT;
 use f_office_units::{Edges, Length};
 
-use super::bars::{SHARE_EXPONENT, SHARE_SCALE};
+use super::bars::{SHARE_EXPONENT, SHARE_SCALE, plotted_values};
 use super::{
     Across, BarDirection, Clusters, Layout, ValueAxis, ZERO, decimal_top_power, line_axis_for,
-    negated, scale_decimal_to, sum, within_digits,
+    negated, path, scale_decimal_to, sum, within_digits,
 };
-use crate::chart::{ChartGroup, Columns, Decimal, ErrorBarType, ErrorBarValue, ErrorBars, Series};
+use crate::chart::{ChartGroup, Columns, Decimal, ErrorBarType, ErrorBarValue, ErrorBars};
+use crate::layout::decisions;
 use crate::params::CHART_ERROR_BAR_CAP_HALF;
 
 /// Plotted extent of one point's error bar in value-axis units.
 #[derive(Clone, Copy)]
 struct ErrorSpan {
+    /// The value from which the stem runs both ways.
+    center: Decimal,
     low: Decimal,
     high: Decimal,
     cap_low: bool,
@@ -57,10 +64,18 @@ fn scaled_sqrt(sum_sq: u128, denom: u128, scale_sq: u128, exponent: i32) -> Opti
     decimal_from_i128(root, exponent)
 }
 
-/// Scales all non-blank values of `series` to a common exponent `low`, returning `(low, scaled)`
+/// The values of a series that its error bars take: those of its points, of which a percentage
+/// counts, and those at which the points stand, the sums of a stacked series.
+#[derive(Clone, Copy)]
+struct BarValues<'a> {
+    own: &'a [Option<Decimal>],
+    plotted: &'a [Option<Decimal>],
+}
+
+/// Scales all non-blank `values` of a series to a common exponent `low`, returning `(low, scaled)`
 /// when at least 2 points exist.
-fn scaled_series_values(series: &Series) -> Option<(i32, Vec<i128>)> {
-    let vals: Vec<Decimal> = series.values.iter().copied().flatten().collect();
+fn scaled_series_values(values: &[Option<Decimal>]) -> Option<(i32, Vec<i128>)> {
+    let vals: Vec<Decimal> = values.iter().copied().flatten().collect();
     if vals.len() < 2 {
         return None;
     }
@@ -91,10 +106,10 @@ fn rounded_mean(sum_x: i128, count: i128, out_exp: i32) -> Option<Decimal> {
     decimal_from_i128(mean_digits, out_exp)
 }
 
-/// Computes `(mean, sample_sd, sample_std_err)` of `series`' non-blank values using `n - 1`
+/// Computes `(mean, sample_sd, sample_std_err)` of a series' non-blank `values` using `n - 1`
 /// sample variance and integer `u128::isqrt`; `None` when fewer than 2 non-blank points exist.
-fn series_stats(series: &Series) -> Option<SeriesStats> {
-    let (low, xs) = scaled_series_values(series)?;
+fn series_stats(values: &[Option<Decimal>]) -> Option<SeriesStats> {
+    let (low, xs) = scaled_series_values(values)?;
     let n_i = i128::try_from(xs.len()).ok()?;
     let n_u = u128::try_from(xs.len()).ok()?;
     let sum_x = xs.iter().try_fold(0_i128, |a, &x| a.checked_add(x))?;
@@ -114,22 +129,23 @@ fn series_stats(series: &Series) -> Option<SeriesStats> {
     })
 }
 
-/// Computes per-point [`ErrorSpan`] values for `series` under `eb`, indexed by category.
-fn series_spans(series: &Series, eb: &ErrorBars) -> Vec<Option<ErrorSpan>> {
+/// Computes per-point [`ErrorSpan`] values for the points of a series at `values` under `eb`,
+/// indexed by point.
+fn series_spans(values: BarValues<'_>, eb: &ErrorBars) -> Vec<Option<ErrorSpan>> {
     let stats = match eb.value {
-        ErrorBarValue::StdErr | ErrorBarValue::StdDev(_) => series_stats(series),
+        ErrorBarValue::StdErr | ErrorBarValue::StdDev(_) => series_stats(values.plotted),
         _ => None,
     };
-    series
-        .values
-        .iter()
+    (values.own.iter().zip(values.plotted))
         .enumerate()
-        .map(|(idx, val)| point_span(*val.as_ref()?, idx, eb, stats))
+        .map(|(idx, (own, plotted))| {
+            point_span((*own.as_ref()?, *plotted.as_ref()?), idx, eb, stats)
+        })
         .collect()
 }
 
 fn raw_offsets(
-    value: Decimal,
+    (own, value): (Decimal, Decimal),
     idx: usize,
     eb: &ErrorBars,
     stats: Option<SeriesStats>,
@@ -140,7 +156,7 @@ fn raw_offsets(
             Some((value, d, d))
         }
         ErrorBarValue::Percentage(p) => {
-            let prod = mul_decimal(abs_decimal(value)?, abs_decimal(*p)?)?;
+            let prod = mul_decimal(abs_decimal(own)?, abs_decimal(*p)?)?;
             let pct_exp = i32::try_from(PERCENT.ilog10()).ok()?;
             let d = Decimal {
                 digits: prod.digits,
@@ -172,7 +188,7 @@ fn raw_offsets(
 }
 
 fn point_span(
-    value: Decimal,
+    value: (Decimal, Decimal),
     idx: usize,
     eb: &ErrorBars,
     stats: Option<SeriesStats>,
@@ -187,6 +203,7 @@ fn point_span(
         return None;
     }
     Some(ErrorSpan {
+        center,
         low: sum(center, negated(m)?)?,
         high: sum(center, p)?,
         cap_low,
@@ -194,23 +211,75 @@ fn point_span(
     })
 }
 
-/// Returns all error-bar endpoint values (`low` and `high`) across `series` paired with
-/// `error_bars`, so automatic [`ValueAxis`] scaling accommodates error-bar tips.
-pub(super) fn error_bar_axis_values(
-    series: &[Series],
-    error_bars: &[Option<ErrorBars>],
-) -> Vec<Decimal> {
-    let mut out = Vec::new();
-    for (one, slot) in series.iter().zip(error_bars) {
-        let Some(eb) = slot.as_ref() else {
-            continue;
-        };
-        for span in series_spans(one, eb).into_iter().flatten() {
-            out.push(span.low);
-            out.push(span.high);
-        }
+/// Returns all error-bar endpoint values (`low` and `high`) of the series `series` of `chart`, so
+/// automatic [`ValueAxis`] scaling accommodates error-bar tips.
+pub(super) fn error_bar_axis_values(chart: &Columns, series: &Range<usize>) -> Vec<Decimal> {
+    if chart.series_error_bars.is_empty() {
+        return Vec::new();
     }
-    out
+    let plotted = plotted_values(chart).unwrap_or_default();
+    let spans = (chart
+        .series
+        .iter()
+        .zip(&plotted)
+        .zip(&chart.series_error_bars))
+    .enumerate();
+    span_ends(
+        spans
+            .filter(|(index, _)| series.contains(index))
+            .filter_map(|(_, ((one, plotted), eb))| {
+                let values = BarValues {
+                    own: &one.values,
+                    plotted,
+                };
+                Some(series_spans(values, eb.as_ref()?))
+            }),
+    )
+}
+
+/// The x values of the points of the series `index` of a scatter chart `chart` that are not
+/// blank.
+fn x_points(chart: &Columns, index: usize) -> Vec<Option<Decimal>> {
+    let ChartGroup::Scatter { x_values, .. } = &chart.group else {
+        return Vec::new();
+    };
+    (x_values.get(index).into_iter().flatten())
+        .zip(
+            chart
+                .series
+                .get(index)
+                .into_iter()
+                .flat_map(|one| &one.values),
+        )
+        .map(|(&x, value)| value.map(|_| x))
+        .collect()
+}
+
+/// The spans along the x axis of the error bars of the series `index` of a scatter chart `chart`.
+fn x_spans(chart: &Columns, index: usize) -> Option<(&ErrorBars, Vec<Option<ErrorSpan>>)> {
+    let eb = chart.x_error_bars.get(index)?.as_ref()?;
+    let xs = x_points(chart, index);
+    let values = BarValues {
+        own: &xs,
+        plotted: &xs,
+    };
+    Some((eb, series_spans(values, eb)))
+}
+
+/// Both ends of every error bar along the x axis of a scatter chart `chart`, for the axis'
+/// automatic scale.
+pub(super) fn x_error_bar_axis_values(chart: &Columns) -> Vec<Decimal> {
+    let series = 0..chart.x_error_bars.len();
+    span_ends(series.filter_map(|index| Some(x_spans(chart, index)?.1)))
+}
+
+/// Both ends of every one of `spans`.
+fn span_ends(spans: impl Iterator<Item = Vec<Option<ErrorSpan>>>) -> Vec<Decimal> {
+    spans
+        .flatten()
+        .flatten()
+        .flat_map(|span| [span.low, span.high])
+        .collect()
 }
 
 impl Layout<'_> {
@@ -230,15 +299,20 @@ impl Layout<'_> {
             return Vec::new();
         };
         let reversed = chart.axis_forms.is_reversed();
+        let plotted = plotted_values(chart).unwrap_or_default();
         let mut items = Vec::new();
-        for (index, one) in chart.bar_series().iter().enumerate() {
+        for (index, (one, plotted)) in chart.bar_series().iter().zip(&plotted).enumerate() {
             let Some(eb) = chart.series_error_bars.get(index).and_then(Option::as_ref) else {
                 continue;
             };
             let Ok(series_i64) = i64::try_from(index) else {
                 continue;
             };
-            for (category, span) in (0_i64..).zip(series_spans(one, eb)) {
+            let values = BarValues {
+                own: &one.values,
+                plotted,
+            };
+            for (category, span) in (0_i64..).zip(series_spans(values, eb)) {
                 let Some(span) = span else {
                     continue;
                 };
@@ -260,23 +334,30 @@ impl Layout<'_> {
         items
     }
 
-    /// Emits error bars for the line series of `chart` (`Lines` or `Combo`), painted after the
-    /// category axis line and before the series lines and markers.
+    /// Emits error bars for the line series of `chart` (`Lines`, `Combo` or `Scatter`), painted
+    /// after the category axis line and before the series lines and markers: of each series those
+    /// along a scatter chart's x axis before those along the value axis.
     pub(super) fn line_error_bars(
         &self,
         chart: &Columns,
         (axis, secondary, across): (&ValueAxis, Option<&ValueAxis>, Across<'_>),
         plot: Edges<Length>,
     ) -> Vec<Item> {
-        if chart.series_error_bars.is_empty() {
+        if chart.series_error_bars.is_empty() && chart.x_error_bars.is_empty() {
             return Vec::new();
         }
         let offset = match chart.group {
             ChartGroup::Combo { bar_count, .. } => bar_count,
             _ => 0,
         };
+        let plotted = plotted_values(chart).unwrap_or_default();
         let mut items = Vec::new();
-        for (local_idx, one) in chart.line_series().iter().enumerate() {
+        for (local_idx, (one, plotted)) in
+            (chart.line_series().iter().zip(plotted.iter().skip(offset))).enumerate()
+        {
+            if let Across::Values(x_axis, _) = across {
+                self.x_error_bars(chart, (axis, &x_axis), (local_idx, plot), &mut items);
+            }
             let Some(eb) = chart
                 .series_error_bars
                 .get(offset + local_idx)
@@ -285,7 +366,11 @@ impl Layout<'_> {
                 continue;
             };
             let series_axis = line_axis_for(chart, local_idx, axis, secondary);
-            for (category, span) in (0_i64..).zip(series_spans(one, eb)) {
+            let values = BarValues {
+                own: &one.values,
+                plotted,
+            };
+            for (category, span) in (0_i64..).zip(series_spans(values, eb)) {
                 let Some(span) = span else {
                     continue;
                 };
@@ -306,7 +391,40 @@ impl Layout<'_> {
         items
     }
 
-    /// Paints one error bar's stem and active end caps into `items`.
+    /// Emits the error bars along the x axis `x_axis` of the series `index` of a scatter chart.
+    fn x_error_bars(
+        &self,
+        chart: &Columns,
+        (axis, x_axis): (&ValueAxis, &ValueAxis),
+        (index, plot): (usize, Edges<Length>),
+        items: &mut Vec<Item>,
+    ) {
+        let Some((eb, spans)) = x_spans(chart, index) else {
+            return;
+        };
+        let values = chart
+            .series
+            .get(index)
+            .into_iter()
+            .flat_map(|one| &one.values);
+        for (value, span) in values.zip(spans) {
+            let (Some(value), Some(span)) = (*value, span) else {
+                continue;
+            };
+            let run = (plot.bottom, plot.top);
+            let (Some(snapped), Some(exact)) = (
+                self.place_unclamped(axis, run, value),
+                axis.along_unclamped(run, value),
+            ) else {
+                continue;
+            };
+            let right = BarDirection::Right;
+            self.push_error_bar(eb, right, (snapped, exact), (x_axis, plot), span, items);
+        }
+    }
+
+    /// Paints one error bar's stem and active end caps into `items`, inside the clip of the plot
+    /// area ([`Self::lines_clip`]) when it runs beyond it.
     fn push_error_bar(
         &self,
         eb: &ErrorBars,
@@ -317,43 +435,76 @@ impl Layout<'_> {
         items: &mut Vec<Item>,
     ) {
         let val_span = direction.values(plot);
-        let (Some(low_px), Some(high_px)) = (
-            axis.along(val_span, span.low),
-            axis.along(val_span, span.high),
-        ) else {
+        let at = |value| axis.along_unclamped(val_span, value);
+        let (Some(low), Some(center), Some(high)) = (at(span.low), at(span.center), at(span.high))
+        else {
             return;
         };
-        let (lo, hi) = (low_px.min(high_px), low_px.max(high_px));
-        if hi <= lo {
+        if low == high {
             return;
         }
         let cap = (
             exact_center - CHART_ERROR_BAR_CAP_HALF,
             exact_center + CHART_ERROR_BAR_CAP_HALF,
         );
-        match direction {
-            BarDirection::Up => {
-                items.extend(self.chart_upright(&eb.look, (lo, hi), snapped_center));
-                if eb.end_cap {
-                    if span.cap_low {
-                        items.extend(self.chart_rule(&eb.look, cap, low_px));
-                    }
-                    if span.cap_high {
-                        items.extend(self.chart_rule(&eb.look, cap, high_px));
-                    }
-                }
-            }
-            BarDirection::Right => {
-                items.extend(self.chart_rule(&eb.look, (lo, hi), snapped_center));
-                if eb.end_cap {
-                    if span.cap_low {
-                        items.extend(self.chart_upright(&eb.look, cap, low_px));
-                    }
-                    if span.cap_high {
-                        items.extend(self.chart_upright(&eb.look, cap, high_px));
-                    }
-                }
-            }
+        let mut strokes = Vec::new();
+        if eb.look.has_dash() {
+            // The dashes of both halves of the stem start at the point.
+            let halves = [high, low].into_iter().filter(|&end| end != center);
+            strokes.extend(halves.map(|end| (true, (center, end), snapped_center)));
+        } else {
+            strokes.push((true, (low.min(high), low.max(high)), snapped_center));
         }
+        let caps = [(span.cap_low, low), (span.cap_high, high)];
+        let drawn = caps.into_iter().filter(|&(drawn, _)| drawn && eb.end_cap);
+        strokes.extend(drawn.map(|(_, end)| (false, cap, end)));
+        let painted: Vec<Item> = strokes
+            .into_iter()
+            .flat_map(|(stem, ends, at)| {
+                let upright = stem == matches!(direction, BarDirection::Up);
+                self.error_bar_stroke(&eb.look, upright, ends, at)
+            })
+            .collect();
+        let (first, last) = direction.value_ends(plot);
+        let (from, to) = direction.run_ends(plot);
+        let inside = [low, high].iter().all(|end| (first..=last).contains(end))
+            && (from..=to).contains(&exact_center);
+        if inside || painted.is_empty() {
+            items.extend(painted);
+        } else {
+            items.push(Item::Group(Group::of_page(painted, self.lines_clip(plot))));
+        }
+    }
+
+    /// One straight stroke of an error bar in `look` between `ends`, upright at the place `at`
+    /// across or level at that place down.
+    fn error_bar_stroke(
+        &self,
+        look: &ShapeLook,
+        upright: bool,
+        ends: (Length, Length),
+        at: Length,
+    ) -> Vec<Item> {
+        if !look.has_dash() {
+            return if upright {
+                self.chart_upright(look, ends, at)
+            } else {
+                self.chart_rule(look, ends, at)
+            };
+        }
+        let theme = &self.shaper.theme().shapes;
+        let Some((rgb, opacity, width)) = look.line(theme) else {
+            return Vec::new();
+        };
+        let points = [ends.0, ends.1].map(|end| {
+            if upright {
+                Point { x: at, y: end }
+            } else {
+                Point { x: end, y: at }
+            }
+        });
+        let paint = decisions::translucent_paint(&self.context.quirks, (rgb, opacity));
+        let commands = look.polyline(&points, width, (StrokeCap::Flat, theme));
+        vec![paint.layered_item(path(commands, paint.color))]
     }
 }

@@ -269,6 +269,16 @@ pub struct Columns {
     /// Per-series resolved error bars (`<c:ser><c:errBars>`), in series order, drawn under
     /// `ChartStyleLook::StyleTwo`.
     pub series_error_bars: Vec<Option<ErrorBars>>,
+    /// The error bars along the x axis of each series of a scatter chart, in series order; empty
+    /// for a chart without them.
+    pub x_error_bars: Vec<Option<ErrorBars>>,
+    /// The trendlines of the series, in the legend's order.
+    pub trendlines: Vec<Trendline>,
+    /// The x values of the categories, from which the trendlines of a chart that is not a
+    /// scatter chart count.
+    pub category_places: CategoryPlaces,
+    /// Which trendlines and error bars of the part the chart leaves out.
+    pub left_out: LeftOutExtras,
     /// Per-series mask of unpopulated calendar slots expanded from a serial numeric `<c:dateAx>`,
     /// used so line series connect across calendar gaps while still breaking on explicit blank
     /// values. Empty for non-date axes.
@@ -365,6 +375,9 @@ impl Columns {
             if let Some(Some(eb)) = chart.series_error_bars.get_mut(index) {
                 eb.divide_by(unit)?;
             }
+            (chart.trendlines.iter_mut())
+                .filter(|line| line.series == index)
+                .try_for_each(|line| line.divide_by(unit))?;
         }
         chart.divide_axes_by(primary, secondary)?;
         Some(chart)
@@ -4261,8 +4274,6 @@ struct Scatter {
     /// Whether the group writes that the colors of its points do not vary
     /// (`c:varyColors` of `0` or `false`).
     uniform_colors: bool,
-    /// Whether a series adds a trendline or error bars (`c:trendline`, `c:errBars`).
-    extras: bool,
     /// The series' lines and markers, read as those of a standard line chart that shows the
     /// chart style's markers, with each series' y values (`c:yVal`) as its values.
     lines: Lines,
@@ -4614,7 +4625,9 @@ struct ChartSeries {
     /// when it is not skewed.
     shadow: Option<OuterShadow>,
     /// Unresolved `<c:errBars>` children on this series.
-    error_bars: Vec<error_bars::ErrorBarsMarkup>,
+    error_bars: Vec<Option<error_bars::ErrorBarsMarkup>>,
+    /// Unresolved `<c:trendline>` children on this series.
+    trendlines: Vec<trendlines::TrendlineMarkup>,
     /// Its name, as [`series_name`] reads it.
     name: Option<String>,
     /// Its cached values (`c:numCache` of `c:val`), as [`cached_values`] reads them.
@@ -5471,11 +5484,6 @@ impl Scatter {
         (series, group_labels): (Vec<NodeId>, Option<NodeId>),
     ) -> Self {
         let doc = reader.doc;
-        let extras = series.iter().any(|&ser| {
-            ["trendline", "errBars"]
-                .iter()
-                .any(|name| doc.child(ser, C, name).is_some())
-        });
         let x_formats = series
             .iter()
             .map(|&ser| cache_format(doc, ser, "xVal"))
@@ -5496,7 +5504,6 @@ impl Scatter {
             style: val_case(reader, node, "scatterStyle", SCATTER_STYLE),
             uniform_colors: !Flag::of(reader.doc, node, "varyColors")
                 .reads_on(reader.missing_chart_flags(), true),
-            extras,
             lines: Lines {
                 grouping: Some(BarStacking::Clustered),
                 extras: LineExtrasMarkup::default(),
@@ -5513,8 +5520,8 @@ impl Scatter {
     /// The group and the series of a drawn case, with the format of the series' cached x
     /// values, General only when every series' is, or why the group is not a drawn case's: a
     /// style other than straight lines and markers, or than smooth lines and markers on a target
-    /// that draws smooth lines (`rules`), colors that vary, a trendline or error
-    /// bars, a series without an x value for each of its values or with one below zero, or
+    /// that draws smooth lines (`rules`), colors that vary, a trendline or error bars on a
+    /// target that draws none, a series without an x value for each of its values or with one below zero, or
     /// lines that are not a drawn case's ([`Lines::drawn`]), where a series whose line has no
     /// fill draws its markers alone.
     fn drawn(
@@ -5532,7 +5539,13 @@ impl Scatter {
                 ChartReason::ScatterStyle,
             ),
             (self.uniform_colors, ChartReason::VariedColors),
-            (!self.extras, ChartReason::SeriesExtras),
+            (
+                self.lines.series.iter().all(|series| {
+                    (series.trendlines.is_empty() || rules.draws_trendlines())
+                        && (series.error_bars.is_empty() || rules.draws_style_look())
+                }),
+                ChartReason::SeriesExtras,
+            ),
         ])?;
         let x_values: Vec<Vec<Decimal>> = self
             .x_values
@@ -5646,6 +5659,7 @@ impl ChartSeries {
             outline,
             shadow,
             error_bars: error_bars::ErrorBarsMarkup::read_all(reader, ser),
+            trendlines: trendlines::TrendlineMarkup::read_all(reader, ser),
             name: series_name(doc, ser),
             values: cached_values(reader, ser, values),
             format,
@@ -6450,7 +6464,11 @@ impl Part {
                 legend_box_look: box_look_when(axis_lines, legend.box_look),
                 series_outlines: resolved.series_outlines,
                 series_shadows: resolved.series_shadows,
-                series_error_bars: resolved.series_error_bars,
+                series_error_bars: resolved.error_bars.values,
+                x_error_bars: resolved.error_bars.across,
+                trendlines: resolved.trendlines,
+                category_places: resolved.category_places,
+                left_out: resolved.left_out,
                 empty_date_slots: resolved.empty_date_slots,
             },
         };
@@ -6464,7 +6482,10 @@ struct ResolvedSeries {
     other_labels: bool,
     series_outlines: Vec<Option<ShapeLook>>,
     series_shadows: Vec<SeriesShadows>,
-    series_error_bars: Vec<Option<ErrorBars>>,
+    error_bars: error_bars::SeriesErrorBars,
+    trendlines: Vec<Trendline>,
+    category_places: CategoryPlaces,
+    left_out: LeftOutExtras,
     categories: usize,
     data_table: Option<Box<DataTable>>,
     category_names: Option<Vec<String>>,
@@ -6510,8 +6531,19 @@ fn resolve_series_table(
             .map(|s| SeriesShadows::of(s.shadow.clone(), &s.point_fills))
             .collect(),
     );
-    let mut series_error_bars =
-        error_bars::resolve_series_error_bars(group, &mut drawn_series, rules, warnings);
+    let mut left_out = LeftOutExtras::default();
+    let mut error_bars = error_bars::resolve_series_error_bars(
+        group,
+        &mut drawn_series,
+        rules,
+        (&mut left_out, warnings),
+    );
+    let mut trendlines = trendlines::resolve_trendlines(
+        (group, data_table_markup.is_some()),
+        &mut drawn_series,
+        (rules, text),
+        (&mut left_out, warnings),
+    );
     let mut series = drawn_series_of(
         drawn_series,
         vary_by_category,
@@ -6523,7 +6555,8 @@ fn resolve_series_table(
             category_axis,
             &raw_categories,
             &mut series,
-            &mut series_error_bars,
+            &mut error_bars.values,
+            (&mut trendlines, &mut left_out),
             (date_1904, rules),
         )?)
     } else {
@@ -6535,26 +6568,42 @@ fn resolve_series_table(
         (rules, plot_place, group, text, style),
         warnings,
     )?;
-    let (category_names, category_levels, date_label_skip, empty_date_slots) =
-        if let Some(expanded) = date_expanded {
+    let (labels, (categories, category_places)) = if let Some(expanded) = date_expanded {
+        (
             (
                 Some(expanded.category_names),
                 None,
                 expanded.label_skip,
                 expanded.empty_date_slots,
-            )
+            ),
+            (categories, expanded.places),
+        )
+    } else {
+        let (mut names, levels) =
+            category_names_and_levels(first_categories, category_axis, categories, rules);
+        let extended = if matches!(group, ChartGroup::Scatter { .. }) {
+            (categories, CategoryPlaces::default())
         } else {
-            let (names, levels) =
-                category_names_and_levels(first_categories, category_axis, categories, rules);
-            (names, levels, None, Vec::new())
+            trendlines::extend_categories(
+                &mut trendlines,
+                categories,
+                (&mut series, &mut error_bars.values, &mut names),
+                (levels.as_ref(), &mut left_out),
+            )
         };
+        ((names, levels, None, Vec::new()), extended)
+    };
+    let (category_names, category_levels, date_label_skip, empty_date_slots) = labels;
     let other_labels = series.iter().any(|s| s.labels == SeriesLabels::Other);
     Ok(ResolvedSeries {
         series,
         other_labels,
         series_outlines,
         series_shadows,
-        series_error_bars,
+        error_bars,
+        trendlines,
+        category_places,
+        left_out,
         categories,
         data_table,
         category_names,
@@ -6985,7 +7034,9 @@ fn drawn_group(
     // In the style look, a series without a fill of its own takes the chart style's color of
     // its place (or per-category colors for a single-series bar chart whose colors vary).
     let vary_by_category = if let Some(palette) = style_palette {
-        match rules.bar_color_mode(bars.uniform_colors, series.len()) {
+        // The colors of the points do not vary beside a trendline.
+        let trendline = rules.draws_trendlines() && series.iter().any(|s| !s.trendlines.is_empty());
+        match rules.bar_color_mode(bars.uniform_colors || trendline, series.len()) {
             BarColorMode::BySeries => {
                 let count = series.len();
                 for (index, one) in series.iter_mut().enumerate() {
@@ -8813,6 +8864,10 @@ impl Columns {
             series_outlines: Vec::new(),
             series_shadows: Vec::new(),
             series_error_bars: Vec::new(),
+            x_error_bars: Vec::new(),
+            trendlines: Vec::new(),
+            category_places: CategoryPlaces::default(),
+            left_out: LeftOutExtras::default(),
             empty_date_slots: Vec::new(),
         }
     }
@@ -8823,11 +8878,15 @@ mod date_axis;
 mod error_bars;
 mod label_format;
 mod pie;
+mod trendlines;
 pub(crate) mod user_shapes;
 
 pub(crate) use columns_3d::{BarShape, ColumnView, WallLook};
 pub use error_bars::{ErrorBarType, ErrorBarValue, ErrorBars};
 pub(crate) use pie::PieView;
+pub use trendlines::{
+    CategoryPlaces, LeftOutExtras, Trendline, TrendlineKind, TrendlineLabel, TrendlineText,
+};
 
 pub(crate) use label_format::all_digits;
 pub use label_format::{LabelFormat, LabelPiece, LabelPlace, WrittenLabel};

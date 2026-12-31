@@ -877,7 +877,7 @@ pub(super) fn apply_point_layout(
 /// The box `text_box` of a moved data label moved the least way that keeps it inside the chart
 /// frame `frame`, its left and top sides first when it is wider or taller than the frame, and
 /// the `(across, down)` shift that takes a place of the label along.
-fn kept_in_frame(
+pub(super) fn kept_in_frame(
     text_box: Edges<Length>,
     frame: Edges<Length>,
 ) -> (Edges<Length>, (Length, Length)) {

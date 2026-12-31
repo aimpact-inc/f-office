@@ -1580,6 +1580,12 @@ value = "TopOfAxis"
 [quirks.ChartSmoothLines]
 value = "Curves"
 
+# The trendlines of a series of columns, bars, lines or scatter points are drawn over all series
+# by the least squares of its points, with their labels and their legend entries. The axes grow to
+# the line, and it shows only inside the plot area.
+[quirks.ChartTrendlines]
+value = "LeastSquares"
+
 # A series line that leaves out its cap, its join or its width takes the chart style's: round
 # caps, round joins and the style's width. A preset dash is drawn in widths of the line, each
 # dash one width shorter and each gap one width longer, with round caps.

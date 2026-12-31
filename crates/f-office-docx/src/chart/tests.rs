@@ -7629,3 +7629,139 @@ fn point_label_sppr_replaces_series_box_wholesale() {
     assert_eq!(grad_box.shadow, None);
     assert_eq!(point_box(2), None);
 }
+
+/// The chart of `xml` on a target that draws trendlines and error bars, or that draws neither.
+fn read_extras(xml: &str, drawn: bool) -> Result<Part, ChartReason> {
+    use crate::quirks::{ChartScatter, ChartStyleLook, ChartTrendlines};
+    let doc = parse(xml);
+    let rules = crate::reader::settings::PlotRules::with_area(ChartPlotArea::FontLines)
+        .with_scatter(ChartScatter::Drawn)
+        .with_stacked_bars(crate::quirks::ChartStackedBars::Stacked);
+    let rules = if drawn {
+        rules
+            .with_style_look(ChartStyleLook::StyleTwo)
+            .with_trendlines(ChartTrendlines::LeastSquares)
+    } else {
+        rules
+    };
+    super::read(&mut PartReader::new(&doc), doc.root().unwrap(), rules)
+}
+
+#[test]
+fn reads_the_trendlines_of_a_series_where_the_target_draws_them() {
+    use super::{LeftOutExtras, TrendlineKind};
+    // A linear trendline that shows R², and a moving average.
+    let lines = concat!(
+        r#"<c:trendline><c:name>Fit</c:name><c:spPr><a:ln w="19050"/></c:spPr>"#,
+        r#"<c:trendlineType val="linear"/><c:forward val="1"/><c:intercept val="2.5"/>"#,
+        r#"<c:dispRSqr val="1"/><c:dispEq val="0"/></c:trendline>"#,
+        r#"<c:trendline><c:trendlineType val="movingAvg"/><c:period val="3"/></c:trendline>"#,
+    );
+    let xml = default_chart("b", TITLE)
+        .replacen("<c:chart>", r#"<c:style val="2"/><c:chart>"#, 1)
+        .replacen("<c:val>", &format!("{lines}<c:val>"), 1);
+    let columns = read_extras(&xml, true).unwrap().columns;
+    let read: Vec<_> = (columns.trendlines.iter())
+        .map(|line| (line.kind, line.intercept, line.label.as_deref()))
+        .map(|(kind, intercept, label)| (kind, intercept, label.map(|label| label.text.clone())))
+        .collect();
+    let shown = super::TrendlineText::Computed {
+        equation: false,
+        r_squared: true,
+    };
+    let expected = [
+        (TrendlineKind::Linear, Decimal::parse("2.5"), Some(shown)),
+        (TrendlineKind::MovingAverage(3), None, None),
+    ];
+    assert_eq!(read, expected);
+    // The one names itself, the other after its series, which has no name here.
+    let names: Vec<&str> = (columns.trendlines.iter())
+        .map(|line| line.name.as_str())
+        .collect();
+    assert_eq!(names, ["Fit", "3 per. Mov. Avg. ()"]);
+    // The line runs a category beyond the two of the series.
+    assert_eq!(columns.categories, 3);
+    assert_eq!(columns.left_out, LeftOutExtras::default());
+
+    // Another target draws the chart without them, and says so.
+    let other = read_extras(&xml, false).unwrap().columns;
+    assert_eq!((other.trendlines.len(), other.categories), (0, 2));
+    assert!(other.left_out.trendlines);
+}
+
+#[test]
+fn adds_the_categories_over_which_a_trendline_runs_as_word_does() {
+    // The periods that a line runs forward and back, and the first and the last of the two
+    // categories of the series among those of Word's axis.
+    for (forward, backward, first, count) in [
+        ("0.5", "0.5", 0, 2),
+        ("0.7", "0.7", 0, 3),
+        ("1.5", "1", 1, 4),
+        ("1.7", "1.5", 1, 5),
+    ] {
+        let line = format!(
+            r#"<c:trendline><c:trendlineType val="linear"/><c:forward val="{forward}"/><c:backward val="{backward}"/></c:trendline>"#
+        );
+        let xml = default_chart("b", TITLE).replacen("<c:val>", &format!("{line}<c:val>"), 1);
+        let columns = read_extras(&xml, true).unwrap().columns;
+        assert_eq!(columns.categories, count, "{forward} {backward}");
+        let place = columns.series[0].values.iter().position(Option::is_some);
+        assert_eq!(place, Some(first), "{forward} {backward}");
+        assert_eq!(columns.trendlines.len(), 1);
+    }
+    // Two categories back would stand the value axis inside the plot area, which F-Office does
+    // not draw.
+    let line = r#"<c:trendline><c:trendlineType val="linear"/><c:backward val="2"/></c:trendline>"#;
+    let xml = default_chart("b", TITLE).replacen("<c:val>", &format!("{line}<c:val>"), 1);
+    let columns = read_extras(&xml, true).unwrap().columns;
+    assert_eq!((columns.categories, columns.trendlines.len()), (2, 0));
+    assert!(columns.left_out.trendlines);
+}
+
+#[test]
+fn reads_the_error_bars_of_a_scatter_series_along_the_axis_that_they_name() {
+    use super::ErrorBarValue;
+    let bars = |direction: &str, value: u8| {
+        format!(
+            r#"<c:errBars>{direction}<c:errBarType val="both"/><c:errValType val="fixedVal"/><c:val val="{value}"/></c:errBars>"#
+        )
+    };
+    // Bars that name no direction stand along the y axis, as in Word.
+    for (direction, across) in [
+        (r#"<c:errDir val="x"/>"#, true),
+        (r#"<c:errDir val="y"/>"#, false),
+        ("", false),
+    ] {
+        let xml =
+            scatter_chart().replacen("</c:yVal>", &format!("</c:yVal>{}", bars(direction, 2)), 1);
+        let columns = read_extras(&xml, true).unwrap().columns;
+        let (found, other) = if across {
+            (&columns.x_error_bars, &columns.series_error_bars)
+        } else {
+            (&columns.series_error_bars, &columns.x_error_bars)
+        };
+        let value = found[0].as_ref().map(|bars| bars.value.clone());
+        assert_eq!(value, Decimal::parse("2").map(ErrorBarValue::Fixed));
+        assert!(other.iter().all(Option::is_none), "{direction}");
+    }
+}
+
+#[test]
+fn names_the_error_bars_of_a_percent_stacked_series_that_it_leaves_out() {
+    let bars = r#"<c:errBars><c:errBarType val="both"/><c:errValType val="fixedVal"/><c:val val="1"/></c:errBars>"#;
+    let xml = default_chart("b", TITLE).replacen("<c:val>", &format!("{bars}<c:val>"), 1);
+    for (grouping, left_out) in [("stacked", false), ("percentStacked", true)] {
+        let grouped = xml.replacen(
+            r#"<c:grouping val="clustered"/>"#,
+            &format!(r#"<c:grouping val="{grouping}"/>"#),
+            1,
+        );
+        let grouped = grouped.replacen(r#"<c:overlap val="-27"/>"#, r#"<c:overlap val="100"/>"#, 1);
+        let columns = read_extras(&grouped, true).unwrap().columns;
+        assert_eq!(columns.left_out.error_bars, left_out, "{grouping}");
+        assert_eq!(
+            columns.series_error_bars.iter().flatten().count(),
+            usize::from(!left_out)
+        );
+    }
+}

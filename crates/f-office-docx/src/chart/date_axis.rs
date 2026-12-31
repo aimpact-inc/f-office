@@ -8,6 +8,7 @@ use f_office_units::scale::TENTHS;
 use f_office_xml::{Document, NodeId};
 
 use super::error_bars::{ErrorBarValue, ErrorBars};
+use super::trendlines::{CategoryPlaces, LeftOutExtras, Trendline, added_categories};
 use super::{
     Axis, AxisKind, CategoryCache, ChartReason, ChartSeries, Decimal, FormatCode, LabelPlace,
     LabelPosition, PlotRules, Series, SeriesFill, SeriesLabels, Values, own, plain_written,
@@ -313,6 +314,7 @@ pub(super) struct ExpandedDateAxis {
     pub(super) category_names: Vec<String>,
     pub(super) label_skip: Option<u32>,
     pub(super) empty_date_slots: Vec<Vec<bool>>,
+    pub(super) places: CategoryPlaces,
 }
 
 /// Returns whether the first series carries numeric categories (`<c:cat><c:numRef>` or `<c:numLit>`)
@@ -346,21 +348,42 @@ pub(super) fn is_numeric_date_axis(
 
 /// Expands `series` (and `error_bars`) onto the uniform calendar grid of `axis`, returning the
 /// slot count, formatted category labels, optional explicit tick skip, and per-series empty-slot
-/// masks for connecting line series across unpopulated date gaps.
+/// masks for connecting line series across unpopulated date gaps. The grid grows by the days that
+/// `trendlines` need, of an axis of days without set bounds; the other axes leave a regression
+/// line out, whose x values are days, and an extended one.
 pub(super) fn expand_date_axis(
     axis: &Axis,
     raw_categories: &[CategoryCache],
     series: &mut [Series],
     error_bars: &mut [Option<ErrorBars>],
+    (trendlines, left_out): (&mut Vec<Trendline>, &mut LeftOutExtras),
     (date_1904, rules): (bool, PlotRules),
 ) -> Result<ExpandedDateAxis, ChartReason> {
     let base_unit = axis.base_time_unit.unwrap_or(TimeUnit::Days);
     let series_slots = collect_series_slots(raw_categories, base_unit, date_1904)?;
-    let (min_slot, max_slot) = resolve_slot_bounds(axis, &series_slots, base_unit, date_1904)?;
+    let (data_min, data_max) = data_slot_bounds(&series_slots)?;
+    let (min_slot, max_slot) =
+        resolve_slot_bounds(axis, (data_min, data_max), base_unit, date_1904)?;
     let count = usize::try_from(max_slot.checked_sub(min_slot).ok_or(ChartReason::Axes)? + 1)
         .ok()
         .filter(|&n| n > 0 && n <= MAX_CHART_DATE_SLOTS)
         .ok_or(ChartReason::Axes)?;
+    if base_unit != TimeUnit::Days {
+        let drawn = trendlines.len();
+        trendlines.retain(|line| !line.kind.is_regression());
+        left_out.trendlines |= trendlines.len() < drawn;
+    }
+    // A day before the first one that a serial counts has no label.
+    let most_before = usize::try_from(min_slot - 1).unwrap_or(0);
+    let limits = if axis.scaling.min.is_some() || axis.scaling.max.is_some() {
+        (0, count)
+    } else {
+        (most_before, MAX_CHART_DATE_SLOTS)
+    };
+    let (before, after) = added_categories(trendlines, count, limits, left_out);
+    let slots_of = |count: usize| i64::try_from(count).map_err(|_| ChartReason::Axes);
+    let (min_slot, max_slot) = (min_slot - slots_of(before)?, max_slot + slots_of(after)?);
+    let count = count + before + after;
     let (label_skip, tick_mask) =
         resolve_major_ticks(axis, (min_slot, max_slot, count), base_unit, date_1904)?;
     let format_code = effective_date_format_code(axis, raw_categories.first());
@@ -394,6 +417,11 @@ pub(super) fn expand_date_axis(
         category_names,
         label_skip,
         empty_date_slots,
+        places: CategoryPlaces {
+            origin: min_slot,
+            first: data_min,
+            last: data_max,
+        },
     })
 }
 
@@ -430,25 +458,19 @@ fn collect_series_slots(
     Ok(all)
 }
 
+/// The first and the last slot of the points of all series.
+fn data_slot_bounds(series_slots: &[Vec<Option<i64>>]) -> Result<(i64, i64), ChartReason> {
+    let slots = || series_slots.iter().flatten().flatten().copied();
+    slots().min().zip(slots().max()).ok_or(ChartReason::Axes)
+}
+
 /// Resolves `[min_slot, max_slot]` from data bounds and explicit `<c:scaling>` `min`/`max`.
 fn resolve_slot_bounds(
     axis: &Axis,
-    series_slots: &[Vec<Option<i64>>],
+    (data_min, data_max): (i64, i64),
     unit: TimeUnit,
     date1904: bool,
 ) -> Result<(i64, i64), ChartReason> {
-    let mut data_min = None::<i64>;
-    let mut data_max = None::<i64>;
-    for slots in series_slots {
-        for &slot in slots.iter().flatten() {
-            data_min = Some(data_min.map_or(slot, |cur| cur.min(slot)));
-            data_max = Some(data_max.map_or(slot, |cur| cur.max(slot)));
-        }
-    }
-    let (data_min, data_max) = (
-        data_min.ok_or(ChartReason::Axes)?,
-        data_max.ok_or(ChartReason::Axes)?,
-    );
     let bound_slot = |dec: Option<Decimal>, fallback: i64| -> Result<i64, ChartReason> {
         match dec {
             Some(d) => {
@@ -659,7 +681,7 @@ fn scatter_series(
 }
 
 /// Remaps per-point label overrides/formats, bar fills, and custom error bars using `mapping`.
-fn remap_series_extras(
+pub(super) fn remap_series_extras(
     one: &mut Series,
     error_bar: Option<&mut ErrorBars>,
     mapping: &[Option<usize>],

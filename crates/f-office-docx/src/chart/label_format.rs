@@ -13,7 +13,7 @@ use crate::configuration::NumberSeparators;
 use crate::params::{
     CHART_AXIS_GENERAL_CHARACTERS, CHART_DIGIT_GROUP, CHART_EXPONENT_DIGITS, CHART_FORMAT_RED,
     CHART_FORMAT_SECTIONS, CHART_GENERAL_CHARACTERS, CHART_NUMBER_SECTIONS,
-    CHART_SIGNIFICANT_DIGITS, HOURS_PER_DAY, MINUTES_PER_HOUR,
+    CHART_SIGNIFICANT_DIGITS, CHART_TRENDLINE_GENERAL_CHARACTERS, HOURS_PER_DAY, MINUTES_PER_HOUR,
 };
 
 /// How a chart's labels write their values.
@@ -53,6 +53,11 @@ pub enum LabelPlace {
     CategoryAxis,
     /// A value label of a value axis: [`CHART_AXIS_GENERAL_CHARACTERS`].
     ValueAxis,
+    /// A number of a trendline's label whose sign stands apart from it, as between two terms:
+    /// [`CHART_TRENDLINE_GENERAL_CHARACTERS`].
+    Coefficient,
+    /// A number of a trendline's label with its own sign: [`CHART_TRENDLINE_GENERAL_CHARACTERS`].
+    SignedCoefficient,
 }
 
 impl LabelPlace {
@@ -62,15 +67,16 @@ impl LabelPlace {
         match self {
             Self::Data | Self::CategoryAxis => CHART_GENERAL_CHARACTERS,
             Self::ValueAxis => CHART_AXIS_GENERAL_CHARACTERS,
+            Self::Coefficient | Self::SignedCoefficient => CHART_TRENDLINE_GENERAL_CHARACTERS,
         }
     }
 
     /// Whether the minus sign of a value below zero counts in those characters: on a value
-    /// label, not on a data or category label.
+    /// label and on a coefficient with its own sign, not on a data or category label.
     const fn counts_sign(self) -> bool {
         match self {
-            Self::Data | Self::CategoryAxis => false,
-            Self::ValueAxis => true,
+            Self::Data | Self::CategoryAxis | Self::Coefficient => false,
+            Self::ValueAxis | Self::SignedCoefficient => true,
         }
     }
 }

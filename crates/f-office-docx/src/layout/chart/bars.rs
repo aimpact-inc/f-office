@@ -14,14 +14,16 @@ use f_office_units::{Edges, Length};
 
 use super::categories::UPWARD;
 use super::scatter::{x_units, x_units_in_span};
+use super::trendlines::TrendAxes;
 use super::wrap::{WrapOutcome, WrapRules, WrappedLines, truncate_with_ellipsis, wrap_text};
 use super::{
-    BarDirection, DECIMAL_SCALE_PRECISION, DrawnParts, LabelLines, UnitParts, ValueAxis, ZERO,
-    category_props, chart_props, decimal_top_power, holds_all_data_labels, layout_edges,
+    Across, BarDirection, DECIMAL_SCALE_PRECISION, DrawnParts, LabelLines, UnitParts, ValueAxis,
+    ZERO, category_props, chart_props, decimal_top_power, holds_all_data_labels, layout_edges,
     scale_decimal_to, sum,
 };
 use crate::chart::{
-    BarStacking, CategoryLevels, ChartGroup, Columns, Decimal, LegendPlace, PlotPlace, Series,
+    BarStacking, CategoryLevels, ChartGroup, Columns, Decimal, LeftOutExtras, LegendPlace,
+    PlotPlace, Series,
 };
 use crate::layout::{Layout, decisions};
 use crate::params::{CHART_LINES_LABEL_START, CHART_MULTI_LEVEL_PAD, CHART_PLOT_RIGHT};
@@ -268,6 +270,26 @@ pub(super) fn stacked_line_values(chart: &Columns) -> Option<Vec<Vec<Option<Deci
     }
 }
 
+/// The values at which the points of each series of `chart` stand, in the order of its series:
+/// their own, or for a stacked series the sums or shares with the series before it. `None` when
+/// decimal arithmetic overflows.
+pub(super) fn plotted_values(chart: &Columns) -> Option<Vec<Vec<Option<Decimal>>>> {
+    let own = |series: &[Series]| series.iter().map(|one| one.values.clone()).collect();
+    let mut plotted: Vec<Vec<Option<Decimal>>> = match BarSpans::of(chart)? {
+        BarSpans::Clustered => own(chart.bar_series()),
+        BarSpans::Stacked(segments) => (segments.0.iter())
+            .map(|row| row.iter().map(|span| span.map(|(_, to)| to)).collect())
+            .collect(),
+    };
+    let stacked = stacked_line_values(chart)?;
+    plotted.extend(if stacked.is_empty() {
+        own(chart.line_series())
+    } else {
+        stacked
+    });
+    Some(plotted)
+}
+
 /// Algebraic cumulative sums for a `stacked` line group.
 fn sum_line_values(lines: &[Series], categories: usize) -> Option<Vec<Vec<Option<Decimal>>>> {
     let mut out = vec![vec![None; categories]; lines.len()];
@@ -404,12 +426,22 @@ impl Layout<'_> {
         items.extend(self.value_axis(chart, (&axis, right), plot));
         items.extend(self.chart_upright(&chart.axis, (plot.top, plot.bottom), crossing));
         items.extend(self.category_ticks(chart, (plot, right), crossing));
+        let trends = TrendAxes {
+            value: &axis,
+            secondary: None,
+            across: Across::Bands,
+            direction: right,
+            plot,
+        };
+        items.extend(self.trendlines(chart, trends));
         let context = self.context;
         let data_labels = decisions::chart_data_labels(&context.quirks, || {
             self.data_labels(chart, (gap, overlap), (&axis, right), (plot, frame))
         });
         let all_data_labels = holds_all_data_labels(chart, data_labels.is_some());
         items.extend(data_labels.into_iter().flatten());
+        let (labels, all_trendline_labels) = self.trendline_labels(chart, trends, frame);
+        items.extend(labels);
         let axes_and_legend = self.bar_texts(
             chart,
             (&axis, plot, twin, label_anchor),
@@ -424,6 +456,10 @@ impl Layout<'_> {
                 data_labels: all_data_labels,
                 slice_outlines: true,
                 units: UnitParts::ALL,
+                extras: LeftOutExtras {
+                    trendline_labels: !all_trendline_labels,
+                    ..LeftOutExtras::default()
+                },
             },
         ))
     }

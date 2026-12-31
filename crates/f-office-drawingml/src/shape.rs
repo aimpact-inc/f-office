@@ -963,6 +963,43 @@ impl ShapeLook {
         Some((rgb, alpha, width))
     }
 
+    /// The outlines of the shape's line drawn through `points`, `width` wide, in its dash and its
+    /// cap, with round joins. A line that names no cap of its own ends in `cap`.
+    #[must_use]
+    pub fn polyline(
+        &self,
+        points: &[Point],
+        width: Length,
+        (cap, theme): (StrokeCap, &ShapeTheme),
+    ) -> Vec<PathCommand> {
+        let half = half_width(width);
+        let mut ended = self.clone();
+        if let Some(stroke) = ended.line.as_mut()
+            && !matches!(stroke.cap, StrokeCapSource::Own(_))
+        {
+            stroke.cap = StrokeCapSource::Own(cap);
+        }
+        let dashed = ended
+            .resolve_dash(Some(theme), width)
+            .and_then(|style| stroke::dashes(points, half, &style.pattern, style.cap, MAX_DASHES));
+        if let Some(dashes) = dashed {
+            return dashes;
+        }
+        match ended.line.as_ref().map(|stroke| stroke.cap) {
+            Some(StrokeCapSource::Own(StrokeCap::Round)) => stroke::round_line(points, half),
+            Some(StrokeCapSource::Own(StrokeCap::Square)) => stroke::line_pieces(points, half),
+            _ => stroke::flat_line(points, half),
+        }
+    }
+
+    /// Whether the shape's line has a dash of its own.
+    #[must_use]
+    pub fn has_dash(&self) -> bool {
+        self.line
+            .as_ref()
+            .is_some_and(|stroke| matches!(stroke.dash, StrokeDash::Own(Some(_))))
+    }
+
     /// Whether [`Self::items`] draws the shape's own compound line as one line of its full
     /// width ([`Feature::CompoundOutline`]): a compound line other than a single one on a
     /// custom or complex preset geometry, which is still drawn as one stroke.

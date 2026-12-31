@@ -1397,6 +1397,11 @@ value = "Unknown"
 [quirks.ChartSmoothLines]
 value = "Unknown"
 
+# A scatter chart with a trendline gives no chart, and another chart is drawn without its
+# trendlines.
+[quirks.ChartTrendlines]
+value = "Unknown"
+
 # A chart with a series line without its width, round caps and round joins, or with a dash,
 # gives no chart.
 [quirks.ChartLineStrokes]

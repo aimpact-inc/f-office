@@ -7270,6 +7270,30 @@ pub enum ChartSmoothLines {
 }
 quirk!(ChartSmoothLines: Unknown, Curves);
 
+/// The **trendlines** of a chart's series (`c:trendline`): whether they are drawn, and where.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChartTrendlines {
+    /// Not known: a scatter chart with a trendline gives no chart, and another chart is drawn
+    /// without its trendlines, with a warning.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    Unknown,
+    /// The trendlines of a series of columns, bars, lines or scatter points are drawn over all
+    /// series, each by the least squares of the points that are not blank, stacked ones at their
+    /// sums. A series on a category axis counts its categories 1, 2, 3 and on, and on a date axis
+    /// its days. The line runs from the first x value less `c:backward` to the last one and
+    /// `c:forward`, to which the axes grow, and shows only inside the plot area. A curve is cut
+    /// into pieces of `CHART_TRENDLINE_PIECE`. Its label stands `CHART_TRENDLINE_LABEL_GAP` left
+    /// of the line's end, and its legend entry after those of all series.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    LeastSquares,
+}
+quirk!(ChartTrendlines: Unknown, LeastSquares);
+
 /// The **strokes of a line chart's series lines**: which caps, joins, widths and dashes of a
 /// series' line (`a:ln` of its `c:spPr`) are drawn, and how.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -10222,6 +10246,8 @@ pub struct Quirks {
     pub(crate) chart_unit_label: ChartUnitLabel,
     /// See [`ChartSmoothLines`].
     pub(crate) chart_smooth_lines: ChartSmoothLines,
+    /// See [`ChartTrendlines`].
+    pub(crate) chart_trendlines: ChartTrendlines,
     /// See [`ChartLineClip`].
     pub(crate) chart_line_clip: ChartLineClip,
     /// See [`AlignedTabOverrun`].
@@ -10681,6 +10707,7 @@ pub const NAMES: &[&str] = &[
     ChartDisplayUnits::NAME,
     ChartUnitLabel::NAME,
     ChartSmoothLines::NAME,
+    ChartTrendlines::NAME,
     ChartLineClip::NAME,
     AlignedTabOverrun::NAME,
     NoteReferenceBreak::NAME,
@@ -11127,6 +11154,7 @@ impl Quirks {
             chart_display_units: one(variant)?,
             chart_unit_label: one(variant)?,
             chart_smooth_lines: one(variant)?,
+            chart_trendlines: one(variant)?,
             chart_line_clip: one(variant)?,
             aligned_tab_overrun: one(variant)?,
             note_reference_break: one(variant)?,
@@ -11541,6 +11569,7 @@ impl Quirks {
             chosen(self.chart_display_units),
             chosen(self.chart_unit_label),
             chosen(self.chart_smooth_lines),
+            chosen(self.chart_trendlines),
             chosen(self.chart_line_clip),
             chosen(self.aligned_tab_overrun),
             chosen(self.note_reference_break),
