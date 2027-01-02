@@ -33,6 +33,7 @@ use crate::quirks::MarkupPaper;
 use crate::quirks::NestedPartFoot;
 use crate::quirks::NestedPartTop;
 use crate::quirks::PropertyDateZone;
+use crate::quirks::ShadowedBorderSides;
 use crate::quirks::SmallGapBorders;
 use crate::quirks::StoryMarginArea;
 use crate::quirks::ThreeDBorders;
@@ -3548,6 +3549,27 @@ pub(crate) fn take_border_sides(quirks: &Quirks, props: &mut ParaProps) {
     // quirk: BorderSides::EachSide (src/quirks.rs)
     if quirks.border_sides == BorderSides::EachSide {
         props.take_border_sides();
+    }
+}
+
+/// The bottom or the right side `border` of a box of borders with its lines in the order that the
+/// target draws them: the reverse one where the side has a shadow and the target turns it
+/// (`ShadowedBorderSides::Mirrored`).
+pub(in crate::layout) fn far_border_side(quirks: &Quirks, border: Border) -> Border {
+    match quirks.shadowed_border_sides {
+        // quirk: ShadowedBorderSides::Mirrored (src/quirks.rs)
+        ShadowedBorderSides::Mirrored if border.shadow => border.mirrored(),
+        ShadowedBorderSides::Mirrored | ShadowedBorderSides::AsWritten => border,
+    }
+}
+
+/// Gives the bottom and the right side of a paragraph's resolved borders in `props` their lines
+/// in the order that the target draws them ([`far_border_side`]).
+pub(in crate::layout) fn order_far_border_sides(quirks: &Quirks, props: &mut ParaProps) {
+    if let Some(borders) = props.borders_mut() {
+        for side in [&mut borders.bottom, &mut borders.right] {
+            *side = side.map(|border| far_border_side(quirks, border));
+        }
     }
 }
 

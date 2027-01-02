@@ -3,10 +3,12 @@
 
 use std::collections::BTreeSet;
 
+use crate::grid::DOT;
 use crate::layout::testing::{NORMAL, drawn_items, on_base_with, pass_with, rects};
 use crate::numbering::Numbering;
 use crate::quirks::{
-    BorderTextEdge, BottomBorderParts, BoxCorners, ParagraphBorderDashes, ThreeDBorders,
+    BorderTextEdge, BottomBorderParts, BoxCorners, ParagraphBorderDashes, ShadowedBorderSides,
+    ThreeDBorders,
 };
 use f_office_paint::{DisplayList, Item};
 
@@ -495,5 +497,101 @@ fn draws_black_shadow_below_bottom_and_right_of_right_border() {
     assert!(
         black_rects.iter().any(|r| r.0 == right_red_end && r.3 > 10),
         "expected black shadow bar directly right of right border: {black_rects:?}"
+    );
+}
+
+/// The widths in dots of the red lines down of `drawn` from the left and of its red lines across
+/// from the top, the rectangles of the color `C00000` longer than 15 dots and at most 20 wide.
+fn red_line_widths(drawn: &[Painted]) -> (Vec<i64>, Vec<i64>) {
+    let red = drawn.iter().filter(|r| r.4 == (0xC0, 0, 0));
+    let dots = |units: i64| units / DOT;
+    let (mut down, mut across) = (BTreeSet::new(), BTreeSet::new());
+    for &(x, y, width, height, _) in red {
+        if width < height && dots(height) > 60 {
+            down.insert((x, dots(width)));
+        } else if dots(width) > 100 {
+            across.insert((y, dots(height)));
+        }
+    }
+    let widths = |lines: BTreeSet<(i64, i64)>| lines.into_iter().map(|line| line.1).collect();
+    (widths(down), widths(across))
+}
+
+#[test]
+fn mirrors_the_lines_of_shadowed_bottom_and_right_sides_where_the_target_does() {
+    // Word 16 for Windows: `thinThickSmallGap` of 2.25 pt, a line of 2.16 pt outside one of
+    // 0.72 pt at the top and the left, 9 and 3 dots of the base target. Its bottom and right sides repeat that order from the top and from
+    // the left, unless they have a shadow.
+    let lines = |shadows: [bool; 4], rule: ShadowedBorderSides| {
+        let sides: String = ["top", "left", "bottom", "right"]
+            .iter()
+            .zip(shadows)
+            .map(|(name, shadow)| {
+                let shadow = if shadow { r#" w:shadow="1""# } else { "" };
+                format!(r#"<w:{name} w:val="thinThickSmallGap" w:sz="18" w:space="4" w:color="C00000"{shadow}/>"#)
+            })
+            .collect();
+        let body = format!(
+            r#"<w:p><w:pPr><w:pBdr>{sides}</w:pBdr></w:pPr><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>a</w:t></w:r></w:p>"#
+        );
+        let target = on_base_with(|profile| {
+            profile
+                .with_variant(BoxCorners::Nested)
+                .with_variant(BorderTextEdge::Rounded)
+                .with_variant(BottomBorderParts::Stacked)
+                .with_variant(rule)
+        });
+        let list = pass_with(&body, (NORMAL, None), None, Numbering::default(), target).list;
+        red_line_widths(&painted(&list))
+    };
+    let (written, mirrored) = (vec![9, 3, 9, 3], vec![9, 3, 3, 9]);
+    let all = [true; 4];
+    assert_eq!(
+        lines(all, ShadowedBorderSides::AsWritten),
+        (written.clone(), written.clone())
+    );
+    assert_eq!(
+        lines(all, ShadowedBorderSides::Mirrored),
+        (mirrored.clone(), mirrored.clone())
+    );
+    // Each side goes by its own shadow.
+    assert_eq!(
+        lines([false, false, true, false], ShadowedBorderSides::Mirrored),
+        (written.clone(), mirrored)
+    );
+    assert_eq!(
+        lines([true, true, false, false], ShadowedBorderSides::Mirrored),
+        (written.clone(), written)
+    );
+}
+
+#[test]
+fn mirrors_the_bands_of_a_shadowed_text_border_where_the_target_does() {
+    // Word 16 for Windows: the top of a `threeDEmboss` text border is light, middle and dark from
+    // the top, and its bottom with a shadow dark, middle and light.
+    let shades = |rule: ShadowedBorderSides| {
+        let body = r#"<w:p><w:r><w:rPr><w:bdr w:val="threeDEmboss" w:sz="18" w:space="0" w:color="C00000" w:shadow="1"/></w:rPr><w:t>aaaaaaaaaaaaaaaaaaaa</w:t></w:r></w:p>"#;
+        let target = on_base_with(|profile| {
+            profile
+                .with_variant(ThreeDBorders::Bands)
+                .with_variant(rule)
+        });
+        let list = pass_with(body, (NORMAL, None), None, Numbering::default(), target).list;
+        let across: std::collections::BTreeMap<i64, u8> = painted(&list)
+            .iter()
+            .filter(|r| r.2 > 100 * DOT && r.4 != (0, 0, 0))
+            .map(|r| (r.1, r.4.0))
+            .collect();
+        across.into_values().collect::<Vec<u8>>()
+    };
+    let written = shades(ShadowedBorderSides::AsWritten);
+    let [light, middle, dark, ..] = written[..] else {
+        panic!("the bands of the top: {written:?}");
+    };
+    assert!(light > middle && middle > dark, "{written:?}");
+    assert_eq!(written, [light, middle, dark, light, middle, dark]);
+    assert_eq!(
+        shades(ShadowedBorderSides::Mirrored),
+        [light, middle, dark, dark, middle, light]
     );
 }

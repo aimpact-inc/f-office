@@ -8989,6 +8989,28 @@ pub enum SmallGapBorders {
 }
 quirk!(SmallGapBorders: DrawsSolid, PageDashes);
 
+/// The order of the lines of the bottom and the right side of a box of borders, around a
+/// paragraph, around text or on a page, where the side has a shadow (`w:shadow`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShadowedBorderSides {
+    /// The side draws its lines in the order of its style, as without the shadow. This is
+    /// F-Office's own drawing.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    AsWritten,
+    /// The side draws its lines in the reverse order, so that a box of one style on its four
+    /// sides has the same line on its outside all around: a `thinThickSmallGap` bottom has its
+    /// thick line below its thin one, and the light band of a `threeDEmboss` right side lies at
+    /// its right. Each side goes by its own shadow. The line between two paragraphs keeps its
+    /// order.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    Mirrored,
+}
+quirk!(ShadowedBorderSides: AsWritten, Mirrored);
+
 /// Where Word puts the outer edges of a page border's sides on its device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageBorderEdges {
@@ -10188,6 +10210,8 @@ pub struct Quirks {
     pub(crate) closing_dash_start: ClosingDashStart,
     /// See [`SmallGapBorders`].
     pub(crate) small_gap_borders: SmallGapBorders,
+    /// See [`ShadowedBorderSides`].
+    pub(crate) shadowed_border_sides: ShadowedBorderSides,
     /// See [`PageBorderEdges`].
     pub(crate) page_border_edges: PageBorderEdges,
     /// See [`FourComponentInks`].
@@ -10708,6 +10732,7 @@ pub const NAMES: &[&str] = &[
     EndnoteSeparatorKeep::NAME,
     ClosingDashStart::NAME,
     SmallGapBorders::NAME,
+    ShadowedBorderSides::NAME,
     PageBorderEdges::NAME,
     FourComponentInks::NAME,
     ComplexItalicFace::NAME,
@@ -11157,6 +11182,7 @@ impl Quirks {
             endnote_separator_keep: one(variant)?,
             closing_dash_start: one(variant)?,
             small_gap_borders: one(variant)?,
+            shadowed_border_sides: one(variant)?,
             page_border_edges: one(variant)?,
             four_component_inks: one(variant)?,
             complex_italic_face: one(variant)?,
@@ -11574,6 +11600,7 @@ impl Quirks {
             chosen(self.endnote_separator_keep),
             chosen(self.closing_dash_start),
             chosen(self.small_gap_borders),
+            chosen(self.shadowed_border_sides),
             chosen(self.page_border_edges),
             chosen(self.four_component_inks),
             chosen(self.complex_italic_face),

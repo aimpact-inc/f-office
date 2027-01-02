@@ -13,6 +13,7 @@ use crate::grid::{Device, LineRounding};
 use crate::props::{Border, ParaProps};
 
 use super::super::dashes::{Direction, drawn_line};
+use super::super::decisions;
 use super::super::page_items::FillsEntry;
 use super::super::pages::{Join, Nest, corner_join, side_nest};
 use super::{BoxLine, Layout};
@@ -307,7 +308,7 @@ impl Layout<'_> {
     /// with the pieces of its corners at the paragraph's end ([`Layout::nested_side_lines`]).
     /// Gives the entry and the first place after it.
     pub(super) fn open_box_line(&mut self) -> Option<(FillsEntry, usize)> {
-        let joins = super::super::decisions::nested_box_corners(&self.context.quirks);
+        let joins = decisions::nested_box_corners(&self.context.quirks);
         joins.then(|| {
             let entry = self.items.open_fills();
             (entry, self.items.len())
@@ -599,9 +600,10 @@ impl Layout<'_> {
             return;
         }
         let left = self.band(border, box_l + band_w, true);
-        let right = self.band(border, box_r - band_w, false);
+        let far = decisions::far_border_side(&self.context.quirks, border);
+        let right = self.band(far, box_r - band_w, false);
         let top = self.band(border, box_t + band_w, true);
-        let bottom = self.band(border, box_b - band_w, false);
+        let bottom = self.band(far, box_b - band_w, false);
 
         self.draw_run_border_across(&top, (&left, &right));
         if bottom.start > top.end() {

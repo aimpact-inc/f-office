@@ -673,6 +673,11 @@ impl ParaProps {
         self.borders.as_deref().copied()
     }
 
+    /// The paragraph's borders, when it has any, for a target's own rules for them.
+    pub(crate) fn borders_mut(&mut self) -> Option<&mut Borders> {
+        self.borders.as_deref_mut()
+    }
+
     /// Whether the paragraph has a non-zero border descriptor (`w:pBdr` with any visible side,
     /// `w:val="nil"`, or `w:val="none"` with `w:space > 0`), which suppresses pre-mode-15
     /// 512-character text-piece splits.

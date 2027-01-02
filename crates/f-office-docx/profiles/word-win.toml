@@ -2050,6 +2050,11 @@ value = "Early"
 [quirks.SmallGapBorders]
 value = "PageDashes"
 
+# The bottom and the right side of a box with a shadow, around a paragraph, around text or on a
+# page, draw their lines in the reverse order.
+[quirks.ShadowedBorderSides]
+value = "Mirrored"
+
 # A page border's outer edge measured from the page lies its space from the page's edge, rounded
 # down to whole dots; measured from the text, the margin's edge and the space go to dots through
 # fixed-point points, as a line's start does, and the side's width lies outside that dot.

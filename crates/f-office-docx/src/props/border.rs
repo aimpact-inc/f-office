@@ -340,6 +340,24 @@ impl Border {
         }
     }
 
+    /// The side with its lines and gaps in the reverse order: a thin and a thick line as a thick
+    /// and a thin one, and the bands of a 3-D style as those of the other one. Every other style
+    /// has the same lines in both orders.
+    #[must_use]
+    pub(crate) fn mirrored(self) -> Self {
+        let style = match self.parts.style {
+            LineStyle::ThinThick(gap) => LineStyle::ThickThin(gap),
+            LineStyle::ThickThin(gap) => LineStyle::ThinThick(gap),
+            LineStyle::ThreeD(Relief::Emboss) => LineStyle::ThreeD(Relief::Engrave),
+            LineStyle::ThreeD(Relief::Engrave) => LineStyle::ThreeD(Relief::Emboss),
+            _ => return self,
+        };
+        Self {
+            parts: border_parts(style, self.parts.line),
+            ..self
+        }
+    }
+
     /// The side with a 3-D style drawn as one line of its width, as a `single` line, for a
     /// target that draws it so (`ThreeDBorders::OneLine`); every other side as it is.
     #[must_use]

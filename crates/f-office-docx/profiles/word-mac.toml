@@ -1715,6 +1715,10 @@ value = "AtLine"
 [quirks.SmallGapBorders]
 value = "DrawsSolid"
 
+# The bottom and the right side of a box with a shadow draw their lines as written.
+[quirks.ShadowedBorderSides]
+value = "AsWritten"
+
 # A page border's outer edge goes to its nearest dot.
 [quirks.PageBorderEdges]
 value = "Nearest"
