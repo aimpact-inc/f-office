@@ -2462,45 +2462,14 @@ impl Notes {
     }
 }
 
-/// Why F-Office takes the choices of alternate content that require a namespace of
-/// [`TAKEN_CHOICES`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TakenBecause {
-    /// F-Office reads the namespace's markup.
-    Read,
-    /// Word's symbol extension: F-Office does not draw a character of it (the run reader warns of
-    /// each, [`Feature::SymbolExtension`]), and leaves out the fallback rather than drawing
-    /// substitute text. The entry goes when F-Office draws the symbol extension.
-    FallbackRejected,
-}
-
-/// The namespaces whose choice of alternate content F-Office takes, each with its reason: a
-/// choice all of whose `Requires` namespaces are here is the branch that F-Office shows
-/// ([`alternate_branch`]), as ECMA-376 Part 3 (10.2.1) has a consumer take the first choice
-/// whose namespaces it understands. The namespaces that F-Office reads are the content
-/// namespaces of [`crate::ns`] but the chart of Office 2016 and later (`cx`) and
-/// the symbol extension; the namespaces of markup compatibility, of the custom properties and
+/// The namespaces whose choice of alternate content F-Office takes: a choice all of whose
+/// `Requires` namespaces are here is the branch that F-Office shows ([`alternate_branch`]), as
+/// ECMA-376 Part 3 (10.2.1) has a consumer take the first choice whose namespaces it
+/// understands. They are the content namespaces of [`crate::ns`] but the chart of Office 2016
+/// and later (`cx`); the namespaces of markup compatibility, of the custom properties and
 /// their values, and F-Office's own note namespace hold no content that a choice requires.
-const TAKEN_CHOICES: [(&str, TakenBecause); 19] = [
-    (W, TakenBecause::Read),
-    (R, TakenBecause::Read),
-    (W14, TakenBecause::Read),
-    (W15, TakenBecause::Read),
-    (WP, TakenBecause::Read),
-    (WP14, TakenBecause::Read),
-    (WPS, TakenBecause::Read),
-    (WPG, TakenBecause::Read),
-    (WPC, TakenBecause::Read),
-    (A, TakenBecause::Read),
-    (PIC, TakenBecause::Read),
-    (C, TakenBecause::Read),
-    (DGM, TakenBecause::Read),
-    (DSP, TakenBecause::Read),
-    (V, TakenBecause::Read),
-    (W10, TakenBecause::Read),
-    (O, TakenBecause::Read),
-    (M, TakenBecause::Read),
-    (W16SE, TakenBecause::FallbackRejected),
+const TAKEN_CHOICES: [&str; 19] = [
+    W, R, W14, W15, WP, WP14, WPS, WPG, WPC, A, PIC, C, DGM, DSP, V, W10, O, M, W16SE,
 ];
 
 /// The branch of alternate content (`mc:AlternateContent`, ECMA-376 Part 3, 10.2) that
@@ -2540,7 +2509,7 @@ fn takes_choice<T: SourceTree>(tree: &T, choice: T::Node) -> bool {
         .split_whitespace()
         .all(|prefix| {
             tree.prefix_namespace(choice, prefix)
-                .is_some_and(|namespace| TAKEN_CHOICES.iter().any(|(taken, _)| *taken == namespace))
+                .is_some_and(|namespace| TAKEN_CHOICES.contains(&namespace))
         })
 }
 
