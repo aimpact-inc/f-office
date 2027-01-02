@@ -553,6 +553,18 @@ impl Picture {
             turn: self.turn,
             image,
         };
+        self.clipped(image, frame, (x, top))
+    }
+
+    /// The image item `image` of the picture, which shows the box `frame` on the page when the
+    /// drawing's box has its top left corner at `x` and `top`, clipped to its crop as
+    /// [`Self::item`] says.
+    fn clipped(
+        &self,
+        image: ImageItem,
+        frame: Edges<Length>,
+        (x, top): (Length, Length),
+    ) -> Option<Item> {
         if self.crop == Edges::default() {
             return Some(Item::Image(image));
         }
@@ -1482,7 +1494,10 @@ mod tests {
             panic!("not one image: {:?}", group.items);
         };
         assert_eq!((image.clip, image.turn), (None, picture.turn));
-        let near = |got: Length, want: i64| (got.units() - want).abs() <= 2;
+        let near = |got: (Length, Length), want: (i64, i64)| {
+            let apart = [got.0.units() - want.0, got.1.units() - want.1];
+            assert!(apart.iter().all(|v| v.abs() <= 2), "{got:?} {want:?}");
+        };
         // The frame's corners about its centre, (15,000, 5,000): 15,000 cos 30 = 12,990 and
         // 15,000 sin 30 = 7,500 along it, 5,000 sin 30 = 2,500 and 5,000 cos 30 = 4,330 down it.
         let corners: Vec<Point> = group
@@ -1497,18 +1512,15 @@ mod tests {
             (-490, 1_830),
         ];
         assert_eq!(corners.len(), want.len(), "{corners:?}");
-        for (corner, (x, y)) in corners.iter().zip(want) {
-            assert!(near(corner.x, x) && near(corner.y, y), "{corners:?}");
+        for (corner, want) in corners.iter().zip(want) {
+            near((corner.x, corner.y), want);
         }
         // The whole image is 45,000 wide, so its centre is 7,500 along the turned frame.
         let centre = (
             image.x + image.width.div_round(2),
             image.y + image.height.div_round(2),
         );
-        assert!(
-            near(centre.0, 21_495) && near(centre.1, 8_750),
-            "{centre:?}"
-        );
+        near(centre, (21_495, 8_750));
     }
 
     /// A picture with the crop `[left, top, right, bottom]`.

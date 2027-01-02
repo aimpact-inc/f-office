@@ -3593,14 +3593,17 @@ pub(in crate::layout) fn far_border_side(quirks: &Quirks, border: Border) -> Bor
 
 /// The page borders `borders` with the shadows that the target draws: those of the file
 /// (`PageBorderShadows::Bars`) or none.
-pub(in crate::layout) fn page_border_shadows(quirks: &Quirks, borders: PageBorders) -> PageBorders {
+pub(in crate::layout) fn page_border_shadows(
+    quirks: &Quirks,
+    borders: &PageBorders,
+) -> PageBorders {
     match quirks.page_border_shadows {
         PageBorderShadows::Unknown => PageBorders {
             sides: borders.sides.map(|side| side.map(PageSide::without_shadow)),
-            ..borders
+            ..*borders
         },
         // quirk: PageBorderShadows::Bars (src/quirks.rs)
-        PageBorderShadows::Bars => borders,
+        PageBorderShadows::Bars => *borders,
     }
 }
 

@@ -520,17 +520,18 @@ fn red_line_widths(drawn: &[Painted]) -> (Vec<i64>, Vec<i64>) {
 #[test]
 fn mirrors_the_lines_of_shadowed_bottom_and_right_sides_where_the_target_does() {
     // Word 16 for Windows: `thinThickSmallGap` of 2.25 pt, a line of 2.16 pt outside one of
-    // 0.72 pt at the top and the left, 9 and 3 dots of the base target. Its bottom and right sides repeat that order from the top and from
-    // the left, unless they have a shadow.
+    // 0.72 pt at the top and the left, 9 and 3 dots of the base target. Its bottom and right sides
+    // repeat that order from the top and from the left, unless they have a shadow.
     let lines = |shadows: [bool; 4], rule: ShadowedBorderSides| {
-        let sides: String = ["top", "left", "bottom", "right"]
+        let sides = ["top", "left", "bottom", "right"]
             .iter()
             .zip(shadows)
             .map(|(name, shadow)| {
                 let shadow = if shadow { r#" w:shadow="1""# } else { "" };
                 format!(r#"<w:{name} w:val="thinThickSmallGap" w:sz="18" w:space="4" w:color="C00000"{shadow}/>"#)
             })
-            .collect();
+            .collect::<Vec<_>>()
+            .concat();
         let body = format!(
             r#"<w:p><w:pPr><w:pBdr>{sides}</w:pBdr></w:pPr><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>a</w:t></w:r></w:p>"#
         );
