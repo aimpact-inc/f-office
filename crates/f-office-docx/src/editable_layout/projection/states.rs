@@ -258,7 +258,7 @@ pub(super) fn joins_next(part: &XmlPart, child: NodeKey) -> bool {
 /// The elements in which the reader meets the range marks of comments: the elements that
 /// hold blocks, paragraphs, the elements that wrap runs, and the branches of alternate
 /// content.
-const MARK_PLACES: [(&str, &str); 14] = [
+const MARK_PLACES: [(&str, &str); 16] = [
     (W, "body"),
     (W, "tc"),
     (W, "sdtContent"),
@@ -271,6 +271,8 @@ const MARK_PLACES: [(&str, &str); 14] = [
     (W, "del"),
     (W, "moveTo"),
     (W, "moveFrom"),
+    (W, "dir"),
+    (W, "bdo"),
     (MC, "Choice"),
     (MC, "Fallback"),
 ];

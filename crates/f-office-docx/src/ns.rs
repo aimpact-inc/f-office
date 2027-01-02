@@ -76,8 +76,7 @@ pub const CX: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
 /// Word's drawing canvas (`wpc:wpc`), which F-Office does not read.
 pub const WPC: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas";
 
-/// Word's symbol extension (`w16se:symEx`), a character in a font of its own, such as an emoji,
-/// which F-Office does not read.
+/// Word's symbol extension (`w16se:symEx`), a character in a font of its own, such as an emoji.
 pub const W16SE: &str = "http://schemas.microsoft.com/office/word/2015/wordml/symex";
 
 /// Office Math (`m:oMath`).

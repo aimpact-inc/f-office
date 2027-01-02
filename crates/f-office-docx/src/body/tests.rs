@@ -2542,38 +2542,36 @@ fn takes_the_first_choice_whose_namespaces_f_office_takes_else_the_fallback() {
 }
 
 #[test]
-fn takes_the_choice_of_the_symbol_extension_and_warns_of_its_character() {
+fn draws_a_character_of_the_symbol_extension_in_its_font() {
     use crate::ns::{MC, W16SE};
-    let doc = Document::parse(
+    let paragraph = |symbol: &str| {
         format!(
-            r#"<w:body xmlns:w="{W}" xmlns:mc="{MC}" xmlns:w16se="{W16SE}"><w:p><w:r><w:t>a</w:t><mc:AlternateContent><mc:Choice Requires="w16se"><w16se:symEx w16se:font="F" w16se:char="263A"/></mc:Choice><mc:Fallback><w:t>x</w:t></mc:Fallback></mc:AlternateContent></w:r></w:p></w:body>"#
+            r#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t><mc:AlternateContent xmlns:mc="{MC}" xmlns:w16se="{W16SE}"><mc:Choice Requires="w16se">{symbol}</mc:Choice><mc:Fallback><w:t>x</w:t></mc:Fallback></mc:AlternateContent><w:t>b</w:t></w:r></w:p>"#
         )
-        .as_bytes(),
-        &Limits::default(),
-    )
-    .unwrap();
-    let mut reader = PartReader::new(&doc);
-    let body = Body::read(
-        &mut reader,
-        doc.root().unwrap(),
-        (
-            crate::reader::settings::ReaderSettings::base()
-                .with_body_results(BodyFieldResults::ComputesFields)
-                .with_section_ends(ContinuousSectionEnd::OnlyBlockKeepsLine),
-            crate::mode::ModeRules::default(),
-        ),
-    );
-    let Block::Paragraph(paragraph) = &body.blocks[0] else {
-        panic!("not a paragraph");
     };
-    let content: Vec<_> = paragraph.runs.iter().flat_map(|r| &r.content).collect();
-    assert_eq!(content, [&Content::Text("a".into())], "no fallback text");
-    let mut warnings = crate::Warnings::default();
-    reader.finish(&mut warnings);
-    let kinds: Vec<_> = warnings
+    let (body, kinds) = body_warned(&paragraph(
+        r#"<w16se:symEx w16se:font="Segoe UI Emoji" w16se:char="1F60A"/>"#,
+    ));
+    let runs: Vec<_> = first_paragraph(&body.blocks)
+        .runs
         .iter()
-        .map(|(warning, count)| (warning.kind().to_string(), count))
+        .map(|run| (&run.content[..], run.props.bold, &run.props.font_ascii))
         .collect();
+    let text = |text: &str| [Content::Text(text.into())];
+    let font = Some(crate::props::FontRef::Name("Segoe UI Emoji".into()));
+    assert_eq!(
+        runs,
+        [
+            (&text("a")[..], Some(true), &None),
+            (&text("\u{1F60A}")[..], Some(true), &font),
+            (&text("b")[..], Some(true), &None),
+        ]
+    );
+    assert_eq!(kinds, []);
+
+    // Without a valid code nothing is drawn, with a warning.
+    let (body, kinds) = body_warned(&paragraph(r#"<w16se:symEx w16se:font="F"/>"#));
+    assert_eq!(first_content(&body), [&Content::Text("ab".into())]);
     assert_eq!(kinds, [("symbol-extension-not-supported".to_string(), 1)]);
 }
 
@@ -2611,18 +2609,6 @@ fn passes_over_every_choice_before_the_first_taken_one_wherever_the_fallback_sta
     let passed = |count| vec![("alternate-choice-not-supported".to_string(), count)];
     assert_eq!(shown_choice(&content(&choice("x"))), (Some(1), passed(2)));
     assert_eq!(shown_choice(&content(&choice("wps"))), (Some(2), passed(1)));
-}
-
-#[test]
-fn takes_the_choices_of_namespaces_that_f_office_does_not_read() {
-    // The symbol extension's entry goes when F-Office draws the symbol extension.
-    use super::TakenBecause::{FallbackRejected, Read};
-    let not_read: Vec<_> = super::TAKEN_CHOICES
-        .iter()
-        .filter(|(_, because)| *because != Read)
-        .copied()
-        .collect();
-    assert_eq!(not_read, vec![(crate::ns::W16SE, FallbackRejected)]);
 }
 
 #[test]
@@ -3121,16 +3107,17 @@ fn first_content(body: &Body) -> Vec<&Content> {
 }
 
 #[test]
-fn leaves_out_the_text_of_a_bidirectional_embedding_or_override_with_a_warning() {
+fn draws_the_text_of_a_bidirectional_embedding_or_override_with_a_warning() {
     let (body, kinds) = body_warned(
         r#"<w:p><w:r><w:t>a</w:t></w:r><w:dir w:val="rtl"><w:r><w:t>b</w:t></w:r></w:dir><w:hyperlink><w:bdo w:val="ltr"><w:r><w:t>c</w:t></w:r></w:bdo></w:hyperlink></w:p>"#,
     );
-    // The hyperlink leaves only the marks of its content's edges.
     assert_eq!(
         first_content(&body),
         [
             &Content::Text("a".into()),
+            &Content::Text("b".into()),
             &Content::HyperlinkEdge,
+            &Content::Text("c".into()),
             &Content::HyperlinkEdge
         ]
     );
