@@ -781,10 +781,6 @@ fn collect_slot_child(
         }
         "bookmarkStart" => slots.extend_runs(bookmark_run(doc, child)),
         "fldSimple" => collect_simple_field(reader, child, slots),
-        // Text in a bidirectional embedding or override is left out with a warning.
-        "dir" | "bdo" if doc.is(child, W, local) => {
-            reader.feature_not_supported(Feature::BidirectionalEmbedding);
-        }
         // The elements that draw nothing are left out: the properties of a paragraph and of
         // the containers above (`w:pPr`, `w:sdtPr`, `w:sdtEndPr`, `w:customXmlPr`,
         // `w:smartTagPr`, `w:fldData`), the marks of proofing (`w:proofErr`) and of
@@ -825,6 +821,10 @@ fn collect_wrapped(
     slots: &mut ParagraphSlots,
 ) {
     let doc = reader.doc;
+    // The text goes by its own directions, not by that of the embedding or override.
+    if matches!(local, "dir" | "bdo") {
+        reader.feature_not_supported(Feature::BidirectionalEmbedding);
+    }
     let control = local == "sdt";
     if control {
         let mut edge = Run {
@@ -1004,8 +1004,8 @@ pub(crate) enum RunWrapper {
     /// `w:del`, `w:moveFrom`, `w:moveTo`). Word prints tracked changes inline and marks them,
     /// so deleted and moved text is laid out too.
     Change(InlineChange),
-    /// A hyperlink, a smart tag, custom XML, a content control or the content of one, which
-    /// only holds its runs.
+    /// A hyperlink, a smart tag, custom XML, a content control or the content of one, or a
+    /// bidirectional embedding or override (`w:dir`, `w:bdo`), which only holds its runs.
     Container,
 }
 
@@ -1016,7 +1016,9 @@ impl RunWrapper {
             return Some(Self::Change(change));
         }
         match local {
-            "hyperlink" | "smartTag" | "customXml" | "sdt" | "sdtContent" => Some(Self::Container),
+            "hyperlink" | "smartTag" | "customXml" | "sdt" | "sdtContent" | "dir" | "bdo" => {
+                Some(Self::Container)
+            }
             _ => None,
         }
     }
@@ -1086,9 +1088,14 @@ fn read_run_content(reader: &mut PartReader, child: NodeId, runs: &mut Vec<Run>,
         read_run_child(reader, child, runs, run);
         return;
     }
-    let Some(symbol) = read_symbol(reader, child, run) else {
-        return;
-    };
+    if let Some(symbol) = read_symbol(reader, child, run) {
+        push_symbol(symbol, runs, run);
+    }
+}
+
+/// Adds the run `symbol` of one symbol character after the runs of `run`'s content so far, which
+/// go to `runs`.
+fn push_symbol(symbol: Run, runs: &mut Vec<Run>, run: &mut Run) {
     let rest = run.part(run.props.clone(), Vec::new());
     let before = std::mem::replace(run, rest);
     if !before.content.is_empty() {
@@ -1114,6 +1121,34 @@ pub(crate) fn read_symbol_char(
 /// font `w:font`, with the other properties of the run that holds it.
 fn read_symbol(reader: &mut PartReader, node: NodeId, run: &Run) -> Option<Run> {
     let (ch, font) = read_symbol_char(reader, node)?;
+    Some(symbol_run(run, ch, font))
+}
+
+/// Reads one character of Word's symbol extension (`w16se:symEx`), such as an emoji, as a
+/// `w:sym`, but `w16se:char` also takes the characters above U+FFFF. Without a valid one nothing
+/// is drawn, with a warning.
+fn read_symbol_extension(
+    reader: &mut PartReader,
+    node: NodeId,
+    runs: &mut Vec<Run>,
+    run: &mut Run,
+) {
+    let doc = reader.doc;
+    let ch = reader
+        .or_missing_in(node, (Some(W16SE), "char"), |value| {
+            u32::try_from(numbers::hex(value)?).ok()
+        })
+        .and_then(char::from_u32);
+    let Some(ch) = ch else {
+        reader.feature_not_supported(Feature::SymbolExtension);
+        return;
+    };
+    let font = doc.attribute(node, Some(W16SE), "font").map(str::to_owned);
+    push_symbol(symbol_run(run, ch, font), runs, run);
+}
+
+/// A run of the symbol character `ch` in the font `font`, with the other properties of `run`.
+fn symbol_run(run: &Run, ch: char, font: Option<String>) -> Run {
     let mut props = run.props.clone();
     if let Some(font) = font {
         let is_symbol = f_office_fonts::SymbolFont::of(&font).is_some();
@@ -1125,7 +1160,7 @@ fn read_symbol(reader: &mut PartReader, node: NodeId, run: &Run) -> Option<Run> 
             props.font_cs = Some(Box::new(font));
         }
     }
-    Some(run.part(props, vec![Content::Text(ch.to_string())]))
+    run.part(props, vec![Content::Text(ch.to_string())])
 }
 
 /// Merges a `w:rPr` element onto `run` in document order, flushing any earlier content of the
@@ -1193,10 +1228,8 @@ fn read_run_child(reader: &mut PartReader, child: NodeId, runs: &mut Vec<Run>, r
             "contentPart" if doc.is(child, W14, "contentPart") => {
                 reader.drawing_skipped(Drawing::Shape, Reason::Unsupported);
             }
-            // A character of the symbol extension, in a choice of alternate content that
-            // F-Office takes, is left out with a warning.
             "symEx" if doc.is(child, W16SE, "symEx") => {
-                reader.feature_not_supported(Feature::SymbolExtension);
+                read_symbol_extension(reader, child, runs, run);
             }
             "drawing" => {
                 run.content.extend(read_inline(reader, child));

@@ -420,16 +420,16 @@ pub enum Feature {
     /// text are drawn upright and unflipped, at their places before the turn. One warning for
     /// each such group, an inner group too.
     GroupTransform(GroupTransform),
-    /// A character of Word's symbol extension (`w16se:symEx`), a character in a font of its
-    /// own, such as an emoji, in a choice of alternate content that F-Office takes: nothing is
-    /// drawn in its place. One warning for each such character.
+    /// A character of Word's symbol extension (`w16se:symEx`), such as an emoji, whose code
+    /// (`w16se:char`) is missing or is no character: nothing is drawn in its place. One warning
+    /// for each such character.
     SymbolExtension,
     /// A choice of alternate content (`mc:Choice`) that F-Office passes over because it does not
     /// read a namespace that the choice requires, and that holds no drawing: a later choice or
     /// the fallback is drawn in its place, or nothing. One warning for each such choice.
     AlternateChoice,
     /// Text in a bidirectional embedding or override of a paragraph (`w:dir`, `w:bdo`): its
-    /// runs are left out. One warning for each such element.
+    /// runs are drawn by their own directions. One warning for each such element.
     BidirectionalEmbedding,
     /// A page number written as an element of a run (`w:pgNum`), not as a field: no number is
     /// drawn in its place. One warning for each such element.
@@ -717,16 +717,16 @@ impl fmt::Display for Feature {
                  upright and unflipped"
             }
             Self::SymbolExtension => {
-                "a character of the symbol extension is not supported, and nothing is drawn in \
-                 its place"
+                "a character of the symbol extension without a valid code is not supported, and \
+                 nothing is drawn in its place"
             }
             Self::AlternateChoice => {
                 "a choice of alternate content in a namespace that F-Office does not read is \
                  not supported, and a later choice, the fallback or nothing is drawn in its place"
             }
             Self::BidirectionalEmbedding => {
-                "a bidirectional embedding or override is not supported, and its text is left \
-                 out"
+                "a bidirectional embedding or override is not supported, and its text is drawn \
+                 by its own directions"
             }
             Self::PageNumberElement => {
                 "a page number element is not supported, and no number is drawn in its place"
