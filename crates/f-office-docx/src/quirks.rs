@@ -7103,13 +7103,16 @@ quirk!(TextShadows: Unknown, Scaled);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PictureTurns {
     /// Not known: a picture rotated by whole quarter turns is drawn turned in the room of its
-    /// unturned frame, and one rotated by another angle is left out, with a warning.
+    /// unturned frame, and one rotated by another angle is left out, with a warning. A cropped
+    /// picture that a group or a VML shape rotates by another angle is drawn upright, with a
+    /// warning.
     ///
     /// - class: undocumented
     /// - status: derived
     #[default]
     Unknown,
-    /// A picture is drawn rotated by its angle about the centre of its box. The box is the
+    /// A picture is drawn rotated by its angle about the centre of its box, and the part of it
+    /// inside its crop with it, also where the rotation is that of a group. The box is the
     /// frame turned by the nearest whole quarter turn, a half to the next one: the frame, or
     /// the frame with its width and height swapped about its centre when that quarter turn is
     /// odd (from 45° to below 135° after a half turn). An inline picture takes the box with its

@@ -5,10 +5,7 @@
 //! dual-blip SVG fails to parse or uses an unsupported feature (such as filters, masks, or
 //! patterns), layout falls back cleanly to the paired raster image in `a:blip`.
 
-use f_office_paint::{
-    FillRule, Glyph as PaintGlyph, GlyphRun, Group, GroupClip, GroupPlaces, ImageFormat, Item,
-    PathCommand, Point,
-};
+use f_office_paint::{Glyph as PaintGlyph, GlyphRun, Group, GroupPlaces, ImageFormat, Item};
 use f_office_svg::{Drawing, Frame, PlayOptions, SvgText, TextAnchor};
 use f_office_units::{Length, div_round};
 
@@ -81,7 +78,7 @@ impl Layout<'_> {
                 warning,
             });
         let items = self.svg_drawings(played.value);
-        let clip = svg_shown_clip(picture, (x, top), shown);
+        let clip = picture.turned_frame(x, top);
         Some(vec![Item::Group(Group {
             items,
             clip,
@@ -178,38 +175,4 @@ impl Layout<'_> {
             turn: text.turn,
         }))
     }
-}
-
-/// Builds the picture's shown clip rectangle rotated by `picture.turn` when present.
-fn svg_shown_clip(
-    picture: &Picture,
-    (x, top): (Length, Length),
-    shown: f_office_units::Edges<Length>,
-) -> Option<GroupClip> {
-    let mut commands = vec![
-        PathCommand::MoveTo(Point {
-            x: shown.left,
-            y: shown.top,
-        }),
-        PathCommand::LineTo(Point {
-            x: shown.right,
-            y: shown.top,
-        }),
-        PathCommand::LineTo(Point {
-            x: shown.right,
-            y: shown.bottom,
-        }),
-        PathCommand::LineTo(Point {
-            x: shown.left,
-            y: shown.bottom,
-        }),
-        PathCommand::Close,
-    ];
-    if picture.turn.is_some() {
-        picture.turn_commands(x, top, &mut commands)?;
-    }
-    Some(GroupClip {
-        commands,
-        fill_rule: FillRule::NonZero,
-    })
 }

@@ -209,7 +209,7 @@ fn rotate_group_part(
     *top = new_top;
     part.look = part.look.take().map(|look| look.rotated_by(rotation));
     if let Some(pic) = &mut part.picture
-        && !pic.compose_outer_rotation(rotation)
+        && !pic.compose_outer_isometry(rotation, false, reader.turned_pictures())
     {
         reader.feature_not_supported(Feature::VmlRotation);
     }

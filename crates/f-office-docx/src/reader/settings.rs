@@ -2190,6 +2190,16 @@ impl TurnedPictures {
         }
     }
 
+    /// Whether a cropped picture turns by an angle other than whole quarter turns
+    /// (`PictureTurns::SwappedBox`), the part inside its crop with it.
+    pub(crate) const fn turn_crops(self) -> bool {
+        match self.turns {
+            PictureTurns::Unknown => false,
+            // quirk: PictureTurns::SwappedBox (src/quirks.rs)
+            PictureTurns::SwappedBox => true,
+        }
+    }
+
     /// How a picture whose shape is mirrored across and down (`flips`) and then rotated
     /// clockwise by `rotation`, in 60,000ths of a degree, stands about the centre of its frame:
     /// upright, turned, or rotated by an angle that the target leaves out, as a target that
