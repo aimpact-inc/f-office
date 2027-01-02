@@ -10,7 +10,7 @@ use f_office_units::{Edges, Length, div_round};
 
 use std::borrow::Cow;
 
-use crate::body::{Content, Run};
+use crate::body::{Content, PageBorders, PageSide, Run};
 use crate::chart::{Columns, LineJoin, PlotRule, SliceOutline};
 use crate::dates::{DateTime, PROPERTY_DATE_PICTURE};
 use crate::grid::{Device, LineRounding, Rounding, in_fixed_points};
@@ -32,6 +32,7 @@ use crate::quirks::GridStepsTop;
 use crate::quirks::MarkupPaper;
 use crate::quirks::NestedPartFoot;
 use crate::quirks::NestedPartTop;
+use crate::quirks::PageBorderShadows;
 use crate::quirks::PropertyDateZone;
 use crate::quirks::ShadowedBorderSides;
 use crate::quirks::SmallGapBorders;
@@ -3552,14 +3553,36 @@ pub(crate) fn take_border_sides(quirks: &Quirks, props: &mut ParaProps) {
     }
 }
 
-/// The bottom or the right side `border` of a box of borders with its lines in the order that the
-/// target draws them: the reverse one where the side has a shadow and the target turns it
-/// (`ShadowedBorderSides::Mirrored`).
-pub(in crate::layout) fn far_border_side(quirks: &Quirks, border: Border) -> Border {
+/// Whether the bottom and the right side of a box of borders draw their lines in the reverse
+/// order where they have a shadow (`ShadowedBorderSides::Mirrored`).
+pub(in crate::layout) fn mirrors_shadowed_sides(quirks: &Quirks) -> bool {
     match quirks.shadowed_border_sides {
+        ShadowedBorderSides::AsWritten => false,
         // quirk: ShadowedBorderSides::Mirrored (src/quirks.rs)
-        ShadowedBorderSides::Mirrored if border.shadow => border.mirrored(),
-        ShadowedBorderSides::Mirrored | ShadowedBorderSides::AsWritten => border,
+        ShadowedBorderSides::Mirrored => true,
+    }
+}
+
+/// The bottom or the right side `border` of a box of borders with its lines in the order that the
+/// target draws them ([`mirrors_shadowed_sides`]).
+pub(in crate::layout) fn far_border_side(quirks: &Quirks, border: Border) -> Border {
+    if border.shadow && mirrors_shadowed_sides(quirks) {
+        border.mirrored()
+    } else {
+        border
+    }
+}
+
+/// The page borders `borders` with the shadows that the target draws: those of the file
+/// (`PageBorderShadows::Bars`) or none.
+pub(in crate::layout) fn page_border_shadows(quirks: &Quirks, borders: PageBorders) -> PageBorders {
+    match quirks.page_border_shadows {
+        PageBorderShadows::Unknown => PageBorders {
+            sides: borders.sides.map(|side| side.map(PageSide::without_shadow)),
+            ..borders
+        },
+        // quirk: PageBorderShadows::Bars (src/quirks.rs)
+        PageBorderShadows::Bars => borders,
     }
 }
 

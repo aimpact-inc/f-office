@@ -1719,6 +1719,10 @@ value = "DrawsSolid"
 [quirks.ShadowedBorderSides]
 value = "AsWritten"
 
+# A page border's side has no shadow.
+[quirks.PageBorderShadows]
+value = "Unknown"
+
 # A page border's outer edge goes to its nearest dot.
 [quirks.PageBorderEdges]
 value = "Nearest"

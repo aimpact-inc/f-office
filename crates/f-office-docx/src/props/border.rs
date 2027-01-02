@@ -1180,10 +1180,7 @@ pub(super) fn read_borders(reader: &mut PartReader, node: NodeId) -> (Borders, N
     }
     let mut named = |name, edge: bool| {
         let side = doc.child(node, W, name)?;
-        let shadow = doc
-            .attribute(side, Some(W), "shadow")
-            .and_then(crate::on_off::read)
-            == Some(true);
+        let shadow = has_shadow(doc, side);
         let line = read_border(reader, side)
             .map(|border| Border {
                 dash: dash_of(doc, side).or(border.dash),
@@ -1308,6 +1305,13 @@ pub(crate) fn dash_of(doc: &Document, side: NodeId) -> Option<DashStyle> {
     doc.attribute(side, Some(W), "val")
         .and_then(|name| BORDER_DASH.find(name))
         .map(|(dash, _, _)| *dash)
+}
+
+/// Whether the border side `side`, such as `w:top`, has a shadow (`w:shadow`).
+pub(crate) fn has_shadow(doc: &Document, side: NodeId) -> bool {
+    doc.attribute(side, Some(W), "shadow")
+        .and_then(crate::on_off::read)
+        == Some(true)
 }
 
 /// Reads one border side, such as `w:top`, of the line style `style`. A missing width or space

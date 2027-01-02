@@ -2055,6 +2055,11 @@ value = "PageDashes"
 [quirks.ShadowedBorderSides]
 value = "Mirrored"
 
+# A page border's side with a shadow takes its width once more outside its lines, filled black
+# at the bottom and the right.
+[quirks.PageBorderShadows]
+value = "Bars"
+
 # A page border's outer edge measured from the page lies its space from the page's edge, rounded
 # down to whole dots; measured from the text, the margin's edge and the space go to dots through
 # fixed-point points, as a line's start does, and the side's width lies outside that dot.

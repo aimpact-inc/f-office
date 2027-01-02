@@ -29,6 +29,10 @@ use super::{
 };
 use super::{art_borders, piece_borders};
 
+mod border_shadows;
+
+use border_shadows::{Corners, Shadows};
+
 /// The height of the page on which a story (a header, a footer, a footnote, a text box) is
 /// laid out. It is endless because a story never breaks to a next page: its lines go onto the
 /// real page later, as a whole. It is a part of the largest length, not the largest length
@@ -304,9 +308,11 @@ impl<'a> Layout<'a> {
         if let Some(borders) = shown {
             let pictures = self.context.art;
             let quirks = &self.context.quirks;
+            let borders = decisions::page_border_shadows(quirks, borders);
             let drawing = SideDrawing {
                 nested: decisions::nested_page_corners(quirks),
                 white_gaps: decisions::white_page_border_gaps(quirks),
+                mirrored: decisions::mirrors_shadowed_sides(quirks),
                 waves: decisions::page_border_waves(quirks),
                 dashes: borders.sides.map(|side| {
                     let dash = side.and_then(PageSide::line).and_then(|border| border.dash);
@@ -1321,10 +1327,24 @@ fn page_borders(
     items: &mut Vec<Item>,
 ) -> (UndrawnSides, bool) {
     let thick = |width: Length| device.page_border_line(width);
-    let sides = borders.sides.map(|side| {
+    let written = borders.sides.map(|side| {
         side.and_then(PageSide::line)
             .map(|b| device.drawn_border(b))
     });
+    let far = |side: Option<Border>| {
+        side.map(|b| {
+            if b.shadow && drawing.mirrored {
+                b.mirrored()
+            } else {
+                b
+            }
+        })
+    };
+    let sides = Edges {
+        right: far(written.right),
+        bottom: far(written.bottom),
+        ..written
+    };
     let arts = borders.sides.map(|side| side.and_then(PageSide::art));
     let pieces = borders.sides.map(|side| side.and_then(PageSide::pieces));
     let art_width = |(art, pieces): (Option<ArtSide>, Option<PieceSide>)| {
@@ -1358,12 +1378,6 @@ fn page_borders(
         bottom: art_width((arts.bottom, pieces.bottom))
             .unwrap_or_else(|| side_width(sides.bottom, &drawn.bottom, thick)),
     };
-    let Edges {
-        left,
-        top,
-        right,
-        bottom,
-    } = outer_edges(borders, (section, device), width);
     // Whether each side is a side of pieces, whose nest is its whole band.
     let of_pieces = pieces.map(|side| side.is_some());
     let nest = |side: Option<Border>, lines: &[(Length, Length)], band: (Length, bool), is_band| {
@@ -1389,17 +1403,25 @@ fn page_borders(
             of_pieces.bottom,
         ),
     };
-    let edges = Edges {
-        left,
-        top,
-        right,
-        bottom,
+    let shadows = Shadows::of(&borders.sides, &nests);
+    let with_shadow = Edges {
+        left: width.left + shadows.room.left,
+        top: width.top + shadows.room.top,
+        right: width.right + shadows.room.right,
+        bottom: width.bottom + shadows.room.bottom,
     };
+    let edges = shadows.line_edges(outer_edges(borders, (section, device), with_shadow));
+    shadows.bars(items, &borders.sides, (edges, &nests));
+    // The bottom side as the top would draw it, for the piece over the right side's room.
+    let over_right = written
+        .bottom
+        .map(|side| (side, lines_of(Some(side), true)));
     let limited = sides_rects(
         items,
         (&sides, &drawn, &nests),
         (edges, &width),
         (drawing, of_pieces),
+        (&shadows, over_right),
     );
     let missing_art = art_borders::art_items(&arts, edges, device, pictures, items);
     let (missing_pieces, limited_waves) = piece_borders::piece_items(
@@ -1421,36 +1443,42 @@ type PieceDash = (DashStyle, bool);
 
 /// How a target draws the sides of a page border: whether the lines of two sides of more than
 /// one line nest at a corner (`nested`), whether the gaps between a side's lines are painted
-/// white (`white_gaps`), whether a side of pieces without its masks is drawn as waves (`waves`),
-/// and the dashes of each side, none where the side is drawn solid (`dashes`).
+/// white (`white_gaps`), whether the bottom and the right side draw their lines in the reverse
+/// order where they have a shadow (`mirrored`), whether a side of pieces without its masks is
+/// drawn as waves (`waves`), and the dashes of each side, none where the side is drawn solid
+/// (`dashes`).
 #[derive(Clone, Copy)]
 struct SideDrawing {
     nested: bool,
     white_gaps: bool,
+    mirrored: bool,
     waves: bool,
     dashes: Edges<Option<DashStyle>>,
 }
 
 /// The dashes of each side of the page border's sides `sides` whose dashes are `dashes`, and
 /// whether the top and the bottom keep a piece of their own at their left end: where the left
-/// side has the same dashes and draws like them. A side down keeps none.
+/// side has the same dashes and draws like them, unless their shadows set them `apart`. A side
+/// down keeps none.
 fn side_piece_dashes(
     sides: &Edges<Option<Border>>,
     dashes: Edges<Option<DashStyle>>,
+    apart: Corners<bool>,
 ) -> Edges<Option<PieceDash>> {
-    let across = |side: Option<Border>, dash: Option<DashStyle>| {
-        let joined = matches!(
-            (side, sides.left),
-            (Some(side), Some(other)) if dash == dashes.left && side.draws_like(&other)
-        );
+    let across = |side: Option<Border>, dash: Option<DashStyle>, apart: bool| {
+        let joined = !apart
+            && matches!(
+                (side, sides.left),
+                (Some(side), Some(other)) if dash == dashes.left && side.draws_like(&other)
+            );
         dash.map(|dash| (dash, joined))
     };
     let down = |dash: Option<DashStyle>| dash.map(|dash| (dash, false));
     Edges {
         left: down(dashes.left),
-        top: across(sides.top, dashes.top),
+        top: across(sides.top, dashes.top, apart.top_left),
         right: down(dashes.right),
-        bottom: across(sides.bottom, dashes.bottom),
+        bottom: across(sides.bottom, dashes.bottom, apart.bottom_left),
     }
 }
 
@@ -1460,29 +1488,35 @@ fn side_piece_dashes(
 /// where a side of lines meets a side of pieces (`pieced`) or where one of its two sides is
 /// drawn with the `drawing`'s dashes, with the side across over ([`meets_pieces`]); with its
 /// `white_gaps` each side's gaps are painted white ([`side_rects`]), and a side of dashes is
-/// drawn in pieces ([`dashed_side`], [`side_piece_dashes`]). Says whether the limit of dashed
-/// items made a piece whole.
+/// drawn in pieces ([`dashed_side`], [`side_piece_dashes`]). Where the `shadows` lie apart at a
+/// corner, the side across runs over the room of the side down's shadow too; over that of the
+/// right side, a bottom side with a shadow of its own ends in a piece with the lines of
+/// `over_right`, the side as the top would draw it, below its bar ([`Shadows::bars`]). Says
+/// whether the limit of dashed items made a piece whole.
 fn sides_rects(
     items: &mut Vec<Item>,
     (sides, drawn, nests): SideLines<'_>,
     (edges, width): (Edges<Length>, &Edges<Length>),
     (drawing, pieced): (SideDrawing, Edges<bool>),
+    (shadows, over_right): (&Shadows, Option<(Border, Vec<(Length, Length)>)>),
 ) -> bool {
     let SideDrawing {
         nested,
         white_gaps,
+        mirrored: _,
         dashes,
         waves: _,
     } = drawing;
+    let Shadows { room, apart } = *shadows;
     let Edges {
         left,
         top,
         right,
         bottom,
     } = edges;
-    let join = |across: CornerSide, down: CornerSide, (a, d): (&Nest, &Nest)| {
+    let join = |across: CornerSide, down: CornerSide, (a, d): (&Nest, &Nest), apart: bool| {
         let with_dash = across.0.is_some() && down.0.is_some() && (across.2.or(down.2)).is_some();
-        if with_dash || meets_pieces((across.0, down.0), (across.1, down.1)) {
+        if apart || with_dash || meets_pieces((across.0, down.0), (across.1, down.1)) {
             Join::AcrossOver
         } else {
             corner_join((across.0, a), (down.0, d), nested)
@@ -1494,35 +1528,64 @@ fn sides_rects(
         right: (sides.right, pieced.right, dashes.right),
         bottom: (sides.bottom, pieced.bottom, dashes.bottom),
     };
-    let top_left = join(corner_side.top, corner_side.left, (&nests.top, &nests.left));
+    let top_left = join(
+        corner_side.top,
+        corner_side.left,
+        (&nests.top, &nests.left),
+        apart.top_left,
+    );
     let top_right = join(
         corner_side.top,
         corner_side.right,
         (&nests.top, &nests.right),
+        apart.top_right,
     );
     let bottom_left = join(
         corner_side.bottom,
         corner_side.left,
         (&nests.bottom, &nests.left),
+        apart.bottom_left,
     );
     let bottom_right = join(
         corner_side.bottom,
         corner_side.right,
         (&nests.bottom, &nests.right),
+        apart.bottom_right,
     );
-    let piece_dashes = side_piece_dashes(sides, dashes);
+    let piece_dashes = side_piece_dashes(sides, dashes, apart);
+    // How far a side across runs beyond the outer edge of the side down that it meets, and that
+    // side as it meets it.
+    let over = |apart: bool, room: Length, nest: &Nest| {
+        if apart {
+            (room, Nest::band(nest.inner + room))
+        } else {
+            (Length::ZERO, nest.clone())
+        }
+    };
+    let over_top_left = over(apart.top_left, room.left, &nests.left);
+    let over_top_right = over(apart.top_right, room.right, &nests.right);
+    let over_bottom_left = over(apart.bottom_left, room.left, &nests.left);
+    let right_piece = over_right.filter(|_| apart.bottom_right && room.bottom > Length::ZERO);
+    let over_bottom_right = if right_piece.is_some() {
+        (-nests.right.inner, Nest::default())
+    } else {
+        over(apart.bottom_right, room.right, &nests.right)
+    };
+    let box_across = |y: Length, height: Length, before: Length, after: Length| {
+        [left - before, y, right + after - (left - before), height]
+    };
     // The lines in the order top, left, bottom and right, each with its box, whether it runs
     // across, whether its outer edge is its top or left, its own parts, and the joins and the
     // sides at its ends: the top and bottom lines run across, and the side lines down.
     let lines = [
         (
             (sides.top, &drawn.top, piece_dashes.top),
-            [left, top, right - left, width.top],
+            box_across(top, width.top, over_top_left.0, over_top_right.0),
             true,
             true,
             (
                 &nests.top,
-                ((top_left, &nests.left), (top_right, &nests.right)),
+                ((top_left, &over_top_left.1), (top_right, &over_top_right.1)),
             ),
         ),
         (
@@ -1537,12 +1600,20 @@ fn sides_rects(
         ),
         (
             (sides.bottom, &drawn.bottom, piece_dashes.bottom),
-            [left, bottom - width.bottom, right - left, width.bottom],
+            box_across(
+                bottom - width.bottom,
+                width.bottom,
+                over_bottom_left.0,
+                over_bottom_right.0,
+            ),
             true,
             false,
             (
                 &nests.bottom,
-                ((bottom_left, &nests.left), (bottom_right, &nests.right)),
+                (
+                    (bottom_left, &over_bottom_left.1),
+                    (bottom_right, &over_bottom_right.1),
+                ),
             ),
         ),
         (
@@ -1567,6 +1638,18 @@ fn sides_rects(
                 (own, ends),
             );
         }
+    }
+    if let Some((border, lines)) = right_piece {
+        let own = side_nest(Some(border), &lines, (width.bottom, true));
+        let inner = nests.right.inner;
+        let end = (Join::Crossed, &Nest::default());
+        limited |= side_rects(
+            items,
+            (border, &lines, dashes.bottom.map(|dash| (dash, false))),
+            [right - inner, bottom, inner + room.right, width.bottom],
+            (true, true, white_gaps),
+            (&own, (end, end)),
+        );
     }
     limited
 }

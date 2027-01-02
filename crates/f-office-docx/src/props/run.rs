@@ -2658,10 +2658,7 @@ fn read_run_border(reader: &mut PartReader, node: NodeId) -> RunBorderSpec {
                 .unwrap_or(Length::ZERO);
             let color = read_underline_color(reader, node).unwrap_or(Color::Auto);
             let dash = super::border::dash_of(doc, node);
-            let shadow = doc
-                .attribute(node, Some(W), "shadow")
-                .and_then(on_off::read)
-                == Some(true);
+            let shadow = super::border::has_shadow(doc, node);
             Some(Border {
                 dash,
                 shadow,

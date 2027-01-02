@@ -1230,11 +1230,11 @@ fn top_page_side(
 
 #[test]
 fn reads_a_page_border_of_a_picture_style_as_pieces_where_the_target_draws_them() {
-    // `doubleWave` at 1 pt: a target that draws its pieces keeps the side's style, size, space
-    // and color; any other target draws it as a line.
+    // `doubleWave` at 1 pt: a target that draws its pieces keeps the side's style, size, space,
+    // color and shadow; any other target draws it as a line.
     let doc = Document::parse(
         format!(
-            r#"<w:body xmlns:w="{W}"><w:sectPr><w:pgBorders><w:top w:val="doubleWave" w:sz="8" w:space="3" w:color="C00000"/></w:pgBorders></w:sectPr></w:body>"#
+            r#"<w:body xmlns:w="{W}"><w:sectPr><w:pgBorders><w:top w:val="doubleWave" w:sz="8" w:space="3" w:color="C00000" w:shadow="1"/></w:pgBorders></w:sectPr></w:body>"#
         )
         .as_bytes(),
         &Limits::default(),
@@ -1247,6 +1247,7 @@ fn reads_a_page_border_of_a_picture_style_as_pieces_where_the_target_draws_them(
             size: 8,
             space: Length::from_points(3).unwrap(),
             color: crate::props::Color::Rgb([0xC0, 0, 0]),
+            shadow: true,
         };
         assert_eq!(
             top.and_then(super::PageSide::pieces),

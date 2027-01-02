@@ -9011,6 +9011,30 @@ pub enum ShadowedBorderSides {
 }
 quirk!(ShadowedBorderSides: AsWritten, Mirrored);
 
+/// The shadow of a side of a page border (`w:shadow`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PageBorderShadows {
+    /// Not known: a side has no shadow.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    Unknown,
+    /// Each side with a shadow of a line style or of `wave`, `doubleWave` or `dashDotStroked`
+    /// takes its width once more on its outside. A black bar fills that room at the bottom and
+    /// the right, and at the top and the left it stays empty, so that a border measured from the
+    /// page's edge moves in by its width on each of its four sides. The bars start at the inner
+    /// edges of the top and the left side and meet in the corner between them. Where two sides
+    /// of other styles, widths or shadows meet, the line across runs over the room of the line
+    /// down, and at the right end of a top or a bottom side with a shadow, a black bar lies above
+    /// its lines. A side of an art style has no shadow.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    Bars,
+}
+quirk!(PageBorderShadows: Unknown, Bars);
+
 /// Where Word puts the outer edges of a page border's sides on its device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageBorderEdges {
@@ -10212,6 +10236,8 @@ pub struct Quirks {
     pub(crate) small_gap_borders: SmallGapBorders,
     /// See [`ShadowedBorderSides`].
     pub(crate) shadowed_border_sides: ShadowedBorderSides,
+    /// See [`PageBorderShadows`].
+    pub(crate) page_border_shadows: PageBorderShadows,
     /// See [`PageBorderEdges`].
     pub(crate) page_border_edges: PageBorderEdges,
     /// See [`FourComponentInks`].
@@ -10733,6 +10759,7 @@ pub const NAMES: &[&str] = &[
     ClosingDashStart::NAME,
     SmallGapBorders::NAME,
     ShadowedBorderSides::NAME,
+    PageBorderShadows::NAME,
     PageBorderEdges::NAME,
     FourComponentInks::NAME,
     ComplexItalicFace::NAME,
@@ -11183,6 +11210,7 @@ impl Quirks {
             closing_dash_start: one(variant)?,
             small_gap_borders: one(variant)?,
             shadowed_border_sides: one(variant)?,
+            page_border_shadows: one(variant)?,
             page_border_edges: one(variant)?,
             four_component_inks: one(variant)?,
             complex_italic_face: one(variant)?,
@@ -11601,6 +11629,7 @@ impl Quirks {
             chosen(self.closing_dash_start),
             chosen(self.small_gap_borders),
             chosen(self.shadowed_border_sides),
+            chosen(self.page_border_shadows),
             chosen(self.page_border_edges),
             chosen(self.four_component_inks),
             chosen(self.complex_italic_face),
