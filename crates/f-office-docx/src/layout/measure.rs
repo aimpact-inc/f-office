@@ -1503,7 +1503,7 @@ impl Layout<'_> {
         let label = self.tracked_label(paragraph, numbered);
         decisions::take_border_sides(&self.context.quirks, &mut props);
         self.device.read_paragraph_borders(&mut props);
-        decisions::order_far_border_sides(&self.context.quirks, &mut props);
+        decisions::order_far_border_sides(&self.context.quirks, self.column.within, &mut props);
         let dropped_between = decisions::drop_between_border(&self.context.quirks, &mut props);
         if dropped_between {
             let part = self.context.main;

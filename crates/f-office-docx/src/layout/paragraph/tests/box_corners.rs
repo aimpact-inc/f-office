@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use crate::grid::DOT;
-use crate::layout::testing::{NORMAL, drawn_items, on_base_with, pass_with, rects};
+use crate::layout::testing::{NORMAL, drawn_items, on_base_with, pass_with, rects, table};
 use crate::numbering::Numbering;
 use crate::quirks::{
     BorderTextEdge, BottomBorderParts, BoxCorners, ParagraphBorderDashes, ShadowedBorderSides,
@@ -522,7 +522,7 @@ fn mirrors_the_lines_of_shadowed_bottom_and_right_sides_where_the_target_does() 
     // Word 16 for Windows: `thinThickSmallGap` of 2.25 pt, a line of 2.16 pt outside one of
     // 0.72 pt at the top and the left, 9 and 3 dots of the base target. Its bottom and right sides
     // repeat that order from the top and from the left, unless they have a shadow.
-    let lines = |shadows: [bool; 4], rule: ShadowedBorderSides| {
+    let lines = |shadows: [bool; 4], rule: ShadowedBorderSides, direction: Option<&str>| {
         let sides = ["top", "left", "bottom", "right"]
             .iter()
             .zip(shadows)
@@ -532,8 +532,16 @@ fn mirrors_the_lines_of_shadowed_bottom_and_right_sides_where_the_target_does() 
             })
             .collect::<Vec<_>>()
             .concat();
-        let body = format!(
+        let paragraph = format!(
             r#"<w:p><w:pPr><w:pBdr>{sides}</w:pBdr></w:pPr><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>a</w:t></w:r></w:p>"#
+        );
+        let body = direction.map_or_else(
+            || paragraph.clone(),
+            |direction| {
+                let cell = format!(r#"<w:tcPr><w:textDirection w:val="{direction}"/></w:tcPr>"#);
+                let height = r#"<w:trHeight w:val="3000" w:hRule="exact"/>"#;
+                table("", &[3000], &[(height, &[&(cell + &paragraph)])])
+            },
         );
         let target = on_base_with(|profile| {
             profile
@@ -548,21 +556,39 @@ fn mirrors_the_lines_of_shadowed_bottom_and_right_sides_where_the_target_does() 
     let (written, mirrored) = (vec![9, 3, 9, 3], vec![9, 3, 3, 9]);
     let all = [true; 4];
     assert_eq!(
-        lines(all, ShadowedBorderSides::AsWritten),
+        lines(all, ShadowedBorderSides::AsWritten, None),
         (written.clone(), written.clone())
     );
     assert_eq!(
-        lines(all, ShadowedBorderSides::Mirrored),
+        lines(all, ShadowedBorderSides::Mirrored, None),
         (mirrored.clone(), mirrored.clone())
     );
     // Each side goes by its own shadow.
     assert_eq!(
-        lines([false, false, true, false], ShadowedBorderSides::Mirrored),
+        lines(
+            [false, false, true, false],
+            ShadowedBorderSides::Mirrored,
+            None
+        ),
         (written.clone(), mirrored)
     );
     assert_eq!(
-        lines([true, true, false, false], ShadowedBorderSides::Mirrored),
+        lines(
+            [true, true, false, false],
+            ShadowedBorderSides::Mirrored,
+            None
+        ),
         (written.clone(), written)
+    );
+    // In text that reads down the page, the sides at the right and the bottom of the page do so:
+    // its top and its right side. In text that reads up it, the order stays as it was.
+    assert_eq!(
+        lines(all, ShadowedBorderSides::Mirrored, Some("tbRl")),
+        (vec![3, 9, 9, 3], vec![9, 3, 3, 9])
+    );
+    assert_eq!(
+        lines(all, ShadowedBorderSides::Mirrored, Some("btLr")),
+        lines(all, ShadowedBorderSides::AsWritten, Some("btLr"))
     );
 }
 

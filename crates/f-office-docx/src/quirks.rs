@@ -9036,7 +9036,8 @@ pub enum ShadowedBorderSides {
     /// sides has the same line on its outside all around: a `thinThickSmallGap` bottom has its
     /// thick line below its thin one, and the light band of a `threeDEmboss` right side lies at
     /// its right. Each side goes by its own shadow. The line between two paragraphs keeps its
-    /// order.
+    /// order. In text that a cell or a text box turns, the sides of a paragraph's box that do so
+    /// are those at the bottom and the right of the page.
     ///
     /// - class: undocumented
     /// - status: measured

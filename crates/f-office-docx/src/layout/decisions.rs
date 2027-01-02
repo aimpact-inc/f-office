@@ -44,9 +44,11 @@ use crate::quirks::{
 };
 use crate::text_map::{BreakText, BreakTexts};
 
+use super::Within;
 use super::line::height::WholeDots;
 use super::line::shift::GapSpreadMode;
 use super::output::BodyArea;
+use super::table::UP;
 use crate::quirks::CellBoxLines;
 use crate::quirks::ChartAreaLine;
 use crate::quirks::DepthShades;
@@ -3607,11 +3609,24 @@ pub(in crate::layout) fn page_border_shadows(
     }
 }
 
-/// Gives the bottom and the right side of a paragraph's resolved borders in `props` their lines
-/// in the order that the target draws them ([`far_border_side`]).
-pub(in crate::layout) fn order_far_border_sides(quirks: &Quirks, props: &mut ParaProps) {
+/// Gives the sides of a paragraph's resolved borders in `props` that lie at the bottom and the
+/// right of the page their lines in the order that the target draws them ([`far_border_side`]).
+/// Text that reads down the page (`within`) has its top side at the right of the page, and its
+/// right side at the bottom. Text that reads up it has its bottom side at the right and its left
+/// side at the bottom, and F-Office draws the lines of all its sides in the reverse of Word's
+/// order already, so those two sides keep them.
+pub(in crate::layout) fn order_far_border_sides(
+    quirks: &Quirks,
+    within: Within,
+    props: &mut ParaProps,
+) {
     if let Some(borders) = props.borders_mut() {
-        for side in [&mut borders.bottom, &mut borders.right] {
+        let far = match within {
+            Within::TurnedFrame(_, UP, _) => return,
+            Within::TurnedFrame(..) => [&mut borders.top, &mut borders.right],
+            Within::Page | Within::Cell(..) => [&mut borders.bottom, &mut borders.right],
+        };
+        for side in far {
             *side = side.map(|border| far_border_side(quirks, border));
         }
     }
