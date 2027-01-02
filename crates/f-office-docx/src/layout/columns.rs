@@ -1131,7 +1131,7 @@ impl Layout<'_> {
             // marks are taken.
             open_frame: _,
             // The last paragraph of a frame's story leaves it open, and the frame closes it
-            // after the story (`close_frame_last_box`), so it holds nothing between the blocks
+            // after the story (`close_last_box`), so it holds nothing between the blocks
             // and rows where the marks are taken.
             open_last_box: _,
             // Only `Self::balanced_blocks` sets it, around the first layout of a section, and

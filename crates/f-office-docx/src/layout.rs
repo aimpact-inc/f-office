@@ -1175,11 +1175,10 @@ enum StoryKind {
         /// The frame's box on the page, outside which its inline pictures show nothing on a
         /// target that cuts them; `None` while the frame is measured.
         inside: Option<f_office_units::Edges<Length>>,
-        /// The frame's last paragraph and the frame's bottom, down to which the box of that
-        /// paragraph reaches when the frame's paragraphs end above it
+        /// The box of the frame's last paragraph, which reaches down to the frame's bottom
         /// ([`decisions::frame_last_box_bottom`]); `None` while the frame is measured and where
         /// the box ends below the paragraph's last line.
-        last_box: Option<(ParagraphId, Length)>,
+        last_box: Option<LastBox>,
     },
     /// The text of a text box or a shape.
     TextBox {
@@ -1202,9 +1201,43 @@ enum StoryKind {
         /// Whether this text box does not wrap (`wrap="none"` / `mso-wrap-style:none`), keeping
         /// an overflowing word at line start whole instead of splitting it character by character.
         fits_width: bool,
+        /// The box of the text box's last paragraph, which reaches down to the bottom of the
+        /// text area, moved down with the text by the text anchor
+        /// ([`decisions::text_box_last_box_bottom`]); `None` while the text is measured and where
+        /// the box ends below the paragraph's last line.
+        last_box: Option<LastBox>,
     },
     /// The text of a comment balloon.
     Balloon,
+}
+
+/// The box of the last paragraph of a frame or a text box: its bottom line, its side lines and
+/// its fill reach down to a bottom when the story's paragraphs end above it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LastBox {
+    /// The story's last paragraph.
+    paragraph: ParagraphId,
+    /// The bottom that its box reaches down to.
+    reach: Length,
+    /// What holds the story.
+    holder: LastBoxHolder,
+}
+
+/// What holds a story whose last box reaches down to a bottom ([`LastBox`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LastBoxHolder {
+    /// A frame.
+    Frame,
+    /// A text box with upright text.
+    TextBox,
+    /// A text box whose body turns its text: the target cuts the story at the top and the bottom
+    /// of the text area in the turned frame.
+    TurnedTextBox {
+        /// The top of the text area.
+        top: Length,
+        /// The bottom of the text area.
+        bottom: Length,
+    },
 }
 
 impl StoryKind {
@@ -1251,6 +1284,14 @@ impl StoryKind {
         match self {
             Self::Frame { .. } => Some(StoryPart::Frame(number())),
             Self::TextBox { .. } => Some(StoryPart::TextBox(number())),
+            _ => None,
+        }
+    }
+
+    /// The box of the last paragraph of a frame or a text box that reaches down to a bottom.
+    const fn last_box(&self) -> Option<LastBox> {
+        match self {
+            Self::Frame { last_box, .. } | Self::TextBox { last_box, .. } => *last_box,
             _ => None,
         }
     }
@@ -1809,9 +1850,9 @@ pub struct Layout<'a> {
     /// draws on each part of it that a page or a column holds: the end of a page or a column
     /// draws them for the part there ([`Self::close_frame_part`]). None otherwise.
     open_frame: Option<paragraph::PartFrame>,
-    /// The box of a frame's last paragraph that reaches down to the frame's bottom, which the
-    /// paragraph left open for the frame to close once the frame's last line has its place
-    /// ([`Self::close_frame_last_box`]). None otherwise.
+    /// The box of the last paragraph of a frame or a text box that reaches down to the bottom of
+    /// the frame or of the text area, which the paragraph left open for its story to close once
+    /// the story's last line has its place ([`Self::close_last_box`]). None otherwise.
     open_last_box: Option<paragraph::OpenLastBox>,
     /// What the own space before of the paragraph being laid out does at the top of the next
     /// page: it stays for the first paragraph after a continuous section end.

@@ -3736,13 +3736,41 @@ pub enum FrameLastBox {
     /// - status: derived
     ToLastLine,
     /// Down to the frame's bottom: the bottom line lies inside the frame on its bottom, and the
-    /// side lines and the fill reach down to it.
+    /// side lines and the fill reach down to it. Word also keeps the shadow of the bottom line
+    /// (`w:shadow`) inside the frame and lets the fill meet that of a shaded paragraph above over
+    /// the space after it, as in a text box ([`TextBoxLastBox`]); F-Office draws neither in a
+    /// frame.
     ///
     /// - class: undocumented
     /// - status: measured
     ToFrameBottom,
 }
 quirk!(FrameLastBox: ToLastLine, ToFrameBottom);
+
+/// How far down the box of the last paragraph of a text box reaches when the text ends above the
+/// bottom of the box's text area: the paragraph's bottom line, its side lines and its fill. A
+/// text box whose last block is a table, and the text of a SmartArt shape, have no such box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextBoxLastBox {
+    /// To the paragraph's end below its last line, as a paragraph's box anywhere else. Not yet
+    /// measured on the targets that take it.
+    ///
+    /// - class: undocumented
+    /// - status: unknown
+    Unknown,
+    /// Down to the bottom of the text area, inside the bottom inset, where the bottom line lies.
+    /// The text anchor moves the box down with the text, so that in a box whose text lies at its
+    /// middle or its bottom the bottom line goes past the text area, which cuts the box. Where the
+    /// text area does not hold the space after the paragraph, and in a box that fits its text
+    /// (`a:spAutoFit`) before compatibility mode 15, the box ends below the last line; in such a
+    /// box from mode 15 it covers the space after. The measured boxes are DrawingML and VML boxes, alone, in groups, turned, and
+    /// with text turned in them.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    ToAreaBottom,
+}
+quirk!(TextBoxLastBox: Unknown, ToAreaBottom);
 
 /// Where a frame placed from the page or from the margin (`w:framePr` with `w:vAnchor` page or
 /// margin, and no `w:yAlign`) lies down the page: its top below its anchor. A frame placed from
@@ -9843,6 +9871,8 @@ pub struct Quirks {
     pub(crate) frame_left: FrameLeft,
     /// See [`FrameLastBox`].
     pub(crate) frame_last_box: FrameLastBox,
+    /// See [`TextBoxLastBox`].
+    pub(crate) text_box_last_box: TextBoxLastBox,
     /// See [`FrameTop`].
     pub(crate) frame_top: FrameTop,
     /// See [`FrameLastLine`].
@@ -10565,6 +10595,7 @@ pub const NAMES: &[&str] = &[
     FloatingTableLeft::NAME,
     FrameLeft::NAME,
     FrameLastBox::NAME,
+    TextBoxLastBox::NAME,
     FrameTop::NAME,
     FrameLastLine::NAME,
     FrameTwips::NAME,
@@ -11016,6 +11047,7 @@ impl Quirks {
             floating_table_left: one(variant)?,
             frame_left: one(variant)?,
             frame_last_box: one(variant)?,
+            text_box_last_box: one(variant)?,
             frame_top: one(variant)?,
             frame_last_line: one(variant)?,
             frame_twips: one(variant)?,
@@ -11435,6 +11467,7 @@ impl Quirks {
             chosen(self.floating_table_left),
             chosen(self.frame_left),
             chosen(self.frame_last_box),
+            chosen(self.text_box_last_box),
             chosen(self.frame_top),
             chosen(self.frame_last_line),
             chosen(self.frame_twips),

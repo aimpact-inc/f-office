@@ -485,6 +485,9 @@ value = "AtOffset"
 [quirks.FrameLastBox]
 value = "ToLastLine"
 
+[quirks.TextBoxLastBox]
+value = "Unknown"
+
 [quirks.FrameTop]
 value = "AtOffset"
 

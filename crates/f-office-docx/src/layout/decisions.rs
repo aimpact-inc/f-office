@@ -72,8 +72,8 @@ use crate::quirks::{
     PolygonWrap, RestartSide, RightToLeftEdge, RightToLeftEndSpace, RightToLeftSectionColumns,
     SeenKashidas, SeparatorSpaceAfter, ShareSize, SmartArtLowSpacing, SpaceAfterFill, StepEnd,
     StyleRefNoBreakSpace, StyleRefTrailingSpaces, TabPastEndBefore15, TableJoints, TextBoxClip,
-    TextBoxColumns, TurnedAcrossDots, UnsetCellMargins, VmlAlignedBox, VmlBoxOutline,
-    WidowForecast, WordPerfectJustification,
+    TextBoxColumns, TextBoxLastBox, TurnedAcrossDots, UnsetCellMargins, VmlAlignedBox,
+    VmlBoxOutline, WidowForecast, WordPerfectJustification,
 };
 use crate::quirks::{
     AlignedTabOverrun, AlignmentWithNotes, AutomaticHyphenation, BookmarkText, BorderDashes,
@@ -3105,6 +3105,25 @@ pub(in crate::layout) fn frame_last_box_bottom(
         // quirk: FrameLastBox::ToFrameBottom (src/quirks.rs)
         FrameLastBox::ToFrameBottom => height_bottom,
         FrameLastBox::ToLastLine => None,
+    }
+}
+
+/// The bottom down to which the box of a text box's last paragraph reaches when the text ends
+/// above it: `area_bottom`, the bottom of the text area in the place that the text anchor gives
+/// it, under `TextBoxLastBox::ToAreaBottom`, but in a box that fits its text (`fits_text`) only
+/// in the modes whose boxes cover the space after there. None elsewhere, where the box ends below
+/// the paragraph's last line.
+pub(in crate::layout) fn text_box_last_box_bottom(
+    quirks: &Quirks,
+    mode_rules: ModeRules,
+    (fits_text, area_bottom): (bool, Length),
+) -> Option<Length> {
+    match quirks.text_box_last_box {
+        // quirk: TextBoxLastBox::ToAreaBottom (src/quirks.rs)
+        TextBoxLastBox::ToAreaBottom => {
+            (!fits_text || mode_rules.covers_fitted_space_after()).then_some(area_bottom)
+        }
+        TextBoxLastBox::Unknown => None,
     }
 }
 

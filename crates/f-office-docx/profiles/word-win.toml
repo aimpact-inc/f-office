@@ -1002,6 +1002,12 @@ value = "TwipLeft"
 [quirks.FrameLastBox]
 value = "ToFrameBottom"
 
+# The box of the last paragraph of a text box, its bottom line, its side lines and its fill,
+# reaches down to the bottom of the text area, and moves down with the text by the text anchor:
+# at the middle or the bottom, the text area cuts the bottom line off.
+[quirks.TextBoxLastBox]
+value = "ToAreaBottom"
+
 # A frame placed from the page or the margin lies one twip above its offset down.
 [quirks.FrameTop]
 value = "TwipHigher"

@@ -18,6 +18,7 @@ use crate::props::{ArtStyle, Border, DashStyle, PieceStyle};
 
 use super::dashes::{self, Direction};
 use super::decisions;
+use super::floating::wrap_box_clipped;
 use super::line::height::{REST_PARTS, twips_rest};
 use super::notes::{Footnote, Separator};
 use super::output::{BodyArea, PassOutput};
@@ -497,8 +498,9 @@ impl<'a> Layout<'a> {
 
     /// [`Self::placed_story`] whose last line moves down by what `drop` gives for the records of
     /// the story's lines: the line's baseline, and its items with the items after them. A story
-    /// whose last line lies in a table keeps its lines. The box of a frame's last paragraph that
-    /// the paragraph left open closes after that move ([`Self::close_frame_last_box`]).
+    /// whose last line lies in a table keeps its lines. The box of a last paragraph that the
+    /// paragraph left open closes after that move ([`Self::close_last_box`]), and the
+    /// items then lie under the clip that it gives.
     pub(super) fn placed_story_dropping_last(
         &mut self,
         section: &Section,
@@ -527,7 +529,7 @@ impl<'a> Layout<'a> {
             let end = layout.items.len();
             layout.items.move_down(first..end, dy);
         }
-        layout.close_frame_last_box();
+        let cut = layout.close_last_box();
         let lines = story_lines(&mut layout, self.output.pages.len())
             .into_iter()
             .map(|line| PlacedLine {
@@ -537,7 +539,12 @@ impl<'a> Layout<'a> {
             })
             .collect();
         let y = layout.end_of_story();
-        (layout.page_items(), y, lines)
+        let items = layout.page_items();
+        let items = match cut {
+            Some(clip) => wrap_box_clipped(items, clip),
+            None => items,
+        };
+        (items, y, lines)
     }
 
     /// Lays out blocks from `top` on one endless page with the margins of `section`, as
