@@ -30,6 +30,14 @@ impl Direction {
             Self::Down
         }
     }
+
+    /// The other way.
+    pub(in crate::layout) const fn turned(self) -> Self {
+        match self {
+            Self::Across => Self::Down,
+            Self::Down => Self::Across,
+        }
+    }
 }
 
 /// The start and the end of the box `b` in `direction`: its left and right edges across, its

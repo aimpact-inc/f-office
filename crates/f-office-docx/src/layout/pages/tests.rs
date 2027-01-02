@@ -472,6 +472,52 @@ fn keeps_the_period_of_a_dashed_page_borders_dots_along_the_whole_side() {
 }
 
 #[test]
+fn fixes_the_dashes_of_a_small_gap_page_border_to_the_page() {
+    // Lines of 6 pt: dashes of 24 pt and gaps of 6 pt, from the page's left and top edges. The
+    // left side lies 24 pt from the page, where the lines across have a gap, and the others 30 pt.
+    let target = target_where(|quirks| {
+        quirks.page_border_dashes == crate::quirks::PageBorderDashes::CornerPieces
+            && quirks.small_gap_borders == crate::quirks::SmallGapBorders::PageDashes
+    });
+    let rects = |left: &str| {
+        let side = |name: &str, space: u32, color: &str| {
+            format!(
+                r#"<w:{name} w:val="dashSmallGap" w:sz="48" w:space="{space}" w:color="{color}"/>"#
+            )
+        };
+        let sides = [
+            side("top", 30, "C00000"),
+            side("left", 24, left),
+            side("bottom", 30, "C00000"),
+            side("right", 30, "C00000"),
+        ]
+        .concat();
+        page_border_rects(&sides, target)
+    };
+    let red = 0xC0;
+    let alike = rects("C00000");
+    for dash in [
+        [3000, 3000, 2400, 600],
+        [6000, 3000, 2400, 600],
+        [2400, 3600, 600, 1800],
+        [2400, 6000, 600, 2400],
+        [3000, 75600, 2400, 600],
+    ] {
+        assert!(alike.contains(&(dash, red)), "{dash:?} in {alike:?}");
+    }
+    // Word 16 for Windows: the corner at the top has the left side's dashes, here a dash, and
+    // the corner at the bottom has the bottom's, here a gap. Where the left side has another
+    // color, both are whole in the color of the lines across.
+    let (top, bottom) = ([2400, 3000, 600, 600], [2400, 75600, 600, 600]);
+    assert!(alike.contains(&(top, red)), "{alike:?}");
+    assert!(alike.iter().all(|(rect, _)| *rect != bottom), "{alike:?}");
+    let two_colors = rects("0000FF");
+    for corner in [top, bottom] {
+        assert!(two_colors.contains(&(corner, red)), "{two_colors:?}");
+    }
+}
+
+#[test]
 fn starts_the_dashes_of_a_top_beside_single_sides_at_the_box_edge() {
     let target = target_where(|quirks| {
         quirks.page_border_dashes == crate::quirks::PageBorderDashes::CornerPieces

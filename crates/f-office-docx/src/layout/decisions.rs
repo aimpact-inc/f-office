@@ -1900,10 +1900,9 @@ pub(in crate::layout) fn nested_page_corners(quirks: &Quirks) -> bool {
 }
 
 /// The dashes `dash` of a page border's side, which the target draws in pieces where it draws
-/// the sides of the dash styles `dotted`, `dashed`, `dotDash` and `dotDotDash` as their dashes,
-/// with the part of each end that lies in the band of the side that it meets drawn whole
-/// (`PageBorderDashes::CornerPieces`). `None` where it draws them solid, and for
-/// `dashSmallGap`, whose page borders no target draws as dashes.
+/// the sides of the dash styles as their dashes, with the part of each end that lies in the band
+/// of the side that it meets as a piece of its own (`PageBorderDashes::CornerPieces`). `None`
+/// where it draws them solid, as it may those of `dashSmallGap` ([`small_gap_dash`]).
 pub(in crate::layout) fn page_border_dash(
     quirks: &Quirks,
     dash: Option<DashStyle>,
@@ -1911,7 +1910,7 @@ pub(in crate::layout) fn page_border_dash(
     match quirks.page_border_dashes {
         PageBorderDashes::DrawsSolid => None,
         // quirk: PageBorderDashes::CornerPieces (src/quirks.rs)
-        PageBorderDashes::CornerPieces => dash.filter(|dash| *dash != DashStyle::SmallGap),
+        PageBorderDashes::CornerPieces => small_gap_dash(quirks, dash),
     }
 }
 

@@ -2348,7 +2348,7 @@ pub enum PageBorderGaps {
 quirk!(PageBorderGaps: Empty, White);
 
 /// How Word draws a page border's side of the dash styles `dotted`, `dashed`, `dotDash` and
-/// `dotDotDash`.
+/// `dotDotDash`, and of `dashSmallGap` where it draws that style as dashes ([`SmallGapBorders`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageBorderDashes {
     /// Each side is drawn solid, as a side of the style `single`.
@@ -8981,7 +8981,9 @@ pub enum SmallGapBorders {
     /// the place along the line, from the page's left edge for a line across and from its top
     /// edge for a line down, is between four and five widths in a repeat of five widths. A
     /// paragraph border's line across has a square at each end, as long as the line is wide,
-    /// drawn whole.
+    /// drawn whole. Where two sides of a page border draw alike, the corner takes the dashes of
+    /// the side down at the top and those of the bottom side at the bottom, and is drawn whole
+    /// where the two sides have different colors.
     ///
     /// - class: undocumented
     /// - status: measured
