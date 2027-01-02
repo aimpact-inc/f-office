@@ -12,7 +12,7 @@ use crate::numbering::{Format, format_number, read_format};
 use crate::numbers;
 use crate::on_off;
 use crate::props::{
-    ArtStyle, BORDER_NAMES, Border, Color, Gap, LineStyle, PieceStyle, Relief, dash_of,
+    ArtStyle, BORDER_NAMES, Border, Color, Gap, LineStyle, PieceStyle, Relief, dash_of, has_shadow,
     parse_color, read_border_as, read_line_style,
 };
 use crate::reader::PartReader;
@@ -560,6 +560,21 @@ impl PageSide {
             Self::Line(_) | Self::Art(_) => None,
         }
     }
+
+    /// The side without its shadow.
+    pub(crate) const fn without_shadow(self) -> Self {
+        match self {
+            Self::Line(border) => Self::Line(crate::props::Border {
+                shadow: false,
+                ..border
+            }),
+            Self::Pieces(pieces) => Self::Pieces(PieceSide {
+                shadow: false,
+                ..pieces
+            }),
+            Self::Art(_) => self,
+        }
+    }
 }
 
 /// A page border's side of a style that the target draws as pieces, such as `wave`.
@@ -575,6 +590,9 @@ pub struct PieceSide {
     pub space: Length,
     /// The color of the pieces.
     pub color: Color,
+    /// Whether the side has a shadow (`w:shadow`), which a target may draw
+    /// (`PageBorderShadows::Bars`).
+    pub shadow: bool,
 }
 
 /// A page border's side of an art style.
@@ -784,7 +802,14 @@ fn read_page_borders(reader: &mut PartReader, node: NodeId) -> Option<PageBorder
         }
         let style = read_line_style(reader, side, PAGE_BORDER_LINE)?;
         let dash = dash_of(doc, side);
-        read_border_as(reader, side, style).map(|border| PageSide::Line(Border { dash, ..border }))
+        let shadow = has_shadow(doc, side);
+        read_border_as(reader, side, style).map(|border| {
+            PageSide::Line(Border {
+                dash,
+                shadow,
+                ..border
+            })
+        })
     };
     let [top, left, bottom, right] = ["top", "left", "bottom", "right"].map(side);
     let sides = Edges {
@@ -846,6 +871,7 @@ fn read_piece_side(reader: &mut PartReader, node: NodeId) -> Option<PieceSide> {
         color: doc
             .attribute(node, Some(W), "color")
             .map_or(Color::Auto, parse_color),
+        shadow: has_shadow(doc, node),
     })
 }
 

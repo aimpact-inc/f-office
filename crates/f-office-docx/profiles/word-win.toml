@@ -1002,6 +1002,12 @@ value = "TwipLeft"
 [quirks.FrameLastBox]
 value = "ToFrameBottom"
 
+# The box of the last paragraph of a text box, its bottom line, its side lines and its fill,
+# reaches down to the bottom of the text area, and moves down with the text by the text anchor:
+# at the middle or the bottom, the text area cuts the bottom line off.
+[quirks.TextBoxLastBox]
+value = "ToAreaBottom"
+
 # A frame placed from the page or the margin lies one twip above its offset down.
 [quirks.FrameTop]
 value = "TwipHigher"
@@ -2049,6 +2055,16 @@ value = "Early"
 # page, and a paragraph border's line across has a square at each end.
 [quirks.SmallGapBorders]
 value = "PageDashes"
+
+# The bottom and the right side of a box with a shadow, around a paragraph, around text or on a
+# page, draw their lines in the reverse order.
+[quirks.ShadowedBorderSides]
+value = "Mirrored"
+
+# A page border's side with a shadow takes its width once more outside its lines, filled black
+# at the bottom and the right.
+[quirks.PageBorderShadows]
+value = "Bars"
 
 # A page border's outer edge measured from the page lies its space from the page's edge, rounded
 # down to whole dots; measured from the text, the margin's edge and the space go to dots through

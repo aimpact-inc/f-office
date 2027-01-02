@@ -11,8 +11,8 @@ use f_office_drawingml::shape::{
     turned_clockwise,
 };
 use f_office_paint::{
-    Clip, FillRule, Image, ImageColor, ImageFormat, ImageItem, Item, Opacity, PathCommand, Point,
-    Turn,
+    Clip, FillRule, Group, GroupClip, GroupPlaces, Image, ImageColor, ImageFormat, ImageItem, Item,
+    Opacity, PathCommand, Point, Turn,
 };
 use f_office_units::scale::DRAWING_WHOLE;
 use f_office_units::{Edges, Length, div_round_i128, saturated};
@@ -22,6 +22,7 @@ use f_office_xml::NodeId;
 use crate::body::{Block, DrawingMut, visit_drawings};
 use crate::ns::{A, ASVG, O, PIC, R, SVG_BLIP_URI};
 use crate::reader::PartReader;
+use crate::reader::settings::TurnedPictures;
 use crate::warnings::{Drawing, Reason};
 
 mod natural;
@@ -348,12 +349,6 @@ impl Picture {
         });
         let color = read_picture_color(reader, blip);
         let crop = shares(reader, doc.child(fill, A, "srcRect"));
-        // The clip of a cropped picture is upright on the page, which shows a frame turned by
-        // whole quarter turns only: a cropped picture turned by another angle is left out.
-        if crop != Edges::default() && turn.is_some_and(|turn| !by_quarters(turn)) {
-            reader.drawingml_feature_not_supported(Feature::Turn);
-            return None;
-        }
         let svg_embed = svg_blip_embed(doc, blip);
         Some(Self {
             svg_embed,
@@ -374,9 +369,15 @@ impl Picture {
 
     /// Composes an outer rigid 2-D isometry (mirror horizontally first if `flip_h`, then rotate
     /// clockwise by `rotation` in 60,000ths of a degree) on the left of this picture's own `turn`
-    /// and background fill look. Returns `false` when the picture is cropped and the resulting
-    /// turn is not a whole quarter turn (or overflows).
-    pub(crate) fn compose_outer_isometry(&mut self, rotation: i64, flip_h: bool) -> bool {
+    /// and background fill look. Returns `false`, with the picture's own turn kept, when the
+    /// picture is cropped, the resulting turn is not a whole quarter turn and the target does not
+    /// turn such a picture (`turns`), or when the turn overflows.
+    pub(crate) fn compose_outer_isometry(
+        &mut self,
+        rotation: i64,
+        flip_h: bool,
+        turns: TurnedPictures,
+    ) -> bool {
         if rotation == 0 && !flip_h {
             return true;
         }
@@ -414,18 +415,11 @@ impl Picture {
             return false;
         };
         let next = Turn { xx, yx, xy, yy };
-        if self.crop != Edges::default() && !by_quarters(next) {
+        if self.crop != Edges::default() && !by_quarters(next) && !turns.turn_crops() {
             return false;
         }
         self.turn = (next != identity).then_some(next);
         true
-    }
-
-    /// Composes an outer clockwise rotation `rotation` (in 60,000ths of a degree) on the left of
-    /// this picture's own `turn`. Returns `false` when the picture is cropped and the resulting
-    /// turn is not a whole quarter turn (or overflows).
-    pub(crate) fn compose_outer_rotation(&mut self, rotation: i64) -> bool {
-        self.compose_outer_isometry(rotation, false)
     }
 
     /// A picture of the part `part` that shows the image part `embed` in `frame`, the box of
@@ -508,7 +502,8 @@ impl Picture {
     /// The image item of the picture when the drawing's box has its top left corner at `x` and
     /// `top`, or `None` without an image or with a crop that leaves nothing. A cropped image is
     /// scaled so that its part inside the crop fills the picture, and it is clipped to the
-    /// picture.
+    /// picture: by the clip of the image item, or, for a picture turned by an angle other than
+    /// whole quarter turns, by a group around it whose clip is the picture's turned frame.
     #[must_use]
     pub fn item(&self, x: Length, top: Length) -> Option<Item> {
         // quirk: PictureImage::DrawsStoredImage (src/quirks.rs)
@@ -538,8 +533,7 @@ impl Picture {
             let (moved_x, moved_y) = turned_about((frame_x, frame_y), offset, turn)?;
             image_x = (moved_x - image_width).div_round(2);
             image_y = (moved_y - image_height).div_round(2);
-            // A quarter turn either way stands the frame on end about its centre. A cropped
-            // picture turned by another angle is left out by its reader.
+            // A quarter turn either way stands the frame on end about its centre.
             if turn.xx == 0 {
                 let (width, height) = (frame.width(), frame.height());
                 frame = Edges::placed(
@@ -550,21 +544,63 @@ impl Picture {
                 )?;
             }
         }
-        let clip = (self.crop != Edges::default()).then_some(Clip {
-            x: frame.left,
-            y: frame.top,
-            width: frame.width(),
-            height: frame.height(),
-        });
-        Some(Item::Image(ImageItem {
+        let image = ImageItem {
             x: image_x,
             y: image_y,
             width: image_width,
             height: image_height,
-            clip,
+            clip: None,
             turn: self.turn,
             image,
+        };
+        self.clipped(image, frame, (x, top))
+    }
+
+    /// The image item `image` of the picture, which shows the box `frame` on the page when the
+    /// drawing's box has its top left corner at `x` and `top`, clipped to its crop as
+    /// [`Self::item`] says.
+    fn clipped(
+        &self,
+        image: ImageItem,
+        frame: Edges<Length>,
+        (x, top): (Length, Length),
+    ) -> Option<Item> {
+        if self.crop == Edges::default() {
+            return Some(Item::Image(image));
+        }
+        if self.turns_its_crop() {
+            return Some(Item::Group(Group {
+                items: vec![Item::Image(image)],
+                clip: Some(self.turned_frame(x, top)?),
+                places: GroupPlaces::Own,
+                opacity: Opacity::FULL,
+            }));
+        }
+        Some(Item::Image(ImageItem {
+            clip: Some(Clip {
+                x: frame.left,
+                y: frame.top,
+                width: frame.width(),
+                height: frame.height(),
+            }),
+            ..image
         }))
+    }
+
+    /// Whether the picture is cropped and turned by an angle other than whole quarter turns, so
+    /// that the frame that clips it stands at an angle on the page.
+    pub(crate) fn turns_its_crop(&self) -> bool {
+        self.crop != Edges::default() && self.turn.is_some_and(|turn| !by_quarters(turn))
+    }
+
+    /// The outline of the box that the picture shows, inside its crop, turned with the picture
+    /// when the drawing's box has its top left corner at `x` and `top`. `None` when a point lands
+    /// beyond the range of a length.
+    pub(crate) fn turned_frame(&self, x: Length, top: Length) -> Option<GroupClip> {
+        let shown = self.shown(x, top)?;
+        let mut frame = GroupClip::rect(shown.left, shown.top, shown.width(), shown.height());
+        self.turn_commands(x, top, &mut frame.commands)?;
+        Some(frame)
     }
 
     /// The box that the picture shows, inside its crop, before a turn, when the drawing's box
@@ -1086,13 +1122,15 @@ fn turned_point(point: Point, centre: (Length, Length), turn: Turn) -> Option<Po
 
 #[cfg(test)]
 mod tests {
-    use f_office_paint::{Clip, Image, ImageItem, Item, Opacity, Turn};
+    use f_office_paint::{Clip, Image, ImageItem, Item, Opacity, PathCommand, Point, Turn};
     use f_office_units::Length;
     use f_office_xml::{Document, Limits};
 
     use super::{Picture, fit_to_twips, stretched, uncrop};
     use crate::ns::{A, PIC, R, WP};
+    use crate::quirks::PictureTurns;
     use crate::reader::PartReader;
+    use crate::reader::settings::TurnedPictures;
     use f_office_units::Edges;
 
     fn inline(pic: &str) -> Option<Picture> {
@@ -1367,6 +1405,23 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_cropped_picture_turned_by_another_angle_where_the_target_turns_pictures() {
+        let xml = format!(
+            r#"<pic:pic xmlns:pic="{PIC}" xmlns:a="{A}" xmlns:r="{R}"><pic:blipFill><a:blip r:embed="rId1"/><a:srcRect l="10000"/></pic:blipFill><pic:spPr><a:xfrm rot="1800000"/></pic:spPr></pic:pic>"#
+        );
+        let doc = Document::parse(xml.as_bytes(), &Limits::default()).unwrap();
+        let read = |turns| {
+            let mut reader =
+                PartReader::new(&doc).with_turned_pictures(TurnedPictures::with(turns));
+            let frame = Edges::sized(Length::from_units(300), Length::from_units(100));
+            Picture::from_pic_in_group(&mut reader, doc.root().unwrap(), frame, None)
+        };
+        assert_eq!(read(PictureTurns::Unknown), None);
+        let picture = read(PictureTurns::SwappedBox).expect("a picture");
+        assert!(picture.turns_its_crop());
+    }
+
+    #[test]
     fn reads_flips_and_quarter_turns() {
         let blip = r#"<pic:blipFill><a:blip r:embed="rId1"/></pic:blipFill>"#;
         let one = Turn::SCALE;
@@ -1416,6 +1471,56 @@ mod tests {
         let clip = [clip.x, clip.y, clip.width, clip.height].map(Length::units);
         assert_eq!(clip, [100, -100, 100, 300]);
         assert_eq!(item.turn, picture.turn);
+    }
+
+    #[test]
+    fn turns_the_clip_of_a_cropped_picture_with_it_by_any_angle() {
+        // A frame of 30,000 by 10,000 at (0, 0), showing the left two thirds of the image, turned
+        // by 30 degrees in a group, where the target turns such a picture.
+        let group_turn = 30 * 60_000;
+        let mut picture = picture([0, 0, 33_333, 0]);
+        let [left, top, width, height] = [0, 0, 30_000, 10_000].map(Length::from_units);
+        (picture.left, picture.top, picture.width, picture.height) = (left, top, width, height);
+        let mut kept = picture.clone();
+        let unknown = TurnedPictures::with(PictureTurns::Unknown);
+        assert!(!kept.compose_outer_isometry(group_turn, false, unknown));
+        assert_eq!(kept.turn, None);
+        let turns = TurnedPictures::with(PictureTurns::SwappedBox);
+        assert!(picture.compose_outer_isometry(group_turn, false, turns));
+        let Some(Item::Group(group)) = picture.item(Length::ZERO, Length::ZERO) else {
+            panic!("no group around the image");
+        };
+        let [Item::Image(image)] = group.items.as_slice() else {
+            panic!("not one image: {:?}", group.items);
+        };
+        assert_eq!((image.clip, image.turn), (None, picture.turn));
+        let near = |got: (Length, Length), want: (i64, i64)| {
+            let apart = [got.0.units() - want.0, got.1.units() - want.1];
+            assert!(apart.iter().all(|v| v.abs() <= 2), "{got:?} {want:?}");
+        };
+        // The frame's corners about its centre, (15,000, 5,000): 15,000 cos 30 = 12,990 and
+        // 15,000 sin 30 = 7,500 along it, 5,000 sin 30 = 2,500 and 5,000 cos 30 = 4,330 down it.
+        let corners: Vec<Point> = group
+            .clip
+            .iter()
+            .flat_map(|clip| clip.commands.iter().flat_map(PathCommand::points))
+            .collect();
+        let want = [
+            (4_510, -6_830),
+            (30_490, 8_170),
+            (25_490, 16_830),
+            (-490, 1_830),
+        ];
+        assert_eq!(corners.len(), want.len(), "{corners:?}");
+        for (corner, want) in corners.iter().zip(want) {
+            near((corner.x, corner.y), want);
+        }
+        // The whole image is 45,000 wide, so its centre is 7,500 along the turned frame.
+        let centre = (
+            image.x + image.width.div_round(2),
+            image.y + image.height.div_round(2),
+        );
+        near(centre, (21_495, 8_750));
     }
 
     /// A picture with the crop `[left, top, right, bottom]`.

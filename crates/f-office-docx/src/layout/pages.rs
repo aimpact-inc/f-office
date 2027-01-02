@@ -18,6 +18,7 @@ use crate::props::{ArtStyle, Border, DashStyle, PieceStyle};
 
 use super::dashes::{self, Direction};
 use super::decisions;
+use super::floating::wrap_box_clipped;
 use super::line::height::{REST_PARTS, twips_rest};
 use super::notes::{Footnote, Separator};
 use super::output::{BodyArea, PassOutput};
@@ -28,6 +29,10 @@ use super::{
     BodyTop, Kind, Layout, LineStory, PartStory, PlacedLine, Story, StoryKind, StoryNumbers,
 };
 use super::{art_borders, piece_borders};
+
+mod border_shadows;
+
+use border_shadows::{Corners, Shadows};
 
 /// The height of the page on which a story (a header, a footer, a footnote, a text box) is
 /// laid out. It is endless because a story never breaks to a next page: its lines go onto the
@@ -304,6 +309,7 @@ impl<'a> Layout<'a> {
         if let Some(borders) = shown {
             let pictures = self.context.art;
             let quirks = &self.context.quirks;
+            let borders = decisions::page_border_shadows(quirks, &borders);
             let drawing = SideDrawing {
                 nested: decisions::nested_page_corners(quirks),
                 white_gaps: decisions::white_page_border_gaps(quirks),
@@ -315,7 +321,8 @@ impl<'a> Layout<'a> {
             };
             let ((missing_art, missing_pieces), limited) = page_borders(
                 &borders,
-                (&section, &self.device, drawing),
+                (&section, &self.device),
+                (drawing, decisions::mirrors_shadowed_sides(quirks)),
                 pictures,
                 &mut items,
             );
@@ -491,8 +498,9 @@ impl<'a> Layout<'a> {
 
     /// [`Self::placed_story`] whose last line moves down by what `drop` gives for the records of
     /// the story's lines: the line's baseline, and its items with the items after them. A story
-    /// whose last line lies in a table keeps its lines. The box of a frame's last paragraph that
-    /// the paragraph left open closes after that move ([`Self::close_frame_last_box`]).
+    /// whose last line lies in a table keeps its lines. The box of a last paragraph that the
+    /// paragraph left open closes after that move ([`Self::close_last_box`]), and the
+    /// items then lie under the clip that it gives.
     pub(super) fn placed_story_dropping_last(
         &mut self,
         section: &Section,
@@ -521,7 +529,7 @@ impl<'a> Layout<'a> {
             let end = layout.items.len();
             layout.items.move_down(first..end, dy);
         }
-        layout.close_frame_last_box();
+        let cut = layout.close_last_box();
         let lines = story_lines(&mut layout, self.output.pages.len())
             .into_iter()
             .map(|line| PlacedLine {
@@ -531,7 +539,12 @@ impl<'a> Layout<'a> {
             })
             .collect();
         let y = layout.end_of_story();
-        (layout.page_items(), y, lines)
+        let items = layout.page_items();
+        let items = match cut {
+            Some(clip) => wrap_box_clipped(items, clip),
+            None => items,
+        };
+        (items, y, lines)
     }
 
     /// Lays out blocks from `top` on one endless page with the margins of `section`, as
@@ -1316,15 +1329,25 @@ type UndrawnSides = (Vec<(ArtStyle, u32)>, Vec<(PieceStyle, u32)>);
 /// piece of a dashed side, or a side of waves, whole.
 fn page_borders(
     borders: &PageBorders,
-    (section, device, drawing): (&Section, &Device, SideDrawing),
+    (section, device): (&Section, &Device),
+    (drawing, mirrored): (SideDrawing, bool),
     pictures: &ArtPictures,
     items: &mut Vec<Item>,
 ) -> (UndrawnSides, bool) {
     let thick = |width: Length| device.page_border_line(width);
-    let sides = borders.sides.map(|side| {
+    let written = borders.sides.map(|side| {
         side.and_then(PageSide::line)
             .map(|b| device.drawn_border(b))
     });
+    let sides = if mirrored {
+        Edges {
+            right: written.right.map(mirrored_by_shadow),
+            bottom: written.bottom.map(mirrored_by_shadow),
+            ..written
+        }
+    } else {
+        written
+    };
     let arts = borders.sides.map(|side| side.and_then(PageSide::art));
     let pieces = borders.sides.map(|side| side.and_then(PageSide::pieces));
     let art_width = |(art, pieces): (Option<ArtSide>, Option<PieceSide>)| {
@@ -1358,12 +1381,6 @@ fn page_borders(
         bottom: art_width((arts.bottom, pieces.bottom))
             .unwrap_or_else(|| side_width(sides.bottom, &drawn.bottom, thick)),
     };
-    let Edges {
-        left,
-        top,
-        right,
-        bottom,
-    } = outer_edges(borders, (section, device), width);
     // Whether each side is a side of pieces, whose nest is its whole band.
     let of_pieces = pieces.map(|side| side.is_some());
     let nest = |side: Option<Border>, lines: &[(Length, Length)], band: (Length, bool), is_band| {
@@ -1389,17 +1406,25 @@ fn page_borders(
             of_pieces.bottom,
         ),
     };
-    let edges = Edges {
-        left,
-        top,
-        right,
-        bottom,
+    let shadows = Shadows::of(&borders.sides, &nests);
+    let with_shadow = Edges {
+        left: width.left + shadows.room.left,
+        top: width.top + shadows.room.top,
+        right: width.right + shadows.room.right,
+        bottom: width.bottom + shadows.room.bottom,
     };
+    let edges = shadows.line_edges(outer_edges(borders, (section, device), with_shadow));
+    shadows.bars(items, &borders.sides, (edges, &nests));
+    // The bottom side as the top would draw it, for the piece over the right side's room.
+    let over_right = written
+        .bottom
+        .map(|side| (side, lines_of(Some(side), true)));
     let limited = sides_rects(
         items,
         (&sides, &drawn, &nests),
         (edges, &width),
         (drawing, of_pieces),
+        (&shadows, over_right),
     );
     let missing_art = art_borders::art_items(&arts, edges, device, pictures, items);
     let (missing_pieces, limited_waves) = piece_borders::piece_items(
@@ -1412,12 +1437,43 @@ fn page_borders(
     ((missing_art, missing_pieces), limited || limited_waves)
 }
 
+/// The bottom or the right side `border` with its lines in the reverse order where it has a
+/// shadow.
+fn mirrored_by_shadow(border: Border) -> Border {
+    if border.shadow {
+        border.mirrored()
+    } else {
+        border
+    }
+}
+
 /// A side of a page border at a corner: its lines, whether it is a side of pieces, and its
 /// dashes.
 type CornerSide = (Option<Border>, bool, Option<DashStyle>);
 
-/// The dashes of a page border's side, and whether it keeps a piece of its own at its start.
-type PieceDash = (DashStyle, bool);
+/// The sides of a page border at its corners: their lines, whether each is a side of pieces, and
+/// their dashes ([`CornerSide`]).
+type SidesAtCorners<'a> = (
+    &'a Edges<Option<Border>>,
+    Edges<bool>,
+    Edges<Option<DashStyle>>,
+);
+
+/// How a page border's side of dashes is drawn over the band of the side that it meets at an end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EndPiece {
+    /// As part of the side, whose dashes run on.
+    Joined,
+    /// As a piece of its own with the side's dashes.
+    Dashed,
+    /// With the dashes of the side that it meets, which the two sides share.
+    Turned,
+    /// Solid.
+    Solid,
+}
+
+/// The dashes of a page border's side, and how it is drawn at its start and at its end.
+type PieceDash = (DashStyle, (EndPiece, EndPiece));
 
 /// How a target draws the sides of a page border: whether the lines of two sides of more than
 /// one line nest at a corner (`nested`), whether the gaps between a side's lines are painted
@@ -1431,26 +1487,65 @@ struct SideDrawing {
     dashes: Edges<Option<DashStyle>>,
 }
 
-/// The dashes of each side of the page border's sides `sides` whose dashes are `dashes`, and
-/// whether the top and the bottom keep a piece of their own at their left end: where the left
-/// side has the same dashes and draws like them. A side down keeps none.
+/// The dashes of each side of the page border's sides `sides` whose dashes are `dashes`, and how
+/// the top and the bottom are drawn over the sides down. Each has a piece of its own at its right
+/// end, and at its left end where the left side has the same dashes and draws like it, unless
+/// their shadows set them `apart`. The dashes of `dashSmallGap`, which are fixed to the page,
+/// turn at the top corners into those of a side down that draws alike, and run on over one at
+/// the bottom; where the two sides differ in color alone, the corner is solid. A side down runs
+/// between the sides across and has no such piece.
 fn side_piece_dashes(
     sides: &Edges<Option<Border>>,
     dashes: Edges<Option<DashStyle>>,
+    apart: Corners<bool>,
 ) -> Edges<Option<PieceDash>> {
-    let across = |side: Option<Border>, dash: Option<DashStyle>| {
-        let joined = matches!(
-            (side, sides.left),
-            (Some(side), Some(other)) if dash == dashes.left && side.draws_like(&other)
-        );
-        dash.map(|dash| (dash, joined))
+    let piece = |(side, dash): (Option<Border>, DashStyle),
+                 (down, down_dash): (Option<Border>, Option<DashStyle>),
+                 (apart, top): (bool, bool)| {
+        let (Some(side), Some(down)) = (side, down) else {
+            return EndPiece::Joined;
+        };
+        if apart || Some(dash) != down_dash || !side.draws_like(&down) {
+            EndPiece::Joined
+        } else if dash != DashStyle::SmallGap {
+            EndPiece::Dashed
+        } else if side.color != down.color {
+            EndPiece::Solid
+        } else if top {
+            EndPiece::Turned
+        } else {
+            EndPiece::Dashed
+        }
     };
-    let down = |dash: Option<DashStyle>| dash.map(|dash| (dash, false));
+    let across = |side: Option<Border>, dash: Option<DashStyle>, apart: (bool, bool), top: bool| {
+        dash.map(|dash| {
+            let start = piece((side, dash), (sides.left, dashes.left), (apart.0, top));
+            let end = piece((side, dash), (sides.right, dashes.right), (apart.1, top));
+            let end = if end == EndPiece::Joined {
+                EndPiece::Dashed
+            } else {
+                end
+            };
+            (dash, (start, end))
+        })
+    };
+    let down =
+        |dash: Option<DashStyle>| dash.map(|dash| (dash, (EndPiece::Joined, EndPiece::Joined)));
     Edges {
         left: down(dashes.left),
-        top: across(sides.top, dashes.top),
+        top: across(
+            sides.top,
+            dashes.top,
+            (apart.top_left, apart.top_right),
+            true,
+        ),
         right: down(dashes.right),
-        bottom: across(sides.bottom, dashes.bottom),
+        bottom: across(
+            sides.bottom,
+            dashes.bottom,
+            (apart.bottom_left, apart.bottom_right),
+            false,
+        ),
     }
 }
 
@@ -1460,69 +1555,51 @@ fn side_piece_dashes(
 /// where a side of lines meets a side of pieces (`pieced`) or where one of its two sides is
 /// drawn with the `drawing`'s dashes, with the side across over ([`meets_pieces`]); with its
 /// `white_gaps` each side's gaps are painted white ([`side_rects`]), and a side of dashes is
-/// drawn in pieces ([`dashed_side`], [`side_piece_dashes`]). Says whether the limit of dashed
-/// items made a piece whole.
+/// drawn in pieces ([`dashed_side`], [`side_piece_dashes`]). Where the `shadows` lie apart at a
+/// corner, the side across runs over the room of the side down's shadow too; over that of the
+/// right side, a bottom side with a shadow of its own ends in a piece with the lines of
+/// `over_right`, the side as the top would draw it, below its bar ([`Shadows::bars`]). Says
+/// whether the limit of dashed items made a piece whole.
 fn sides_rects(
     items: &mut Vec<Item>,
     (sides, drawn, nests): SideLines<'_>,
     (edges, width): (Edges<Length>, &Edges<Length>),
     (drawing, pieced): (SideDrawing, Edges<bool>),
+    (shadows, over_right): (&Shadows, Option<LinedSide>),
 ) -> bool {
-    let SideDrawing {
-        nested,
-        white_gaps,
-        dashes,
-        waves: _,
-    } = drawing;
     let Edges {
         left,
         top,
         right,
         bottom,
     } = edges;
-    let join = |across: CornerSide, down: CornerSide, (a, d): (&Nest, &Nest)| {
-        let with_dash = across.0.is_some() && down.0.is_some() && (across.2.or(down.2)).is_some();
-        if with_dash || meets_pieces((across.0, down.0), (across.1, down.1)) {
-            Join::AcrossOver
-        } else {
-            corner_join((across.0, a), (down.0, d), nested)
-        }
+    let joins = corner_joins(
+        (sides, pieced, drawing.dashes),
+        nests,
+        (drawing.nested, shadows.apart),
+    );
+    let piece_dashes = side_piece_dashes(sides, drawing.dashes, shadows.apart);
+    let right_piece =
+        over_right.filter(|_| shadows.apart.bottom_right && shadows.room.bottom > Length::ZERO);
+    let over = over_corners(shadows, nests, right_piece.is_some());
+    let box_across = |y: Length, height: Length, before: Length, after: Length| {
+        [left - before, y, right + after - (left - before), height]
     };
-    let corner_side = Edges {
-        left: (sides.left, pieced.left, dashes.left),
-        top: (sides.top, pieced.top, dashes.top),
-        right: (sides.right, pieced.right, dashes.right),
-        bottom: (sides.bottom, pieced.bottom, dashes.bottom),
-    };
-    let top_left = join(corner_side.top, corner_side.left, (&nests.top, &nests.left));
-    let top_right = join(
-        corner_side.top,
-        corner_side.right,
-        (&nests.top, &nests.right),
-    );
-    let bottom_left = join(
-        corner_side.bottom,
-        corner_side.left,
-        (&nests.bottom, &nests.left),
-    );
-    let bottom_right = join(
-        corner_side.bottom,
-        corner_side.right,
-        (&nests.bottom, &nests.right),
-    );
-    let piece_dashes = side_piece_dashes(sides, dashes);
     // The lines in the order top, left, bottom and right, each with its box, whether it runs
     // across, whether its outer edge is its top or left, its own parts, and the joins and the
     // sides at its ends: the top and bottom lines run across, and the side lines down.
     let lines = [
         (
             (sides.top, &drawn.top, piece_dashes.top),
-            [left, top, right - left, width.top],
+            box_across(top, width.top, over.top_left.0, over.top_right.0),
             true,
             true,
             (
                 &nests.top,
-                ((top_left, &nests.left), (top_right, &nests.right)),
+                (
+                    (joins.top_left, &over.top_left.1),
+                    (joins.top_right, &over.top_right.1),
+                ),
             ),
         ),
         (
@@ -1532,17 +1609,28 @@ fn sides_rects(
             true,
             (
                 &nests.left,
-                ((top_left, &nests.top), (bottom_left, &nests.bottom)),
+                (
+                    (joins.top_left, &nests.top),
+                    (joins.bottom_left, &nests.bottom),
+                ),
             ),
         ),
         (
             (sides.bottom, &drawn.bottom, piece_dashes.bottom),
-            [left, bottom - width.bottom, right - left, width.bottom],
+            box_across(
+                bottom - width.bottom,
+                width.bottom,
+                over.bottom_left.0,
+                over.bottom_right.0,
+            ),
             true,
             false,
             (
                 &nests.bottom,
-                ((bottom_left, &nests.left), (bottom_right, &nests.right)),
+                (
+                    (joins.bottom_left, &over.bottom_left.1),
+                    (joins.bottom_right, &over.bottom_right.1),
+                ),
             ),
         ),
         (
@@ -1552,7 +1640,10 @@ fn sides_rects(
             false,
             (
                 &nests.right,
-                ((top_right, &nests.top), (bottom_right, &nests.bottom)),
+                (
+                    (joins.top_right, &nests.top),
+                    (joins.bottom_right, &nests.bottom),
+                ),
             ),
         ),
     ];
@@ -1563,12 +1654,99 @@ fn sides_rects(
                 items,
                 (border, drawn, dash),
                 bounds,
-                (across, outer_first, white_gaps),
+                (across, outer_first, drawing.white_gaps),
                 (own, ends),
             );
         }
     }
+    if let Some(piece) = right_piece {
+        let beside = (nests.right.inner, shadows.room.right);
+        limited |= piece_over_right(items, piece, (edges, width.bottom), beside, drawing);
+    }
     limited
+}
+
+/// How the sides of a page border, `sides` with the dashes `dashes`, of which `pieced` are sides
+/// of pieces, whose nests are `nests`, join at each corner, where the lines nest when `nested`: with the side across over where the two sides' shadows lie
+/// `apart` there, where a side of lines meets a side of pieces ([`meets_pieces`]), and where one
+/// of two sides has dashes, and else as [`corner_join`] says.
+fn corner_joins(
+    (sides, pieced, dashes): SidesAtCorners<'_>,
+    nests: &Edges<Nest>,
+    (nested, apart): (bool, Corners<bool>),
+) -> Corners<Join> {
+    let join = |(across, a): (CornerSide, &Nest), (down, d): (CornerSide, &Nest), apart: bool| {
+        let with_dash = across.0.is_some() && down.0.is_some() && (across.2.or(down.2)).is_some();
+        if apart || with_dash || meets_pieces((across.0, down.0), (across.1, down.1)) {
+            Join::AcrossOver
+        } else {
+            corner_join((across.0, a), (down.0, d), nested)
+        }
+    };
+    let top = ((sides.top, pieced.top, dashes.top), &nests.top);
+    let bottom = ((sides.bottom, pieced.bottom, dashes.bottom), &nests.bottom);
+    let left = ((sides.left, pieced.left, dashes.left), &nests.left);
+    let right = ((sides.right, pieced.right, dashes.right), &nests.right);
+    Corners {
+        top_left: join(top, left, apart.top_left),
+        top_right: join(top, right, apart.top_right),
+        bottom_left: join(bottom, left, apart.bottom_left),
+        bottom_right: join(bottom, right, apart.bottom_right),
+    }
+}
+
+/// How far a side across of a page border with the nests `nests` runs at each corner beyond the
+/// outer edge of the side down that it meets, and that side as it meets it: over the room of the
+/// side down's shadow where the `shadows` lie apart. With a piece of its own over the right side
+/// (`right_piece`), the bottom side stops before that side instead.
+fn over_corners(
+    shadows: &Shadows,
+    nests: &Edges<Nest>,
+    right_piece: bool,
+) -> Corners<(Length, Nest)> {
+    let Shadows { room, apart } = shadows;
+    let over = |apart: bool, room: Length, nest: &Nest| {
+        if apart {
+            (room, Nest::band(nest.inner + room))
+        } else {
+            (Length::ZERO, nest.clone())
+        }
+    };
+    Corners {
+        top_left: over(apart.top_left, room.left, &nests.left),
+        top_right: over(apart.top_right, room.right, &nests.right),
+        bottom_left: over(apart.bottom_left, room.left, &nests.left),
+        bottom_right: if right_piece {
+            (-nests.right.inner, Nest::default())
+        } else {
+            over(apart.bottom_right, room.right, &nests.right)
+        },
+    }
+}
+
+/// Adds to `items` the piece of a page border's bottom side over the right side and the room of
+/// its shadow, `border` with the places `lines` of its lines, below the bottom side's bar: at the
+/// bottom right corner of the lines' outer edges `edges`, over a right side that is `inner` wide
+/// with the shadow's `room`, as high as the bottom side's `width`. Says whether the limit of
+/// dashed items made it whole.
+fn piece_over_right(
+    items: &mut Vec<Item>,
+    (border, lines): LinedSide,
+    (edges, width): (Edges<Length>, Length),
+    (inner, room): (Length, Length),
+    drawing: SideDrawing,
+) -> bool {
+    let own = side_nest(Some(border), &lines, (width, true));
+    let end = (Join::Crossed, &Nest::default());
+    let dash = drawing.dashes.bottom;
+    let dash = dash.map(|dash| (dash, (EndPiece::Joined, EndPiece::Joined)));
+    side_rects(
+        items,
+        (border, &lines, dash),
+        [edges.right - inner, edges.bottom, inner + room, width],
+        (true, true, drawing.white_gaps),
+        (&own, (end, end)),
+    )
 }
 
 /// Whether a corner joins a side of lines to a side of pieces, from the lines of the side across
@@ -1701,6 +1879,9 @@ pub(in crate::layout) fn corner_join(
 /// The join of a border's side at one of its ends, and the side that it meets there.
 type End<'a> = (Join, &'a Nest);
 
+/// A side of a page border and the places of its lines.
+type LinedSide = (Border, Vec<(Length, Length)>);
+
 /// The sides of a page border, the places of each side's lines, and each side's nest.
 type SideLines<'a> = (
     &'a Edges<Option<Border>>,
@@ -1717,8 +1898,8 @@ type SideLines<'a> = (
 /// ([`side_parts_rects`]). A side of one line with the dashes of `dash` is drawn in pieces
 /// ([`dashed_side`]): a side across is cut at the inner edge of the side that it meets at its
 /// right end, and at that of the side at its left end only where `dash` says that it keeps a
-/// piece there; a side down, which runs between the bands of the sides across, is not cut. Says
-/// whether the limit of dashed items made a piece whole.
+/// piece there ([`EndPiece`]); a side down, which runs between the bands of the sides across, is
+/// not cut. Says whether the limit of dashed items made a piece whole.
 fn side_rects(
     items: &mut Vec<Item>,
     (border, drawn, dash): (Border, &[(Length, Length)], Option<PieceDash>),
@@ -1751,12 +1932,12 @@ fn side_rects(
     }
     // Where a side of dashes is cut along it, the cut at its start only where it keeps a piece
     // there; a cut at the side's own end is none.
-    let cuts = |piece_at_start: bool| {
+    let cuts = |at_start: EndPiece| {
         if across {
-            let start = if piece_at_start {
-                ends.0.1.inner
-            } else {
+            let start = if at_start == EndPiece::Joined {
                 Length::ZERO
+            } else {
+                ends.0.1.inner
             };
             (x + start, x + w - ends.1.1.inner)
         } else {
@@ -1794,8 +1975,8 @@ fn side_rects(
             color,
         };
         match dash.filter(|_| count == 1) {
-            Some((dash, piece_at_start)) => {
-                limited |= dashed_side(items, (&line, dash), cuts(piece_at_start), across);
+            Some(dash) => {
+                limited |= dashed_side(items, (&line, dash), cuts(dash.1.0), across);
             }
             None => items.push(Item::Rect(line)),
         }
@@ -1806,11 +1987,12 @@ fn side_rects(
 /// Adds to `items` the line `line` of a page border's side of one line with the dashes `dash`,
 /// across the page when `across`, else down it, in its pieces: from its start to `cuts.0`, from
 /// there to `cuts.1` and from there to its end, each drawn as its dashes from a dash at the
-/// piece's start, as [`dashes::drawn_piece`] draws them. A piece at an end as long as the line is
-/// wide is so drawn whole. Says whether the limit of dashed items made a piece whole.
+/// piece's start, as [`dashes::drawn_piece`] draws them, the first and the last piece as `dash`
+/// says ([`EndPiece`]). A piece at an end as long as the line is wide is so drawn whole, unless
+/// its dashes are fixed to the page. Says whether the limit of dashed items made a piece whole.
 fn dashed_side(
     items: &mut Vec<Item>,
-    (line, dash): (&Rect, DashStyle),
+    (line, (dash, at_ends)): (&Rect, PieceDash),
     cuts: (Length, Length),
     across: bool,
 ) -> bool {
@@ -1829,14 +2011,22 @@ fn dashed_side(
     let first = cuts.0.clamp(start, end);
     let last = cuts.1.clamp(first, end);
     let mut limited = false;
-    for (from, to) in [(start, first), (first, last), (last, end)] {
+    for (from, to, drawn) in [
+        (start, first, at_ends.0),
+        (first, last, EndPiece::Joined),
+        (last, end, at_ends.1),
+    ] {
         if to <= from {
             continue;
         }
         let piece = dashes::along(edges, (from, to), direction);
         let held = items.iter().map(painted).sum();
-        let (item, made_whole) =
-            dashes::drawn_piece(piece, (Some(dash), line.color), direction, held);
+        let (dash, direction) = match drawn {
+            EndPiece::Joined | EndPiece::Dashed => (Some(dash), direction),
+            EndPiece::Turned => (Some(dash), direction.turned()),
+            EndPiece::Solid => (None, direction),
+        };
+        let (item, made_whole) = dashes::drawn_piece(piece, (dash, line.color), direction, held);
         limited |= made_whole;
         items.push(item);
     }

@@ -533,6 +533,13 @@ impl ModeRules {
         !self.holds_from(params::GRID_RIGHT_INDENT_STOP_MODE)
     }
 
+    /// Whether the box of the last paragraph of a text box that fits its text covers the space
+    /// after the paragraph (from `FITTED_LAST_BOX_MODE`).
+    #[must_use]
+    pub fn covers_fitted_space_after(self) -> bool {
+        self.holds_from(params::FITTED_LAST_BOX_MODE)
+    }
+
     /// Whether the vertical alignment that a table style gives the whole table (`w:tcPr/w:vAlign`)
     /// wins over that of its regions (from `WHOLE_TABLE_ALIGN_MODE`).
     #[must_use]

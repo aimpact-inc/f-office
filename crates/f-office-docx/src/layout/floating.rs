@@ -903,9 +903,38 @@ impl Layout<'_> {
                 inside,
                 in_group,
                 fits_width: drawing.fits_width,
+                last_box: None,
             },
             numbers: self.inner_numbers(),
         }
+    }
+
+    /// The story `story` of the text box `drawing`, held as `holder` says, whose last block is a
+    /// paragraph whose box reaches down to `area_bottom`, the bottom of the text area moved down
+    /// with the text by the text anchor, on a target that draws it so
+    /// ([`decisions::text_box_last_box_bottom`]). The text of a SmartArt shape keeps its boxes.
+    fn with_last_box(
+        &self,
+        mut story: super::Story,
+        drawing: &Floating,
+        (area_bottom, holder): (Length, super::LastBoxHolder),
+    ) -> super::Story {
+        if drawing.box_text == crate::floating::BoxText::Paragraphs
+            && let super::StoryKind::TextBox { last_box, .. } = &mut story.kind
+            && let Some(crate::body::Block::Paragraph(last)) = drawing.blocks.last()
+        {
+            *last_box = decisions::text_box_last_box_bottom(
+                &self.context.quirks,
+                self.settings.mode_rules,
+                (drawing.fits_text, area_bottom),
+            )
+            .map(|reach| super::LastBox {
+                paragraph: last.id,
+                reach,
+                holder,
+            });
+        }
+        story
     }
 
     /// Draws a floating drawing with its box of `size`, whose top left corner is at `x` and `y`
@@ -1494,6 +1523,12 @@ impl Layout<'_> {
             self.shape_and_picture_items(drawing, (x, y), size.with_height(shape_height));
         let area = self.text_area_with_insets(drawing, (tx, ty), tsize, height, insets);
         let story = self.text_box_story(drawing, None, area, in_group);
+        let text_bottom = ty + height - bottom;
+        let story = self.with_last_box(
+            story,
+            drawing,
+            (text_bottom + anchor_shift, super::LastBoxHolder::TextBox),
+        );
         let drops = drops_last_line(drawing, in_group);
         let device = self.device;
         let quirks = &self.context.quirks;
@@ -1508,7 +1543,6 @@ impl Layout<'_> {
             self.placed_story_dropping_last(&section, &drawing.blocks, text_top, story, drop);
         let page_height = self.page.unwrap_or(s).height;
         let band = |line: &PlacedLine| (line.top, line.top + line.height);
-        let text_bottom = ty + height - bottom;
         // A clipped box (`vertOverflow="clip"`) always keeps its first line, and stops before
         // the first following line whose bottom reaches past its text area's bottom.
         let clipped = drawing.vertical_overflow == crate::floating::VerticalOverflow::Clipped;
@@ -1755,6 +1789,12 @@ impl Layout<'_> {
             };
         }
         let mut items = self.shape_and_picture_items(drawing, (x, y), size);
+        let down = size.width - first - last;
+        let holder = super::LastBoxHolder::TurnedTextBox {
+            top: y,
+            bottom: y + down,
+        };
+        let story = self.with_last_box(story, drawing, (text_top + down, holder));
         let (mut text, _, mut lines) =
             self.placed_story(&section, &drawing.blocks, text_top, story);
         // The frame's top side turns to the side of the first line, and its start to the start
@@ -3219,7 +3259,7 @@ fn is_box_clipped(item: &Item) -> bool {
 }
 
 /// Groups contiguous clipped items of `text` under `clip`, keeping uncut items in paint order.
-fn wrap_box_clipped(text: Vec<Item>, clip: GroupClip) -> Vec<Item> {
+pub(super) fn wrap_box_clipped(text: Vec<Item>, clip: GroupClip) -> Vec<Item> {
     let mut out = Vec::new();
     let mut cut = Vec::new();
     for item in text {

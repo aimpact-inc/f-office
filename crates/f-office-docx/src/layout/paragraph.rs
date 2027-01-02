@@ -2603,8 +2603,8 @@ impl Layout<'_> {
     }
 
     /// Closes a paragraph's bottom border, side lines, fill and trailing spacing state. The box
-    /// of a frame's last paragraph that reaches down to the frame's bottom stays open for the
-    /// frame to close ([`Self::leave_frame_last_box_open`]). The fill meets the fill of the
+    /// of a last paragraph that reaches down to the bottom of its frame or text box stays open
+    /// for the story to close ([`Self::leave_last_box_open`]). The fill meets the fill of the
     /// shaded paragraph right before as `above` says, and the next paragraph learns of it. With
     /// `takes_space`, side lines without a bottom line run on through the space after.
     fn finish_paragraph_frame(
@@ -2615,7 +2615,10 @@ impl Layout<'_> {
         (dropped_end, paragraph_id, takes_space): (bool, crate::body::ParagraphId, bool),
     ) {
         self.held_borders = HeldBorders::NONE;
-        if self.leave_frame_last_box_open((paragraph_id, props, bottom), (sides_from, fill_from)) {
+        if self.leave_last_box_open(
+            (paragraph_id, props, bottom),
+            (sides_from, fill_from, above.as_ref()),
+        ) {
             self.last_bar = None;
             self.finish_paragraph_spacing(lines, props, dropped_end, paragraph_id);
             return;
@@ -3999,9 +4002,9 @@ impl Layout<'_> {
         };
         let reach = match self.story.as_ref().map(|story| &story.kind) {
             Some(StoryKind::Frame {
-                last_box: Some((last, reach)),
+                last_box: Some(last),
                 ..
-            }) if *last == paragraph => Some(*reach),
+            }) if last.paragraph == paragraph => Some(last.reach),
             _ => None,
         };
         HeldBorders {

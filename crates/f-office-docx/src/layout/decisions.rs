@@ -10,7 +10,7 @@ use f_office_units::{Edges, Length, div_round};
 
 use std::borrow::Cow;
 
-use crate::body::{Content, Run};
+use crate::body::{Content, PageBorders, PageSide, Run};
 use crate::chart::{Columns, LineJoin, PlotRule, SliceOutline};
 use crate::dates::{DateTime, PROPERTY_DATE_PICTURE};
 use crate::grid::{Device, LineRounding, Rounding, in_fixed_points};
@@ -32,7 +32,9 @@ use crate::quirks::GridStepsTop;
 use crate::quirks::MarkupPaper;
 use crate::quirks::NestedPartFoot;
 use crate::quirks::NestedPartTop;
+use crate::quirks::PageBorderShadows;
 use crate::quirks::PropertyDateZone;
+use crate::quirks::ShadowedBorderSides;
 use crate::quirks::SmallGapBorders;
 use crate::quirks::StoryMarginArea;
 use crate::quirks::ThreeDBorders;
@@ -42,9 +44,11 @@ use crate::quirks::{
 };
 use crate::text_map::{BreakText, BreakTexts};
 
+use super::Within;
 use super::line::height::WholeDots;
 use super::line::shift::GapSpreadMode;
 use super::output::BodyArea;
+use super::table::UP;
 use crate::quirks::CellBoxLines;
 use crate::quirks::ChartAreaLine;
 use crate::quirks::DepthShades;
@@ -70,8 +74,8 @@ use crate::quirks::{
     PolygonWrap, RestartSide, RightToLeftEdge, RightToLeftEndSpace, RightToLeftSectionColumns,
     SeenKashidas, SeparatorSpaceAfter, ShareSize, SmartArtLowSpacing, SpaceAfterFill, StepEnd,
     StyleRefNoBreakSpace, StyleRefTrailingSpaces, TabPastEndBefore15, TableJoints, TextBoxClip,
-    TextBoxColumns, TurnedAcrossDots, UnsetCellMargins, VmlAlignedBox, VmlBoxOutline,
-    WidowForecast, WordPerfectJustification,
+    TextBoxColumns, TextBoxLastBox, TurnedAcrossDots, UnsetCellMargins, VmlAlignedBox,
+    VmlBoxOutline, WidowForecast, WordPerfectJustification,
 };
 use crate::quirks::{
     AlignedTabOverrun, AlignmentWithNotes, AutomaticHyphenation, BookmarkText, BorderDashes,
@@ -1898,10 +1902,9 @@ pub(in crate::layout) fn nested_page_corners(quirks: &Quirks) -> bool {
 }
 
 /// The dashes `dash` of a page border's side, which the target draws in pieces where it draws
-/// the sides of the dash styles `dotted`, `dashed`, `dotDash` and `dotDotDash` as their dashes,
-/// with the part of each end that lies in the band of the side that it meets drawn whole
-/// (`PageBorderDashes::CornerPieces`). `None` where it draws them solid, and for
-/// `dashSmallGap`, whose page borders no target draws as dashes.
+/// the sides of the dash styles as their dashes, with the part of each end that lies in the band
+/// of the side that it meets as a piece of its own (`PageBorderDashes::CornerPieces`). `None`
+/// where it draws them solid, as it may those of `dashSmallGap` ([`small_gap_dash`]).
 pub(in crate::layout) fn page_border_dash(
     quirks: &Quirks,
     dash: Option<DashStyle>,
@@ -1909,7 +1912,7 @@ pub(in crate::layout) fn page_border_dash(
     match quirks.page_border_dashes {
         PageBorderDashes::DrawsSolid => None,
         // quirk: PageBorderDashes::CornerPieces (src/quirks.rs)
-        PageBorderDashes::CornerPieces => dash.filter(|dash| *dash != DashStyle::SmallGap),
+        PageBorderDashes::CornerPieces => small_gap_dash(quirks, dash),
     }
 }
 
@@ -3107,6 +3110,25 @@ pub(in crate::layout) fn frame_last_box_bottom(
     }
 }
 
+/// The bottom down to which the box of a text box's last paragraph reaches when the text ends
+/// above it: `area_bottom`, the bottom of the text area in the place that the text anchor gives
+/// it, under `TextBoxLastBox::ToAreaBottom`, but in a box that fits its text (`fits_text`) only
+/// in the modes whose boxes cover the space after there. None elsewhere, where the box ends below
+/// the paragraph's last line.
+pub(in crate::layout) fn text_box_last_box_bottom(
+    quirks: &Quirks,
+    mode_rules: ModeRules,
+    (fits_text, area_bottom): (bool, Length),
+) -> Option<Length> {
+    match quirks.text_box_last_box {
+        // quirk: TextBoxLastBox::ToAreaBottom (src/quirks.rs)
+        TextBoxLastBox::ToAreaBottom => {
+            (!fits_text || mode_rules.covers_fitted_space_after()).then_some(area_bottom)
+        }
+        TextBoxLastBox::Unknown => None,
+    }
+}
+
 /// How far a frame placed from `anchor` at an offset down lies above that offset: one twip from
 /// the page or the margin under `FrameTop::TwipHigher`, else none.
 pub(in crate::layout) fn frame_rise(quirks: &Quirks, anchor: Anchor) -> Length {
@@ -3548,6 +3570,65 @@ pub(crate) fn take_border_sides(quirks: &Quirks, props: &mut ParaProps) {
     // quirk: BorderSides::EachSide (src/quirks.rs)
     if quirks.border_sides == BorderSides::EachSide {
         props.take_border_sides();
+    }
+}
+
+/// Whether the bottom and the right side of a box of borders draw their lines in the reverse
+/// order where they have a shadow (`ShadowedBorderSides::Mirrored`).
+pub(in crate::layout) fn mirrors_shadowed_sides(quirks: &Quirks) -> bool {
+    match quirks.shadowed_border_sides {
+        ShadowedBorderSides::AsWritten => false,
+        // quirk: ShadowedBorderSides::Mirrored (src/quirks.rs)
+        ShadowedBorderSides::Mirrored => true,
+    }
+}
+
+/// The bottom or the right side `border` of a box of borders with its lines in the order that the
+/// target draws them ([`mirrors_shadowed_sides`]).
+pub(in crate::layout) fn far_border_side(quirks: &Quirks, border: Border) -> Border {
+    if border.shadow && mirrors_shadowed_sides(quirks) {
+        border.mirrored()
+    } else {
+        border
+    }
+}
+
+/// The page borders `borders` with the shadows that the target draws: those of the file
+/// (`PageBorderShadows::Bars`) or none.
+pub(in crate::layout) fn page_border_shadows(
+    quirks: &Quirks,
+    borders: &PageBorders,
+) -> PageBorders {
+    match quirks.page_border_shadows {
+        PageBorderShadows::Unknown => PageBorders {
+            sides: borders.sides.map(|side| side.map(PageSide::without_shadow)),
+            ..*borders
+        },
+        // quirk: PageBorderShadows::Bars (src/quirks.rs)
+        PageBorderShadows::Bars => *borders,
+    }
+}
+
+/// Gives the sides of a paragraph's resolved borders in `props` that lie at the bottom and the
+/// right of the page their lines in the order that the target draws them ([`far_border_side`]).
+/// Text that reads down the page (`within`) has its top side at the right of the page, and its
+/// right side at the bottom. Text that reads up it has its bottom side at the right and its left
+/// side at the bottom, and F-Office draws the lines of all its sides in the reverse of Word's
+/// order already, so those two sides keep them.
+pub(in crate::layout) fn order_far_border_sides(
+    quirks: &Quirks,
+    within: Within,
+    props: &mut ParaProps,
+) {
+    if let Some(borders) = props.borders_mut() {
+        let far = match within {
+            Within::TurnedFrame(_, UP, _) => return,
+            Within::TurnedFrame(..) => [&mut borders.top, &mut borders.right],
+            Within::Page | Within::Cell(..) => [&mut borders.bottom, &mut borders.right],
+        };
+        for side in far {
+            *side = side.map(|border| far_border_side(quirks, border));
+        }
     }
 }
 

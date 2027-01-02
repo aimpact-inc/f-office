@@ -3,6 +3,7 @@
 use f_office_paint::DisplayList;
 
 use crate::layout::testing::{Fake, filler, find, find_all, p};
+use crate::quirks::PageBorderShadows;
 use crate::testing::{WordParts, docx};
 use crate::tests::{HEADER_REFERENCE, package};
 
@@ -471,6 +472,52 @@ fn keeps_the_period_of_a_dashed_page_borders_dots_along_the_whole_side() {
 }
 
 #[test]
+fn fixes_the_dashes_of_a_small_gap_page_border_to_the_page() {
+    // Lines of 6 pt: dashes of 24 pt and gaps of 6 pt, from the page's left and top edges. The
+    // left side lies 24 pt from the page, where the lines across have a gap, and the others 30 pt.
+    let target = target_where(|quirks| {
+        quirks.page_border_dashes == crate::quirks::PageBorderDashes::CornerPieces
+            && quirks.small_gap_borders == crate::quirks::SmallGapBorders::PageDashes
+    });
+    let rects = |left: &str| {
+        let side = |name: &str, space: u32, color: &str| {
+            format!(
+                r#"<w:{name} w:val="dashSmallGap" w:sz="48" w:space="{space}" w:color="{color}"/>"#
+            )
+        };
+        let sides = [
+            side("top", 30, "C00000"),
+            side("left", 24, left),
+            side("bottom", 30, "C00000"),
+            side("right", 30, "C00000"),
+        ]
+        .concat();
+        page_border_rects(&sides, target)
+    };
+    let red = 0xC0;
+    let alike = rects("C00000");
+    for dash in [
+        [3000, 3000, 2400, 600],
+        [6000, 3000, 2400, 600],
+        [2400, 3600, 600, 1800],
+        [2400, 6000, 600, 2400],
+        [3000, 75600, 2400, 600],
+    ] {
+        assert!(alike.contains(&(dash, red)), "{dash:?} in {alike:?}");
+    }
+    // Word 16 for Windows: the corner at the top has the left side's dashes, here a dash, and
+    // the corner at the bottom has the bottom's, here a gap. Where the left side has another
+    // color, both are whole in the color of the lines across.
+    let (top, bottom) = ([2400, 3000, 600, 600], [2400, 75600, 600, 600]);
+    assert!(alike.contains(&(top, red)), "{alike:?}");
+    assert!(alike.iter().all(|(rect, _)| *rect != bottom), "{alike:?}");
+    let two_colors = rects("0000FF");
+    for corner in [top, bottom] {
+        assert!(two_colors.contains(&(corner, red)), "{two_colors:?}");
+    }
+}
+
+#[test]
 fn starts_the_dashes_of_a_top_beside_single_sides_at_the_box_edge() {
     let target = target_where(|quirks| {
         quirks.page_border_dashes == crate::quirks::PageBorderDashes::CornerPieces
@@ -714,6 +761,83 @@ fn paints_the_gaps_of_a_page_border_white_from_the_outer_edge_in() {
     let empty = gaps(&|quirks| quirks.page_border_gaps == crate::quirks::PageBorderGaps::Empty);
     assert_eq!(empty.len(), 6, "{empty:?}");
     assert!(empty.iter().all(|rect| rect[2] == 0), "{empty:?}");
+}
+
+/// The black rectangles and the other ones of a page border of single lines of 1.5 pt, 24 pt
+/// from the page, whose sides named in `shadowed` have a shadow, each list sorted.
+fn shadowed_page_rects(shadowed: &[&str], shadows: PageBorderShadows) -> [Vec<[i64; 4]>; 2] {
+    let sides = ["top", "left", "bottom", "right"]
+        .map(|side| {
+            let shadow = shadowed.contains(&side);
+            format!(
+                r#"<w:{side} w:val="single" w:sz="12" w:space="24" w:color="C00000" w:shadow="{}"/>"#,
+                u8::from(shadow)
+            )
+        })
+        .concat();
+    let target = target_where(|quirks| {
+        quirks.page_border_shadows == shadows
+            && (shadows == PageBorderShadows::Unknown
+                || quirks.page_border_lines == crate::quirks::PageBorderLines::Down)
+    });
+    let (mut bars, mut lines): (Vec<_>, Vec<_>) = page_border_rects(&sides, target)
+        .into_iter()
+        .partition(|(_, red)| *red == 0);
+    bars.sort_unstable();
+    lines.sort_unstable();
+    [bars, lines].map(|rects| rects.into_iter().map(|(rect, _)| rect).collect())
+}
+
+#[test]
+fn draws_black_bars_beside_the_bottom_and_the_right_of_a_page_border_with_shadows() {
+    // Word 16 for Windows on a Letter page: each line is 1.44 pt wide and lies its width further
+    // in than without the shadow, and the bars fill that room at the bottom and the right. Its
+    // PDF has the right and the bottom side a dot further, by its writer's page offsets.
+    let all = ["top", "left", "bottom", "right"];
+    let [bars, lines] = shadowed_page_rects(&all, PageBorderShadows::Bars);
+    assert_eq!(
+        bars,
+        [
+            [2688, 76656, 55824, 144],
+            [58512, 76656, 288, 144],
+            [58656, 2688, 144, 73824],
+            [58656, 76512, 144, 288],
+        ]
+    );
+    assert_eq!(
+        lines,
+        [
+            [2544, 2544, 144, 74112],
+            [2544, 2544, 56112, 144],
+            [2544, 76512, 56112, 144],
+            [58512, 2544, 144, 74112],
+        ]
+    );
+    let [bars, lines] = shadowed_page_rects(&all, PageBorderShadows::Unknown);
+    assert_eq!(bars, [[0; 4]; 0]);
+    assert!(
+        lines.iter().any(|line| line[..2] == [2400, 2400]),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn runs_the_shadowed_sides_of_a_page_border_over_the_sides_without_a_shadow() {
+    // Word 16 for Windows: the top with a shadow runs from the left side's outer edge to the
+    // right side's, with a black bar above it over the right side.
+    let [bars, lines] = shadowed_page_rects(&["top"], PageBorderShadows::Bars);
+    assert_eq!(bars, [[58656, 2400, 144, 144]]);
+    assert!(lines.contains(&[2400, 2544, 56400, 144]), "{lines:?}");
+    // The bottom's bar starts at the left side's outer edge; over the right side, the bar lies
+    // above the line.
+    let [bars, lines] = shadowed_page_rects(&["bottom"], PageBorderShadows::Bars);
+    assert_eq!(bars, [[2400, 76656, 56256, 144], [58656, 76512, 144, 144]]);
+    assert!(lines.contains(&[2400, 76512, 56256, 144]), "{lines:?}");
+    assert!(lines.contains(&[58656, 76656, 144, 144]), "{lines:?}");
+    // The sides down with a shadow keep the bottom across the room of both.
+    let [bars, lines] = shadowed_page_rects(&["left", "right"], PageBorderShadows::Bars);
+    assert_eq!(bars, [[58656, 2544, 144, 74112]]);
+    assert!(lines.contains(&[2400, 76656, 56400, 144]), "{lines:?}");
 }
 
 /// The top in half-EMUs of a shape centered on the margins with `wrap`, in the header or in

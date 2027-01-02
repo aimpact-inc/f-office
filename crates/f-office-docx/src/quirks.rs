@@ -2348,7 +2348,7 @@ pub enum PageBorderGaps {
 quirk!(PageBorderGaps: Empty, White);
 
 /// How Word draws a page border's side of the dash styles `dotted`, `dashed`, `dotDash` and
-/// `dotDotDash`.
+/// `dotDotDash`, and of `dashSmallGap` where it draws that style as dashes ([`SmallGapBorders`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageBorderDashes {
     /// Each side is drawn solid, as a side of the style `single`.
@@ -3736,13 +3736,41 @@ pub enum FrameLastBox {
     /// - status: derived
     ToLastLine,
     /// Down to the frame's bottom: the bottom line lies inside the frame on its bottom, and the
-    /// side lines and the fill reach down to it.
+    /// side lines and the fill reach down to it. Word also keeps the shadow of the bottom line
+    /// (`w:shadow`) inside the frame and lets the fill meet that of a shaded paragraph above over
+    /// the space after it, as in a text box ([`TextBoxLastBox`]); F-Office draws neither in a
+    /// frame.
     ///
     /// - class: undocumented
     /// - status: measured
     ToFrameBottom,
 }
 quirk!(FrameLastBox: ToLastLine, ToFrameBottom);
+
+/// How far down the box of the last paragraph of a text box reaches when the text ends above the
+/// bottom of the box's text area: the paragraph's bottom line, its side lines and its fill. A
+/// text box whose last block is a table, and the text of a SmartArt shape, have no such box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextBoxLastBox {
+    /// To the paragraph's end below its last line, as a paragraph's box anywhere else. Not yet
+    /// measured on the targets that take it.
+    ///
+    /// - class: undocumented
+    /// - status: unknown
+    Unknown,
+    /// Down to the bottom of the text area, inside the bottom inset, where the bottom line lies.
+    /// The text anchor moves the box down with the text, so that in a box whose text lies at its
+    /// middle or its bottom the bottom line goes past the text area, which cuts the box. Where the
+    /// text area does not hold the space after the paragraph, and in a box that fits its text
+    /// (`a:spAutoFit`) before compatibility mode 15, the box ends below the last line; in such a
+    /// box from mode 15 it covers the space after. The measured boxes are DrawingML and VML boxes, alone, in groups, turned, and
+    /// with text turned in them.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    ToAreaBottom,
+}
+quirk!(TextBoxLastBox: Unknown, ToAreaBottom);
 
 /// Where a frame placed from the page or from the margin (`w:framePr` with `w:vAnchor` page or
 /// margin, and no `w:yAlign`) lies down the page: its top below its anchor. A frame placed from
@@ -7103,13 +7131,16 @@ quirk!(TextShadows: Unknown, Scaled);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PictureTurns {
     /// Not known: a picture rotated by whole quarter turns is drawn turned in the room of its
-    /// unturned frame, and one rotated by another angle is left out, with a warning.
+    /// unturned frame, and one rotated by another angle is left out, with a warning. A cropped
+    /// picture that a group or a VML shape rotates by another angle is drawn upright, with a
+    /// warning.
     ///
     /// - class: undocumented
     /// - status: derived
     #[default]
     Unknown,
-    /// A picture is drawn rotated by its angle about the centre of its box. The box is the
+    /// A picture is drawn rotated by its angle about the centre of its box, and the part of it
+    /// inside its crop with it, also where the rotation is that of a group. The box is the
     /// frame turned by the nearest whole quarter turn, a half to the next one: the frame, or
     /// the frame with its width and height swapped about its centre when that quarter turn is
     /// odd (from 45° to below 135° after a half turn). An inline picture takes the box with its
@@ -8981,13 +9012,62 @@ pub enum SmallGapBorders {
     /// the place along the line, from the page's left edge for a line across and from its top
     /// edge for a line down, is between four and five widths in a repeat of five widths. A
     /// paragraph border's line across has a square at each end, as long as the line is wide,
-    /// drawn whole.
+    /// drawn whole. Where two sides of a page border draw alike, the corner takes the dashes of
+    /// the side down at the top and those of the bottom side at the bottom, and is drawn whole
+    /// where the two sides have different colors.
     ///
     /// - class: undocumented
     /// - status: measured
     PageDashes,
 }
 quirk!(SmallGapBorders: DrawsSolid, PageDashes);
+
+/// The order of the lines of the bottom and the right side of a box of borders, around a
+/// paragraph, around text or on a page, where the side has a shadow (`w:shadow`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShadowedBorderSides {
+    /// The side draws its lines in the order of its style, as without the shadow. This is
+    /// F-Office's own drawing.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    AsWritten,
+    /// The side draws its lines in the reverse order, so that a box of one style on its four
+    /// sides has the same line on its outside all around: a `thinThickSmallGap` bottom has its
+    /// thick line below its thin one, and the light band of a `threeDEmboss` right side lies at
+    /// its right. Each side goes by its own shadow. The line between two paragraphs keeps its
+    /// order. In text that a cell or a text box turns, the sides of a paragraph's box that do so
+    /// are those at the bottom and the right of the page.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    Mirrored,
+}
+quirk!(ShadowedBorderSides: AsWritten, Mirrored);
+
+/// The shadow of a side of a page border (`w:shadow`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PageBorderShadows {
+    /// Not known: a side has no shadow.
+    ///
+    /// - class: undocumented
+    /// - status: derived
+    #[default]
+    Unknown,
+    /// Each side with a shadow of a line style or of `wave`, `doubleWave` or `dashDotStroked`
+    /// takes its width once more on its outside. A black bar fills that room at the bottom and
+    /// the right, and at the top and the left it stays empty, so that a border measured from the
+    /// page's edge moves in by its width on each of its four sides. The bars start at the inner
+    /// edges of the top and the left side and meet in the corner between them. Where two sides
+    /// of other styles, widths or shadows meet, the line across runs over the room of the line
+    /// down, and at the right end of a top or a bottom side with a shadow, a black bar lies above
+    /// its lines. A side of an art style has no shadow.
+    ///
+    /// - class: undocumented
+    /// - status: measured
+    Bars,
+}
+quirk!(PageBorderShadows: Unknown, Bars);
 
 /// Where Word puts the outer edges of a page border's sides on its device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9792,6 +9872,8 @@ pub struct Quirks {
     pub(crate) frame_left: FrameLeft,
     /// See [`FrameLastBox`].
     pub(crate) frame_last_box: FrameLastBox,
+    /// See [`TextBoxLastBox`].
+    pub(crate) text_box_last_box: TextBoxLastBox,
     /// See [`FrameTop`].
     pub(crate) frame_top: FrameTop,
     /// See [`FrameLastLine`].
@@ -10188,6 +10270,10 @@ pub struct Quirks {
     pub(crate) closing_dash_start: ClosingDashStart,
     /// See [`SmallGapBorders`].
     pub(crate) small_gap_borders: SmallGapBorders,
+    /// See [`ShadowedBorderSides`].
+    pub(crate) shadowed_border_sides: ShadowedBorderSides,
+    /// See [`PageBorderShadows`].
+    pub(crate) page_border_shadows: PageBorderShadows,
     /// See [`PageBorderEdges`].
     pub(crate) page_border_edges: PageBorderEdges,
     /// See [`FourComponentInks`].
@@ -10510,6 +10596,7 @@ pub const NAMES: &[&str] = &[
     FloatingTableLeft::NAME,
     FrameLeft::NAME,
     FrameLastBox::NAME,
+    TextBoxLastBox::NAME,
     FrameTop::NAME,
     FrameLastLine::NAME,
     FrameTwips::NAME,
@@ -10708,6 +10795,8 @@ pub const NAMES: &[&str] = &[
     EndnoteSeparatorKeep::NAME,
     ClosingDashStart::NAME,
     SmallGapBorders::NAME,
+    ShadowedBorderSides::NAME,
+    PageBorderShadows::NAME,
     PageBorderEdges::NAME,
     FourComponentInks::NAME,
     ComplexItalicFace::NAME,
@@ -10959,6 +11048,7 @@ impl Quirks {
             floating_table_left: one(variant)?,
             frame_left: one(variant)?,
             frame_last_box: one(variant)?,
+            text_box_last_box: one(variant)?,
             frame_top: one(variant)?,
             frame_last_line: one(variant)?,
             frame_twips: one(variant)?,
@@ -11157,6 +11247,8 @@ impl Quirks {
             endnote_separator_keep: one(variant)?,
             closing_dash_start: one(variant)?,
             small_gap_borders: one(variant)?,
+            shadowed_border_sides: one(variant)?,
+            page_border_shadows: one(variant)?,
             page_border_edges: one(variant)?,
             four_component_inks: one(variant)?,
             complex_italic_face: one(variant)?,
@@ -11376,6 +11468,7 @@ impl Quirks {
             chosen(self.floating_table_left),
             chosen(self.frame_left),
             chosen(self.frame_last_box),
+            chosen(self.text_box_last_box),
             chosen(self.frame_top),
             chosen(self.frame_last_line),
             chosen(self.frame_twips),
@@ -11574,6 +11667,8 @@ impl Quirks {
             chosen(self.endnote_separator_keep),
             chosen(self.closing_dash_start),
             chosen(self.small_gap_borders),
+            chosen(self.shadowed_border_sides),
+            chosen(self.page_border_shadows),
             chosen(self.page_border_edges),
             chosen(self.four_component_inks),
             chosen(self.complex_italic_face),

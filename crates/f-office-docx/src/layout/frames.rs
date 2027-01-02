@@ -104,7 +104,11 @@ impl Layout<'_> {
         let height_bottom = frame.height.map(|(h, _)| top + h);
         let last_box = decisions::frame_last_box_bottom(&quirks, height_bottom)
             .zip(paragraphs.last())
-            .map(|(bottom, last)| (last.id, bottom));
+            .map(|(reach, last)| super::LastBox {
+                paragraph: last.id,
+                reach,
+                holder: super::LastBoxHolder::Frame,
+            });
         let inner = self.frame_story(inside, last_box);
         // The last line of a frame with a height, exact or at least, sits by the room between
         // it and the frame's top plus that height.
@@ -202,7 +206,7 @@ impl Layout<'_> {
     fn frame_story(
         &self,
         inside: Option<Edges<Length>>,
-        last_box: Option<(crate::body::ParagraphId, Length)>,
+        last_box: Option<super::LastBox>,
     ) -> super::Story {
         super::Story {
             kind: super::StoryKind::Frame { inside, last_box },

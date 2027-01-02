@@ -4036,6 +4036,14 @@ pub const PDF_ADVANCE_STEPS: i64 = 10_000;
 /// - status: measured
 pub const BORDER_REACH: Length = point_parts(3, HALF_POINTS_PER_POINT);
 
+/// How far past the side lines of its last paragraph's box Word for Windows shows the text of a
+/// text box whose body turns its text, along the lines: 7 pt past the line of a side with a
+/// border, and 5.5 pt past the ends of a fill without side lines, where nothing is drawn.
+///
+/// - unit: points
+/// - status: measured
+pub const TURNED_BOX_CLIP_PAST: Length = point_parts(7, 1);
+
 /// The steps of a point in which a character grid's `w:charSpace` gives the pitch that it adds
 /// to each character (ECMA-376 Part 1, 17.6.5).
 ///
@@ -4325,6 +4333,14 @@ pub const NARROWEST_WRAP: Length = points(18);
 /// - unit: compatibility mode
 /// - status: measured
 pub const FRAME_PIECE_MODE: CompatibilityMode = CompatibilityMode::Mode15;
+
+/// The compatibility mode of Word 2013, from which the box of the last paragraph of a text box
+/// that fits its text (`a:spAutoFit`) covers the space after the paragraph. Before it, the box
+/// ends below the paragraph's last line.
+///
+/// - unit: compatibility mode
+/// - status: measured
+pub const FITTED_LAST_BOX_MODE: CompatibilityMode = CompatibilityMode::Mode15;
 
 /// The compatibility mode of Word 2013, from which `w:adjustRightInd` stops adding the column's
 /// character-grid remainder to a body paragraph's right indent under

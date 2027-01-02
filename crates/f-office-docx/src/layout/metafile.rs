@@ -414,6 +414,15 @@ impl Layout<'_> {
         let Some(drawings) = drawings else {
             return picture.item(x, top).into_iter().collect();
         };
+        // A metafile's records do not turn. Where its frame would, the picture is drawn upright.
+        if picture.turns_its_crop() {
+            self.output.warnings.push(crate::Warning::DrawingMl {
+                part: picture.part.clone(),
+                warning: DrawingMlWarning::FeatureNotSupported {
+                    feature: DrawingMlFeature::Turn,
+                },
+            });
+        }
         let clip = picture
             .shown(x, top)
             .map(|shown| GroupClip::rect(shown.left, shown.top, shown.width(), shown.height()));
@@ -1018,30 +1027,10 @@ fn picture_inner_frame(picture: &Picture, (x, top): (Length, Length)) -> Option<
             color: Rgb::default(),
         }));
     }
-    let shown = picture.shown(x, top)?;
-    let mut commands = vec![
-        PathCommand::MoveTo(Point {
-            x: shown.left,
-            y: shown.top,
-        }),
-        PathCommand::LineTo(Point {
-            x: shown.right,
-            y: shown.top,
-        }),
-        PathCommand::LineTo(Point {
-            x: shown.right,
-            y: shown.bottom,
-        }),
-        PathCommand::LineTo(Point {
-            x: shown.left,
-            y: shown.bottom,
-        }),
-        PathCommand::Close,
-    ];
-    picture.turn_commands(x, top, &mut commands)?;
+    let frame = picture.turned_frame(x, top)?;
     Some(Item::Path(PathItem {
-        commands,
-        fill_rule: FillRule::NonZero,
+        commands: frame.commands,
+        fill_rule: frame.fill_rule,
         color: Rgb::default(),
     }))
 }

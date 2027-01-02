@@ -710,7 +710,7 @@ fn vml_to_drawingml_rotation(rotation: i64, css_flip: [bool; 2]) -> i64 {
 
 /// Applies arbitrary clockwise `rotation` and `flip` to a floating VML shape or picture.
 /// Warns [`Feature::VmlRotation`] and draws upright only for cropped pictures at non-quarter
-/// angles.
+/// angles on a target that does not turn them.
 fn apply_floating_rotation(
     reader: &mut PartReader,
     floating: &mut Floating,
@@ -725,7 +725,7 @@ fn apply_floating_rotation(
     };
     if let Some(quarters) = quarter_turns(dml_rot) {
         picture.turn = turn(quarters, picture_flip);
-    } else if picture.crop == Edges::default()
+    } else if (picture.crop == Edges::default() || reader.turned_pictures().turn_crops())
         && let Some(turned) = any_turn(dml_rot, picture_flip)
     {
         picture.turn = Some(turned);

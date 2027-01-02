@@ -8,9 +8,9 @@ use crate::floating::{Floating, PageArea, Position, Relative, Wrap, WrapSides};
 use crate::ns::{O, R, V, W, W10};
 use crate::picture::turn;
 use crate::props::Align;
-use crate::quirks::{VmlPictureRoom, VmlPreviewRoom, VmlTextPath};
+use crate::quirks::{PictureTurns, VmlPictureRoom, VmlPreviewRoom, VmlTextPath};
 use crate::reader::PartReader;
-use crate::reader::settings::VmlSizes;
+use crate::reader::settings::{TurnedPictures, VmlSizes};
 use crate::warnings::{Drawing, ReadAs, Reason};
 use f_office_drawingml::color::on_white;
 use f_office_drawingml::shape::Geometry;
@@ -943,6 +943,20 @@ fn turns_a_shape_and_a_picture_by_whole_quarter_turns_and_arbitrary_floating_ang
     assert_eq!(picture("").turn, None);
     assert_eq!(picture("rotation:90").turn, turn(1, [false; 2]));
     assert!(picture("rotation:35").turn.is_some());
+}
+
+#[test]
+fn turns_a_cropped_picture_by_any_angle_where_the_target_does() {
+    let doc = parse(
+        r#"<v:shape style="position:absolute;width:25pt;height:10pt;rotation:35"><v:imagedata r:id="a" cropleft="6554f"/></v:shape>"#,
+    );
+    let read = |turns: PictureTurns| {
+        let mut reader = PartReader::new(&doc).with_turned_pictures(TurnedPictures::with(turns));
+        let floating = read_floating(&mut reader, doc.root().unwrap()).unwrap();
+        floating.picture.unwrap().turn.is_some()
+    };
+    assert!(read(PictureTurns::SwappedBox));
+    assert!(!read(PictureTurns::Unknown));
 }
 
 #[test]

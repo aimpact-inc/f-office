@@ -15,6 +15,7 @@ fn side(style: PieceStyle) -> PieceSide {
         size: 8,
         space: Length::ZERO,
         color: Color::Rgb([192, 0, 0]),
+        shadow: false,
     }
 }
 

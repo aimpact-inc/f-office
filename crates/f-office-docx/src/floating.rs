@@ -1232,7 +1232,11 @@ fn read_shape_with_isometry(
     if let Some(props) = props {
         read_picture_fill(reader, props, floating);
         if let Some(picture) = floating.picture.as_mut() {
-            picture.compose_outer_isometry(isometry.rotation, isometry.flip_h);
+            picture.compose_outer_isometry(
+                isometry.rotation,
+                isometry.flip_h,
+                reader.turned_pictures(),
+            );
         }
     }
     let Some(content) = shape_child(doc, shape, "txbx").and_then(|t| ns::text_box_content(doc, t))
@@ -1609,7 +1613,11 @@ fn read_group_child(
     } else {
         let frame = Edges::sized(part.width, part.height);
         if let Some(mut picture) = Picture::from_pic_in_group(reader, child, frame, child_fill) {
-            if !picture.compose_outer_isometry(map.isometry.rotation, map.isometry.flip_h) {
+            if !picture.compose_outer_isometry(
+                map.isometry.rotation,
+                map.isometry.flip_h,
+                reader.turned_pictures(),
+            ) {
                 reader.drawingml_feature_not_supported(Feature::Turn);
             }
             part.picture = Some(picture);
